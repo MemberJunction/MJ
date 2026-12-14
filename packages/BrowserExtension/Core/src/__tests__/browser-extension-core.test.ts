@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MJGlobal } from '@memberjunction/global';
 import { BaseRealtimeChannelClient } from '@memberjunction/realtime-runtime';
 import {
+    BrandProfileSchema,
     BrowserContextEngine,
     ChromeDebuggerBrowserAdapter,
     CoachMarkOverlayRenderer,
@@ -25,11 +26,15 @@ import {
     RuntimeBrandKitHydrator,
     SensitivePageGuard,
     StandardPageExtractor,
+    SupportPermissionLadder,
+    ValidateBrandProfileSchema,
     type BrowserPageStateSnapshot,
+    type EnterpriseManagedPolicy,
     type ExtensionBrandProfile,
     type IBrowserEntityPersistenceAdapter,
     type IBrowserEntityViewRunner,
     type IChromeDebuggerTransport,
+    type PreActSupervisorContext,
 } from '../index.js';
 
 describe('@memberjunction/browser-extension-core', () => {
@@ -693,6 +698,254 @@ describe('@memberjunction/browser-extension-core', () => {
             const styleEl = hydrator.ApplyThemeToDocument(document, theme);
             expect(styleEl.id).toBe('mj-extension-brand-theme');
             expect(document.documentElement.getAttribute('data-theme-overlay')).toBe('betty');
+        });
+    });
+
+    describe('BrandProfileSchema, White-Label Store Metadata & OAuth Config', () => {
+        it('declares strongly typed store metadata, white-label display fields, and validates profiles cleanly', () => {
+            expect(BrandProfileSchema.BrandSlug.Required).toBe(true);
+            expect(BrandProfileSchema.PrivacyPolicyURL.Name).toBe('PrivacyPolicyURL');
+            expect(BrandProfileSchema.SupportURL.Name).toBe('SupportURL');
+            expect(BrandProfileSchema.HomepageURL.Name).toBe('HomepageURL');
+            expect(BrandProfileSchema.MinimumChromeVersion.Name).toBe('MinimumChromeVersion');
+            expect(BrandProfileSchema.HeaderLogoUrl.Name).toBe('HeaderLogoUrl');
+            expect(BrandProfileSchema.PortalDisplayName.Name).toBe('PortalDisplayName');
+            expect(BrandProfileSchema.PlatformDisplayName.Name).toBe('PlatformDisplayName');
+            expect(BrandProfileSchema.OAuthProviders.Name).toBe('OAuthProviders');
+            expect(BrandProfileSchema.UseChromeIdentityRedirect.Name).toBe('UseChromeIdentityRedirect');
+
+            const valid = ValidateBrandProfileSchema({
+                BrandSlug: 'acme-assist',
+                BrandName: 'Acme Enterprise Assist',
+                ShortName: 'Acme',
+                Version: '2.1.0',
+                Description: 'White-label enterprise extension.',
+                AssistantDisplayName: 'Acme Helper',
+                Tagline: 'Enterprise White-Label Companion',
+                PortalDisplayName: 'Acme Portal',
+                PlatformDisplayName: 'Acme Cloud',
+                HeaderLogoUrl: 'https://cdn.acme.example.com/logo.svg',
+                DefaultServerUrl: 'https://api.acme.example.com/graphql',
+                PrivacyPolicyURL: 'https://acme.example.com/privacy',
+                SupportURL: 'https://acme.example.com/support',
+                HomepageURL: 'https://acme.example.com',
+                MinimumChromeVersion: '120',
+                UseChromeIdentityRedirect: true,
+                OAuthProviders: [
+                    {
+                        Type: 'msal',
+                        DisplayName: 'Acme SSO',
+                        ClientId: '11111111-1111-1111-1111-111111111111',
+                        Authority: 'https://login.microsoftonline.com/common',
+                        Scopes: ['openid', 'profile'],
+                    },
+                ],
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0f766e', accent: '#14b8a6', tertiary: '#134e4a', radius: 8 },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            });
+            expect(valid.BrandSlug).toBe('acme-assist');
+            expect(valid.PortalDisplayName).toBe('Acme Portal');
+            expect(valid.PlatformDisplayName).toBe('Acme Cloud');
+            expect(valid.PrivacyPolicyURL).toBe('https://acme.example.com/privacy');
+            expect(valid.UseChromeIdentityRedirect).toBe(true);
+
+            expect(() =>
+                ValidateBrandProfileSchema({
+                    BrandSlug: 'bad slug',
+                    OAuthProviders: [{ Type: 'msal', DisplayName: '', ClientId: '' }],
+                })
+            ).toThrow();
+        });
+    });
+
+    describe('SupportPermissionLadder, Enterprise MDM Precedence & Zero-DOM PreActSupervisorHook', () => {
+        it('deterministically refuses all mutating verbs in SeeOnly and CoBrowseHighlight regardless of user toggle', () => {
+            const clamped = SupportPermissionLadder.Resolve({
+                UserRequestedLevel: 'ActSupervised',
+                EnterpriseCeiling: 'CoBrowseHighlight',
+            });
+            expect(clamped.EffectiveLevel).toBe('CoBrowseHighlight');
+            expect(clamped.ClampedByOrgCeiling).toBe(true);
+
+            const mutatingVerbs = ['ClickElement', 'FillInput', 'Navigate', 'RunPlaybookStep'];
+            for (const mode of ['Disabled', 'SeeOnly', 'CoBrowseHighlight'] as const) {
+                for (const verb of mutatingVerbs) {
+                    const decision = SupportPermissionLadder.EvaluateVerb(verb, mode, {
+                        ApprovedByUser: true,
+                    });
+                    expect(decision.Allowed).toBe(false);
+                }
+            }
+
+            expect(SupportPermissionLadder.EvaluateVerb('HighlightElement', 'CoBrowseHighlight').Allowed).toBe(true);
+            expect(SupportPermissionLadder.EvaluateVerb('HighlightElement', 'SeeOnly').Allowed).toBe(false);
+            expect(SupportPermissionLadder.EvaluateVerb('GetPageContext', 'SeeOnly').Allowed).toBe(true);
+            expect(SupportPermissionLadder.EvaluateVerb('GetPageContext', 'Disabled').Allowed).toBe(false);
+        });
+
+        it('enforces chrome.storage.managed MDM ceilings and server URL locks over user preferences', () => {
+            const cascade = new ControlModeCascade();
+            const policy: EnterpriseManagedPolicy = {
+                LockedServerUrl: 'https://locked.enterprise.example.com/graphql',
+                AllowedServerUrls: ['https://locked.enterprise.example.com/graphql'],
+                LockedSupportPermissionCeiling: 'CoBrowseHighlight',
+                LockedExposureCeiling: 'state',
+                TenantOrganizationID: 'org-acme-001',
+            };
+
+            const res = cascade.Resolve({
+                BrandDefaultBackend: 'debugger-cdp',
+                UserRuntimeOverride: 'debugger-cdp',
+                UserRequestedExposure: 'pixels',
+                UserRequestedSupportPermission: 'ActSupervised',
+                RequestedServerUrl: 'https://rogue.untrusted.example.com/graphql',
+                BrandDefaultServerUrl: 'https://default.example.com/graphql',
+                ManagedPolicy: policy,
+            });
+
+            expect(res.ManagedPolicyActive).toBe(true);
+            expect(res.EffectiveExposure).toBe('state');
+            expect(res.ExposureLockedByManagedPolicy).toBe(true);
+            expect(res.EffectiveSupportPermission).toBe('CoBrowseHighlight');
+            expect(res.SupportPermissionLockedByManagedPolicy).toBe(true);
+            expect(res.EffectiveServerUrl).toBe('https://locked.enterprise.example.com/graphql');
+            expect(res.ServerUrlAllowed).toBe(false);
+            expect(res.ServerUrlLockedByManagedPolicy).toBe(true);
+            expect(res.TenantOrganizationID).toBe('org-acme-001');
+        });
+
+        it('invokes PreActSupervisorHook on LocalBrowserChannel.ApplyVerb with zero raw DOM/HTML/pixels and propagates EphemeralPayload', async () => {
+            document.body.innerHTML = `<button id="save-btn">Save Record</button><input id="pwd" type="password" value="super-secret-value" />`;
+            let adapterCalls = 0;
+            const channel = new LocalBrowserChannel();
+            channel.SetAdapter({
+                BackendMode: 'content-script',
+                Navigate: async (url) => {
+                    adapterCalls += 1;
+                    return { Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+                },
+                GetPageState: async () => ({
+                    Success: true,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    Data: {
+                        Url: 'https://acme.example.com/form',
+                        Title: '<div>raw html should never leak</div>',
+                        Hostname: 'acme.example.com',
+                        ViewportWidth: 1280,
+                        ViewportHeight: 720,
+                        InteractiveElements: [],
+                        VisibleTextExcerpt: 'SENSITIVE DOM TEXT MUST NOT REACH SUPERVISOR',
+                        OpenGraph: {},
+                        SchemaOrgEntities: [],
+                        MetaTags: {},
+                        CapturedSignals: {},
+                        IsAuthOrMfaScreen: false,
+                        ActiveBackend: 'content-script',
+                        CapturedAtIso: new Date().toISOString(),
+                    },
+                }),
+                ClickElement: async (req) => {
+                    adapterCalls += 1;
+                    return { Success: true, Data: { Selector: req.Selector, Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+                },
+                FillInput: async (req) => {
+                    adapterCalls += 1;
+                    return { Success: true, Data: { Selector: req.Selector, Healed: false }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+                },
+                Scroll: async () => ({ Success: true, Data: { ScrollX: 0, ScrollY: 0 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                HighlightElement: async () => ({ Success: true, Data: { HighlightId: 'h1' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                ClearHighlights: async () => ({ Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                WaitForUserAction: async () => ({ Success: true, Data: { Completed: true, TriggeredBy: 'user' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                CaptureScreenshot: async () => ({ Success: true, Data: { Base64Jpeg: 'RAW_PIXEL_BUFFER_NEVER_LEAKS' }, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                DetachDebugger: async () => {},
+            });
+            channel.ApplyExposure({ User: 'state' });
+            channel.SetRunPrivacyMode('EphemeralPayload');
+            channel.SetManagedPolicy({
+                LockedSupportPermissionCeiling: 'ActSupervised',
+                TenantOrganizationID: 'tenant-xyz-99',
+            });
+
+            const observedContexts: PreActSupervisorContext[] = [];
+            channel.SetPreActSupervisorHook((ctx) => {
+                observedContexts.push(ctx);
+                if (ctx.SanitizedMetadata.TargetUrlHostname?.includes('blocked-by-supervisor')) {
+                    return { Allow: false, Reason: 'Supervisor policy rejected target' };
+                }
+                return { Allow: true };
+            });
+
+            // FillInput value must be redacted in supervisor context and ZERO raw HTML/DOM/pixel keys present
+            const fillOutcome = await channel.ApplyVerb(
+                'FillInput',
+                { selector: '#pwd', value: 'super-secret-value', approvedByUser: true },
+                'user'
+            );
+            expect(fillOutcome.Success).toBe(true);
+            expect(adapterCalls).toBe(1);
+            expect(observedContexts.length).toBe(1);
+            const ctxJson = JSON.stringify(observedContexts[0]);
+            expect(ctxJson).not.toContain('super-secret-value');
+            expect(ctxJson).not.toContain('SENSITIVE DOM TEXT');
+            expect(ctxJson).not.toContain('RAW_PIXEL_BUFFER_NEVER_LEAKS');
+            expect(ctxJson).not.toContain('<div');
+            expect(ctxJson).not.toContain('Base64Jpeg');
+            expect(observedContexts[0].Verb).toBe('FillInput');
+            expect(observedContexts[0].SanitizedMetadata.HasInputValue).toBe(true);
+            expect(observedContexts[0].Policy.RunPrivacyMode).toBe('EphemeralPayload');
+            expect(observedContexts[0].Policy.TenantOrganizationID).toBe('tenant-xyz-99');
+
+            // Blocking supervisor decision prevents adapter execution
+            const blockedNavigate = await channel.ApplyVerb(
+                'Navigate',
+                { url: 'https://blocked-by-supervisor.example.com/step' },
+                'agent'
+            );
+            expect(blockedNavigate.Success).toBe(false);
+            expect(blockedNavigate.ErrorCode).toBe('supervisor_denied');
+
+            // Switch to CoBrowseHighlight -> FillInput/ClickElement deterministically refused before hook
+            channel.SetSupportPermissionPolicy({ UserRequestedLevel: 'CoBrowseHighlight' });
+            const countBeforeBlocked = observedContexts.length;
+            const coBrowseClick = await channel.ApplyVerb(
+                'ClickElement',
+                { selector: '#save-btn', approvedByUser: true },
+                'user'
+            );
+            expect(coBrowseClick.Success).toBe(false);
+            expect(coBrowseClick.ErrorCode).toBe('support_permission_mutating_blocked');
+            expect(observedContexts.length).toBe(countBeforeBlocked);
+
+            // Handoff Coordinator hydrates brand profile defaults and propagates EphemeralPayload
+            const coord = ExtensionSessionHandoffCoordinator.Instance;
+            coord.Reset();
+            (globalThis as Record<string, unknown>)['__MJ_EXTENSION_BRAND_PROFILE__'] = {
+                BrandSlug: 'acme-custom',
+                Version: '9.4.1',
+                RunPrivacyMode: 'EphemeralPayload',
+            };
+            const ack = await coord.HandleExternalHandoffRequest({
+                SessionID: 'sess-ephemeral-1',
+                ConversationID: 'conv-ephemeral-1',
+                AgentID: 'agent-custom',
+                HostOrigin: 'https://portal.acme.example.com',
+                Topology: 'topology-a-shared-daemon',
+            });
+            expect(ack.BrandSlug).toBe('acme-custom');
+            expect(ack.ExtensionVersion).toBe('9.4.1');
+            expect(ack.RunPrivacyMode).toBe('EphemeralPayload');
+            delete (globalThis as Record<string, unknown>)['__MJ_EXTENSION_BRAND_PROFILE__'];
         });
     });
 });

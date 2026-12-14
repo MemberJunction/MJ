@@ -40,7 +40,47 @@ export type ConcreteBrowserControlBackend = 'content-script' | 'debugger-cdp';
 export type ExtensionBrowserControlMode = 'ObserveOnly' | 'GuideOnly' | 'Collaborative';
 
 /**
- * Input layers to the 4-layer configuration cascade for browser control mode and exposure.
+ * Organization-enforced support & browser action permission ladder:
+ * - `'Disabled'`: All browser perception, highlights, and actions are refused.
+ * - `'SeeOnly'`: Read-only page observation (`GetPageContext`, `GetPageText`, `DescribePage`); all highlights and mutating verbs are refused.
+ * - `'CoBrowseHighlight'`: Read-only observation plus non-mutating visual highlights (`HighlightElement`, `ClearHighlights`, `WaitForUserAction`); all mutating verbs (`ClickElement`, `FillInput`, `Navigate`, `RunPlaybookStep`) are deterministically refused.
+ * - `'ActWithApproval'`: Permits mutating verbs only when explicitly approved by the user or supervisor gate.
+ * - `'ActSupervised'`: Permits supervised mutating verbs subject to {@link PreActSupervisorHook} inspection.
+ */
+export type SupportPermissionLevel =
+    | 'Disabled'
+    | 'SeeOnly'
+    | 'CoBrowseHighlight'
+    | 'ActWithApproval'
+    | 'ActSupervised';
+
+/**
+ * Privacy mode propagated on extension handoff and chat runs:
+ * - `'Standard'`: Normal persistence according to server/agent configuration.
+ * - `'EphemeralPayload'`: Treats active page DOM/context payloads as ephemeral and prohibits durable retention.
+ */
+export type ExtensionRunPrivacyMode = 'Standard' | 'EphemeralPayload';
+
+/**
+ * Enterprise MDM policy payload supplied via Chromium `chrome.storage.managed`
+ * (`managed-schema.json`) to enforce immutable organization ceilings.
+ */
+export interface EnterpriseManagedPolicy {
+    /** Enforced single MJAPI server URL; overrides user and profile server defaults when set. */
+    LockedServerUrl?: string;
+    /** Allowlist of permitted MJAPI server URLs when `LockedServerUrl` is unset. */
+    AllowedServerUrls?: string[];
+    /** Maximum {@link SupportPermissionLevel} allowed on managed devices. */
+    LockedSupportPermissionCeiling?: SupportPermissionLevel;
+    /** Maximum Channels v2 {@link RealtimeChannelExposure} allowed on managed devices. */
+    LockedExposureCeiling?: RealtimeChannelExposure;
+    /** Enterprise tenant / organization identifier bound to managed browser sessions. */
+    TenantOrganizationID?: string;
+}
+
+/**
+ * Input layers to the 4-layer configuration cascade for browser control mode, exposure,
+ * support permission ladder, and enterprise MDM policy enforcement.
  */
 export interface BrowserControlCascadeInput {
     /** Layer 2: Brand Default (`mj-extension-brand.json` / `Application.AgentSettings.BrowserExtension`). */
@@ -63,6 +103,20 @@ export interface BrowserControlCascadeInput {
     UserRuntimeOverride?: BrowserControlBackendMode;
     /** Runtime signal from `'auto'` mode indicating the previous Content Script action failed due to synthetic event rejection. */
     LastActionRequiresTrustedInput?: boolean;
+    /** Enterprise MDM managed policy loaded from `chrome.storage.managed` (overrides user and profile defaults). */
+    ManagedPolicy?: EnterpriseManagedPolicy | null;
+    /** Brand default perception exposure level. */
+    BrandDefaultExposure?: RealtimeChannelExposure;
+    /** User-requested perception exposure level. */
+    UserRequestedExposure?: RealtimeChannelExposure;
+    /** Brand default support permission level. */
+    BrandDefaultSupportPermission?: SupportPermissionLevel;
+    /** User-requested support permission level. */
+    UserRequestedSupportPermission?: SupportPermissionLevel;
+    /** Requested or user-entered server URL to validate against MDM policy. */
+    RequestedServerUrl?: string;
+    /** Brand default server URL fallback when no requested URL or locked MDM URL applies. */
+    BrandDefaultServerUrl?: string;
 }
 
 /**
@@ -71,7 +125,7 @@ export interface BrowserControlCascadeInput {
 export type ControlModeCascadeInput = BrowserControlCascadeInput;
 
 /**
- * Resolved output of the 4-layer browser control configuration cascade.
+ * Resolved output of the 4-layer browser control configuration cascade and MDM policy enforcement.
  */
 export interface BrowserControlCascadeResolution {
     /** Configured mode after applying layers 1-4 and the `AllowDebuggerCDP` / `RuntimeSupportsDebuggerCDP` gates. */
@@ -97,6 +151,24 @@ export interface BrowserControlCascadeResolution {
     AllowSwitchToDebuggerCDP: boolean;
     /** True when `ConfiguredMode === 'auto'` escalated `ActiveBackend` to `'debugger-cdp'` for this step. */
     EscalatedFromAuto: boolean;
+    /** Effective Channels v2 perception exposure after applying MDM `LockedExposureCeiling`. */
+    EffectiveExposure: RealtimeChannelExposure;
+    /** True when MDM `LockedExposureCeiling` clamped or locked `EffectiveExposure`. */
+    ExposureLockedByManagedPolicy: boolean;
+    /** Effective support permission level after applying MDM `LockedSupportPermissionCeiling`. */
+    EffectiveSupportPermission: SupportPermissionLevel;
+    /** True when MDM `LockedSupportPermissionCeiling` clamped or locked `EffectiveSupportPermission`. */
+    SupportPermissionLockedByManagedPolicy: boolean;
+    /** Effective server URL after enforcing MDM `LockedServerUrl` and `AllowedServerUrls`. */
+    EffectiveServerUrl: string | null;
+    /** True when the requested server URL is permitted by MDM policy. */
+    ServerUrlAllowed: boolean;
+    /** True when MDM `LockedServerUrl` prevents changing the server endpoint. */
+    ServerUrlLockedByManagedPolicy: boolean;
+    /** Tenant organization identifier from MDM policy, or `null` when unmanaged. */
+    TenantOrganizationID: string | null;
+    /** True when any `chrome.storage.managed` MDM policy constraint is active. */
+    ManagedPolicyActive: boolean;
     /** Human-readable explanation of the resolution or safety lock. */
     Reason: string;
 }
@@ -110,10 +182,17 @@ export type ControlModeCascadeResolution = BrowserControlCascadeResolution;
  * Per-domain user preferences persisted in `MJ: User Settings` under `mj.browserExtension.domainPolicy.v1` via `UserInfoEngine`.
  */
 export interface BrowserExtensionDomainPolicyEntry {
+    /** Normalized lowercase domain hostname. */
     Hostname: string;
+    /** Saved browser control backend mode. */
     ControlBackend?: BrowserControlBackendMode;
+    /** Saved interaction mode. */
     ControlMode?: ExtensionBrowserControlMode;
+    /** Saved Channels v2 exposure level. */
     Exposure?: RealtimeChannelExposure;
+    /** Saved support permission preference (always clamped to org ceiling at runtime). */
+    SupportPermissionLevel?: SupportPermissionLevel;
+    /** ISO-8601 timestamp when last updated. */
     UpdatedAtIso: string;
 }
 
@@ -478,12 +557,21 @@ export type ExtensionSessionTopology = 'topology-a-shared-daemon' | 'topology-b-
  * Payload sent over `externally_connectable` (`chrome.runtime.sendMessage`) from MJ Central / MJ Explorer.
  */
 export interface ExtensionSessionHandoffPayload {
+    /** Continuity topology requested for the handoff. */
     Topology: ExtensionSessionTopology;
+    /** Active `MJ: AI Agent Sessions` identifier. */
     SessionID: string;
+    /** Active `MJ: Conversations` identifier. */
     ConversationID: string;
+    /** Active `MJ: AI Agents` identifier. */
     AgentID: string;
+    /** Origin URL of the initiating host web portal. */
     HostOrigin: string;
+    /** Optional bearer token forwarded during handoff. */
     AuthToken?: string;
+    /** Privacy mode propagated to the extension session and agent runs (defaults to `'EphemeralPayload'`). */
+    RunPrivacyMode?: ExtensionRunPrivacyMode;
+    /** Optional guided playbook state to open upon handoff. */
     ActivePlaybook?: {
         PlaybookID: string;
         StepIndex: number;
@@ -495,11 +583,19 @@ export interface ExtensionSessionHandoffPayload {
  * Acknowledgment returned by `ExtensionSessionHandoffCoordinator` to the calling MJ web app.
  */
 export interface ExtensionSessionHandoffAck {
+    /** Whether the extension accepted the handoff request. */
     Accepted: boolean;
+    /** Active session topology used for continuity. */
     ActiveTopology: ExtensionSessionTopology;
+    /** True when Topology A zero-blip daemon continuity is guaranteed. */
     ZeroBlipGuaranteed: boolean;
+    /** Active extension semantic version string. */
     ExtensionVersion: string;
+    /** Active white-label brand slug. */
     BrandSlug: string;
+    /** Active run privacy mode propagated from the handoff payload. */
+    RunPrivacyMode?: ExtensionRunPrivacyMode;
+    /** Error message if the handoff was rejected. */
     ErrorMessage?: string;
 }
 
@@ -594,6 +690,37 @@ export interface ModelBlindSecretVaultResult {
 export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'safari';
 
 /**
+ * Supported OAuth/OIDC provider types for white-label extension sign-in.
+ */
+export type ExtensionOAuthProviderKind = 'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc';
+
+/**
+ * Strongly typed OAuth 2.0 / OIDC PKCE provider configuration declared in {@link ExtensionBrandProfile.OAuthProviders}.
+ */
+export interface ExtensionOAuthProviderConfig {
+    /** Provider type discriminator (`'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc'`). */
+    Type: ExtensionOAuthProviderKind;
+    /** Human-readable provider label displayed on the Sign-In button (e.g. `'Microsoft Entra ID'`, `'Okta SSO'`). */
+    DisplayName?: string;
+    /** Public OAuth 2.0 / OIDC Client ID for PKCE authorization code flow. */
+    ClientId: string;
+    /** OIDC Authority URL (e.g. `'https://login.microsoftonline.com/<tenant-id>'`). */
+    Authority?: string;
+    /** OAuth tenant domain (e.g. `'auth.example.com'`). */
+    Domain?: string;
+    /** Explicit OIDC Issuer URL if distinct from `Authority` or `Domain`. */
+    Issuer?: string;
+    /** Explicit authorization endpoint URL for custom OIDC providers. */
+    AuthorizationEndpoint?: string;
+    /** Explicit token endpoint URL for custom OIDC providers. */
+    TokenEndpoint?: string;
+    /** Requested OAuth scopes (defaults to `['openid', 'profile', 'email']`). */
+    Scopes?: string[];
+    /** Explicit redirect URI when {@link ExtensionBrandProfile.UseChromeIdentityRedirect} is `false`. */
+    RedirectUri?: string;
+}
+
+/**
  * Declarative White-Label Brand Profile consumed by `@memberjunction/browser-extension-builder`
  * (`mj-ext-build`) — hydrated either from `MJ: Brand Kits` + `MJ: Applications.AgentSettings.BrowserExtension`
  * metadata rows via `BuildFromMetadata()` or from a brand profile object/file, and hydrated at runtime
@@ -606,7 +733,7 @@ export interface ExtensionBrandProfile {
     BrandName: string;
     /** Short name for toolbar/launcher (max 12 chars). */
     ShortName: string;
-    /** Semver version string (e.g. `'6.2.0'`). */
+    /** Semver version string (e.g. `'6.3.0'`). */
     Version: string;
     /** Store/package description (max 132 chars). */
     Description: string;
@@ -616,12 +743,34 @@ export interface ExtensionBrandProfile {
     AgentTabLabel?: string;
     /** Optional header title rendered in the Side Panel chrome (defaults to `BrandName`). */
     SidePanelHeaderTitle?: string;
+    /** White-label display name for the host web portal (e.g. `'MemberJunction Explorer'`, `'Association Central'`). */
+    PortalDisplayName?: string;
+    /** White-label display name for the backend platform (e.g. `'MemberJunction'`, `'Acme Cloud'`). */
+    PlatformDisplayName?: string;
+    /** Optional brand logo URL or relative extension asset path rendered in `.mj-brand-mark` with initials fallback. */
+    HeaderLogoUrl?: string;
     /** Welcome tagline displayed in the Side Panel header. */
     Tagline: string;
-    /** Default MemberJunction GraphQL API URL pre-populated in onboarding (e.g. `'http://localhost:4000/graphql'`). */
+    /** Default API GraphQL URL pre-populated in onboarding (e.g. `'https://api.example.com/graphql'`). */
     DefaultServerUrl?: string;
+    /** Default host web portal URL opened when launching the portal from the Side Panel. */
+    DefaultPortalUrl?: string;
     /** Default OAuth/OIDC provider key (`'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc'`). */
-    DefaultAuthProvider?: 'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc';
+    DefaultAuthProvider?: ExtensionOAuthProviderKind;
+    /** Strongly typed OAuth/OIDC PKCE provider configurations for white-label Sign-In. */
+    OAuthProviders?: ExtensionOAuthProviderConfig[];
+    /** When `true` (default in packaged extensions), uses `chrome.identity.getRedirectURL()` as the PKCE redirect URI. */
+    UseChromeIdentityRedirect?: boolean;
+    /** Public privacy policy URL required for Chrome Web Store / Edge Add-ons / AMO store listings. */
+    PrivacyPolicyURL?: string;
+    /** Public support and helpdesk URL published in store listings and Side Panel help links. */
+    SupportURL?: string;
+    /** Product homepage URL stamped into `manifest.json` (`homepage_url`) and store listings. */
+    HomepageURL?: string;
+    /** Minimum Chromium browser version stamped into `manifest.json` (`minimum_chrome_version`). */
+    MinimumChromeVersion?: string;
+    /** Default run privacy mode (`'Standard' | 'EphemeralPayload'`, defaulting to `'EphemeralPayload'`). */
+    RunPrivacyMode?: ExtensionRunPrivacyMode;
     /** Optional keyboard shortcut for toggling the Side Panel (e.g. `'Ctrl+Shift+M'`). */
     KeyboardShortcut?: string;
     /** Optional Firefox Gecko add-on ID (e.g. `'mj-copilot@memberjunction.org'`). */

@@ -27,18 +27,63 @@ import type {
     BrowserControlCascadeResolution,
     BrowserExtensionDomainPolicyEntry,
     ConcreteBrowserControlBackend,
+    EnterpriseManagedPolicy,
     ExtensionBrowserControlMode,
+    SupportPermissionLevel,
 } from '../types/extension-types.js';
+import { SupportPermissionLadder } from './SupportPermissionLadder.js';
 
 /**
  * `MJ: User Settings` key storing per-domain control backend, collaboration mode, and exposure preferences.
  */
 export const BROWSER_EXTENSION_DOMAIN_POLICY_SETTING_KEY = 'mj.browserExtension.domainPolicy.v1';
 
+const EXPOSURE_RANK: Readonly<Record<RealtimeChannelExposure, number>> = {
+    none: 0,
+    state: 1,
+    pixels: 2,
+};
+
+/**
+ * Normalizes a server URL string for exact-origin and URL comparison under MDM policy.
+ */
+function normalizeServerUrl(rawUrl: string): string {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+        return '';
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.origin.toLowerCase() + parsed.pathname.replace(/\/+$/, '');
+    } catch {
+        return trimmed.replace(/\/+$/, '').toLowerCase();
+    }
+}
+
+function matchesAllowedServerUrl(candidateUrl: string, allowEntry: string): boolean {
+    const normCandidate = normalizeServerUrl(candidateUrl);
+    const normAllow = normalizeServerUrl(allowEntry);
+    if (!normCandidate || !normAllow) {
+        return false;
+    }
+    if (normCandidate === normAllow) {
+        return true;
+    }
+    try {
+        const candidateOrigin = new URL(candidateUrl).origin.toLowerCase();
+        const allowOrigin = new URL(allowEntry).origin.toLowerCase();
+        return candidateOrigin === allowOrigin && normAllow === allowOrigin;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * 4-Layer Configuration Cascade resolver for Browser Control Mode (`content-script`, `debugger-cdp`, `auto`),
- * enforcing both the Browser Runtime Capability Gate (`RuntimeSupportsDebuggerCDP`) and the Enterprise
- * Safety Ceiling (`AgentAllowDebuggerCDP`).
+ * enforcing the Browser Runtime Capability Gate (`RuntimeSupportsDebuggerCDP`), the Enterprise
+ * Safety Ceiling (`AgentAllowDebuggerCDP`), and `chrome.storage.managed` MDM policies
+ * (`LockedServerUrl`, `AllowedServerUrls`, `LockedSupportPermissionCeiling`, `LockedExposureCeiling`,
+ * and `TenantOrganizationID`).
  */
 export class ControlModeCascade {
     /**
@@ -52,10 +97,113 @@ export class ControlModeCascade {
     }
 
     /**
+     * Clamps a requested {@link RealtimeChannelExposure} to an MDM or enterprise exposure ceiling.
+     */
+    public static ClampExposureToCeiling(
+        requested: RealtimeChannelExposure,
+        ceiling?: RealtimeChannelExposure | null
+    ): RealtimeChannelExposure {
+        if (!ceiling) {
+            return requested;
+        }
+        return EXPOSURE_RANK[requested] <= EXPOSURE_RANK[ceiling] ? requested : ceiling;
+    }
+
+    /**
+     * Resolves the effective server URL and allowlist compliance under MDM `LockedServerUrl` and
+     * `AllowedServerUrls` policies.
+     */
+    public static ResolveManagedServerUrlPolicy(
+        requestedServerUrl: string | undefined,
+        brandDefaultServerUrl: string | undefined,
+        managedPolicy?: EnterpriseManagedPolicy | null
+    ): {
+        EffectiveServerUrl: string | null;
+        ServerUrlAllowed: boolean;
+        ServerUrlLockedByManagedPolicy: boolean;
+    } {
+        const lockedUrl = managedPolicy?.LockedServerUrl?.trim() || '';
+        const allowedUrls = (managedPolicy?.AllowedServerUrls ?? [])
+            .map((u) => u.trim())
+            .filter(Boolean);
+        const requested = requestedServerUrl?.trim() || '';
+        const fallback = brandDefaultServerUrl?.trim() || '';
+
+        if (lockedUrl) {
+            const isAllowed = !requested || matchesAllowedServerUrl(requested, lockedUrl);
+            return {
+                EffectiveServerUrl: lockedUrl,
+                ServerUrlAllowed: isAllowed,
+                ServerUrlLockedByManagedPolicy: true,
+            };
+        }
+
+        const candidate = requested || fallback;
+        if (allowedUrls.length > 0) {
+            if (candidate && allowedUrls.some((entry) => matchesAllowedServerUrl(candidate, entry))) {
+                return {
+                    EffectiveServerUrl: candidate,
+                    ServerUrlAllowed: true,
+                    ServerUrlLockedByManagedPolicy: false,
+                };
+            }
+            return {
+                EffectiveServerUrl: allowedUrls[0],
+                ServerUrlAllowed: !candidate,
+                ServerUrlLockedByManagedPolicy: false,
+            };
+        }
+
+        return {
+            EffectiveServerUrl: candidate || null,
+            ServerUrlAllowed: true,
+            ServerUrlLockedByManagedPolicy: false,
+        };
+    }
+
+    /**
      * Evaluates the 4-layer configuration cascade, Browser Runtime Capability Gate (`RuntimeSupportsDebuggerCDP`),
-     * and Enterprise Safety Ceiling (`AllowDebuggerCDP`).
+     * Enterprise Safety Ceiling (`AllowDebuggerCDP`), and `chrome.storage.managed` MDM policies.
      */
     public Resolve(input: BrowserControlCascadeInput): BrowserControlCascadeResolution {
+        const managed = input.ManagedPolicy ?? null;
+        const tenantOrgId = managed?.TenantOrganizationID?.trim() || null;
+
+        const requestedExposure: RealtimeChannelExposure =
+            input.UserRequestedExposure ?? input.BrandDefaultExposure ?? 'pixels';
+        const exposureCeiling = managed?.LockedExposureCeiling ?? null;
+        const effectiveExposure = ControlModeCascade.ClampExposureToCeiling(
+            requestedExposure,
+            exposureCeiling
+        );
+        const exposureLocked =
+            exposureCeiling !== null &&
+            (EXPOSURE_RANK[effectiveExposure] < EXPOSURE_RANK[requestedExposure] ||
+                exposureCeiling === 'none' ||
+                exposureCeiling === 'state');
+
+        const supportResolution = SupportPermissionLadder.Resolve({
+            BrandDefaultLevel: input.BrandDefaultSupportPermission,
+            UserRequestedLevel: input.UserRequestedSupportPermission,
+            EnterpriseCeiling: managed?.LockedSupportPermissionCeiling ?? null,
+        });
+        const supportLocked = Boolean(managed?.LockedSupportPermissionCeiling);
+
+        const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+            input.RequestedServerUrl,
+            input.BrandDefaultServerUrl,
+            managed
+        );
+
+        const managedPolicyActive = Boolean(
+            managed &&
+                (managed.LockedServerUrl ||
+                    (managed.AllowedServerUrls && managed.AllowedServerUrls.length > 0) ||
+                    managed.LockedSupportPermissionCeiling ||
+                    managed.LockedExposureCeiling ||
+                    tenantOrgId)
+        );
+
         const runtimeSupportsDebugger = input.RuntimeSupportsDebuggerCDP !== false;
 
         // Browser Runtime Capability Gate: when running on Firefox or Safari (where chrome.debugger CDP is absent),
@@ -70,6 +218,15 @@ export class ControlModeCascade {
                 DebuggerPermitted: false,
                 AllowSwitchToDebuggerCDP: false,
                 EscalatedFromAuto: false,
+                EffectiveExposure: effectiveExposure,
+                ExposureLockedByManagedPolicy: exposureLocked,
+                EffectiveSupportPermission: supportResolution.EffectiveLevel,
+                SupportPermissionLockedByManagedPolicy: supportLocked,
+                EffectiveServerUrl: serverPolicy.EffectiveServerUrl,
+                ServerUrlAllowed: serverPolicy.ServerUrlAllowed,
+                ServerUrlLockedByManagedPolicy: serverPolicy.ServerUrlLockedByManagedPolicy,
+                TenantOrganizationID: tenantOrgId,
+                ManagedPolicyActive: managedPolicyActive,
                 Reason: 'Current browser runtime does not expose chrome.debugger CDP (e.g. Firefox or Safari); locked to content-script mode.',
             };
         }
@@ -148,6 +305,15 @@ export class ControlModeCascade {
             DebuggerPermitted: debuggerPermitted,
             AllowSwitchToDebuggerCDP: debuggerPermitted,
             EscalatedFromAuto: escalatedFromAuto,
+            EffectiveExposure: effectiveExposure,
+            ExposureLockedByManagedPolicy: exposureLocked,
+            EffectiveSupportPermission: supportResolution.EffectiveLevel,
+            SupportPermissionLockedByManagedPolicy: supportLocked,
+            EffectiveServerUrl: serverPolicy.EffectiveServerUrl,
+            ServerUrlAllowed: serverPolicy.ServerUrlAllowed,
+            ServerUrlLockedByManagedPolicy: serverPolicy.ServerUrlLockedByManagedPolicy,
+            TenantOrganizationID: tenantOrgId,
+            ManagedPolicyActive: managedPolicyActive,
             Reason: reason,
         };
     }
@@ -191,6 +357,7 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
             ControlBackend?: BrowserControlBackendMode;
             ControlMode?: ExtensionBrowserControlMode;
             Exposure?: RealtimeChannelExposure;
+            SupportPermissionLevel?: SupportPermissionLevel;
         }
     ): BrowserExtensionDomainPolicyEntry {
         const key = this.normalizeHostname(hostname);
@@ -201,6 +368,8 @@ export class DomainPolicyPreferencesStore extends BaseSingleton<DomainPolicyPref
             ControlBackend: update.ControlBackend ?? existing?.ControlBackend,
             ControlMode: update.ControlMode ?? existing?.ControlMode,
             Exposure: update.Exposure ?? existing?.Exposure,
+            SupportPermissionLevel:
+                update.SupportPermissionLevel ?? existing?.SupportPermissionLevel,
             UpdatedAtIso: new Date().toISOString(),
         };
         this.inMemoryCache.set(key, merged);

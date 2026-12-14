@@ -40,8 +40,17 @@ import type {
     BrowserCoachMarkCalloutPosition,
     BrowserPageStateSnapshot,
     BrowserPlaybookStepOutcome,
+    EnterpriseManagedPolicy,
+    ExtensionRunPrivacyMode,
     IBrowserControlAdapter,
+    SupportPermissionLevel,
 } from '../types/extension-types.js';
+import { ControlModeCascade } from '../security/ControlModeCascade.js';
+import {
+    BuildPreActSupervisorContext,
+    type PreActSupervisorHook,
+} from '../security/PreActSupervisorHook.js';
+import { SupportPermissionLadder } from '../security/SupportPermissionLadder.js';
 
 /**
  * Optional callback interface for running a playbook step from `LocalBrowserChannel`.
@@ -337,6 +346,11 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     private playbookExecutor: IPlaybookStepExecutor | null = null;
     private lastPageState: BrowserPageStateSnapshot | null = null;
     private lastBraidedContext: BraidedPageContextPayload | null = null;
+    private preActSupervisorHook: PreActSupervisorHook | null = null;
+    private userRequestedSupportPermission: SupportPermissionLevel = 'ActSupervised';
+    private orgSupportPermissionCeiling: SupportPermissionLevel | null = null;
+    private managedPolicy: EnterpriseManagedPolicy | null = null;
+    private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
 
     public override get ChannelName(): string {
         return 'LocalBrowser';
@@ -373,6 +387,80 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      */
     public SetPlaybookExecutor(executor: IPlaybookStepExecutor): void {
         this.playbookExecutor = executor;
+    }
+
+    /**
+     * Registers or clears the zero-DOM, zero-pixel {@link PreActSupervisorHook} invoked before
+     * every verb in {@link ApplyVerb}.
+     */
+    public SetPreActSupervisorHook(hook: PreActSupervisorHook | null): void {
+        this.preActSupervisorHook = hook;
+    }
+
+    /**
+     * Configures the user-requested and organization-enforced {@link SupportPermissionLadder}
+     * policy for this channel.
+     */
+    public SetSupportPermissionPolicy(policy: {
+        UserRequestedLevel?: SupportPermissionLevel;
+        OrgCeilingLevel?: SupportPermissionLevel | null;
+    }): void {
+        if (policy.UserRequestedLevel !== undefined) {
+            this.userRequestedSupportPermission = policy.UserRequestedLevel;
+        }
+        if (policy.OrgCeilingLevel !== undefined) {
+            this.orgSupportPermissionCeiling = policy.OrgCeilingLevel;
+        }
+    }
+
+    /**
+     * Applies an enterprise MDM {@link EnterpriseManagedPolicy} (from `chrome.storage.managed`),
+     * enforcing `LockedSupportPermissionCeiling` and `LockedExposureCeiling`.
+     */
+    public SetManagedPolicy(policy: EnterpriseManagedPolicy | null): void {
+        this.managedPolicy = policy;
+        if (policy?.LockedSupportPermissionCeiling) {
+            this.orgSupportPermissionCeiling = policy.LockedSupportPermissionCeiling;
+        }
+        if (policy?.LockedExposureCeiling) {
+            const clamped = ControlModeCascade.ClampExposureToCeiling(
+                this.Exposure,
+                policy.LockedExposureCeiling
+            );
+            this.ApplyExposure({ User: clamped });
+        }
+    }
+
+    /**
+     * Returns the currently active enterprise MDM managed policy, if any.
+     */
+    public GetManagedPolicy(): EnterpriseManagedPolicy | null {
+        return this.managedPolicy;
+    }
+
+    /**
+     * Returns the effective {@link SupportPermissionLevel} after clamping to any org/MDM ceiling.
+     */
+    public GetEffectiveSupportPermission(): SupportPermissionLevel {
+        return SupportPermissionLadder.Resolve({
+            UserRequestedLevel: this.userRequestedSupportPermission,
+            EnterpriseCeiling:
+                this.managedPolicy?.LockedSupportPermissionCeiling ?? this.orgSupportPermissionCeiling,
+        }).EffectiveLevel;
+    }
+
+    /**
+     * Configures the {@link ExtensionRunPrivacyMode} propagated to pre-act supervision and runs.
+     */
+    public SetRunPrivacyMode(mode: ExtensionRunPrivacyMode): void {
+        this.runPrivacyMode = mode;
+    }
+
+    /**
+     * Returns the active {@link ExtensionRunPrivacyMode} (defaults to `'EphemeralPayload'`).
+     */
+    public GetRunPrivacyMode(): ExtensionRunPrivacyMode {
+        return this.runPrivacyMode;
     }
 
     /**
@@ -452,7 +540,10 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
     }
 
     /**
-     * Executes a Channels v2 verb on the Local Browser channel.
+     * Executes a Channels v2 verb on the Local Browser channel after enforcing:
+     * 1. Channels v2 exposure restrictions (`ReturnsChannelData`)
+     * 2. Org-enforced {@link SupportPermissionLadder} deterministic mutating-verb block
+     * 3. Zero-DOM, zero-pixel {@link PreActSupervisorHook} supervision
      */
     public override async ApplyVerb(
         verb: string,
@@ -469,6 +560,50 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                     Success: false,
                     ErrorCode: 'exposure_restricted',
                     Error: refusal,
+                };
+            }
+        }
+
+        const effectiveSupportLevel = this.GetEffectiveSupportPermission();
+        const ladderDecision = SupportPermissionLadder.EvaluateVerb(verb, effectiveSupportLevel, {
+            EnterpriseCeiling:
+                this.managedPolicy?.LockedSupportPermissionCeiling ?? this.orgSupportPermissionCeiling,
+            ApprovedByUser: actor === 'user' || args['approvedByUser'] === true,
+        });
+        if (!ladderDecision.Allowed) {
+            return {
+                Success: false,
+                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                Error:
+                    ladderDecision.Reason ??
+                    `Verb "${verb}" blocked by SupportPermissionLadder (${effectiveSupportLevel}).`,
+            };
+        }
+
+        if (this.preActSupervisorHook) {
+            const activeBackend =
+                this.lastPageState?.ActiveBackend ??
+                (this.adapter?.BackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script');
+            const supervisorContext = BuildPreActSupervisorContext({
+                Verb: verb,
+                Args: args,
+                Actor: actor,
+                SupportPermissionLevel: effectiveSupportLevel,
+                Exposure: this.Exposure,
+                ActiveBackend: activeBackend,
+                IsAuthOrMfaScreen: Boolean(this.lastPageState?.IsAuthOrMfaScreen),
+                TenantOrganizationID: this.managedPolicy?.TenantOrganizationID?.trim() || null,
+                RunPrivacyMode: this.runPrivacyMode,
+                ActiveTabUrl: this.lastPageState?.Url,
+            });
+            const supervisorDecision = await this.preActSupervisorHook(supervisorContext);
+            if (!supervisorDecision.Allow) {
+                return {
+                    Success: false,
+                    ErrorCode: supervisorDecision.ErrorCode ?? 'supervisor_denied',
+                    Error:
+                        supervisorDecision.Reason ??
+                        `Verb "${verb}" denied by PreActSupervisorHook.`,
                 };
             }
         }

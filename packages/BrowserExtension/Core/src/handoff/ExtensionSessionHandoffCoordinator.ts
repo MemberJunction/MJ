@@ -21,6 +21,8 @@
 import { BaseSingleton } from '@memberjunction/global';
 import { BehaviorSubject, type Observable } from 'rxjs';
 import type {
+    ExtensionBrandProfile,
+    ExtensionRunPrivacyMode,
     ExtensionSessionHandoffAck,
     ExtensionSessionHandoffPayload,
     ExtensionSessionTopology,
@@ -42,8 +44,10 @@ export interface ExtensionDaemonSessionState {
     AgentID: string | null;
     /** Whether the Offscreen/SidePanel WebRTC voice transport is live and uninterrupted. */
     VoiceTransportLive: boolean;
-    /** Connected MJ host origin (e.g. `https://central.mycompany.com`) if attached. */
+    /** Connected host origin (e.g. `https://central.mycompany.com`) if attached. */
     AttachedHostOrigin: string | null;
+    /** Privacy mode propagated to handoff and chat runs (`'EphemeralPayload'` by default). */
+    RunPrivacyMode: ExtensionRunPrivacyMode;
     /** Active guided playbook state carried across handoff. */
     ActivePlaybook: ExtensionSessionHandoffPayload['ActivePlaybook'] | null;
     /** Timestamp of the latest handoff or state update. */
@@ -66,19 +70,39 @@ const INITIAL_DAEMON_STATE: ExtensionDaemonSessionState = {
     AgentID: null,
     VoiceTransportLive: false,
     AttachedHostOrigin: null,
+    RunPrivacyMode: 'EphemeralPayload',
     ActivePlaybook: null,
     UpdatedAtIso: new Date().toISOString(),
 };
 
+function readRuntimeBrandConfig(): Partial<Pick<ExtensionBrandProfile, 'BrandSlug' | 'Version' | 'RunPrivacyMode'>> {
+    const g = globalThis as Record<string, unknown>;
+    const raw = g['__MJ_EXTENSION_BRAND_PROFILE__'];
+    if (raw && typeof raw === 'object') {
+        const record = raw as Record<string, unknown>;
+        return {
+            BrandSlug: typeof record['BrandSlug'] === 'string' ? record['BrandSlug'] : undefined,
+            Version: typeof record['Version'] === 'string' ? record['Version'] : undefined,
+            RunPrivacyMode:
+                record['RunPrivacyMode'] === 'Standard' || record['RunPrivacyMode'] === 'EphemeralPayload'
+                    ? record['RunPrivacyMode']
+                    : undefined,
+        };
+    }
+    return {};
+}
+
 /**
  * Coordinates Topology A (0ms shared daemon) and Topology B (warm session continuity resume)
- * between MemberJunction web apps (`MJ Central`, `MJ Explorer`) and the Browser Extension.
+ * between MemberJunction web apps and the Browser Extension.
  */
 export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionSessionHandoffCoordinator> {
     private readonly stateSubject = new BehaviorSubject<ExtensionDaemonSessionState>(INITIAL_DAEMON_STATE);
     private sidePanelOpener: IExtensionSidePanelOpener | null = null;
-    private extensionVersion = '6.2.0';
-    private brandSlug = 'mj-copilot';
+    private extensionVersion = readRuntimeBrandConfig().Version ?? '';
+    private brandSlug = readRuntimeBrandConfig().BrandSlug ?? '';
+    private defaultRunPrivacyMode: ExtensionRunPrivacyMode =
+        readRuntimeBrandConfig().RunPrivacyMode ?? 'EphemeralPayload';
 
     protected constructor() {
         super();
@@ -112,6 +136,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         SidePanelOpener?: IExtensionSidePanelOpener | null;
         ExtensionVersion?: string;
         BrandSlug?: string;
+        DefaultRunPrivacyMode?: ExtensionRunPrivacyMode;
     }): void {
         if (options.SidePanelOpener !== undefined) {
             this.sidePanelOpener = options.SidePanelOpener;
@@ -121,6 +146,9 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         }
         if (options.BrandSlug) {
             this.brandSlug = options.BrandSlug;
+        }
+        if (options.DefaultRunPrivacyMode) {
+            this.defaultRunPrivacyMode = options.DefaultRunPrivacyMode;
         }
     }
 
@@ -135,7 +163,9 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         AgentID: string;
         HostOrigin?: string;
         VoiceTransportLive?: boolean;
+        RunPrivacyMode?: ExtensionRunPrivacyMode;
     }): ExtensionDaemonSessionState {
+        const privacyMode: ExtensionRunPrivacyMode = params.RunPrivacyMode ?? this.defaultRunPrivacyMode;
         const next: ExtensionDaemonSessionState = {
             Topology: 'topology-a-shared-daemon',
             SessionID: params.SessionID,
@@ -144,6 +174,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
             AgentID: params.AgentID,
             VoiceTransportLive: params.VoiceTransportLive ?? true,
             AttachedHostOrigin: params.HostOrigin ?? null,
+            RunPrivacyMode: privacyMode,
             ActivePlaybook: this.CurrentState.ActivePlaybook,
             UpdatedAtIso: new Date().toISOString(),
         };
@@ -162,6 +193,10 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
         }
 
         const current = this.CurrentState;
+        const runtimeConfig = readRuntimeBrandConfig();
+        const effectiveBrandSlug = this.brandSlug || runtimeConfig.BrandSlug || '';
+        const effectiveVersion = this.extensionVersion || runtimeConfig.Version || '';
+        const privacyMode: ExtensionRunPrivacyMode = payload.RunPrivacyMode ?? this.defaultRunPrivacyMode;
 
         // Case 1: Topology A (0ms Zero-Blip Transition)
         // If the session is already running in the extension's shared daemon (or requested as Topology A),
@@ -178,6 +213,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
                 AgentID: payload.AgentID,
                 VoiceTransportLive: true,
                 AttachedHostOrigin: payload.HostOrigin,
+                RunPrivacyMode: privacyMode,
                 ActivePlaybook: payload.ActivePlaybook ?? current.ActivePlaybook,
                 UpdatedAtIso: new Date().toISOString(),
             };
@@ -187,8 +223,9 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
                 Accepted: true,
                 ActiveTopology: 'topology-a-shared-daemon',
                 ZeroBlipGuaranteed: true,
-                ExtensionVersion: this.extensionVersion,
-                BrandSlug: this.brandSlug,
+                ExtensionVersion: effectiveVersion,
+                BrandSlug: effectiveBrandSlug,
+                RunPrivacyMode: privacyMode,
             };
         }
 
@@ -207,6 +244,7 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
             AgentID: payload.AgentID,
             VoiceTransportLive: true,
             AttachedHostOrigin: payload.HostOrigin,
+            RunPrivacyMode: privacyMode,
             ActivePlaybook: payload.ActivePlaybook ?? null,
             UpdatedAtIso: new Date().toISOString(),
         };
@@ -216,8 +254,9 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
             Accepted: true,
             ActiveTopology: 'topology-b-warm-resume',
             ZeroBlipGuaranteed: false,
-            ExtensionVersion: this.extensionVersion,
-            BrandSlug: this.brandSlug,
+            ExtensionVersion: effectiveVersion,
+            BrandSlug: effectiveBrandSlug,
+            RunPrivacyMode: privacyMode,
         };
     }
 
@@ -225,6 +264,10 @@ export class ExtensionSessionHandoffCoordinator extends BaseSingleton<ExtensionS
      * Resets the daemon session state (used on session close or unit test teardown).
      */
     public Reset(): void {
+        const runtimeConfig = readRuntimeBrandConfig();
+        this.brandSlug = runtimeConfig.BrandSlug ?? '';
+        this.extensionVersion = runtimeConfig.Version ?? '';
+        this.defaultRunPrivacyMode = runtimeConfig.RunPrivacyMode ?? 'EphemeralPayload';
         this.stateSubject.next({
             ...INITIAL_DAEMON_STATE,
             UpdatedAtIso: new Date().toISOString(),
