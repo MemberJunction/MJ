@@ -2566,4 +2566,36 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             vi.unstubAllGlobals();
         }
     });
+
+    it('keeps the newest managed policy when reads finish out of order', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const reads: Array<(p: { LockedExposureCeiling: 'none' | 'state' }) => void> = [];
+        let changed!: (changes: object, area: string) => void;
+        vi.stubGlobal('chrome', {
+            storage: {
+                managed: { get: (_keys: null, cb: (typeof reads)[number]) => reads.push(cb) },
+                onChanged: { addListener: (cb: typeof changed) => { changed = cb; } },
+            },
+        });
+        try {
+            Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
+            changed({}, 'managed');
+            changed({}, 'managed');
+            reads[1]({ LockedExposureCeiling: 'none' });
+            await vi.waitFor(() => expect(panel.ExposureMode).toBe('none'));
+            reads[0]({ LockedExposureCeiling: 'state' });
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            expect(panel.ExposureMode).toBe('none');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
 });

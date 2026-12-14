@@ -115,4 +115,83 @@ describe('MJExtensionBridgeService', () => {
         expect(sentMessages[1].Payload?.RunPrivacyMode).toBe('Standard');
         expect(standardAck.RunPrivacyMode).toBe('Standard');
     });
+
+    it('preserves the newest LastHandoffAck$ when an older handoff resolves after a newer handoff', async () => {
+        const service = new MJExtensionBridgeService();
+        let releaseOld!: (ack: ExtensionSessionHandoffAck) => void;
+        const oldPending = new Promise<ExtensionSessionHandoffAck>((resolve) => {
+            releaseOld = resolve;
+        });
+
+        let callCount = 0;
+        const mockTransport: IMJExtensionExternalTransport = {
+            SendExternalMessage: async <TResponse>(
+                _extId: string,
+                msg: ExtensionExternalMessageRequest
+            ): Promise<TResponse> => {
+                callCount += 1;
+                if (callCount === 1) {
+                    return (await oldPending) as unknown as TResponse;
+                }
+                const newerAck: ExtensionSessionHandoffAck = {
+                    Accepted: true,
+                    ActiveTopology: msg.Payload?.Topology ?? 'topology-a-shared-daemon',
+                    ZeroBlipGuaranteed: true,
+                    ExtensionVersion: '6.3.0',
+                    BrandSlug: 'acme-assist',
+                    RunPrivacyMode: 'EphemeralPayload',
+                };
+                return newerAck as unknown as TResponse;
+            },
+        };
+        service.SetTransport(mockTransport);
+
+        const observedAcks: Array<ExtensionSessionHandoffAck | null> = [];
+        const sub = service.LastHandoffAck$.subscribe((ack) => {
+            observedAcks.push(ack);
+        });
+
+        try {
+            const oldReq = service.RequestSessionHandoff('ext-id-123', {
+                Topology: 'topology-b-warm-resume',
+                SessionID: 'sess-old',
+                ConversationID: 'conv-old',
+                AgentID: 'agent-1',
+                HostOrigin: 'https://portal.example.org',
+                RunPrivacyMode: 'Standard',
+            });
+
+            const newAck = await service.RequestSessionHandoff('ext-id-123', {
+                Topology: 'topology-a-shared-daemon',
+                SessionID: 'sess-new',
+                ConversationID: 'conv-new',
+                AgentID: 'agent-1',
+                HostOrigin: 'https://portal.example.org',
+                RunPrivacyMode: 'EphemeralPayload',
+            });
+            expect(newAck.ActiveTopology).toBe('topology-a-shared-daemon');
+            expect(observedAcks[observedAcks.length - 1]).toMatchObject({
+                ActiveTopology: 'topology-a-shared-daemon',
+                RunPrivacyMode: 'EphemeralPayload',
+            });
+
+            releaseOld({
+                Accepted: true,
+                ActiveTopology: 'topology-b-warm-resume',
+                ZeroBlipGuaranteed: false,
+                ExtensionVersion: '6.3.0',
+                BrandSlug: 'acme-assist',
+                RunPrivacyMode: 'Standard',
+            });
+            await oldReq;
+
+            expect(observedAcks[observedAcks.length - 1]).toMatchObject({
+                ActiveTopology: 'topology-a-shared-daemon',
+                ZeroBlipGuaranteed: true,
+                RunPrivacyMode: 'EphemeralPayload',
+            });
+        } finally {
+            sub.unsubscribe();
+        }
+    });
 });

@@ -414,6 +414,62 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(refusedCtx.Success).toBe(false);
             expect(refusedCtx.ErrorCode).toBe('exposure_restricted');
         });
+
+        it('suppresses visual frames when support is disabled', async () => {
+            const channel = new LocalBrowserChannel();
+            const capture = vi.fn(async () => 'synthetic-frame');
+            channel.SetAdapter(
+                new ContentScriptBrowserAdapter({
+                    DomBridge: new InPageContentScriptExecutor({ Document: document, Window: window }),
+                    CaptureVisibleTab: capture,
+                })
+            );
+            channel.ApplyExposure({ User: 'pixels' });
+            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'Disabled' });
+            expect(channel.GetEffectiveSupportPermission()).toBe('Disabled');
+            expect(await channel.GetLatestFrame()).toBeNull();
+            expect(capture).not.toHaveBeenCalled();
+        });
+
+        it('preserves a newer handoff when an older warm resume finishes', async () => {
+            const c = ExtensionSessionHandoffCoordinator.Instance;
+            c.Reset();
+            let release!: (result: { NewSessionID: string }) => void;
+            const pending = new Promise<{ NewSessionID: string }>((resolve) => {
+                release = resolve;
+            });
+            c.Configure({
+                SidePanelOpener: {
+                    OpenSidePanel: async () => true,
+                    ResumeSessionWithContinuity: () => pending,
+                },
+            });
+            const common = { AgentID: 'agent', HostOrigin: 'https://example.org', ConversationID: 'conv' };
+            try {
+                const old = c.HandleExternalHandoffRequest({
+                    ...common,
+                    SessionID: 'old',
+                    Topology: 'topology-b-warm-resume',
+                    RunPrivacyMode: 'Standard',
+                });
+                await Promise.resolve();
+                await c.HandleExternalHandoffRequest({
+                    ...common,
+                    SessionID: 'new',
+                    Topology: 'topology-a-shared-daemon',
+                    RunPrivacyMode: 'EphemeralPayload',
+                });
+                release({ NewSessionID: 'old-resumed' });
+                await old;
+                expect(c.CurrentState).toMatchObject({
+                    SessionID: 'new',
+                    RunPrivacyMode: 'EphemeralPayload',
+                });
+            } finally {
+                c.Configure({ SidePanelOpener: null });
+                c.Reset();
+            }
+        });
     });
 
     describe('BrowserContextEngine (2-Stage Batched RunViews Braiding, Extractors & Field Diffing)', () => {
