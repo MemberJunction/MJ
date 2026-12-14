@@ -537,7 +537,7 @@ describe('RemoteEMeansClusterDriver', () => {
       });
       const serverUrl = await activeServer.Start();
 
-      const driver = new RemoteEMeansClusterDriver();
+      const driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       const progressEvents: number[] = [];
 
       // Verify true incremental streaming: chunk 0 is uploaded to the server BEFORE chunk 1 is yielded
@@ -562,7 +562,6 @@ describe('RemoteEMeansClusterDriver', () => {
         DistanceMetric: 'cosine',
         Seed: 777,
         DriverOptions: {
-          ServiceUrl: serverUrl,
           Epochs: 7,
           BatchLaw: 'quality',
         },
@@ -622,7 +621,7 @@ describe('RemoteEMeansClusterDriver', () => {
       });
       const serverUrl = await activeServer.Start();
 
-      const driver = new RemoteEMeansClusterDriver();
+      const driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       const vectors: ClusterInputVector[] = [
         { Key: 'e1', Vector: [10, 0] },
         { Key: 'e2', Vector: [0, 20] },
@@ -635,7 +634,6 @@ describe('RemoteEMeansClusterDriver', () => {
         K: 2,
         DistanceMetric: 'euclidean',
         DriverOptions: {
-          ServiceUrl: serverUrl,
           BatchSize: 2,
           BinaryUpload: false,
         },
@@ -655,7 +653,7 @@ describe('RemoteEMeansClusterDriver', () => {
       // 1. Transient 503 succeeds on retry
       activeServer = new MockRemoteEMeansServer({ FailChunkOnceWithStatus: 503 });
       let serverUrl = await activeServer.Start();
-      const driver = new RemoteEMeansClusterDriver();
+      let driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       const vectors: ClusterInputVector[] = [
         { Key: 'v1', Vector: [1, 0] },
         { Key: 'v2', Vector: [0, 1] },
@@ -666,7 +664,7 @@ describe('RemoteEMeansClusterDriver', () => {
         Algorithm: 'kmeans',
         K: 2,
         DistanceMetric: 'euclidean',
-        DriverOptions: { ServiceUrl: serverUrl, MaxRetries: 1 },
+        DriverOptions: { MaxRetries: 1 },
       });
       expect(retryRes.Clusters.size).toBe(2);
       await activeServer.Stop();
@@ -674,13 +672,14 @@ describe('RemoteEMeansClusterDriver', () => {
       // 2. Persistent 500 cleans up session via DELETE /v1/sessions/:id
       activeServer = new MockRemoteEMeansServer({ AlwaysFailFinalizeWithStatus: 500 });
       serverUrl = await activeServer.Start();
+      driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       await expect(
         driver.Cluster(vectors, {
           ...DefaultClusterConfig(),
           Algorithm: 'kmeans',
           K: 2,
           DistanceMetric: 'euclidean',
-          DriverOptions: { ServiceUrl: serverUrl, MaxRetries: 0 },
+          DriverOptions: { MaxRetries: 0 },
         }),
       ).rejects.toMatchObject({
         name: 'RemoteEMeansError',
@@ -693,6 +692,7 @@ describe('RemoteEMeansClusterDriver', () => {
       // 3. Timeout throws TIMEOUT and cleans up remote session
       activeServer = new MockRemoteEMeansServer({ HangFinalizeMs: 300 });
       serverUrl = await activeServer.Start();
+      driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       await expect(
         driver.Cluster(
           vectors,
@@ -701,7 +701,7 @@ describe('RemoteEMeansClusterDriver', () => {
             Algorithm: 'kmeans',
             K: 2,
             DistanceMetric: 'euclidean',
-            DriverOptions: { ServiceUrl: serverUrl, MaxRetries: 0 },
+            DriverOptions: { MaxRetries: 0 },
           },
           { TimeoutMs: 50 },
         ),
@@ -715,6 +715,7 @@ describe('RemoteEMeansClusterDriver', () => {
       // 4. Mid-stream AbortSignal aborts cleanly and deletes remote session
       activeServer = new MockRemoteEMeansServer();
       serverUrl = await activeServer.Start();
+      driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
       const controller = new AbortController();
       async function* abortingStream(): AsyncGenerator<VectorChunk, void, undefined> {
         yield [{ Key: 'v1', Vector: [1, 0] }];
@@ -729,7 +730,6 @@ describe('RemoteEMeansClusterDriver', () => {
             Algorithm: 'kmeans',
             K: 2,
             DistanceMetric: 'euclidean',
-            DriverOptions: { ServiceUrl: serverUrl },
           },
           { AbortSignal: controller.signal },
         ),
@@ -743,7 +743,7 @@ describe('RemoteEMeansClusterDriver', () => {
     it('rejects malformed responses and empty streams cleanly', async () => {
       activeServer = new MockRemoteEMeansServer({ InvalidFinalizePayload: true });
       const serverUrl = await activeServer.Start();
-      const driver = new RemoteEMeansClusterDriver();
+      const driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
 
       await expect(
         driver.Cluster([{ Key: 'a', Vector: [1, 0] }], {
@@ -751,7 +751,6 @@ describe('RemoteEMeansClusterDriver', () => {
           Algorithm: 'kmeans',
           K: 1,
           DistanceMetric: 'euclidean',
-          DriverOptions: { ServiceUrl: serverUrl },
         }),
       ).rejects.toMatchObject({
         name: 'RemoteEMeansError',
@@ -768,15 +767,15 @@ describe('RemoteEMeansClusterDriver', () => {
         K: 2,
         DistanceMetric: 'cosine',
         Seed: 19,
-        DriverOptions: { ServiceUrl: serverUrl },
       });
       expect(emptyRes.Clusters.size).toBe(0);
       expect(emptyRes.Metadata?.Seed).toBe(19);
     });
 
-    it('redacts ApiKey and embedded URL credentials when ClusteringEngine persists ClusterConfig', async () => {
+    it('redacts ApiKey, ServiceUrl, AllowedHosts, and AllowServiceUrlOverride when ClusteringEngine persists ClusterConfig', async () => {
       activeServer = new MockRemoteEMeansServer();
       const serverUrl = await activeServer.Start();
+      process.env[MJ_EMEANS_SERVICE_URL_ENV] = serverUrl;
       const parsed = new URL(serverUrl);
       const urlWithUserInfo = `http://svcuser:svcpass@${parsed.host}`;
 
@@ -792,10 +791,11 @@ describe('RemoteEMeansClusterDriver', () => {
         SkipProjection: true,
         Seed: 42,
         DriverOptions: {
-          ServiceUrl: serverUrl,
           ApiKey: 'do-not-persist-secret-key',
           BatchSize: 500,
           Epochs: 6,
+          AllowedHosts: [parsed.host],
+          AllowServiceUrlOverride: true,
         },
       };
 
@@ -821,10 +821,13 @@ describe('RemoteEMeansClusterDriver', () => {
       expect(savedConfigJson).not.toContain('do-not-persist-secret-key');
       expect(savedConfigJson).not.toContain('svcuser');
       expect(savedConfigJson).not.toContain('svcpass');
+      expect(savedConfigJson).not.toContain(serverUrl);
 
       const reloaded = await engine.LoadAnalysisConfig(analysisId!, user, provider);
       expect(reloaded?.DriverOptions?.ApiKey).toBeUndefined();
-      expect(reloaded?.DriverOptions?.ServiceUrl).toBe(serverUrl);
+      expect(reloaded?.DriverOptions?.ServiceUrl).toBeUndefined();
+      expect(reloaded?.DriverOptions?.AllowedHosts).toBeUndefined();
+      expect(reloaded?.DriverOptions?.AllowServiceUrlOverride).toBeUndefined();
       expect(reloaded?.DriverOptions?.BatchSize).toBe(500);
       expect(reloaded?.DriverOptions?.Epochs).toBe(6);
     });
@@ -874,6 +877,195 @@ describe('RemoteEMeansClusterDriver', () => {
         else process.env.MJ_EMEANS_API_KEY = prevKey;
         if (prevAllowed === undefined) delete process.env.MJ_EMEANS_ALLOWED_HOSTS;
         else process.env.MJ_EMEANS_ALLOWED_HOSTS = prevAllowed;
+      }
+    });
+
+    it('fails closed on caller-supplied DriverOptions.ServiceUrl when server has no URL, allowlist, or override configured', async () => {
+      activeServer = new MockRemoteEMeansServer();
+      const unconfiguredTargetUrl = await activeServer.Start();
+
+      delete process.env[MJ_EMEANS_SERVICE_URL_ENV];
+      delete process.env[MJ_EMEANS_ALLOWED_HOSTS_ENV];
+      delete process.env[MJ_EMEANS_API_KEY_ENV];
+
+      const driver = new RemoteEMeansClusterDriver();
+      const callerConfig: ClusterConfig = {
+        ...DefaultClusterConfig(),
+        Algorithm: 'kmeans',
+        K: 2,
+        DistanceMetric: 'euclidean',
+        DriverOptions: {
+          ServiceUrl: unconfiguredTargetUrl,
+          AllowedHosts: [new URL(unconfiguredTargetUrl).host],
+          AllowServiceUrlOverride: true,
+        },
+      };
+
+      expect(driver.IsConfigured(callerConfig)).toBe(false);
+      await expect(
+        driver.Cluster(
+          [
+            { Key: 'a', Vector: [1, 0] },
+            { Key: 'b', Vector: [0, 1] },
+          ],
+          callerConfig,
+        ),
+      ).rejects.toMatchObject({
+        name: 'RemoteEMeansError',
+        Code: 'UNSAFE_SERVICE_URL',
+      });
+      expect(activeServer.Sessions.size).toBe(0);
+    });
+
+    it('rejects HTTP 302 redirects without following them (redirect: error guard)', async () => {
+      let redirectTargetHits = 0;
+      const targetServer = http.createServer((_req, res) => {
+        redirectTargetHits++;
+        res.statusCode = 200;
+        res.end(JSON.stringify({ session_id: 'should-not-follow' }));
+      });
+      await new Promise<void>((resolve) => targetServer.listen(0, '127.0.0.1', () => resolve()));
+      const targetUrl = `http://127.0.0.1:${(targetServer.address() as AddressInfo).port}`;
+
+      const redirectServer = http.createServer((_req, res) => {
+        res.statusCode = 302;
+        res.setHeader('Location', `${targetUrl}/v1/sessions`);
+        res.end();
+      });
+      await new Promise<void>((resolve) => redirectServer.listen(0, '127.0.0.1', () => resolve()));
+      const redirectUrl = `http://127.0.0.1:${(redirectServer.address() as AddressInfo).port}`;
+
+      try {
+        const driver = new RemoteEMeansClusterDriver({ ServiceUrl: redirectUrl });
+        await expect(
+          driver.Cluster(
+            [
+              { Key: 'a', Vector: [1, 0] },
+              { Key: 'b', Vector: [0, 1] },
+            ],
+            {
+              ...DefaultClusterConfig(),
+              Algorithm: 'kmeans',
+              K: 2,
+              DistanceMetric: 'euclidean',
+              DriverOptions: { MaxRetries: 0 },
+            },
+          ),
+        ).rejects.toMatchObject({
+          name: 'RemoteEMeansError',
+          Code: 'NETWORK_ERROR',
+        });
+        expect(redirectTargetHits).toBe(0);
+      } finally {
+        await new Promise<void>((resolve) => redirectServer.close(() => resolve()));
+        await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+      }
+    });
+
+    it('enforces TimeoutMs across stalled response body reads after headers arrive', async () => {
+      const openResponses: http.ServerResponse[] = [];
+      const stalledBodyServer = http.createServer((_req, res) => {
+        openResponses.push(res);
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.write('{"session_id":');
+        // Intentionally never end() the response to stall body reading.
+      });
+      await new Promise<void>((resolve) => stalledBodyServer.listen(0, '127.0.0.1', () => resolve()));
+      const serverUrl = `http://127.0.0.1:${(stalledBodyServer.address() as AddressInfo).port}`;
+
+      try {
+        const driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
+        const startedAt = performance.now();
+        await expect(
+          driver.Cluster(
+            [
+              { Key: 'a', Vector: [1, 0] },
+              { Key: 'b', Vector: [0, 1] },
+            ],
+            {
+              ...DefaultClusterConfig(),
+              Algorithm: 'kmeans',
+              K: 2,
+              DistanceMetric: 'euclidean',
+              DriverOptions: { MaxRetries: 0, TimeoutMs: 80 },
+            },
+          ),
+        ).rejects.toMatchObject({
+          name: 'RemoteEMeansError',
+          Code: 'TIMEOUT',
+        });
+        const elapsed = performance.now() - startedAt;
+        expect(elapsed).toBeLessThan(1500);
+      } finally {
+        for (const r of openResponses) r.destroy();
+        await new Promise<void>((resolve) => stalledBodyServer.close(() => resolve()));
+      }
+    });
+
+    it('does not retry /finalize on timeout into HTTP 409 even when MaxRetries > 0', async () => {
+      let finalizeAttempts = 0;
+      const openFinalizeRes: http.ServerResponse[] = [];
+      const slowFinalizeServer = http.createServer((req, res) => {
+        const path = req.url ?? '';
+        req.resume();
+        req.on('end', () => {
+          if (req.method === 'POST' && path === '/v1/sessions') {
+            res.statusCode = 201;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ session_id: 's-1', k: 2, metric: 'euclidean', nepochs: 5, batch_law: 'auto', expires_at: Date.now() / 1000 + 60 }));
+            return;
+          }
+          if (req.method === 'POST' && path.endsWith('/chunks')) {
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ session_id: 's-1', chunk_count: 1, chunk_vectors: 2, total_vectors: 2, dimensions: 2 }));
+            return;
+          }
+          if (req.method === 'POST' && path.endsWith('/finalize')) {
+            finalizeAttempts++;
+            if (finalizeAttempts === 1) {
+              // First attempt hangs past TimeoutMs (simulating CPU-bound finalize).
+              openFinalizeRes.push(res);
+              return;
+            }
+            // A retry would receive 409 already finalizing.
+            res.statusCode = 409;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ detail: 'Session is already finalizing.' }));
+            return;
+          }
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ deleted: true }));
+        });
+      });
+      await new Promise<void>((resolve) => slowFinalizeServer.listen(0, '127.0.0.1', () => resolve()));
+      const serverUrl = `http://127.0.0.1:${(slowFinalizeServer.address() as AddressInfo).port}`;
+
+      try {
+        const driver = new RemoteEMeansClusterDriver({ ServiceUrl: serverUrl });
+        await expect(
+          driver.Cluster(
+            [
+              { Key: 'a', Vector: [1, 0] },
+              { Key: 'b', Vector: [0, 1] },
+            ],
+            {
+              ...DefaultClusterConfig(),
+              Algorithm: 'kmeans',
+              K: 2,
+              DistanceMetric: 'euclidean',
+              DriverOptions: { MaxRetries: 2, TimeoutMs: 80 },
+            },
+          ),
+        ).rejects.toMatchObject({
+          name: 'RemoteEMeansError',
+          Code: 'TIMEOUT',
+        });
+        expect(finalizeAttempts).toBe(1);
+      } finally {
+        for (const r of openFinalizeRes) r.destroy();
+        await new Promise<void>((resolve) => slowFinalizeServer.close(() => resolve()));
       }
     });
   });

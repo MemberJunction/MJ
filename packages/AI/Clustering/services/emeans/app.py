@@ -706,6 +706,13 @@ if __name__ == "__main__":
 
     host = os.environ.get("EMEANS_HOST", "127.0.0.1")
     port = _env_int("EMEANS_PORT", 8090)
-    if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("EMEANS_API_KEY", "").strip():
-        logger.warning("Binding e-means service to %s:%s without EMEANS_API_KEY configured.", host, port)
+    if (
+        host not in ("127.0.0.1", "localhost", "::1")
+        and not os.environ.get("EMEANS_API_KEY", "").strip()
+        and not _env_bool("EMEANS_ALLOW_UNAUTHENTICATED_REMOTE", False)
+    ):
+        raise SystemExit(
+            f"Refusing to bind e-means service to non-loopback address {host}:{port} without EMEANS_API_KEY "
+            "(set EMEANS_API_KEY, bind 127.0.0.1, or explicitly opt in with EMEANS_ALLOW_UNAUTHENTICATED_REMOTE=true)."
+        )
     uvicorn.run("app:app", host=host, port=port, reload=False)

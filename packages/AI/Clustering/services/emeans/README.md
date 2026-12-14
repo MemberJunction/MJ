@@ -20,8 +20,8 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Start on port 8090
-uvicorn app:app --host 0.0.0.0 --port 8090
+# Start on loopback port 8090 (set EMEANS_API_KEY before binding non-loopback interfaces)
+uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 To enable GPU acceleration on CUDA hosts, install a CUDA-enabled PyTorch wheel alongside `requirements.txt` and set `EMEANS_USE_GPU=true`.
@@ -32,7 +32,7 @@ To enable GPU acceleration on CUDA hosts, install a CUDA-enabled PyTorch wheel a
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `EMEANS_HOST` | `0.0.0.0` | Bind address when running `python app.py` |
+| `EMEANS_HOST` | `127.0.0.1` | Bind address when running `python app.py` (non-loopback requires `EMEANS_API_KEY`) |
 | `EMEANS_PORT` | `8090` | Listen port when running `python app.py` |
 | `EMEANS_API_KEY` | *(unset)* | Optional bearer / `X-API-Key` shared secret enforced on all clustering/session endpoints |
 | `EMEANS_USE_GPU` | `false` | Enable PyTorch CUDA `faiss.contrib.e_means.Emeans` when CUDA is available |

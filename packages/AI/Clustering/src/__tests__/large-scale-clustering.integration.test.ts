@@ -793,23 +793,31 @@ describe('Large-Scale Clustering: Sampled UMAP, Centroid-Nearest Naming & 100K+ 
         } as Awaited<ReturnType<AIPromptRunner['ExecutePrompt']>>;
       });
 
+      const prevServiceUrl = process.env.MJ_EMEANS_SERVICE_URL;
+      process.env.MJ_EMEANS_SERVICE_URL = serverUrl;
       const engine = new ClusteringEngine();
-      const result = await engine.RunPipeline(
-        {
-          ...DefaultClusterConfig(),
-          Algorithm: 'kmeans',
-          K: 2,
-          DistanceMetric: 'cosine',
-          DriverKey: 'RemoteEMeans',
-          UmapSampleSize: 200,
-          RepresentativeSampleSize: repPerCluster,
-          NameClusters: true,
-          Seed: 42,
-          DriverOptions: { ServiceUrl: serverUrl, BatchSize: 500 },
-        },
-        new InMemoryVectorSource(corpus),
-        mockUser,
-      );
+      let result;
+      try {
+        result = await engine.RunPipeline(
+          {
+            ...DefaultClusterConfig(),
+            Algorithm: 'kmeans',
+            K: 2,
+            DistanceMetric: 'cosine',
+            DriverKey: 'RemoteEMeans',
+            UmapSampleSize: 200,
+            RepresentativeSampleSize: repPerCluster,
+            NameClusters: true,
+            Seed: 42,
+            DriverOptions: { BatchSize: 500 },
+          },
+          new InMemoryVectorSource(corpus),
+          mockUser,
+        );
+      } finally {
+        if (prevServiceUrl === undefined) delete process.env.MJ_EMEANS_SERVICE_URL;
+        else process.env.MJ_EMEANS_SERVICE_URL = prevServiceUrl;
+      }
 
       expect(result.Metrics.RecordCount).toBe(corpus.length);
       expect(result.Metrics.ProjectionSampled).toBe(true);

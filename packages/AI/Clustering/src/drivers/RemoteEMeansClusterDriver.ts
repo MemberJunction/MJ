@@ -469,6 +469,8 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
       ...(config.Seed !== undefined ? { seed: config.Seed } : {}),
     });
 
+    // Do not retry /finalize on timeout or network error: the server marks the session
+    // `finalizing` while computing, so retrying converts a TIMEOUT into HTTP 409.
     const data = await this.fetchJsonWithRetry<FinalizeSessionResponse>(
       url,
       {
@@ -477,7 +479,7 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
         body,
       },
       runtime.TimeoutMs,
-      runtime.MaxRetries,
+      0,
       context?.AbortSignal,
     );
 
@@ -512,22 +514,21 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       this.throwAbortedIfNeeded(abortSignal);
       try {
-        const response = await this.fetchOnceWithTimeout(url, init, timeoutMs, abortSignal);
-        if (!response.ok) {
-          const detail = await readErrorBodySafe(response);
-          const err = new RemoteEMeansError(
-            'HTTP_ERROR',
-            `Remote e-means service returned HTTP ${response.status} from ${sanitizeUrlForLog(url)}${detail ? `: ${detail}` : ''}`,
-            { StatusCode: response.status, Endpoint: sanitizeUrlForLog(url) },
-          );
-          if (attempt < maxRetries && isRetryableStatus(response.status)) {
-            lastError = err;
-            await waitBackoff(attempt, abortSignal);
-            continue;
-          }
-          throw err;
+        const result = await this.fetchAndReadJsonWithTimeout<T>(url, init, timeoutMs, abortSignal);
+        if (result.Ok && result.Data !== undefined) {
+          return result.Data;
         }
-        return await parseJsonResponse<T>(response, url);
+        const err = new RemoteEMeansError(
+          'HTTP_ERROR',
+          `Remote e-means service returned HTTP ${result.Status} from ${sanitizeUrlForLog(url)}${result.ErrorDetail ? `: ${result.ErrorDetail}` : ''}`,
+          { StatusCode: result.Status, Endpoint: sanitizeUrlForLog(url) },
+        );
+        if (attempt < maxRetries && isRetryableStatus(result.Status)) {
+          lastError = err;
+          await waitBackoff(attempt, abortSignal);
+          continue;
+        }
+        throw err;
       } catch (err) {
         if (err instanceof RemoteEMeansError) {
           if (err.Code === 'ABORTED' || err.Code === 'INVALID_RESPONSE' || (err.Code === 'HTTP_ERROR' && !isRetryableStatus(err.StatusCode))) {
@@ -556,6 +557,68 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
     throw lastError ?? new RemoteEMeansError('NETWORK_ERROR', `Remote e-means request failed for ${sanitizeUrlForLog(url)}`);
   }
 
+  /**
+   * Perform a single `fetch` and read/parse its full response body under one shared timeout
+   * and caller `AbortSignal` so stalled response bodies cannot outlive `timeoutMs`.
+   */
+  private async fetchAndReadJsonWithTimeout<T>(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    callerSignal?: AbortSignal,
+  ): Promise<{ Ok: boolean; Data?: T; Status?: number; ErrorDetail?: string }> {
+    this.throwAbortedIfNeeded(callerSignal);
+
+    const controller = new AbortController();
+    let timedOut = false;
+
+    const onCallerAbort = (): void => {
+      controller.abort(callerSignal?.reason);
+    };
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      const response = await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
+      if (!response.ok) {
+        const detail = await readErrorBodySafe(response);
+        return { Ok: false, Status: response.status, ErrorDetail: detail };
+      }
+      const data = await parseJsonResponse<T>(response, url);
+      return { Ok: true, Data: data };
+    } catch (err) {
+      const cause = err instanceof Error ? err : new Error(String(err));
+      if (callerSignal?.aborted) {
+        throw new RemoteEMeansError('ABORTED', formatAbortReason(callerSignal), {
+          Endpoint: sanitizeUrlForLog(url),
+          CauseError: cause,
+        });
+      }
+      if (timedOut) {
+        throw new RemoteEMeansError(
+          'TIMEOUT',
+          `Remote e-means request to ${sanitizeUrlForLog(url)} timed out after ${timeoutMs}ms`,
+          { Endpoint: sanitizeUrlForLog(url), CauseError: cause },
+        );
+      }
+      if (err instanceof RemoteEMeansError) {
+        throw err;
+      }
+      throw new RemoteEMeansError(
+        'NETWORK_ERROR',
+        `Remote e-means network error for ${sanitizeUrlForLog(url)}: ${cause.message}`,
+        { Endpoint: sanitizeUrlForLog(url), CauseError: cause },
+      );
+    } finally {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    }
+  }
+
   /** Perform a single `fetch` with independent timeout + caller `AbortSignal` propagation. */
   private async fetchOnceWithTimeout(
     url: string,
@@ -579,7 +642,14 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
     }, timeoutMs);
 
     try {
-      return await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
+      const response = await fetch(url, { ...init, redirect: 'error', signal: controller.signal });
+      // Drain body cleanly within the timeout window for fire-and-forget calls like DELETE.
+      try {
+        await response.arrayBuffer();
+      } catch {
+        // Ignore body drain errors on cleanup calls.
+      }
+      return response;
     } catch (err) {
       const cause = err instanceof Error ? err : new Error(String(err));
       if (callerSignal?.aborted) {
@@ -863,13 +933,25 @@ function assertDynamicUrlPermitted(
   allowedHosts: ReadonlySet<string>,
 ): void {
   const serverOrigin = tryParseOrigin(constructorUrl) ?? tryParseOrigin(envUrl);
-  if (serverOrigin && parsedUrl.origin !== serverOrigin && !allowOverride && !isHostAllowed(parsedUrl, allowedHosts)) {
+  const matchesServerOrigin = serverOrigin !== null && parsedUrl.origin === serverOrigin;
+  const hostAllowed = allowedHosts.size > 0 && isHostAllowed(parsedUrl, allowedHosts);
+
+  // Fail closed: caller-supplied ServiceUrl is only permitted when its origin matches the
+  // server-configured origin, its host is on the server-trusted AllowedHosts allowlist, or
+  // the server constructor explicitly opted into AllowServiceUrlOverride.
+  if (!matchesServerOrigin && !hostAllowed && !allowOverride) {
+    if (serverOrigin) {
+      throw new RemoteEMeansError(
+        'UNSAFE_SERVICE_URL',
+        `ClusterConfig.DriverOptions.ServiceUrl origin '${parsedUrl.origin}' cannot override server-configured origin '${serverOrigin}' without server-side AllowServiceUrlOverride or an explicit host allowlist.`,
+      );
+    }
     throw new RemoteEMeansError(
       'UNSAFE_SERVICE_URL',
-      `ClusterConfig.DriverOptions.ServiceUrl origin '${parsedUrl.origin}' cannot override server-configured origin '${serverOrigin}' without AllowServiceUrlOverride or an explicit host allowlist.`,
+      `ClusterConfig.DriverOptions.ServiceUrl '${parsedUrl.origin}' is not permitted when no server MJ_EMEANS_SERVICE_URL, constructor ServiceUrl, AllowedHosts, or AllowServiceUrlOverride is configured.`,
     );
   }
-  if (allowedHosts.size > 0 && !isHostAllowed(parsedUrl, allowedHosts)) {
+  if (allowedHosts.size > 0 && !hostAllowed) {
     throw new RemoteEMeansError(
       'UNSAFE_SERVICE_URL',
       `RemoteEMeans ServiceUrl host '${parsedUrl.host}' is not in the configured AllowedHosts allowlist.`,

@@ -1768,17 +1768,16 @@ export class ClusteringEngine {
     }
 
     /**
-     * Strip secret fields (`ApiKey`, embedded URL credentials) from {@link RemoteEMeansConfig}
-     * before persisting or reloading `ClusterConfig` JSON.
+     * Strip credentials and server-trust-boundary endpoint settings (`ApiKey`, `ServiceUrl`,
+     * `AllowServiceUrlOverride`, `AllowedHosts`) from {@link RemoteEMeansConfig} before
+     * persisting or reloading `ClusterConfig` JSON so outbound service destinations always
+     * come from server configuration rather than persisted database rows.
      */
     private sanitizeDriverOptions(options: RemoteEMeansConfig | undefined): RemoteEMeansConfig | undefined {
         if (!options || typeof options !== 'object') {
             return undefined;
         }
         const cleaned: RemoteEMeansConfig = {};
-        if (typeof options.ServiceUrl === 'string' && options.ServiceUrl.trim().length > 0) {
-            cleaned.ServiceUrl = this.stripUrlCredentials(options.ServiceUrl.trim());
-        }
         if (typeof options.AuthHeaderName === 'string' && options.AuthHeaderName.trim().length > 0) {
             cleaned.AuthHeaderName = options.AuthHeaderName.trim();
         }
@@ -1800,28 +1799,7 @@ export class ClusteringEngine {
         if (typeof options.BinaryUpload === 'boolean') {
             cleaned.BinaryUpload = options.BinaryUpload;
         }
-        if (typeof options.AllowServiceUrlOverride === 'boolean') {
-            cleaned.AllowServiceUrlOverride = options.AllowServiceUrlOverride;
-        }
-        if (Array.isArray(options.AllowedHosts)) {
-            const validHosts = options.AllowedHosts.filter((h): h is string => typeof h === 'string' && h.trim().length > 0);
-            if (validHosts.length > 0) {
-                cleaned.AllowedHosts = validHosts;
-            }
-        }
         return Object.keys(cleaned).length > 0 ? cleaned : undefined;
-    }
-
-    /** Strip embedded `user:pass@` credentials from a URL string if present. */
-    private stripUrlCredentials(rawUrl: string): string {
-        try {
-            const parsed = new URL(rawUrl);
-            parsed.username = '';
-            parsed.password = '';
-            return parsed.toString().replace(/\/+$/, '');
-        } catch {
-            return rawUrl;
-        }
     }
 
     // ================================================================

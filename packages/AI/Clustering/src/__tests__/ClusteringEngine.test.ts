@@ -493,8 +493,10 @@ describe('ClusteringEngine — Sampled UMAP, Centroid-Nearest Naming & Streaming
       expect(parsedConfig.RepresentativeSampleSize).toBe(100);
       expect(parsedConfig.MaxVectors).toBe(120_000);
       expect(parsedConfig.DriverOptions?.ApiKey).toBeUndefined();
-      expect(parsedConfig.DriverOptions?.ServiceUrl).toBe('https://emeans.internal:8090');
-      expect(parsedConfig.DriverOptions?.AllowedHosts).toEqual(['emeans.internal']);
+      expect(parsedConfig.DriverOptions?.ServiceUrl).toBeUndefined();
+      expect(parsedConfig.DriverOptions?.AllowedHosts).toBeUndefined();
+      expect(parsedConfig.DriverOptions?.AllowServiceUrlOverride).toBeUndefined();
+      expect(parsedConfig.DriverOptions?.BatchSize).toBe(2000);
 
       const metrics: ClusterMetrics = engine.ParsePersistedMetrics(
         JSON.stringify({

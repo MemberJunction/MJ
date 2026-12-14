@@ -863,4 +863,48 @@ describe('ClusteringEngine pipeline orchestration & small-n backward compatibili
     const legacyMetrics = engine.ParsePersistedMetrics(JSON.stringify({ SilhouetteScore: 0.75, ClusterCount: 3 }));
     expect(legacyMetrics.DriverKey).toBeUndefined();
   });
+
+  it('respects default MaxRecords=500 and stays on InProcess even when MJ_EMEANS_SERVICE_URL is set and CountVectors exceeds threshold', async () => {
+    const prevUrl = process.env.MJ_EMEANS_SERVICE_URL;
+    process.env.MJ_EMEANS_SERVICE_URL = 'http://127.0.0.1:59999';
+    try {
+      const engine = new ClusteringEngine();
+      const smallVectors = makeSyntheticVectors(5, 4, 2, 0.2, 11);
+      let streamCalled = false;
+      let countCalled = false;
+
+      const sourceWithHugeCount = {
+        FetchVectors: async () => smallVectors,
+        CountVectors: async () => {
+          countCalled = true;
+          return 100_000;
+        },
+        StreamVectors: async function* () {
+          streamCalled = true;
+          yield smallVectors;
+        },
+      };
+
+      // DefaultClusterConfig() sets MaxRecords=500 and leaves MaxVectors, LargeScaleThreshold, DriverKey unset
+      const result = await engine.RunPipeline(
+        {
+          ...DefaultClusterConfig(),
+          K: 2,
+          SkipProjection: true,
+          NameClusters: false,
+          Seed: 42,
+        },
+        sourceWithHugeCount,
+        mockUser,
+      );
+
+      expect(result.Metrics.DriverKey).toBe(IN_PROCESS_CLUSTER_DRIVER_KEY);
+      expect(result.Metrics.RecordCount).toBe(smallVectors.length);
+      expect(streamCalled).toBe(false);
+      expect(countCalled).toBe(false);
+    } finally {
+      if (prevUrl === undefined) delete process.env.MJ_EMEANS_SERVICE_URL;
+      else process.env.MJ_EMEANS_SERVICE_URL = prevUrl;
+    }
+  });
 });

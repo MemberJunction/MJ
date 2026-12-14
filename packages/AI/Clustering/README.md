@@ -82,14 +82,14 @@ Configure the external Python Faiss e-means service (`services/emeans/app.py`) v
 
 | Variable / Option | Default | Purpose |
 |---|---|---|
-| `MJ_EMEANS_SERVICE_URL` / `DriverOptions.ServiceUrl` | *(unset)* | Base HTTP(S) URL of the Faiss e-means service. When unset, `IsConfigured()` returns `false` and `ResolveDriver` falls back to `'InProcess'`. |
-| `MJ_EMEANS_API_KEY` / `DriverOptions.ApiKey` | *(unset)* | Optional Bearer / custom-header credential (automatically redacted before `SaveAnalysis` persists `Configuration`). |
-| `MJ_EMEANS_ALLOWED_HOSTS` / `DriverOptions.AllowedHosts` | *(unset)* | Comma-separated host allowlist guarding dynamic `ServiceUrl` overrides and preventing credential exfiltration. |
-| `DriverOptions.AllowServiceUrlOverride` | `false` | Explicit opt-in required to override a server-configured `MJ_EMEANS_SERVICE_URL` origin with `DriverOptions.ServiceUrl`. |
+| `MJ_EMEANS_SERVICE_URL` / constructor `ServiceUrl` | *(unset)* | Server-trusted base HTTP(S) URL of the Faiss e-means service. When unset (and no server allowlist or constructor `AllowServiceUrlOverride` is configured), `IsConfigured()` returns `false`, caller-supplied `DriverOptions.ServiceUrl` is rejected (fail closed), and `ResolveDriver` falls back to `'InProcess'`. |
+| `MJ_EMEANS_API_KEY` / constructor `ApiKey` | *(unset)* | Optional Bearer / custom-header credential (automatically redacted before `SaveAnalysis` persists `Configuration`). |
+| `MJ_EMEANS_ALLOWED_HOSTS` / constructor `AllowedHosts` | *(unset)* | Server-side-only comma-separated host allowlist guarding dynamic `DriverOptions.ServiceUrl` overrides and preventing credential exfiltration (ignored if passed via `ClusterConfig.DriverOptions`). |
+| Constructor `AllowServiceUrlOverride` | `false` | Server-side-only constructor opt-in permitting `DriverOptions.ServiceUrl` overrides outside the configured server origin (ignored if passed via `ClusterConfig.DriverOptions` and never persisted). |
 | `DriverOptions.BatchSize` | `2_000` | Vectors per HTTP streaming chunk (`POST /v1/sessions/:id/chunks`). |
 | `DriverOptions.BinaryUpload` | `true` | Sends compact little-endian Float32 frames (`application/octet-stream`) instead of JSON. |
 | `DriverOptions.Epochs` / `BatchLaw` | `5` / `'auto'` | Forwarded to Faiss `NumpyEmeans` / `Emeans` (`'auto' | 'quality' | 'throughput'`). |
-| `DriverOptions.TimeoutMs` / `MaxRetries` | `120_000` / `2` | Per-request timeout and bounded exponential-backoff retries on `429`/`5xx`/network errors. |
+| `DriverOptions.TimeoutMs` / `MaxRetries` | `120_000` / `2` | Per-request timeout (covers headers + body read) and bounded retries for session setup / chunk uploads (`/finalize` is not retried on timeout/network errors). |
 
 See the [Faiss E-Means Service README](./services/emeans/README.md) for Python installation, GPU acceleration (`EMEANS_USE_GPU=true`), and HTTP endpoint details.
 
