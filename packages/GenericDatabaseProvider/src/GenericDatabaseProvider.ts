@@ -198,7 +198,7 @@ import { ActionResult, BuildEntityChangeContext, DurableEntityActionRegistry } f
 import { TransactionFrameTracker } from './TransactionFrameTracker';
 import { TransactionAffinity, type TransactionMembership } from './TransactionAffinity.js';
 import { CountOnlyBatchCoalescer, CountOnlyRow, IsCoalescibleCountBatch } from './countOnlyBatch';
-import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference } from './clientClauseScreen.js';
+import { ClientClauseScreen, type ClientClauseScreeningProvider, type DeclaredRelationReference, type ResolveStatementEntitiesOptions } from './clientClauseScreen.js';
 import { IsSystemUser } from './systemUser.js';
 import { UserCache } from './UserCache.js';
 import {
@@ -2284,6 +2284,20 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         return GenericDatabaseProvider.declaredRelationReferenceStore().get(GenericDatabaseProvider.declaredRelationReferenceKey(schemaName, objectName));
     }
 
+    /**
+     * How a saved query's relations are resolved: views and table functions declared with
+     * `RegisterDeclaredQueryRelation` are allowed, and one over a row-level-security-protected entity
+     * is checked against the catalog reading ({@link GetDeclaredQueryRelationReferences}). The
+     * saved-query relation gate and the agent data-policy guard both use this, so they cannot
+     * disagree on what a saved query may read (#7624).
+     */
+    public static get SavedQueryRelationOptions(): ResolveStatementEntitiesOptions {
+        return {
+            AllowDeclaredRelations: true,
+            DeclaredRelationReferences: (schemaName, objectName) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schemaName, objectName),
+        };
+    }
+
     /** Forgets every catalog reading taken by {@link RefreshDeclaredQueryRelationReferences}. For testing only. */
     public static ClearDeclaredQueryRelationReferences(): void {
         GenericDatabaseProvider.declaredRelationReferenceStore().clear();
@@ -2296,7 +2310,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * registered; a relation declared later stays unread, so the gate keeps refusing it over a
      * protected entity until this runs again.
      *
-     * Never throws: a failed read is logged and leaves those relations unread, which fails closed.
+     * Never throws: a failed read is logged and leaves those relations unread (any earlier reading
+     * of them is forgotten), which fails closed.
      */
     public async RefreshDeclaredQueryRelationReferences(): Promise<void> {
         const relations = GetDeclaredQueryRelations().filter((r) => r.ReadsEntities.length > 0);
@@ -2316,6 +2331,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 }
             }
         } catch (e) {
+            // An earlier reading may no longer describe the objects, so forget it: unread fails closed.
+            for (const relation of relations) {
+                store.delete(GenericDatabaseProvider.declaredRelationReferenceKey(relation.SchemaName, relation.ObjectName));
+            }
             const names = relations.map((r) => `${r.SchemaName}.${r.ObjectName}`).join(', ');
             LogError(
                 `Could not read what the declared query relations ${names} read from the database catalog: ` +
@@ -9348,7 +9367,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 this.Dialect,
                 `query '${query.Name}'`,
                 this.GetProtectedRLSBaseTables(),
-                { AllowDeclaredRelations: true, DeclaredRelationReferences: GenericDatabaseProvider.GetDeclaredQueryRelationReferences },
+                GenericDatabaseProvider.SavedQueryRelationOptions,
             );
             return null;
         } catch (e) {
@@ -11030,7 +11049,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const readEntities = [...(FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey) ?? []), ...this.declaredQueryEntities(query)];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
 

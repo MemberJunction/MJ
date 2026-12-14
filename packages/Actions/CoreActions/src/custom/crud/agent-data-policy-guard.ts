@@ -23,7 +23,7 @@ import {
     AgentUserPolicyEngine,
     EntityAccessEvaluationResult,
 } from '@memberjunction/ai-core-plus';
-import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, GenericDatabaseProvider, RenderPipeline } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IndexByUUID } from '@memberjunction/global';
 
 type ScalarFieldValue = string | number | boolean | null | undefined;
@@ -1070,6 +1070,10 @@ export class AgentDataPolicyGuard {
                 RequireReadStatement: true,
                 ProtectedBaseTables: queryInfo.ExternalDataSourceID ? undefined : protectedBaseTables,
                 Entities: md?.Entities,
+                // As RunQuery renders it: an Approved query's relations are checked by the saved-query
+                // relation gate (resolveStoredQueryEntities below), not by the ad-hoc allow-list, which
+                // knows nothing of declared views and table functions (#7624).
+                SkipRelationAllowList: queryInfo.IsApproved,
                 QueryInfo: {
                     SQL: rawSql,
                     UsesTemplate: Boolean(queryInfo.UsesTemplate),
@@ -1119,9 +1123,10 @@ export class AgentDataPolicyGuard {
                         dialect,
                         `stored query "${ queryInfo.Name }"`,
                         protectedBaseTables,
-                        // A saved query may read declared views/table functions (#7624); the ad-hoc
-                        // path above leaves this off so a declaration never widens agent-written SQL.
-                        { AllowDeclaredRelations: true }
+                        // A saved query may read declared views/table functions (#7624), resolved exactly
+                        // as RunQuery's gate resolves them. The ad-hoc path above does not, so a
+                        // declaration never widens agent-written SQL.
+                        GenericDatabaseProvider.SavedQueryRelationOptions
                     );
                     for (const pe of parsedEntities) {
                         resolved.set(pe.ID || pe.Name, pe);

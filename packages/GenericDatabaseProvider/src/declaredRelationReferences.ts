@@ -12,7 +12,8 @@ export interface DeclaredRelationReferenceRow {
     RelObject: string;
     /**
      * 1 when the catalog records what this relation reads and the login may see it (SQL Server:
-     * the object exists and the login holds VIEW DEFINITION on it); otherwise 0.
+     * the object exists and the login holds VIEW DEFINITION on the database; PostgreSQL: a plain view
+     * created with security_invoker and security_barrier); otherwise 0.
      */
     Readable: number | boolean | null;
     /** Set only for a reference to another server; such a reference can never match an entity. */

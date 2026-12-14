@@ -74,8 +74,11 @@ class DraftScreenProvider extends GenericDatabaseProviderTestBase {
     /** What the fake database catalog reports each object reads, keyed `schema.object` lowercased. */
     public readonly CatalogReferences = new Map<string, DeclaredRelationReference[]>();
     public readonly CatalogRequests: string[][] = [];
+    /** When set, the fake catalog read throws this, as a lost connection or a revoked grant would. */
+    public CatalogFailure: Error | null = null;
     protected override async LoadDeclaredRelationReferences(relations: readonly DeclaredQueryRelation[]): Promise<Map<string, DeclaredRelationReference[]>> {
         this.CatalogRequests.push(relations.map((r) => `${r.SchemaName}.${r.ObjectName}`));
+        if (this.CatalogFailure) throw this.CatalogFailure;
         return new Map(Array.from(this.CatalogReferences.entries()).filter(([key]) =>
             relations.some((r) => `${r.SchemaName}.${r.ObjectName}`.toLowerCase() === key)));
     }
@@ -871,6 +874,17 @@ describe('Approved saved queries over declared non-entity relations (#7624)', ()
         expect(provider.CatalogRequests).toEqual([['__mj.vwAIUsageFacts']]);
     });
 
+    it('forgets an earlier catalog reading when a later refresh fails, so the gate fails closed (#7624 review)', async () => {
+        vi.spyOn(provider, 'GetProtectedRLSBaseTables').mockReturnValue(new Set(['aipromptrun', '__mj.aipromptrun']));
+        provider.CatalogReferences.set('__mj.vwaiusagefacts', [{ SchemaName: '__mj', ObjectName: 'vwAIPromptRuns' }]);
+        await provider.RefreshDeclaredQueryRelationReferences();
+        expect(GenericDatabaseProvider.GetDeclaredQueryRelationReferences('__mj', 'vwAIUsageFacts')).toHaveLength(1);
+
+        provider.CatalogFailure = new Error('connection reset');
+        await provider.RefreshDeclaredQueryRelationReferences();
+        expect(GenericDatabaseProvider.GetDeclaredQueryRelationReferences('__mj', 'vwAIUsageFacts')).toBeUndefined();
+    });
+
     describe('a declared relation over row-level-security-protected entities, checked against the database catalog', () => {
         const sql = 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts]';
         const protectedTables = new Set(['aipromptrun', '__mj.aipromptrun', 'aiagentrunstep', '__mj.aiagentrunstep', 'aiagentrun', '__mj.aiagentrun']);
@@ -906,9 +920,56 @@ describe('Approved saved queries over declared non-entity relations (#7624)', ()
                 .toThrow(/declared relation '__mj\.vwAIUsageFacts' reads '__mj\.vwSomeWrapper', which is not an entity's base view/);
         });
 
+        it('names the database-level VIEW DEFINITION grant the catalog read needs (#7624 review)', () => {
+            expect(() => resolve(undefined)).toThrow(/the server login needs VIEW DEFINITION on the database/);
+        });
+
+        it('refuses it when the catalog lists no reads at all, so no base view is shown to be read (#7624 review)', () => {
+            expect(() => resolve([])).toThrow(/declared relation '__mj\.vwAIUsageFacts' reads 'MJ: AI Prompt Runs', but the database catalog does not show it reading that entity's base view/);
+        });
+
+        it('refuses it when the catalog shows a declared protected entity is not reached through its base view (#7624 review)', () => {
+            expect(() => resolve(throughBaseViews.slice(1))).toThrow(/reads 'MJ: AI Prompt Runs', but the database catalog does not show it reading that entity's base view/);
+        });
+
+        it('admits a reference to a system catalog object, which holds no entity data (#7624 review)', () => {
+            expect(resolve([...throughBaseViews, { SchemaName: 'sys', ObjectName: 'time_zone_info' }]))
+                .toEqual(['MJ: AI Agent Run Steps', 'MJ: AI Agent Runs', 'MJ: AI Prompt Runs']);
+        });
+
         it('refuses it when the catalog shows it reads an entity its declaration does not list', () => {
             expect(() => resolve([...throughBaseViews, { SchemaName: '__mj', ObjectName: 'vwUsers' }]))
                 .toThrow(/declared relation '__mj\.vwAIUsageFacts' reads 'MJ: Users', which its declaration does not list/);
+        });
+    });
+
+    describe('a declared relation that names no protected entity, checked against the catalog when it was read (#7624 review)', () => {
+        const protectedTables = new Set(['aipromptrun', '__mj.aipromptrun']);
+        const resolve = (references: ReadonlyArray<{ SchemaName: string; ObjectName: string }> | undefined): string[] => {
+            RegisterDeclaredQueryRelation({ SchemaName: '__mj_BizAppsCommon', ObjectName: 'fnBusinessToday', ReadsEntities: ['MJ: Users'] });
+            const read = ClientClauseScreen.ResolveStatementEntities(BUSINESS_TODAY, provider.Entities, ClientClauseScreen.DialectFor(provider), 'saved query', protectedTables, {
+                AllowDeclaredRelations: true,
+                DeclaredRelationReferences: (schemaName, objectName) => objectName.toLowerCase() === 'fnbusinesstoday' ? references : undefined,
+            });
+            return read.map((e) => e.Name).sort();
+        };
+
+        it('refuses it when a later edit makes it read a protected base table its declaration does not list', () => {
+            expect(() => resolve([{ SchemaName: '__mj', ObjectName: 'User' }, { SchemaName: '__mj', ObjectName: 'AIPromptRun' }]))
+                .toThrow(/declared relation '__mj_BizAppsCommon\.fnBusinessToday' reads the base table '__mj\.AIPromptRun' directly, which skips the row-level security/);
+        });
+
+        it('refuses it when a later edit makes it read an entity view its declaration does not list', () => {
+            expect(() => resolve([{ SchemaName: '__mj', ObjectName: 'vwAIPromptRuns' }]))
+                .toThrow(/reads 'MJ: AI Prompt Runs', which its declaration does not list/);
+        });
+
+        it('admits it when the catalog shows only declared entities and system objects', () => {
+            expect(resolve([{ SchemaName: '__mj', ObjectName: 'User' }, { SchemaName: 'sys', ObjectName: 'time_zone_info' }])).toEqual(['MJ: Users']);
+        });
+
+        it('admits it when the catalog was not read, as before: nothing it declares is protected', () => {
+            expect(resolve(undefined)).toEqual(['MJ: Users']);
         });
     });
 
