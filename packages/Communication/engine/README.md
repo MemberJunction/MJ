@@ -289,7 +289,7 @@ depends on the send's `DeliveryGuarantee`:
 
 The setting comes from the first of these that has one: `Envelope.DeliveryGuarantee`, the run's
 `DeliveryGuarantee`, the sender's, its ancestor senders' (nearest first), then the provider's (which defaults
-to `At Most Once`). If resolving it fails, `At Most Once` is used. The claim SQL is written for SQL Server.
+to `At Most Once`). If resolving it fails, `At Most Once` is used. The claim SQL supports both SQL Server and PostgreSQL.
 
 **Dry runs.** With `Envelope.DryRun`, an accepted message is reported `DryRun` and counted in `DryRunCount`,
 not `QueuedCount`. Its log is `Complete` with `IsDryRun` set.
