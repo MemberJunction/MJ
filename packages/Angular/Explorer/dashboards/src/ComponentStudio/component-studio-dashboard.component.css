@@ -628,3 +628,50 @@
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
 }
+
+/* ============================================================
+   RESPONSIVE LAYOUT
+   ============================================================ */
+
+@media (max-width: 768px) {
+  .component-studio .studio-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .component-studio .panel-left {
+    width: 100% !important;
+    max-width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--mj-border-default);
+    flex-shrink: 0;
+    max-height: 60dvh;
+  }
+
+  .component-studio .panel-center {
+    min-width: 0;
+    width: 100%;
+    flex-direction: column;
+    flex: 1 0 auto;
+  }
+
+  .component-studio .panel-right {
+    width: 100% !important;
+    max-width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--mj-border-default);
+  }
+
+  .component-studio .resize-handle {
+    display: none;
+  }
+
+  .component-studio .shortcuts-overlay .shortcuts-panel {
+    width: calc(100vw - 24px);
+    max-width: 520px;
+  }
+
+  .component-studio .status-bar {
+    padding: 4px 12px;
+  }
+}
