@@ -795,3 +795,40 @@ Full projection stored additional temporary arrays and bypassed custom point sty
 ### Verification checkpoint
 
 The repository run at `be313f2f0f` completed all 732 tasks (443 executed, 289 cached). The 360 test summaries reported 103,248 passed, zero failed and 880 skipped. The clean database deterministic repeat at that revision ended with 206 passed, three failed and one skipped. IT233 passed within its original limit. IT88 passed on a separate clone before IT218. IT192 timed out waiting for asynchronous communication events. IT229 failed the database grant check. The live repeat, comparison against the CI setup, final-source tests and reviewer clearance remain open.
+
+## Graph edge lookup · 1ad7db4fc3
+
+For each SVG edge the previous template independently found the source and target coordinates, including the label midpoint when present. Looking them up once per edge helped. On a dense graph the same node still appeared in many edges. The chosen implementation indexes nodes on demand within the current Angular check and preserves the first match for duplicate IDs. A single edge uses the direct path. Custom coordinate callbacks keep their original invocation order. A new check sees edits to IDs, positions and filters without requiring a new array.
+
+| Chrome, ms per Angular update | Original | Coordinate reuse only | Per-check index | Faster pairs vs original |
+| --- | ---: | ---: | ---: | ---: |
+| 512 nodes, 1,024 edges | 24.00 | 12.40 | 0.50 | 39/39 |
+| Same graph with movement | 26.40 | 14.30 | 2.10 | 39/39 |
+| Filtered to 456 edges | 10.70 | 6.70 | 0.50 | 39/39 |
+| 128 nodes, 256 edges | 1.625 | 0.950 | 0.150 | 39/39 |
+| 512 nodes, four early edges | 0.125 | 0.125 | 0.138 | 12/39 |
+| 512 nodes, one dangling edge | 0.138 | 0.125 | 0.125 | 33/39 |
+| Eight nodes, five edges | 0.007 | 0.005 | 0.005 | 28/39 |
+
+Three Chrome launches, 13 interleaved comparisons per shape, production Angular compilation. Checks compare SVG output after in-place edits. The four-edge case regressed by about 13 µs. The dense graphs benefit most. This times the Angular check and SVG updates. Grid setup, physics, browser layout and paint are outside the timer. Six component tests passed. See `graph64` in the evidence archive.
+
+## A cache check followed by a direct view · 73d11fffc6
+
+A Redis peer receives ISO strings where a SQL-backed source can have native dates. A cache check can encode those raw strings before a direct request needs typed values. A failed test for native values used to disable conversion reuse for the remaining life of the entry. The direct request repeatedly parsed dates, copied rows and rebuilt the mapped tuples.
+
+1. Record a failed native check separately. The first actual conversion primes the repeat check.
+2. On the second conversion, require dense, frozen scalar input, unchanged field rules, exact ISO round trips and space in the same per-process allowance. Keep private mutable reads on the original path.
+3. Protect the resident encoding when the converted copy itself cannot fit in the remaining space. Recheck converted date timestamps on hits. Mutation or changes of field shape prevent stale reuse.
+
+| Allowance, cache check first | Prior | Conversion without guard | Chosen | Wins vs prior |
+| --- | ---: | ---: | ---: | ---: |
+| 2 MiB | 3.381 | 3.449 | 3.326 | 6/15 |
+| 4 MiB | 2.965 | 5.987 | 2.998 | 5/15 |
+| 6 MiB | 3.003 | 0.709 | 2.993 | 6/15 |
+| 7 MiB | 2.998 | 0.711 | 0.713 | 15/15 |
+| 8 MiB | 3.117 | 0.357 | 0.361 | 15/15 |
+| 11 MiB | 3.049 | 0.034 | 0.034 | 15/15 |
+
+Values are median main-thread CPU ms per call for alternating formats. The 8 MiB case used 88% less CPU, with the charged estimate rising from 3,249,312 to 7,891,924 bytes. With direct reads first, CPU was 0.418 → 0.410 ms, eight of 15 wins. At 4 MiB, allowing admission without the guard repeatedly displaced useful entries and doubled CPU. At 6 MiB, protecting the existing reply also gave up a possible improvement. Both formats fit with their replies at 11 MiB. The byte figures come from cache accounting. Process RSS includes other allocations.
+
+The `normalize65` fixture uses 1,000 × 81 synthetic frozen rows with two dates, three processes and five comparisons per process. Each arm warms for 12 calls then times eight. Every string is checked against ordinary serialization. No SQL, Redis, HTTP or compression cost is in this test. The new regressions failed on the old paths. Core passed 4,795 tests. MJServer passed 4,864 and skipped 67.
