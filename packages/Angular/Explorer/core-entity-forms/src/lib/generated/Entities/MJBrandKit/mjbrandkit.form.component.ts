@@ -18,9 +18,9 @@ export class MJBrandKitFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJBrandKitAssets', sectionName: 'Brand Kit Assets', isExpanded: false },
-            { sectionKey: 'mJBrandKitVersions', sectionName: 'Brand Kit Versions', isExpanded: false },
-            { sectionKey: 'mJThemes', sectionName: 'Themes', isExpanded: false },
             { sectionKey: 'mJPages', sectionName: 'Pages', isExpanded: false },
+            { sectionKey: 'mJThemes', sectionName: 'Themes', isExpanded: false },
+            { sectionKey: 'mJBrandKitVersions', sectionName: 'Brand Kit Versions', isExpanded: false },
             { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false }
         ]);
     }

@@ -17,8 +17,8 @@ export class MJPageFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJPages', sectionName: 'Pages', isExpanded: false },
+            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJPageDomains', sectionName: 'Page Domains', isExpanded: false }
         ]);
     }

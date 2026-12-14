@@ -17,8 +17,8 @@ export class MJBrandKitVersionFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
-            { sectionKey: 'mJBrandKits', sectionName: 'Brand Kits', isExpanded: false }
+            { sectionKey: 'mJBrandKits', sectionName: 'Brand Kits', isExpanded: false },
+            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false }
         ]);
     }
 }
