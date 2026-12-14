@@ -61,6 +61,7 @@ export interface ChromeWindowCreateResult {
  */
 export interface ChromeTabsApi {
   query(queryInfo: { active?: boolean; currentWindow?: boolean }): Promise<ChromeTabInfo[]>;
+  get?(tabId: number): Promise<ChromeTabInfo>;
   sendMessage<TResponse>(
     tabId: number,
     message: { Type: string; Payload?: Record<string, string | number | boolean | undefined> },

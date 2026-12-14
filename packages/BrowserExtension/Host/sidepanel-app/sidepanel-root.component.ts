@@ -5474,6 +5474,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return hydrationSeq === this.sessionHydrationSeq ? this.ApiTokenInput : '';
   }
 
+  private resetProviderConnectionState(): void {
+    this.IsProviderReady = false;
+    this.GraphQLProvider = null;
+    this.Provider = null;
+    this.CurrentUser = null;
+  }
+
   private async applyAuthenticatedSession(
     session: PersistedAuthSession,
     options?: { expectedHydrationSeq?: number }
@@ -5483,10 +5490,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     this.IsSignedIn = true;
-    this.IsProviderReady = false;
-    this.GraphQLProvider = null;
-    this.Provider = null;
-    this.CurrentUser = null;
+    this.resetProviderConnectionState();
     this.ProviderConnectionError = null;
     this.ApiTokenInput = session.IdToken;
     this.AuthProviderLabel = session.Provider || this.PortalDisplayName;
