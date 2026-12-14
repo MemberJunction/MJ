@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 import {
+  type BanditArmState,
   ComputeBanditWeights,
   ComputeGoalStatistics,
   ComputeTwoProportionZTestPValue,
@@ -1498,5 +1499,42 @@ describe('ComputeSnapshots must not mutate non-Running tests', () => {
         expect(v['TrafficWeight']).toBe(50);
       }
     }
+  });
+});
+
+describe('SelectBanditArm honors MinWeightFloor after burn-in', () => {
+  const arms: BanditArmState[] = [
+    { VariantID: 'a', VariantKey: 'control', IsHoldout: false, TrafficWeight: 50, ExposedCount: 200, ConversionsCount: 20 },
+    { VariantID: 'b', VariantKey: 'treat', IsHoldout: false, TrafficWeight: 50, ExposedCount: 200, ConversionsCount: 60 },
+  ];
+  for (const strategy of ['Upper Confidence Bound', 'Thompson Sampling'] as const) {
+    it(`${strategy}: losing arm keeps at least ~the floor share of traffic`, () => {
+      let control = 0;
+      const subjects = 2000;
+      for (let seed = 0; seed < subjects; seed++) {
+        const picked = SelectBanditArm(arms, {
+          Strategy: strategy, Direction: 'Maximize', MinSampleSizePerVariant: 100, MinWeightFloor: 0.2, Seed: seed,
+        });
+        if (picked.VariantKey === 'control') control += 1;
+      }
+      // 20% floor => ~400 expected out of 2000; winning arm still gets ~80%
+      expect(control / subjects).toBeGreaterThan(0.15);
+      expect(control / subjects).toBeLessThan(0.30);
+    });
+  }
+
+  it('allows pure exploitation when MinWeightFloor is explicitly 0', () => {
+    let control = 0;
+    for (let seed = 0; seed < 500; seed++) {
+      const picked = SelectBanditArm(arms, {
+        Strategy: 'Upper Confidence Bound',
+        Direction: 'Maximize',
+        MinSampleSizePerVariant: 100,
+        MinWeightFloor: 0,
+        Seed: seed,
+      });
+      if (picked.VariantKey === 'control') control += 1;
+    }
+    expect(control).toBe(0);
   });
 });

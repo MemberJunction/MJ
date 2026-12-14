@@ -256,62 +256,64 @@ export function ComputeBanditWeights(
   };
 }
 
-/**
- * Selects a single arm online for a subject under Thompson Sampling or UCB.
- *
- * During burn-in (`ExposedCount < MinSampleSizePerVariant`), prioritizes
- * under-sampled arms evenly so every arm crosses the burn-in floor deterministically.
- */
-export function SelectBanditArm(
-  arms: readonly BanditArmState[],
-  options: BanditAllocationOptions,
+function selectBurnInArm(
+  underBurnIn: readonly BanditArmState[],
+  seed: number,
 ): BanditArmState {
-  const activeArms = arms.filter((a) => !a.IsHoldout);
-  if (activeArms.length === 0) {
-    throw new Error('Cannot select a bandit arm when no active variants exist.');
-  }
-  if (activeArms.length === 1) {
-    return activeArms[0];
-  }
-
-  const floor = Math.max(0, Math.floor(options.MinSampleSizePerVariant));
-  const underBurnIn = activeArms.filter((a) => a.ExposedCount < floor);
-  if (underBurnIn.length > 0) {
-    // Pick among the least-exposed arms; break ties deterministically with the subject-derived seed
-    // so concurrent or unexposed burn-in traffic spreads evenly across arms instead of starving arms[1..N].
-    let minExposed = underBurnIn[0].ExposedCount;
-    for (let i = 1; i < underBurnIn.length; i++) {
-      if (underBurnIn[i].ExposedCount < minExposed) {
-        minExposed = underBurnIn[i].ExposedCount;
-      }
+  let minExposed = underBurnIn[0].ExposedCount;
+  for (let i = 1; i < underBurnIn.length; i++) {
+    if (underBurnIn[i].ExposedCount < minExposed) {
+      minExposed = underBurnIn[i].ExposedCount;
     }
-    const tiedLowest = underBurnIn.filter((a) => a.ExposedCount === minExposed);
-    if (tiedLowest.length === 1) {
-      return tiedLowest[0];
-    }
-    const tieRand = CreateSeededRandom(options.Seed ?? DEFAULT_BANDIT_SEED);
-    const chosenIdx = Math.min(tiedLowest.length - 1, Math.floor(tieRand() * tiedLowest.length));
-    return tiedLowest[chosenIdx];
   }
-
-  if (options.Strategy === 'Upper Confidence Bound') {
-    const scores = ComputeUcbScores(
-      activeArms,
-      options.Direction,
-      options.UcbExplorationFactor ?? DEFAULT_UCB_EXPLORATION_C,
-    );
-    let bestIdx = 0;
-    for (let i = 1; i < scores.length; i++) {
-      if (scores[i] > scores[bestIdx]) {
-        bestIdx = i;
-      }
-    }
-    return activeArms[bestIdx];
+  const tiedLowest = underBurnIn.filter((a) => a.ExposedCount === minExposed);
+  if (tiedLowest.length === 1) {
+    return tiedLowest[0];
   }
+  const tieRand = CreateSeededRandom(seed);
+  const chosenIdx = Math.min(tiedLowest.length - 1, Math.floor(tieRand() * tiedLowest.length));
+  return tiedLowest[chosenIdx];
+}
 
-  // Thompson Sampling draw from Beta posteriors.
-  const rand = CreateSeededRandom(options.Seed ?? DEFAULT_BANDIT_SEED);
-  const minimize = options.Direction === 'Minimize';
+function selectFloorExplorationArm(
+  activeArms: readonly BanditArmState[],
+  minWeightFloor: number,
+  rand: () => number,
+): BanditArmState | null {
+  const effectiveFloor = Math.max(0, Math.min(1 / activeArms.length, minWeightFloor));
+  if (effectiveFloor <= 0) {
+    return null;
+  }
+  const gate = rand();
+  const explorationBudget = effectiveFloor * activeArms.length;
+  if (gate >= explorationBudget) {
+    return null;
+  }
+  const uniformIdx = Math.min(activeArms.length - 1, Math.floor(gate / effectiveFloor));
+  return activeArms[uniformIdx];
+}
+
+function selectUcbArm(
+  activeArms: readonly BanditArmState[],
+  direction: MJSplitTestGoalEntity['Direction'],
+  explorationFactor: number,
+): BanditArmState {
+  const scores = ComputeUcbScores(activeArms, direction, explorationFactor);
+  let bestIdx = 0;
+  for (let i = 1; i < scores.length; i++) {
+    if (scores[i] > scores[bestIdx]) {
+      bestIdx = i;
+    }
+  }
+  return activeArms[bestIdx];
+}
+
+function selectThompsonArm(
+  activeArms: readonly BanditArmState[],
+  direction: MJSplitTestGoalEntity['Direction'],
+  rand: () => number,
+): BanditArmState {
+  const minimize = direction === 'Minimize';
   let bestIdx = 0;
   let bestSample = minimize ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
   for (let i = 0; i < activeArms.length; i++) {
@@ -327,4 +329,46 @@ export function SelectBanditArm(
     }
   }
   return activeArms[bestIdx];
+}
+
+/**
+ * Selects a single arm online for a subject under Thompson Sampling or UCB.
+ *
+ * During burn-in (`ExposedCount < MinSampleSizePerVariant`), prioritizes
+ * under-sampled arms evenly so every arm crosses the burn-in floor deterministically.
+ * After burn-in, mixes a uniform exploration floor of `MinWeightFloor` per active arm
+ * (probability `effectiveFloor * armCount`) with the strategy's greedy/posterior pick
+ * so losing arms retain at least `MinWeightFloor` traffic share.
+ */
+export function SelectBanditArm(
+  arms: readonly BanditArmState[],
+  options: BanditAllocationOptions,
+): BanditArmState {
+  const activeArms = arms.filter((a) => !a.IsHoldout);
+  if (activeArms.length === 0) {
+    throw new Error('Cannot select a bandit arm when no active variants exist.');
+  }
+  if (activeArms.length === 1) {
+    return activeArms[0];
+  }
+
+  const seed = options.Seed ?? DEFAULT_BANDIT_SEED;
+  const floor = Math.max(0, Math.floor(options.MinSampleSizePerVariant));
+  const underBurnIn = activeArms.filter((a) => a.ExposedCount < floor);
+  if (underBurnIn.length > 0) {
+    return selectBurnInArm(underBurnIn, seed);
+  }
+
+  const rand = CreateSeededRandom(seed);
+  const minFloor = options.MinWeightFloor ?? DEFAULT_BANDIT_MIN_WEIGHT_FLOOR;
+  const floorPick = selectFloorExplorationArm(activeArms, minFloor, rand);
+  if (floorPick) {
+    return floorPick;
+  }
+
+  if (options.Strategy === 'Upper Confidence Bound') {
+    return selectUcbArm(activeArms, options.Direction, options.UcbExplorationFactor ?? DEFAULT_UCB_EXPLORATION_C);
+  }
+
+  return selectThompsonArm(activeArms, options.Direction, rand);
 }
