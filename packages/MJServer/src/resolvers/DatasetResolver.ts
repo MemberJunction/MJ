@@ -3,6 +3,7 @@ import { AppContext, UserPayload } from '../types.js';
 import { DatabaseProviderBase, DatasetItemFilterType, DatasetItemResultType, LogError, Metadata, UserInfo } from '@memberjunction/core';
 import { GetReadOnlyProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { METADATA_DATASET_NAME, MetadataDatasetMemo } from './metadataDatasetMemo.js';
 
 @ObjectType()
 export class DatasetResultType {
@@ -105,6 +106,11 @@ export class DatasetResolverExtended extends DatasetResolverBase {
     const itemFilters = this.ScreenItemFilters(ItemFilters, md, user);
 
     try {
+      if (DatasetName === METADATA_DATASET_NAME && !itemFilters?.length) {
+        return await MetadataDatasetMemo.Instance.Serve(md, user, (items) =>
+          this.ProtectEncryptedFields(items, md, user),
+        );
+      }
       const result = await md.GetDatasetByName(DatasetName, itemFilters, user);
       if (result) {
         return {
