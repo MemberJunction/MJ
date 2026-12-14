@@ -405,4 +405,112 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             }
         }
     });
+
+    it('discovers the MJAPI public provider catalog', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => ({
+                ok: true,
+                json: async () => ({
+                    providers: [
+                        {
+                            name: 'Contoso',
+                            driverClass: 'msal',
+                            displayName: 'Contoso Login',
+                            sequence: 1,
+                            isDefault: true,
+                            clientId: 'sample',
+                        },
+                    ],
+                }),
+            }))
+        );
+        try {
+            await panel.OnDiscoverAuthProviders();
+            expect(panel.DiscoveredProviders).toHaveLength(1);
+            expect(panel.DiscoveredProviders[0].Type).toBe('msal');
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('suppresses automatic perception when only support permission is Disabled', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.ManagedPolicy = { LockedSupportPermissionCeiling: 'Disabled' };
+        Reflect.apply(Reflect.get(panel, 'applyMdmPolicyPrecedence') as () => void, panel, []);
+        const read = vi.fn(async () => null);
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [{ id: 1, url: 'https://example.com/' }], sendMessage: read },
+        });
+        try {
+            await panel.ScanActiveTab();
+            expect(read).not.toHaveBeenCalled();
+            expect(panel.AgentAppContext.Capabilities?.Tools).toEqual([]);
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
+
+    it('persists resume against the paused domain', async () => {
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                { provide: RealtimeSessionService, useValue: { UpdateAppContext: vi.fn() } },
+                { provide: AgentClientService, useValue: {} },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        const snap: BrowserPageStateSnapshot = {
+            Url: 'https://example.com/',
+            Hostname: 'example.com',
+            Title: 'Example',
+            ViewportWidth: 800,
+            ViewportHeight: 600,
+            InteractiveElements: [],
+            VisibleTextExcerpt: '',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        vi.stubGlobal('chrome', {
+            tabs: { query: async () => [{ id: 1, url: snap.Url }], sendMessage: async () => snap },
+        });
+        const change = (value: string) => {
+            const input = document.createElement('input');
+            input.value = value;
+            input.onchange = (event) => panel.OnExposureChange(event);
+            input.dispatchEvent(new Event('change'));
+        };
+        try {
+            await panel.ScanActiveTab();
+            change('none');
+            change('state');
+            await panel.ScanActiveTab();
+            expect(panel.ExposureMode).toBe('state');
+        } finally {
+            vi.unstubAllGlobals();
+            panel.ngOnDestroy();
+        }
+    });
 });
