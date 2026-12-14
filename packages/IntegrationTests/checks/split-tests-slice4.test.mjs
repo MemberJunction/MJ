@@ -149,6 +149,27 @@ function createSplitTestsWorldProvider() {
         return true;
       },
       async Save() {
+        if (entityName === 'MJ: Split Test Assignments') {
+          const hasEntity = state.EntityID !== null && state.EntityID !== undefined;
+          const hasRecord = state.RecordID !== null && state.RecordID !== undefined;
+          const hasVisitor = state.VisitorID !== null && state.VisitorID !== undefined;
+          if (hasEntity !== hasRecord) {
+            entity.LatestResult = { CompleteMessage: 'CHECK constraint violation: CK_SplitTestAssignment_EntityRecordPair' };
+            return false;
+          }
+          if (!hasVisitor && !hasEntity) {
+            entity.LatestResult = { CompleteMessage: 'CHECK constraint violation: CK_SplitTestAssignment_HasSubject' };
+            return false;
+          }
+        }
+        if (entityName === 'MJ: Engagement Events') {
+          const hasPrincipalEntity = state.PrincipalEntityID !== null && state.PrincipalEntityID !== undefined;
+          const hasPrincipalRecord = state.PrincipalRecordID !== null && state.PrincipalRecordID !== undefined;
+          if (hasPrincipalEntity !== hasPrincipalRecord) {
+            entity.LatestResult = { CompleteMessage: 'CHECK constraint violation: CK_EngagementEvent_PrincipalPair' };
+            return false;
+          }
+        }
         const rows = tables.get(entityName) ?? [];
         tables.set(entityName, rows);
         if (!state.ID) state.ID = randomUUID();

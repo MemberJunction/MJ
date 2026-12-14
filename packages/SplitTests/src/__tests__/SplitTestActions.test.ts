@@ -18,6 +18,7 @@ import {
 import {
   CreateInMemorySplitTestProvider,
   CreateTestContextUser,
+  TEST_ENTITY_IDS,
 } from './testProviderHelper';
 
 describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', () => {
@@ -146,6 +147,7 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
     );
     provider.InsertRow('MJ: Engagement Events', {
       ...tourEventPayload,
+      PrincipalEntityID: TEST_ENTITY_IDS.Users,
       PrincipalRecordID: 'user-tour-1',
       IsMachineEvent: false,
       Properties: JSON.stringify(tourEventPayload.Properties),

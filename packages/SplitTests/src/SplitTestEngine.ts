@@ -407,24 +407,39 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
-    const subjectKey = FormatCanonicalSubjectKey(input.Subject);
+    const normalizedSubject = this.normalizeSubjectRef(md, input.Subject);
+    const normalizedInput: AssignSubjectInput = { ...input, Subject: normalizedSubject };
+    const subjectKey = FormatCanonicalSubjectKey(normalizedSubject);
 
-    const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    const ctx = await this.loadAssignContext(rv, splitTest, input.Subject, subjectKey, options);
+    const splitTest = await this.loadSplitTest(rv, normalizedInput.SplitTestID, normalizedInput.Slug, options);
+    const ctx = await this.loadAssignContext(rv, splitTest, normalizedSubject, subjectKey, options);
 
     if (ctx.ExistingAssignment) {
-      return this.handleExistingAssignment(splitTest, ctx.ExistingAssignment, ctx, input, options);
+      return this.handleExistingAssignment(splitTest, ctx.ExistingAssignment, ctx, normalizedInput, options);
     }
     if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
-      return this.handleNonRunningNewSubject(splitTest, subjectKey, ctx.LifecyclePolicy.EffectiveVariant, input);
+      return this.handleNonRunningNewSubject(
+        splitTest,
+        subjectKey,
+        ctx.LifecyclePolicy.EffectiveVariant,
+        normalizedInput,
+      );
     }
 
-    const promotedResult = await this.tryHandleVisitorPromotion(rv, splitTest, subjectKey, ctx, input, options);
+    const promotedResult = await this.tryHandleVisitorPromotion(
+      md,
+      rv,
+      splitTest,
+      subjectKey,
+      ctx,
+      normalizedInput,
+      options,
+    );
     if (promotedResult) {
       return promotedResult;
     }
 
-    return this.createAndPersistFreshAssignment(md, rv, splitTest, subjectKey, ctx, input, now, options);
+    return this.createAndPersistFreshAssignment(md, rv, splitTest, subjectKey, ctx, normalizedInput, now, options);
   }
 
   /**
@@ -485,14 +500,17 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     input: PromoteVisitorInput,
     options: SplitTestExecutionOptions,
   ): Promise<PromoteVisitorResult> {
+    const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const targetSubjectKind = input.TargetSubjectKind ?? 'Principal';
-    const visitorSubjectKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: input.VisitorID });
-    const principalSubjectKey = FormatCanonicalSubjectKey({
+    const normalizedTarget = this.normalizeSubjectRef(md, {
       SubjectKind: targetSubjectKind,
       EntityID: input.PrincipalEntityID,
       RecordID: input.PrincipalRecordID,
+      VisitorID: input.VisitorID,
     });
+    const visitorSubjectKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: input.VisitorID });
+    const principalSubjectKey = FormatCanonicalSubjectKey(normalizedTarget);
 
     const visitorAssignments = await this.loadVisitorAssignmentsForPromotion(rv, visitorSubjectKey, input.SplitTestID, options);
     let promotedCount = 0;
@@ -515,7 +533,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           rv,
           visitorAssignment,
           targetSubjectKind,
-          input,
+          normalizedTarget,
+          input.VisitorID,
           principalSubjectKey,
           options,
         );
@@ -1501,6 +1520,60 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   // Private helpers — assignment, promotion, carryover, and exposure
   // -------------------------------------------------------------------------
 
+  /**
+   * Normalizes subject references before key formatting or persistence.
+   * For `'User'` subjects without an explicit `EntityID`, resolves `'MJ: Users'`
+   * from the active metadata provider so every persisted row obeys
+   * `CK_SplitTestAssignment_EntityRecordPair` and `CK_EngagementEvent_PrincipalPair`.
+   */
+  private normalizeSubjectRef(
+    md: IMetadataProvider,
+    subject: AssignSubjectInput['Subject'],
+  ): AssignSubjectInput['Subject'] {
+    if (subject.SubjectKind === 'Visitor') {
+      return {
+        SubjectKind: 'Visitor',
+        VisitorID: subject.VisitorID?.trim() || null,
+        EntityID: null,
+        RecordID: null,
+      };
+    }
+
+    const recordId = subject.RecordID?.trim() || null;
+    const visitorId = subject.VisitorID?.trim() || null;
+    const explicitEntityId = subject.EntityID?.trim() || null;
+
+    if (subject.SubjectKind === 'User') {
+      if (explicitEntityId) {
+        return {
+          SubjectKind: 'User',
+          EntityID: explicitEntityId,
+          RecordID: recordId,
+          VisitorID: visitorId,
+        };
+      }
+      const usersEntity = md.EntityByName('MJ: Users');
+      if (!usersEntity) {
+        throw new Error(
+          "User subject requires EntityID, and metadata entity 'MJ: Users' was not found on the active provider.",
+        );
+      }
+      return {
+        SubjectKind: 'User',
+        EntityID: usersEntity.ID,
+        RecordID: recordId,
+        VisitorID: visitorId,
+      };
+    }
+
+    return {
+      SubjectKind: 'Principal',
+      EntityID: explicitEntityId,
+      RecordID: recordId,
+      VisitorID: visitorId,
+    };
+  }
+
   private async loadAssignContext(
     rv: RunView,
     splitTest: MJSplitTestEntity,
@@ -1678,6 +1751,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async tryHandleVisitorPromotion(
+    md: IMetadataProvider,
     rv: RunView,
     splitTest: MJSplitTestEntity,
     subjectKey: string,
@@ -1693,6 +1767,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const promoted = await this.tryPromoteSingleVisitorAssignment(
+      md,
       rv,
       splitTest.ID,
       visitorIdToPromote,
@@ -1898,22 +1973,23 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     visitorAssignment: MJSplitTestAssignmentEntity,
     targetSubjectKind: Exclude<MJSplitTestAssignmentEntity['SubjectKind'], 'Visitor'>,
-    input: PromoteVisitorInput,
+    normalizedTarget: AssignSubjectInput['Subject'],
+    visitorId: string,
     principalSubjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean }> {
     visitorAssignment.SubjectKind = targetSubjectKind;
-    visitorAssignment.EntityID = input.PrincipalEntityID;
-    visitorAssignment.RecordID = input.PrincipalRecordID;
-    visitorAssignment.VisitorID = input.VisitorID;
+    visitorAssignment.EntityID = normalizedTarget.EntityID ?? null;
+    visitorAssignment.RecordID = normalizedTarget.RecordID ?? null;
+    visitorAssignment.VisitorID = visitorId;
     visitorAssignment.SubjectKey = principalSubjectKey;
-    visitorAssignment.PromotedFromVisitorID = input.VisitorID;
+    visitorAssignment.PromotedFromVisitorID = visitorId;
     return this.savePromotedAssignmentOrRecoverRace(
       rv,
       visitorAssignment,
       visitorAssignment.SplitTestID,
       principalSubjectKey,
-      input.VisitorID,
+      visitorId,
       options,
     );
   }
@@ -2016,6 +2092,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async tryPromoteSingleVisitorAssignment(
+    md: IMetadataProvider,
     rv: RunView,
     splitTestId: string,
     visitorId: string,
@@ -2023,22 +2100,24 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     targetSubjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestAssignmentEntity | null> {
+    const normalizedSubject = this.normalizeSubjectRef(md, subject);
+    const canonicalTargetKey = FormatCanonicalSubjectKey(normalizedSubject) || targetSubjectKey;
     const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
     const visitorAssignment = await this.findAssignmentBySubjectKey(rv, splitTestId, visitorKey, options);
     if (!visitorAssignment) {
       return null;
     }
-    visitorAssignment.SubjectKind = subject.SubjectKind;
-    visitorAssignment.EntityID = subject.EntityID ?? null;
-    visitorAssignment.RecordID = subject.RecordID ?? null;
+    visitorAssignment.SubjectKind = normalizedSubject.SubjectKind;
+    visitorAssignment.EntityID = normalizedSubject.EntityID ?? null;
+    visitorAssignment.RecordID = normalizedSubject.RecordID ?? null;
     visitorAssignment.VisitorID = visitorId;
-    visitorAssignment.SubjectKey = targetSubjectKey;
+    visitorAssignment.SubjectKey = canonicalTargetKey;
     visitorAssignment.PromotedFromVisitorID = visitorId;
     const outcome = await this.savePromotedAssignmentOrRecoverRace(
       rv,
       visitorAssignment,
       splitTestId,
-      targetSubjectKey,
+      canonicalTargetKey,
       visitorId,
       options,
     );
@@ -2599,8 +2678,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       throw new Error('RecordExposure requires either AssignmentID or Subject with SplitTestID/Slug.');
     }
     const splitTest = await this.loadSplitTest(rv, input.SplitTestID, input.Slug, options);
-    const subjectKey = FormatCanonicalSubjectKey(input.Subject);
-    const existing = await this.findExistingAssignmentForSubject(rv, splitTest.ID, input.Subject, subjectKey, options);
+    const normalizedSubject = this.normalizeSubjectRef(md, input.Subject);
+    const subjectKey = FormatCanonicalSubjectKey(normalizedSubject);
+    const existing = await this.findExistingAssignmentForSubject(rv, splitTest.ID, normalizedSubject, subjectKey, options);
     if (!existing) {
       throw new Error(`No split test assignment found for subject '${subjectKey}' in test '${splitTest.Slug}'.`);
     }

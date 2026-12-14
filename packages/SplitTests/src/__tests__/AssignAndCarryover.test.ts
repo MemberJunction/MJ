@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { CommsSurfaceAdapter, PagesSurfaceAdapter } from '@memberjunction/split-tests-client';
+import type { MJEngagementEventEntity, MJSplitTestAssignmentEntity } from '@memberjunction/core-entities';
+import { CommsSurfaceAdapter, PagesSurfaceAdapter, PromptsSurfaceAdapter } from '@memberjunction/split-tests-client';
 
 import {
   BuildCarryoverURL,
@@ -1713,5 +1714,185 @@ describe('concurrent visitor promotion race recovery', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]['PromotedFromVisitorID']).toBe(visitorId);
     expect(rows[0]['ExposureCount']).toBe(2);
+  });
+});
+
+describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPair', () => {
+  it('persists EntityID and RecordID as a pair for a UserID-only adapter context', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Prompt User Pair Test',
+        Slug: 'prompt-user-pair-test',
+        TargetKind: 'Prompt',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    const res = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      new PromptsSurfaceAdapter(),
+      { DefaultPromptID: 'prompt-default', UserID: contextUser.ID },
+      { SplitTestID: created.SplitTestID, RecordExposureImmediately: true },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    const row = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => a['ID'] === res.Assignment.AssignmentID)!;
+    // DB CHECK: (EntityID IS NULL AND RecordID IS NULL) OR (EntityID IS NOT NULL AND RecordID IS NOT NULL)
+    expect(row['EntityID'] == null).toBe(row['RecordID'] == null);
+    const expose = provider
+      .GetTableRows('MJ: Engagement Events')
+      .find((e) => e['SplitTestID'] === created.SplitTestID && e['EventType'] === 'Split Test Expose')!;
+    expect(expose['PrincipalEntityID'] == null).toBe(expose['PrincipalRecordID'] == null);
+    expect(row['EntityID']).toBe(TEST_ENTITY_IDS.Users);
+    expect(row['RecordID']).toBe(contextUser.ID);
+    expect(res.Assignment.SubjectKey).toBe(`u:${TEST_ENTITY_IDS.Users.toLowerCase()}:${contextUser.ID.toLowerCase()}`);
+    expect(expose['PrincipalEntityID']).toBe(TEST_ENTITY_IDS.Users);
+    expect(expose['PrincipalRecordID']).toBe(contextUser.ID);
+  });
+
+  it('fails loudly when assigning a UserID-only subject and MJ: Users entity metadata is missing', async () => {
+    const provider = CreateInMemorySplitTestProvider({ OmitUsersEntity: true });
+    const contextUser = CreateTestContextUser();
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Missing Users Entity Test',
+        Slug: 'missing-users-entity-test',
+        TargetKind: 'Prompt',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    await expect(
+      SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'User', RecordID: contextUser.ID },
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/MJ: Users/);
+  });
+
+  it('normalizes User subjects consistently across RecordExposure, single promotion, and PromoteVisitorAssignments', async () => {
+    const provider = CreateInMemorySplitTestProvider({ EnforceUniqueAssignments: true });
+    const contextUser = CreateTestContextUser();
+    const opts = { ContextUser: contextUser, Provider: provider };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'User Normalization Consistency Test',
+        Slug: 'user-normalization-consistency-test',
+        TargetKind: 'Prompt',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    // 1. Visitor -> User single promotion via Assign without EntityID
+    const visitor1 = '77777777-0000-0000-0000-000000000001';
+    const user1 = '99999999-0000-0000-0000-000000000011';
+    const anon1 = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitor1 } },
+      opts,
+    );
+    const promoted1 = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'User', RecordID: user1 },
+        AnonymousVisitorID: visitor1,
+      },
+      opts,
+    );
+    expect(promoted1.WasPromoted).toBe(true);
+    expect(promoted1.VariantID).toBe(anon1.VariantID);
+    expect(promoted1.SubjectKey).toBe(`u:${TEST_ENTITY_IDS.Users.toLowerCase()}:${user1}`);
+
+    // RecordExposure by User subject without EntityID finds the promoted row and writes paired EngagementEvent
+    const exposed1 = await SplitTestEngine.Instance.RecordExposure(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'User', RecordID: user1 }, Channel: 'Product' },
+      opts,
+    );
+    expect(exposed1.Recorded).toBe(true);
+    expect(exposed1.AssignmentID).toBe(promoted1.AssignmentID);
+    expect(exposed1.ExposureCount).toBe(1);
+
+    // 2. Bulk PromoteVisitorAssignments with TargetSubjectKind: 'User' and omitted PrincipalEntityID
+    const visitor2 = '77777777-0000-0000-0000-000000000002';
+    const user2 = '99999999-0000-0000-0000-000000000022';
+    await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitor2 } },
+      opts,
+    );
+    const bulkRes = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: visitor2,
+        TargetSubjectKind: 'User',
+        PrincipalRecordID: user2,
+        SplitTestID: created.SplitTestID,
+      },
+      opts,
+    );
+    expect(bulkRes.PromotedCount).toBe(1);
+    const row2 = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['ID'] === bulkRes.AssignmentIDs[0])!;
+    expect(row2['EntityID']).toBe(TEST_ENTITY_IDS.Users);
+    expect(row2['RecordID']).toBe(user2);
+    expect(row2['SubjectKey']).toBe(`u:${TEST_ENTITY_IDS.Users.toLowerCase()}:${user2}`);
+
+    // Follow-up Assign for user2 without EntityID hits the sticky promoted row
+    const sticky2 = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: created.SplitTestID, Subject: { SubjectKind: 'User', RecordID: user2 } },
+      opts,
+    );
+    expect(sticky2.WasExisting).toBe(true);
+    expect(sticky2.AssignmentID).toBe(bulkRes.AssignmentIDs[0]);
+  });
+
+  it('rejects direct saves violating CK_SplitTestAssignment_EntityRecordPair, CK_SplitTestAssignment_HasSubject, and CK_EngagementEvent_PrincipalPair', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+
+    const unpairedAssignment = await provider.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      contextUser,
+    );
+    unpairedAssignment.NewRecord();
+    unpairedAssignment.EntityID = null;
+    unpairedAssignment.RecordID = 'user-without-entity';
+    expect(await unpairedAssignment.Save()).toBe(false);
+    expect(unpairedAssignment.LatestResult?.CompleteMessage).toContain('CK_SplitTestAssignment_EntityRecordPair');
+
+    const subjectlessAssignment = await provider.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      contextUser,
+    );
+    subjectlessAssignment.NewRecord();
+    subjectlessAssignment.EntityID = null;
+    subjectlessAssignment.RecordID = null;
+    subjectlessAssignment.VisitorID = null;
+    expect(await subjectlessAssignment.Save()).toBe(false);
+    expect(subjectlessAssignment.LatestResult?.CompleteMessage).toContain('CK_SplitTestAssignment_HasSubject');
+
+    const unpairedEvent = await provider.GetEntityObject<MJEngagementEventEntity>(
+      'MJ: Engagement Events',
+      contextUser,
+    );
+    unpairedEvent.NewRecord();
+    unpairedEvent.PrincipalEntityID = null;
+    unpairedEvent.PrincipalRecordID = 'user-without-entity';
+    expect(await unpairedEvent.Save()).toBe(false);
+    expect(unpairedEvent.LatestResult?.CompleteMessage).toContain('CK_EngagementEvent_PrincipalPair');
   });
 });

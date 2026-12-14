@@ -51,6 +51,7 @@ export function buildSplitTestsWorldEntityInfos() {
     makeEntity(entities.ListDetails, 'MJ: List Details', ['ListID', 'RecordID', 'Status']),
     makeEntity(entities.UserViews, 'MJ: User Views', ['Name', 'EntityID']),
     makeEntity(entities.CommunicationActivities, 'MJ: Communication Activities', ['EventType']),
+    makeEntity(entities.Users, 'MJ: Users', ['Name', 'Email', 'Type']),
     makeEntity(entities.People, 'People', ['Name', 'Email', 'Region', 'Tier', 'OrganizationID']),
     makeEntity(entities.Organizations, 'Organizations', ['Name', 'Industry']),
   ];
@@ -538,6 +539,12 @@ export async function runSplitTestsSlice4Check(provider) {
     const tourAssignRes = await assignAction.Run(assignParams);
     assert.equal(tourAssignRes.Success, true);
     const tourAssignment = JSON.parse(tourAssignRes.Message);
+    const persistedTourAssignment = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((a) => String(a.ID).toLowerCase() === String(tourAssignment.AssignmentID).toLowerCase());
+    assert.ok(persistedTourAssignment);
+    assert.equal(persistedTourAssignment.EntityID, SPLIT_TESTS_WORLD.entities.Users);
+    assert.equal(persistedTourAssignment.RecordID, ownerSpec.ID);
 
     const tourAdapter = new GuidedToursSurfaceAdapter();
     const appliedTour = tourAdapter.ApplyVariant({ DefaultTourID: 'tour-fallback', UserID: ownerSpec.ID }, tourAssignment);

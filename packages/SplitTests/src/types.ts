@@ -326,8 +326,8 @@ export interface RecordExposureResult {
 export interface PromoteVisitorInput {
   /** Anonymous `MJ: Visitors` ID being promoted. */
   VisitorID: string;
-  /** Resolved principal entity ID. */
-  PrincipalEntityID: string;
+  /** Resolved principal entity ID (optional when `TargetSubjectKind === 'User'`; resolved from `'MJ: Users'` metadata). */
+  PrincipalEntityID?: string | null;
   /** Resolved principal record ID. */
   PrincipalRecordID: string;
   /** Optional `SubjectKind` override (`'Principal'` or `'User'`, defaults to `'Principal'`). */

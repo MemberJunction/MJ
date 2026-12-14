@@ -35,6 +35,8 @@ export interface InMemorySplitTestProviderOptions {
   FailRunViewOnEntities?: string[];
   /** Optional entity names whose Save calls should fail with false. */
   FailSaveOnEntities?: string[];
+  /** When true, omits 'MJ: Users' from metadata (for testing missing-entity fail-loud behavior). */
+  OmitUsersEntity?: boolean;
 }
 
 export interface InMemorySplitTestProvider extends IMetadataProvider, IRunViewProvider {
@@ -61,6 +63,7 @@ export const TEST_ENTITY_IDS = {
   CommunicationActivities: '10000000-0000-0000-0000-000000000011',
   Contacts: '10000000-0000-0000-0000-000000000012',
   CommunicationLogs: '10000000-0000-0000-0000-000000000013',
+  Users: '10000000-0000-0000-0000-000000000014',
 } as const;
 
 export function CreateTestContextUser(id: string = '99999999-0000-0000-0000-000000000001'): UserInfo {
@@ -258,6 +261,32 @@ function evaluateSqlFilter(
   return true;
 }
 
+function isNonNullValue(value: unknown): boolean {
+  return value !== null && value !== undefined;
+}
+
+function validateDatabaseCheckConstraints(entityName: string, state: RowRecord): string | null {
+  if (entityName === 'MJ: Split Test Assignments') {
+    const hasEntity = isNonNullValue(state['EntityID']);
+    const hasRecord = isNonNullValue(state['RecordID']);
+    const hasVisitor = isNonNullValue(state['VisitorID']);
+    if (hasEntity !== hasRecord) {
+      return 'CHECK constraint violation: CK_SplitTestAssignment_EntityRecordPair';
+    }
+    if (!hasVisitor && !hasEntity) {
+      return 'CHECK constraint violation: CK_SplitTestAssignment_HasSubject';
+    }
+  }
+  if (entityName === 'MJ: Engagement Events') {
+    const hasPrincipalEntity = isNonNullValue(state['PrincipalEntityID']);
+    const hasPrincipalRecord = isNonNullValue(state['PrincipalRecordID']);
+    if (hasPrincipalEntity !== hasPrincipalRecord) {
+      return 'CHECK constraint violation: CK_EngagementEvent_PrincipalPair';
+    }
+  }
+  return null;
+}
+
 function createEntityProxy(
   entityName: string,
   tables: Map<string, RowRecord[]>,
@@ -297,6 +326,11 @@ function createEntityProxy(
       }
       if (options.FailSaveOnEntities?.includes(entityName)) {
         recordObj['LatestResult'] = { CompleteMessage: `Simulated save failure on ${entityName}` };
+        return false;
+      }
+      const constraintViolation = validateDatabaseCheckConstraints(entityName, state);
+      if (constraintViolation) {
+        recordObj['LatestResult'] = { CompleteMessage: constraintViolation };
         return false;
       }
       const rows = tables.get(entityName) ?? [];
@@ -403,6 +437,9 @@ export function CreateInMemorySplitTestProvider(
     makeEntityInfo(TEST_ENTITY_IDS.CommunicationLogs, 'MJ: Communication Logs'),
     makeEntityInfo(TEST_ENTITY_IDS.Contacts, 'Contacts', ['ID'], ['Name', 'Region', 'Tier', 'Email']),
   ];
+  if (!options.OmitUsersEntity) {
+    entities.push(makeEntityInfo(TEST_ENTITY_IDS.Users, 'MJ: Users', ['ID'], ['Name', 'Email', 'Type']));
+  }
 
   const tables = new Map<string, RowRecord[]>();
   for (const entity of entities) {
