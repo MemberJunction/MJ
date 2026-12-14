@@ -2229,7 +2229,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * its list here in the same PR.
      *
      * - `vwAIUsageFacts` — the AI usage fact view behind the `MJ/AI/AIUsage*` queries and
-     *   `CalculateRunCost` (AI > Analytics).
+     *   `CalculateRunCost` (AI > Analytics). It reads those entities' base tables, so the gate
+     *   still refuses it for non-Owner users while RLS rollout enforces any of them (the default
+     *   `sensitive` mode does): the gate cannot confirm the view applies their row-level security.
      * - `flyway_schema_history` — Flyway's own table, read by `Server Installed Version History` and
      *   `Predictive Studio: Schema Column Fingerprint`; holds no entity data.
      * - `sys.columns` — the SQL Server catalog the fingerprint query checksums; holds no entity data.

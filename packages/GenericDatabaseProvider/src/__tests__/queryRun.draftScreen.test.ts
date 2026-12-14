@@ -831,6 +831,23 @@ describe('Approved saved queries over declared non-entity relations (#7624)', ()
     it('keeps refusing a draft over a declared relation for a user who cannot approve', async () => {
         expect((await run(provider, 'SELECT HourBucket FROM [__mj].[vwAIUsageFacts]', uiUser, 'Pending')).ErrorMessage).toBe(UNAVAILABLE);
     });
+    it('refuses a declared relation reading an entity whose base table row-level security protects', () => {
+        const sql = 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts]';
+        const dialect = ClientClauseScreen.DialectFor(provider);
+        const promptRuns = provider.Entities.find((e) => e.Name === 'MJ: AI Prompt Runs');
+        const table = `${promptRuns?.SchemaName}.${promptRuns?.BaseTable}`.toLowerCase();
+
+        expect(() => ClientClauseScreen.ResolveStatementEntities(sql, provider.Entities, dialect, 'saved query', new Set([table]), { AllowDeclaredRelations: true }))
+            .toThrow(/declared relation '__mj\.vwAIUsageFacts' reads 'MJ: AI Prompt Runs', whose rows are protected by row-level security/);
+    });
+
+    it('still admits a declared relation that reads no entity while row-level security protects other tables', () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj_BizAppsCommon', ObjectName: 'fnBusinessToday', ReadsEntities: [] });
+        const dialect = ClientClauseScreen.DialectFor(provider);
+        const read = ClientClauseScreen.ResolveStatementEntities(BUSINESS_TODAY, provider.Entities, dialect, 'saved query', new Set(['aipromptrun', '__mj.aipromptrun']), { AllowDeclaredRelations: true });
+        expect(read.map(e => e.Name)).toEqual(['MJ: Users']);
+    });
+
     it('honors declarations only for saved queries, never for caller-written SQL such as an agent\'s ad-hoc query', () => {
         const sql = 'SELECT COUNT(*) AS Runs FROM [__mj].[vwAIUsageFacts]';
         const dialect = ClientClauseScreen.DialectFor(provider);
