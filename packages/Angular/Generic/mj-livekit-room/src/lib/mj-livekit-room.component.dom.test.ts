@@ -45,6 +45,7 @@ import {
   LIVEKIT_SELF_VIEW_HIDDEN_PREF_KEY,
 } from './mj-livekit-room.component';
 import { RecordingPolicyService } from './meetings/recording-policy.service';
+import { MeetVoicesForModel } from './meetings/meet-model-voice-picker.component';
 
 type TestInputValue = string | number | boolean | object | null | undefined;
 
@@ -620,6 +621,43 @@ describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
     expect(endRoom).not.toHaveBeenCalled();
   });
 
+  it('renders a sent chat message once after the save returns a different server ID', async () => {
+    const serverId = 'C0FFEE00-0000-4000-8000-0000000000AA';
+    const send = vi.spyOn(GraphQLMeetingClient.prototype, 'SendMeetingChatMessage').mockResolvedValue({
+      Success: true,
+      Message: {
+        ID: serverId,
+        MeetingID: 'mtg-1',
+        SenderUserID: 'user-1',
+        SenderIdentity: 'user_user-1',
+        SenderDisplayName: 'Me',
+        Scope: 'Everyone',
+        Body: 'Hello room',
+        SentAt: new Date().toISOString(),
+        IsDeleted: false,
+      },
+    });
+    const f = render('mtg-1');
+    const room = f.debugElement.query(By.directive(LiveKitRoomComponent)).componentInstance as LiveKitRoomComponent;
+    room.OnSendComposedChat({ Text: 'Hello room', Scope: 'Everyone' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    await f.whenStable();
+    f.detectChanges();
+    expect(room.ChatMessages.map((m) => m.Text)).toEqual(['Hello room']);
+    expect(room.ChatMessages[0].ID).toBe(serverId);
+  });
+
+  it('projects the in-room controls as one action strip inside the room footer, above the control bar', () => {
+    const f = render('mtg-1');
+    const strip = f.nativeElement.querySelector('[data-testid="mj-action-strip"]') as HTMLElement | null;
+    expect(strip).not.toBeNull();
+    expect(strip?.closest('.lk-room__footer')).not.toBeNull();
+    expect(strip?.querySelector('[data-testid="mj-agents-control"]')).not.toBeNull();
+    const footer = strip?.closest('.lk-room__footer') as HTMLElement;
+    const children = Array.from(footer.children);
+    expect(children.indexOf(strip as HTMLElement)).toBeLessThan(children.findIndex((c) => c.tagName.toLowerCase() === 'mj-livekit-control-bar'));
+  });
+
   it('ends only the room when it belongs to no meeting', async () => {
     const endMeeting = vi.spyOn(GraphQLMeetingClient.prototype, 'EndMeeting');
     const endRoom = vi.spyOn(GraphQLLiveKitClient.prototype, 'EndRoom').mockResolvedValue(true);
@@ -741,8 +779,10 @@ describe('MJLiveKitRoomComponent: what the agent sees, in a meeting (DOM)', () =
 });
 
 /**
- * DOM spec for the "Add an agent" voice list: one option per persona, so two personas sharing a voice id (Puck, and Ben:
- * Puck's voice with a face) are two options, only the picked one shows picked, and either sends the voice id.
+ * DOM spec for the "Add an agent" voice list (`mj-dropdown` in `mj-meet-model-voice-picker`): one option per persona, so
+ * two personas sharing a voice id (Puck, and Ben: Puck's voice with a face) are two options, only the picked one shows
+ * picked, either sends the voice id, the one with a face marks it (camera icon + "Comes with an avatar") and sends its
+ * avatar, and a model switch clears the voice.
  */
 describe('MJLiveKitRoomComponent: the add-agent voice list (DOM)', () => {
   const MODELS: RealtimeModelVoices[] = [
@@ -751,22 +791,37 @@ describe('MJLiveKitRoomComponent: the add-agent voice list (DOM)', () => {
       ModelName: 'Live Voice Model',
       Voices: [
         { ID: 'Puck', Name: 'Puck', PersonaID: 'p-puck' },
-        { ID: 'Puck', Name: 'Ben', PersonaID: 'p-ben', AvatarID: 'Ben' },
+        { ID: 'Puck', Name: 'Ben', PersonaID: 'p-ben', AvatarID: 'Ben', PreviewImageURL: 'https://img.test/ben.png' },
         { ID: 'Kore', Name: 'Kore' },
       ],
     },
+    { ModelID: 'model-b', ModelName: 'Fast Voice Model', Voices: [{ ID: 'Sky', Name: 'Sky' }] },
   ];
   beforeEach(() => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
     vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents').mockResolvedValue([]);
   });
   afterEach(() => {
     vi.restoreAllMocks();
     clearOverlayContainers();
   });
 
+  const refresh = (f: ComponentFixture<MJLiveKitRoomComponent>) => {
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    f.detectChanges();
+  };
+  const settle = async (f: ComponentFixture<MJLiveKitRoomComponent>) => {
+    for (let i = 0; i < 3; i++) {
+      await Promise.resolve();
+    }
+    refresh(f);
+    await f.whenStable(); // ngModel writes the dropdown's value in a microtask
+    refresh(f);
+  };
+
   /** The binding in an agent room with the agents panel open and a voice model chosen for the next agent. */
-  const render = () => {
+  const render = async (inputs: Record<string, TestInputValue> = {}) => {
     const f = renderComponentFixture(MJLiveKitRoomComponent, {
       providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fakeController() }],
       inputs: {
@@ -776,64 +831,167 @@ describe('MJLiveKitRoomComponent: the add-agent voice list (DOM)', () => {
         CanPickModelVoice: true,
         AvailableModels: MODELS,
         AvailableAgents: [{ ID: 'agent-2', Name: 'Writing Coach' }],
+        ...inputs,
       },
     });
     f.componentInstance.ServerUrl = 'wss://example.test';
     f.componentInstance.Token = 'token';
     f.componentInstance.ResolvedRoomName = 'room-1';
     f.componentInstance.ShowAgentsPanel = true;
-    f.componentInstance.AddModelId = 'model-a';
-    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
-    f.detectChanges();
+    f.componentInstance.OnAddModelPicked('model-a');
+    await settle(f);
     return f;
   };
-  const voiceSelect = (f: ReturnType<typeof render>) => f.nativeElement.querySelector('select[title="Voice (dev override)"]') as HTMLSelectElement;
-  /** Picks the option at `index` (0 is "Default voice") the way the browser does. */
-  const pick = (f: ReturnType<typeof render>, index: number) => {
-    const select = voiceSelect(f);
-    select.selectedIndex = index;
-    select.dispatchEvent(new Event('change'));
-    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
-    f.detectChanges();
+  type Fixture = ComponentFixture<MJLiveKitRoomComponent>;
+  const voicePicker = (f: Fixture) => f.nativeElement.querySelector('[data-testid="mj-agents-add-voice"]') as HTMLElement;
+  const trigger = (f: Fixture) => voicePicker(f).querySelector('.mj-dropdown') as HTMLElement | null;
+  const openList = (f: Fixture) => {
+    trigger(f)!.click();
+    refresh(f);
   };
-  const picked = (f: ReturnType<typeof render>) =>
-    Array.from(voiceSelect(f).options).filter((o) => o.selected).map((o) => o.textContent?.trim());
+  const closeList = (f: Fixture) => {
+    const backdrop = document.querySelector('.mj-dropdown-backdrop') as HTMLElement | null;
+    backdrop?.click();
+    refresh(f);
+  };
+  const optionNames = () => overlayQueryAll('.mj-dropdown-option').map((o) => o.querySelector('.mj-mvp__voice-name')?.textContent?.trim() ?? o.textContent?.trim());
+  /** Picks the option named `name` ("Default voice" for none) the way a user does. */
+  const pick = async (f: Fixture, name: string) => {
+    openList(f);
+    const option = overlayQueryAll('.mj-dropdown-option').find((o) =>
+      (o.querySelector('.mj-mvp__voice-name')?.textContent?.trim() ?? o.textContent?.trim()) === name,
+    ) as HTMLElement;
+    option.click();
+    await settle(f);
+  };
+  const picked = (f: Fixture) => {
+    openList(f);
+    const names = overlayQueryAll('.mj-dropdown-option[aria-selected="true"]').map(
+      (o) => o.querySelector('.mj-mvp__voice-name')?.textContent?.trim() ?? o.textContent?.trim(),
+    );
+    closeList(f);
+    return names;
+  };
   /** Closes and reopens the agents panel, which draws the voice list again from the picker's state. */
-  const redrawPanel = (f: ReturnType<typeof render>) => {
+  const redrawPanel = async (f: Fixture) => {
     for (const open of [false, true]) {
       f.componentInstance.ShowAgentsPanel = open;
-      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
-      f.detectChanges();
+      refresh(f);
     }
+    await settle(f);
   };
 
-  it('lists two personas that share a voice id as two options, with no duplicate keys', () => {
+  it('lists two personas that share a voice id as two options, with no duplicate keys', async () => {
     const warn = vi.spyOn(console, 'warn');
-    const f = render();
-    expect(Array.from(voiceSelect(f).options).map((o) => o.textContent?.trim())).toEqual(['Default voice', 'Puck', 'Ben', 'Kore']);
+    const f = await render();
+    openList(f);
+    expect(optionNames()).toEqual(['Default voice', 'Puck', 'Ben', 'Kore']);
     // Angular checks the keys when it updates a drawn list, not when it first draws one: check the list again.
-    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
-    f.detectChanges();
+    refresh(f);
     expect(warn.mock.calls.some((call) => String(call[0]).includes('NG0955'))).toBe(false);
   });
 
-  it('shows only the picked option as picked, and either one sends the voice id', () => {
-    const f = render();
-    pick(f, 2);
+  it('shows only the picked option as picked, and either one sends the voice id', async () => {
+    const f = await render();
+    await pick(f, 'Ben');
     expect(picked(f)).toEqual(['Ben']);
     expect(f.componentInstance.AddVoice).toBe('Puck');
 
-    pick(f, 1);
+    await pick(f, 'Puck');
     expect(picked(f)).toEqual(['Puck']);
     expect(f.componentInstance.AddVoice).toBe('Puck');
 
     // Drawn again (the panel closed and reopened), the list still shows the picked persona, not every match of its id.
-    redrawPanel(f);
+    await redrawPanel(f);
     expect(picked(f)).toEqual(['Puck']);
 
-    pick(f, 0);
+    await pick(f, 'Default voice');
     expect(f.componentInstance.AddVoice).toBeNull();
     expect(f.componentInstance.AddVoiceOption).toBeNull();
+  });
+
+  it('marks the voice that comes with an avatar (preview image + camera icon) and says so when it is picked', async () => {
+    const f = await render();
+    openList(f);
+    const ben = overlayQueryAll('.mj-dropdown-option').find((o) => o.textContent?.includes('Ben')) as HTMLElement;
+    expect(ben.querySelector('.mj-mvp__voice-avatar .fa-video')).not.toBeNull();
+    expect((ben.querySelector('.mj-mvp__voice-image') as HTMLImageElement).getAttribute('src')).toBe('https://img.test/ben.png');
+    const puck = overlayQueryAll('.mj-dropdown-option').find((o) => o.querySelector('.mj-mvp__voice-name')?.textContent?.trim() === 'Puck') as HTMLElement;
+    expect(puck.querySelector('.fa-video')).toBeNull();
+    closeList(f);
+
+    const hint = () => voicePicker(f).querySelector('[aria-live="polite"]') as HTMLElement;
+    expect(hint().textContent?.trim()).toBe('');
+    await pick(f, 'Ben');
+    expect(hint().textContent).toContain('Comes with an avatar');
+    expect(f.componentInstance.AddAvatarId).toBe('Ben');
+    await pick(f, 'Kore');
+    expect(hint().textContent?.trim()).toBe('');
+    expect(f.componentInstance.AddAvatarId).toBeNull();
+  });
+
+  it('clears the voice and its avatar when the model changes, and lists the new model\'s voices', async () => {
+    const f = await render();
+    await pick(f, 'Ben');
+    const model = voicePicker(f).querySelector('[data-testid="mj-mvp-model"]') as HTMLSelectElement;
+    model.value = 'model-b';
+    model.dispatchEvent(new Event('change'));
+    await settle(f);
+    expect(f.componentInstance.AddModelId).toBe('model-b');
+    expect(f.componentInstance.AddVoice).toBeNull();
+    expect(f.componentInstance.AddVoiceOption).toBeNull();
+    expect(f.componentInstance.AddAvatarId).toBeNull();
+    openList(f);
+    expect(optionNames()).toEqual(['Default voice', 'Sky']);
+  });
+
+  it('offers voices with "Default model" (the first model\'s) and to users who cannot pick a model', async () => {
+    const f = await render({ CanPickModelVoice: false, AvailableModels: [MODELS[0]] });
+    f.componentInstance.OnAddModelPicked(null);
+    await settle(f);
+    expect(voicePicker(f).querySelector('[data-testid="mj-mvp-model"]')).toBeNull();
+    expect(trigger(f)).not.toBeNull();
+    openList(f);
+    expect(optionNames()).toEqual(['Default voice', 'Puck', 'Ben', 'Kore']);
+  });
+
+  it('offers the model picker to everyone when there is a real choice, but never for an agent that forbids it', async () => {
+    const f = await render({
+      CanPickModelVoice: false,
+      AvailableAgents: [
+        { ID: 'agent-2', Name: 'Writing Coach' },
+        { ID: 'agent-3', Name: 'Locked', AllowModelOverride: false },
+      ],
+    });
+    expect(voicePicker(f).querySelector('[data-testid="mj-mvp-model"]')).not.toBeNull();
+    f.componentInstance.OnAddTargetSelected('agent-3');
+    await settle(f);
+    expect(f.componentInstance.ShowAddModelPicker).toBe(false);
+    expect(f.componentInstance.AddModelId).toBeNull();
+    expect(voicePicker(f).querySelector('[data-testid="mj-mvp-model"]')).toBeNull();
+    // Voices remain (the first model's) even with the model locked.
+    expect(trigger(f)).not.toBeNull();
+  });
+
+  it('sends the picked voice and its avatar when adding the agent, and resets the pickers after', async () => {
+    const start = vi.spyOn(GraphQLLiveKitClient.prototype, 'StartAgentRoomSession').mockResolvedValue({
+      Success: true,
+      SessionBridgeID: 'bridge-9',
+      RoomName: 'room-1',
+      ServerUrl: 'wss://example.test',
+      ClientToken: 't',
+      Identity: 'me',
+    });
+    const f = await render({ AgentID: 'co-agent' });
+    await pick(f, 'Ben');
+    f.componentInstance.OnAddTargetSelected('agent-2');
+    await f.componentInstance.AddAgent();
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ RealtimeModelID: 'model-a', RealtimeVoice: 'Puck', PreferredAvatarId: 'Ben', TargetAgentID: 'agent-2' }),
+    );
+    expect(f.componentInstance.AddVoiceOption).toBeNull();
+    expect(f.componentInstance.AddAvatarId).toBeNull();
+    expect(f.componentInstance.AddModelId).toBeNull();
   });
 });
 
@@ -1848,5 +2006,23 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       expect(f.componentInstance.CanAutoConnectRoom).toBe(true);
       expect(controller.Connect).toHaveBeenCalledTimes(1);
     });
+  });
+});
+
+describe('MeetVoicesForModel: "Default model" follows the agent\'s configured Realtime model', () => {
+  const models: RealtimeModelVoices[] = [
+    { ModelID: 'AAAAAAAA-0000-4000-8000-000000000001', ModelName: 'First Live', Voices: [{ ID: 'alloy', Name: 'Alloy' }] },
+    { ModelID: 'BBBBBBBB-0000-4000-8000-000000000002', ModelName: 'Gemini Live', Voices: [{ ID: 'puck', Name: 'Puck' }] },
+  ];
+
+  it("offers the agent's configured model's voices (by ID, any case, or by name) when no model is picked", () => {
+    expect(MeetVoicesForModel(models, null, 'bbbbbbbb-0000-4000-8000-000000000002').map((v) => v.ID)).toEqual(['puck']);
+    expect(MeetVoicesForModel(models, null, 'gemini live').map((v) => v.ID)).toEqual(['puck']);
+  });
+
+  it('falls back to the first model when the agent has no (or an unknown) configured model, and lets a pick win', () => {
+    expect(MeetVoicesForModel(models, null, null).map((v) => v.ID)).toEqual(['alloy']);
+    expect(MeetVoicesForModel(models, null, 'missing-model').map((v) => v.ID)).toEqual(['alloy']);
+    expect(MeetVoicesForModel(models, 'AAAAAAAA-0000-4000-8000-000000000001', 'gemini live').map((v) => v.ID)).toEqual(['alloy']);
   });
 });

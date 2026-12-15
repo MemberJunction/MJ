@@ -385,7 +385,7 @@
    never painted over. They stay below modal backdrops (z 60) and the bar's leave/reaction menus (z 60-62). */
 .lk-room__device-popover {
   position: absolute;
-  bottom: 64px;
+  bottom: calc(100% + 6px); /* above the whole footer, including any projected action strip */
   left: 50%;
   transform: translateX(-50%);
   z-index: 55;
@@ -424,7 +424,7 @@
 /* Layout switcher popover */
 .lk-room__layout-popover {
   position: absolute;
-  bottom: 64px;
+  bottom: calc(100% + 6px); /* above the whole footer, including any projected action strip */
   left: 50%;
   transform: translateX(-50%);
   z-index: 55;

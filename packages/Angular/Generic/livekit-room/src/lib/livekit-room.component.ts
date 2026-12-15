@@ -352,6 +352,8 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public HideNonVideo = false;
   /** True when the local user is host/co-host and may pin Host Spotlight via `mj.roomState`. */
   @Input() public IsHost = false;
+  /** Show a "Remove" control on AI agent rows in the participants panel (emits {@link RemoveAgent}). */
+  @Input() public CanRemoveAgent = false;
   /** Show the live captions dock and control-bar button. */
   @Input() public ShowCaptions = true;
   /** Show floating emoji reaction tray in the control bar. */
@@ -411,6 +413,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
    * {@link CanEndForAll}). The host should tear down the meeting (e.g. stop all agents), then disconnect.
    */
   @Output() public EndForAll = new EventEmitter<void>();
+  /**
+   * The user asked to remove an AI agent participant from the meeting (the participants panel's "Remove" control, shown
+   * when {@link CanRemoveAgent}). The host stops that agent's session; this component only reports the request.
+   */
+  @Output() public RemoveAgent = new EventEmitter<LiveKitParticipantView>();
   /**
    * The user asked to let agents see their camera and shared screen (`true`) or to stop (`false`). The room changes
    * nothing itself: the host records the choice (in a LiveKit room, the server sets the person's attribute), and the
@@ -528,6 +535,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public SharePanels: readonly MediaSharePanel[] = [];
   /** The accumulated chat messages. */
   public ChatMessages: LiveKitChatMessage[] = [];
+  /**
+   * Lower-cased client IDs of chat messages this participant sent. A reconciled message trades its client ID for the
+   * persisted one, so an echo of the wire payload (which still carries the client ID) is recognised here and dropped.
+   */
+  private sentChatMessageIds = new Set<string>();
   /** The unread chat count (since the chat panel was last open). */
   public UnreadChatCount = 0;
   /** Which side panel is currently open. */
@@ -1165,11 +1177,36 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public SetArchivedChatMessages(messages: LiveKitChatMessage[]): void {
     const byKey = new Map<string, LiveKitChatMessage>();
     for (const msg of [...messages, ...this.ChatMessages]) {
-      const key = msg.ID ?? `${msg.SenderIdentity ?? msg.Sender}:${msg.Timestamp}:${msg.Text}`;
+      // IDs compare case-insensitively: SQL Server returns UUIDs upper-case, PostgreSQL and the browser lower-case.
+      const key = msg.ID?.toLowerCase() ?? `${msg.SenderIdentity ?? msg.Sender}:${msg.Timestamp}:${msg.Text}`;
       const prev = byKey.get(key);
       byKey.set(key, prev ? { ...prev, ...msg } : msg);
     }
     this.ChatMessages = Array.from(byKey.values()).sort((a, b) => a.Timestamp - b.Timestamp);
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Replaces the optimistic message appended by {@link OnSendComposedChat} (client ID `clientMessageId`) with its
+   * persisted record, in place, so the message renders once. When the optimistic entry is gone, or the persisted ID is
+   * already present (archive hydration or an echo raced the save), the saved record is merged without duplicating it.
+   */
+  public ReconcileSentChatMessage(clientMessageId: string, saved: LiveKitChatMessage): void {
+    const savedId = saved.ID?.toLowerCase();
+    const clientId = clientMessageId.toLowerCase();
+    const optimistic = this.ChatMessages.find((m) => m.ID?.toLowerCase() === clientId);
+    const alreadySaved = savedId != null && this.ChatMessages.some((m) => m.ID?.toLowerCase() === savedId);
+    if (optimistic && !alreadySaved) {
+      this.ChatMessages = this.ChatMessages.map((m) => (m === optimistic ? { ...optimistic, ...saved, NotSent: optimistic.NotSent } : m));
+    } else {
+      const withoutOptimistic = this.ChatMessages.filter((m) => m !== optimistic);
+      this.ChatMessages = savedId
+        ? withoutOptimistic.map((m) => (m.ID?.toLowerCase() === savedId ? { ...m, ...saved } : m))
+        : withoutOptimistic;
+      if (!alreadySaved) {
+        this.ChatMessages = [...this.ChatMessages, saved].sort((a, b) => a.Timestamp - b.Timestamp);
+      }
+    }
     this.cdr.markForCheck();
   }
 
@@ -1198,8 +1235,9 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       Reactions: [],
     };
     this.ChatMessages = [...this.ChatMessages, message];
+    this.sentChatMessageIds.add(id.toLowerCase());
     this.cdr.markForCheck();
-    this.ChatComposed.emit(req);
+    this.ChatComposed.emit({ ...req, ClientMessageID: id });
 
     // Broadcast non-DM chat over chunk-free LiveKit Text Streams; target DM explicitly when recipient identity is set
     const wirePayload = JSON.stringify({
@@ -1978,8 +2016,20 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     }
   }
 
+  /** True when an inbound chat message is this participant's own `mj.chat` payload echoed back (already rendered locally). */
+  private isOwnChatEcho(message: LiveKitChatMessage): boolean {
+    if (message.ID && this.sentChatMessageIds.has(message.ID.toLowerCase())) {
+      return true;
+    }
+    const localIdentity = this.State.Local?.Identity;
+    return message.ID != null && localIdentity != null && message.SenderIdentity === localIdentity;
+  }
+
   /** Appends a received chat message (deduped by ID), bumps unread count when closed, and emits {@link ChatMessage}. */
   private addChatMessage(message: LiveKitChatMessage): void {
+    if (this.isOwnChatEcho(message)) {
+      return;
+    }
     if (message.ID) {
       const existingIds = new Set(
         this.ChatMessages.map((m) => m.ID?.toLowerCase()).filter((id): id is string => Boolean(id)),

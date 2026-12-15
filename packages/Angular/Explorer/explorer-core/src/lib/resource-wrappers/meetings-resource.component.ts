@@ -7,6 +7,8 @@ import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
+  type RealtimeModelVoices,
+  type RealtimeVoiceOption,
   type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
 import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
@@ -19,7 +21,8 @@ import type {
   MeetReplayRequestedEventArgs,
   MeetingReplayWhiteboardItem,
 } from '@memberjunction/ng-mj-livekit-room';
-import { LoadMeetAgentCatalog } from '@memberjunction/ng-mj-livekit-room';
+import { LoadMeetAgentCatalog, MeetVoiceAvatarId, ShowMeetModelPicker } from '@memberjunction/ng-mj-livekit-room';
+import { LoadMeetRealtimeModels, ResolveCanPickRealtimeModel } from './meet-model-voice-access';
 import {
   BIZAPPS_MEETINGS_ENTITY_NAME,
   BuildBusinessRecordCompositeKey,
@@ -48,6 +51,10 @@ export interface MeetHomeAgentOption {
   Name: string;
   /** Short description shown under the name in the picker. */
   Description?: string | null;
+  /** Whether a user may pick this agent's Realtime model (`realtime.allowUserModelOverride`); absent = allowed. */
+  AllowModelOverride?: boolean;
+  /** The agent's configured Realtime model (`realtime.modelID` / `modelPreference`), or `null` when none. */
+  DefaultModelId?: string | null;
 }
 
 /** How long the invitation toast's "Copied!" confirmation shows before reverting to "Copy Link" (UX flash, ms). */
@@ -120,6 +127,11 @@ export function LoadMeetingsResource(): void {
             [TargetAgentID]="SelectedAgentID"
             [AgentName]="SelectedAgentName"
             [AvailableAgents]="AvailableAgents"
+            [RealtimeModelID]="SelectedModelId"
+            [RealtimeVoice]="SelectedVoice"
+            [PreferredAvatarId]="SelectedAvatarId"
+            [CanPickModelVoice]="CanPickModelVoice"
+            [AvailableModels]="RealtimeModels"
             [EnableAgentManagement]="true"
             [Provider]="ProviderToUse"
             [StartWithMicrophone]="StartWithMic"
@@ -139,6 +151,8 @@ export function LoadMeetingsResource(): void {
             [ExternalInviteUrl]="GeneratedInviteUrl"
             [InitialParticipants]="ActiveMeeting?.Participants ?? []"
             [ShowAgentState]="true"
+            [ShowWhiteboard]="true"
+            [EnablePinning]="true"
             [EnableLayoutSwitcher]="true"
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
@@ -167,6 +181,7 @@ export function LoadMeetingsResource(): void {
             <mj-meeting-lobby
               [Meeting]="ActiveMeeting"
               [Provider]="ProviderToUse"
+              [ShowBackButton]="false"
               (JoinPrefsConfirmed)="OnJoinConfirmed($event)"
               (Cancelled)="OnLobbyCancelled()"
             ></mj-meeting-lobby>
@@ -277,6 +292,20 @@ export function LoadMeetingsResource(): void {
                 [Disabled]="Starting"
                 (SelectedAgentIDChange)="OnAgentSelected($event)"
               ></mj-meet-agent-picker>
+              @if (SelectedAgentID) {
+                <mj-meet-model-voice-picker
+                  class="mj-mtg-home__agent-model-voice"
+                  data-testid="meet-home-agent-model-voice"
+                  [Models]="RealtimeModels"
+                  [ShowModelPicker]="ShowModelPicker"
+                  [ModelId]="SelectedModelId"
+                  [DefaultModelId]="SelectedAgentDefaultModelId"
+                  [Voice]="SelectedVoiceOption"
+                  [Disabled]="Starting"
+                  (ModelIdChange)="OnModelPicked($event)"
+                  (VoiceChange)="OnVoicePicked($event)"
+                ></mj-meet-model-voice-picker>
+              }
               <button
                 mjButton
                 type="button"
@@ -545,6 +574,9 @@ export function LoadMeetingsResource(): void {
         display: block;
         width: 100%;
       }
+      .mj-mtg-home__agent-model-voice:empty {
+        display: none;
+      }
       .mj-mtg-home__list-section {
         display: flex;
         flex-direction: column;
@@ -682,9 +714,26 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public SelectedAgentID: string | null = null;
   /** The active Realtime co-agent — the voice that brings an AI agent into a room (`null` until loaded / when none). */
   public RealtimeCoAgentID: string | null = null;
+  /**
+   * Whether the user holds `Realtime: Advanced Session Controls` (may always pick a Realtime model; others see the model
+   * picker only when there is a real choice). Everyone may pick a voice.
+   */
+  public CanPickModelVoice = false;
+  /** Active Realtime models + their voices, loaded for every Meet user (voice picking). */
+  public RealtimeModels: RealtimeModelVoices[] = [];
+  /** The Realtime model chosen for the agent (`null` = "Default model"). */
+  public SelectedModelId: string | null = null;
+  /** The chosen voice's provider-native id (`null` = "Default voice"). */
+  public SelectedVoice: string | null = null;
+  /** The chosen voice option (by identity: two personas can share a voice id), or `null`. */
+  public SelectedVoiceOption: RealtimeVoiceOption | null = null;
+  /** The avatar that comes with the chosen voice, sent as the agent's preferred avatar (`null` = the agent's own). */
+  public SelectedAvatarId: string | null = null;
   /** True briefly after the invitation link is copied from the toast (drives its "Copied!" flash). */
   public InviteLinkCopied = false;
   private inviteCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set on destroy so a late invite/clipboard completion never runs `detectChanges` on a destroyed view. */
+  private inviteViewDestroyed = false;
 
   /**
    * The `AgentID` the room starts agents with. The server requires one for every agent start — the initial agent and any
@@ -693,6 +742,23 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
    */
   public get LiveAgentID(): string | null {
     return this.RealtimeCoAgentID ?? this.SelectedAgentID;
+  }
+
+  /** The chosen agent's configured Realtime model, so "Default model" offers that model's voices; `null` when none. */
+  public get SelectedAgentDefaultModelId(): string | null {
+    const id = this.SelectedAgentID;
+    return id ? (this.AvailableAgents.find((a) => UUIDsEqual(a.ID, id))?.DefaultModelId ?? null) : null;
+  }
+
+  /** Whether the chosen agent lets the user pick its Realtime model (`AllowModelOverride !== false`). */
+  public get SelectedAgentAllowsModelOverride(): boolean {
+    const id = this.SelectedAgentID;
+    return !id || this.AvailableAgents.find((a) => UUIDsEqual(a.ID, id))?.AllowModelOverride !== false;
+  }
+
+  /** Whether the Meet Home model picker shows (see `ShowMeetModelPicker`). */
+  public get ShowModelPicker(): boolean {
+    return ShowMeetModelPicker(this.CanPickModelVoice, this.RealtimeModels, this.SelectedAgentAllowsModelOverride);
   }
 
   /** The chosen agent's display name (the room's name for the bot), or `null` for a people-only meeting. */
@@ -771,7 +837,42 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     super.ngOnInit();
     this.registerAgentClientTools();
     this.publishAgentContext();
+    void this.loadModelVoiceOptions();
     void this.initialize();
+  }
+
+  /**
+   * Resolves the model-picking authorization (with `RealtimeAgentPickerComponent`'s one-time current-user refresh) and
+   * loads the Realtime models + voices for every user. Best-effort: failures leave the pickers hidden.
+   */
+  private async loadModelVoiceOptions(): Promise<void> {
+    const provider = this.ProviderToUse;
+    const [canPick, models] = await Promise.all([ResolveCanPickRealtimeModel(provider), LoadMeetRealtimeModels(provider)]);
+    this.CanPickModelVoice = canPick;
+    this.RealtimeModels = models;
+    this.cdr.markForCheck();
+  }
+
+  /** Records the model choice (`null` = "Default model"); clears the voice so it can't outlive the switch. */
+  public OnModelPicked(modelId: string | null): void {
+    this.SelectedModelId = modelId;
+    this.OnVoicePicked(null);
+  }
+
+  /** Records the voice choice: the option itself, its voice id, and the avatar that comes with it. */
+  public OnVoicePicked(option: RealtimeVoiceOption | null): void {
+    this.SelectedVoiceOption = option;
+    this.SelectedVoice = option?.ID ?? null;
+    this.SelectedAvatarId = MeetVoiceAvatarId(option);
+    this.cdr.markForCheck();
+  }
+
+  /** Clears the model, voice and avatar choice (no agent, or one that forbids the chosen model). */
+  private resetModelVoice(): void {
+    this.SelectedModelId = null;
+    this.SelectedVoice = null;
+    this.SelectedVoiceOption = null;
+    this.SelectedAvatarId = null;
   }
 
   /** Switches the Meet Home hub filter tab (`all` | `upcoming` | `past`). */
@@ -948,6 +1049,11 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   /** Records the agent chosen in the Meet Home picker (`null` = people-only meeting). */
   public OnAgentSelected(agentID: string | null): void {
     this.SelectedAgentID = agentID;
+    if (!agentID) {
+      this.resetModelVoice();
+    } else if (!this.SelectedAgentAllowsModelOverride && this.SelectedModelId) {
+      this.OnModelPicked(null);
+    }
     this.cdr.markForCheck();
   }
 
@@ -957,6 +1063,9 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.RealtimeCoAgentID = catalog.CoAgentID;
     if (this.SelectedAgentID && !this.AvailableAgents.some((a) => UUIDsEqual(a.ID, this.SelectedAgentID!))) {
       this.SelectedAgentID = null;
+      this.resetModelVoice();
+    } else if (!this.SelectedAgentAllowsModelOverride && this.SelectedModelId) {
+      this.OnModelPicked(null);
     }
   }
 
@@ -1307,6 +1416,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
     this.InviteError = null;
     this.InviteNotice = null;
+    this.renderInviteToast();
     try {
       const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
       const result = await client.CreateMeetingGuestInvite({
@@ -1314,7 +1424,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       });
       if (!result.Success || !result.RedemptionUrl) {
         this.InviteError = result.ErrorMessage || 'Could not generate a meeting invitation link.';
-        this.cdr.markForCheck();
+        this.renderInviteToast();
         return;
       }
       this.GeneratedInviteUrl = result.RedemptionUrl;
@@ -1324,7 +1434,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     } catch (err) {
       this.InviteError = err instanceof Error ? err.message : String(err);
     } finally {
-      this.cdr.markForCheck();
+      this.renderInviteToast();
     }
   }
 
@@ -1337,7 +1447,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     const copied = await this.writeToClipboard(url);
     if (!copied) {
       this.InviteNotice = 'Invitation link ready';
-      this.cdr.markForCheck();
+      this.renderInviteToast();
       return;
     }
     this.InviteNotice = 'Invitation link copied to clipboard';
@@ -1346,9 +1456,9 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.inviteCopiedTimer = setTimeout(() => {
       this.InviteLinkCopied = false;
       this.inviteCopiedTimer = null;
-      this.cdr.markForCheck();
+      this.renderInviteToast();
     }, INVITE_COPIED_FLASH_MS);
-    this.cdr.markForCheck();
+    this.renderInviteToast();
   }
 
   /** Dismisses the invitation toast (the link stays available to the room's own Copy link pill). */
@@ -1357,6 +1467,18 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.InviteLinkCopied = false;
     this.clearInviteCopiedTimer();
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Renders the invite toast now. The invite/copy handlers finish after async GraphQL and clipboard work, which can
+   * resolve outside a change-detection pass, so `markForCheck` alone left the toast unpainted until the next event.
+   */
+  private renderInviteToast(): void {
+    this.cdr.markForCheck();
+    if (this.inviteViewDestroyed) {
+      return;
+    }
+    this.cdr.detectChanges();
   }
 
   /** Writes `text` to the clipboard; `false` when the browser has no clipboard or blocks the write (e.g. unfocused frame). */
@@ -1405,6 +1527,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   override ngOnDestroy(): void {
+    this.inviteViewDestroyed = true;
     this.clearInviteCopiedTimer();
     if (this.activeSessionId) {
       this.resolveMeetSession()?.ClearSession(this.activeSessionId);

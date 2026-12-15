@@ -1,7 +1,7 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { MJAlertComponent, MJButtonDirective, MJDialogComponent } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJDialogComponent, MJDropdownComponent } from '@memberjunction/ng-ui-components';
 import { MJConversationOffersComponent } from '@memberjunction/ng-conversation-offers';
 import {
   MJLiveKitRoomComponent,
@@ -13,6 +13,7 @@ import {
   MeetQuickLaunchWidgetComponent,
   MJMeetingReplayComponent,
   MJMeetAgentPickerComponent,
+  MJMeetModelVoicePickerComponent,
 } from '@memberjunction/ng-mj-livekit-room';
 
 import { LiveKitRoomResource } from './livekit-room-resource.component';
@@ -47,6 +48,8 @@ import { MeetingsResource, LoadMeetingsResource } from './meetings-resource.comp
     MeetQuickLaunchWidgetComponent,
     MJMeetingReplayComponent,
     MJMeetAgentPickerComponent,
+    MJMeetModelVoicePickerComponent,
+    MJDropdownComponent,
   ],
   exports: [
     LiveKitRoomResource,

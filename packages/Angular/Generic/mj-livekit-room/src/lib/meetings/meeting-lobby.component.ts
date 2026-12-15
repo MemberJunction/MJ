@@ -125,18 +125,22 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
   template: `
     <div class="mj-mtg-lobby" data-testid="mj-meeting-lobby">
       <div class="mj-mtg-lobby__card">
-        <div class="mj-mtg-lobby__top-bar">
-          <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-lobby__back" (click)="OnBack()">
-            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
-            <span>Back to Meetings</span>
-          </button>
-          @if (WakeLockActive) {
-            <span class="mj-mtg-lobby__wakelock-pill" data-testid="greenroom-wakelock-active" title="Screen will stay awake during preview">
-              <i class="fa-solid fa-sun" aria-hidden="true"></i>
-              <span>Screen awake</span>
-            </span>
-          }
-        </div>
+        @if (ShowBackButton || WakeLockActive) {
+          <div class="mj-mtg-lobby__top-bar">
+            @if (ShowBackButton) {
+              <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-lobby__back" data-testid="greenroom-back-btn" (click)="OnBack()">
+                <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                <span>Back to Meetings</span>
+              </button>
+            }
+            @if (WakeLockActive) {
+              <span class="mj-mtg-lobby__wakelock-pill" data-testid="greenroom-wakelock-active" title="Screen will stay awake during preview">
+                <i class="fa-solid fa-sun" aria-hidden="true"></i>
+                <span>Screen awake</span>
+              </span>
+            }
+          </div>
+        }
 
         <div class="mj-mtg-lobby__content">
           <!-- Left: Live Green Room Preview & Hardware Controls -->
@@ -321,21 +325,6 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
                 </div>
               }
             </div>
-
-            <!-- Confirm action LEFT -->
-            <div class="mj-mtg-lobby__join-actions">
-              <button
-                type="button"
-                mjButton
-                Variant="primary"
-                class="mj-mtg-lobby__join-btn"
-                data-testid="greenroom-join-btn"
-                (click)="OnJoin()"
-              >
-                <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
-                <span>Join Now</span>
-              </button>
-            </div>
           </div>
 
           <!-- Right: Meeting Info & Roster -->
@@ -388,6 +377,22 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
                 </div>
               </div>
             }
+
+            <!-- Join sits in the info column, right under the meeting details, so it stays above the fold. -->
+            <div class="mj-mtg-lobby__join-actions">
+              <button
+                type="button"
+                mjButton
+                Variant="primary"
+                [FullWidth]="true"
+                class="mj-mtg-lobby__join-btn"
+                data-testid="greenroom-join-btn"
+                (click)="OnJoin()"
+              >
+                <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+                <span>Join Now</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -407,10 +412,10 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         background: var(--mj-bg-surface);
         border: 1px solid var(--mj-border-default);
         border-radius: var(--mj-radius-lg);
-        padding: var(--mj-space-5);
+        padding: var(--mj-space-4);
         display: flex;
         flex-direction: column;
-        gap: var(--mj-space-4);
+        gap: var(--mj-space-3);
       }
       .mj-mtg-lobby__top-bar {
         display: flex;
@@ -529,10 +534,9 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
       }
       .mj-mtg-lobby__join-actions {
         display: flex;
-        justify-content: flex-start;
-      }
-      .mj-mtg-lobby__join-btn {
-        min-width: 160px;
+        margin-top: var(--mj-space-2);
+        padding-top: var(--mj-space-3);
+        border-top: 1px solid var(--mj-border-subtle);
       }
       .mj-mtg-lobby__info-col {
         display: flex;
@@ -644,6 +648,11 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   @Input() public Meeting!: MeetingInfo;
   /** Optional metadata provider used to scope `UserInfoEngine`. */
   @Input() public Provider?: IMetadataProvider;
+  /**
+   * Whether the card shows its own "Back to Meetings" button. Hosts that already render a back control above the lobby
+   * (e.g. Explorer's Meet resource with "Back to Meet Home") set this to `false` so only one back button appears.
+   */
+  @Input() public ShowBackButton = true;
   /** Preset virtual background backdrops selectable in the Green Room. */
   @Input() public VirtualBackgroundPresets: readonly MJVirtualBackgroundPreset[] = DEFAULT_VIRTUAL_BACKGROUND_PRESETS;
 

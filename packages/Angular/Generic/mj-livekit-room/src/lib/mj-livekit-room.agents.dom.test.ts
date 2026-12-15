@@ -16,7 +16,9 @@ vi.mock('./meetings/meet-agent-catalog', async (importOriginal) => {
   return { ...actual, LoadMeetAgentCatalog: loadCatalog };
 });
 
-import { MJLiveKitRoomComponent } from './mj-livekit-room.component';
+import { By } from '@angular/platform-browser';
+import { LiveKitRoomComponent } from '@memberjunction/ng-livekit-room';
+import { MJLiveKitRoomComponent, MergeAgentsInRoom, type AgentInRoom } from './mj-livekit-room.component';
 
 type TestInputValue = string | number | boolean | object | null | undefined;
 
@@ -123,6 +125,8 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
     vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
     vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
     loadCatalog.mockResolvedValue({ CoAgentID: 'co-agent-1', Targets: AGENTS });
+    vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents').mockResolvedValue([]);
+    vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRealtimeModelVoices').mockResolvedValue([]);
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -258,5 +262,205 @@ describe('MJLiveKitRoomComponent: AI agents in a live meeting (DOM)', () => {
   it('falls back to the room name when no title is given', () => {
     const title = render().nativeElement.querySelector('.lk-room__title') as HTMLElement;
     expect(title.textContent?.trim()).toBe('mj-mtg-7df4bd1f-e6fa-42fc-95cc-648254574a36');
+  });
+  describe('removing agents', () => {
+    const SAGE: AgentInRoom = { SessionBridgeID: 'bridge-1', TargetAgentID: 'agent-sage', Name: 'Sage', BotIdentity: 'agent-sess-1' };
+    const withRoster = (roster: AgentInRoom[], inputs: Record<string, TestInputValue> = {}) => {
+      const f = render(inputs);
+      f.componentInstance.AgentsInRoom = roster.map((a) => ({ ...a }));
+      refresh(f);
+      return f;
+    };
+
+    it('shows a clear, labelled Remove control on each agent row', () => {
+      const f = withRoster([SAGE]);
+      f.componentInstance.ShowAgentsPanel = true;
+      refresh(f);
+      const btn = q(f, 'mj-agents-remove-bridge-1') as HTMLButtonElement;
+      expect(btn).not.toBeNull();
+      expect(btn.getAttribute('aria-label')).toBe('Remove Sage');
+      expect(btn.getAttribute('title')).toBe('Remove Sage from meeting');
+      expect(btn.textContent).toContain('Remove');
+      expect(btn.querySelector('i.fa-solid')).not.toBeNull();
+    });
+
+    it('drops the agent when the server stops it', async () => {
+      const stop = vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(true);
+      const f = withRoster([SAGE]);
+      await f.componentInstance.RemoveAgent(f.componentInstance.AgentsInRoom[0]);
+      expect(stop).toHaveBeenCalledWith('bridge-1');
+      expect(f.componentInstance.AgentsInRoom).toEqual([]);
+      expect(f.componentInstance.AddError).toBeNull();
+    });
+
+    it('restores the row and says why when the server refuses, over the room when the panel is closed', async () => {
+      vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(false);
+      const f = withRoster([SAGE]);
+      const agent = f.componentInstance.AgentsInRoom[0];
+      await f.componentInstance.RemoveAgent(agent);
+      expect(agent.Removing).toBe(false);
+      expect(f.componentInstance.AgentsInRoom).toHaveLength(1);
+      expect(f.componentInstance.AddError).toBe('Could not remove Sage from the meeting. Please try again.');
+      expect(f.componentInstance.DeviceNotice).toBe('Could not remove Sage from the meeting. Please try again.');
+    });
+
+    it('shows a thrown error under the open panel (not over the room)', async () => {
+      vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockRejectedValue(new Error('Network down'));
+      const f = withRoster([SAGE]);
+      f.componentInstance.ShowAgentsPanel = true;
+      const agent = f.componentInstance.AgentsInRoom[0];
+      await f.componentInstance.RemoveAgent(agent);
+      refresh(f);
+      expect(agent.Removing).toBe(false);
+      expect(f.componentInstance.AddError).toBe('Network down');
+      expect(f.componentInstance.DeviceNotice).toBeNull();
+      expect(f.nativeElement.querySelector('.mj-lk-agents__error')?.textContent).toContain('Network down');
+    });
+
+    it('lists agents it did not start when the panel opens (GetRoomAgents), keeping in-flight state', async () => {
+      const list = vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents').mockResolvedValue([
+        { SessionBridgeID: 'BRIDGE-1', AgentSessionID: 's1', Name: 'Agent', BotIdentity: 'agent-s1' },
+        { SessionBridgeID: 'bridge-7', AgentSessionID: 's7', Name: 'Writing Coach', BotIdentity: 'agent-s7', TargetAgentID: 'agent-coach' },
+      ]);
+      const f = withRoster([{ SessionBridgeID: 'bridge-1', TargetAgentID: 'agent-sage', Name: 'Sage', Removing: true }]);
+      f.componentInstance.ToggleAgentsPanel();
+      await settle(f);
+      expect(list).toHaveBeenCalledWith('room-1');
+      expect(f.componentInstance.AgentsInRoom).toEqual([
+        { SessionBridgeID: 'bridge-1', TargetAgentID: 'agent-sage', Name: 'Sage', Removing: true, BotIdentity: 'agent-s1' },
+        { SessionBridgeID: 'bridge-7', TargetAgentID: 'agent-coach', Name: 'Writing Coach', BotIdentity: 'agent-s7' },
+      ]);
+      expect(q(f, 'mj-agents-toggle')?.textContent).toContain('AI Agents (2)');
+    });
+
+    it('loads Realtime models itself when the panel opens and the host supplied none', async () => {
+      const voices = vi
+        .spyOn(GraphQLLiveKitClient.prototype, 'GetRealtimeModelVoices')
+        .mockResolvedValue([{ ModelID: 'm1', ModelName: 'Live', Voices: [{ ID: 'Puck', Name: 'Puck' }] }]);
+      const f = render({ AvailableAgents: AGENTS });
+      f.componentInstance.ToggleAgentsPanel();
+      await settle(f);
+      expect(voices).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.AddVoices.map((v) => v.ID)).toEqual(['Puck']);
+      expect(q(f, 'mj-agents-add-voice')?.querySelector('.mj-dropdown')).not.toBeNull();
+      // Once per component.
+      f.componentInstance.ToggleAgentsPanel();
+      f.componentInstance.ToggleAgentsPanel();
+      await settle(f);
+      expect(voices).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes the roster when an agent bot joins, and drops it when it leaves', async () => {
+      const list = vi
+        .spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents')
+        .mockResolvedValue([{ SessionBridgeID: 'bridge-7', AgentSessionID: 's7', Name: 'Coach', BotIdentity: 'agent-s7' }]);
+      const f = render();
+      const joined = vi.fn();
+      f.componentInstance.ParticipantJoined.subscribe(joined);
+      f.componentInstance.OnParticipantJoined({ Participant: person('ada') });
+      expect(list).not.toHaveBeenCalled();
+      f.componentInstance.OnParticipantJoined({ Participant: person('agent-s7') });
+      await settle(f);
+      expect(joined).toHaveBeenCalledTimes(2);
+      expect(f.componentInstance.AgentsInRoom.map((a) => a.SessionBridgeID)).toEqual(['bridge-7']);
+
+      list.mockResolvedValue([]);
+      const left = vi.fn();
+      f.componentInstance.ParticipantLeft.subscribe(left);
+      f.componentInstance.OnParticipantLeft({ Identity: 'AGENT-S7' });
+      await settle(f);
+      expect(left).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.AgentsInRoom).toEqual([]);
+    });
+
+    it('never brings back an agent it removed, even if a racing listing still names it', async () => {
+      vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(true);
+      vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents').mockResolvedValue([
+        { SessionBridgeID: 'bridge-1', AgentSessionID: 's1', Name: 'Sage', BotIdentity: 'agent-sess-1' },
+      ]);
+      const f = withRoster([SAGE]);
+      await f.componentInstance.RemoveAgent(f.componentInstance.AgentsInRoom[0]);
+      f.componentInstance.ToggleAgentsPanel();
+      await settle(f);
+      expect(f.componentInstance.AgentsInRoom).toEqual([]);
+    });
+
+    describe('RemoveAgentByIdentityHandler (Host Controls / participants panel)', () => {
+      it('removes the roster agent whose bot identity matches', async () => {
+        const stop = vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(true);
+        const f = withRoster([SAGE]);
+        await f.componentInstance.RemoveAgentByIdentityHandler('Agent-Sess-1');
+        expect(stop).toHaveBeenCalledWith('bridge-1');
+        expect(f.componentInstance.AgentsInRoom).toEqual([]);
+      });
+
+      it('hydrates the roster first when the agent is not in it yet', async () => {
+        const stop = vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(true);
+        vi.spyOn(GraphQLLiveKitClient.prototype, 'GetRoomAgents').mockResolvedValue([
+          { SessionBridgeID: 'bridge-9', AgentSessionID: 's9', Name: 'Coach', BotIdentity: 'agent-s9' },
+        ]);
+        const f = render();
+        await f.componentInstance.RemoveAgentByIdentityHandler('agent-s9');
+        expect(stop).toHaveBeenCalledWith('bridge-9');
+      });
+
+      it('throws when no agent matches, and throws the real error when the removal fails', async () => {
+        vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(false);
+        const f = withRoster([SAGE]);
+        await expect(f.componentInstance.RemoveAgentByIdentityHandler('agent-unknown')).rejects.toThrow('Could not find that agent');
+        await expect(f.componentInstance.RemoveAgentByIdentityHandler('agent-sess-1')).rejects.toThrow(
+          'Could not remove Sage from the meeting. Please try again.',
+        );
+        expect(f.componentInstance.AgentsInRoom).toHaveLength(1);
+      });
+
+      it('lets the participants panel remove agents, and shows a failure over the room', async () => {
+        const stop = vi.spyOn(GraphQLLiveKitClient.prototype, 'StopAgentRoomSession').mockResolvedValue(true);
+        const f = withRoster([SAGE]);
+        const room = f.debugElement.query(By.directive(LiveKitRoomComponent))?.componentInstance as LiveKitRoomComponent | undefined;
+        expect(room?.CanRemoveAgent).toBe(true);
+        await f.componentInstance.OnRemoveAgentFromParticipants(person('agent-sess-1'));
+        expect(stop).toHaveBeenCalledWith('bridge-1');
+
+        await f.componentInstance.OnRemoveAgentFromParticipants(person('agent-gone'));
+        expect(f.componentInstance.DeviceNotice).toContain('Could not find that agent');
+      });
+    });
+  });
+
+  it('hides the legacy turn-taking pickers by default', () => {
+    const f = render({ AvailableAgents: AGENTS });
+    f.componentInstance.ShowAgentsPanel = true;
+    refresh(f);
+    expect(f.componentInstance.EnableTurnTaking).toBe(false);
+    expect(f.nativeElement.querySelector('select[title="Turn-taking mode"]')).toBeNull();
+    expect(f.nativeElement.querySelector('select[title="How the agent decides it was addressed"]')).toBeNull();
+  });
+
+  it('shows the legacy turn-taking pickers when a host opts in', () => {
+    const optedIn = render({ AvailableAgents: AGENTS, EnableTurnTaking: true });
+    optedIn.componentInstance.ShowAgentsPanel = true;
+    refresh(optedIn);
+    expect(optedIn.nativeElement.querySelector('select[title="Turn-taking mode"]')).not.toBeNull();
+  });
+});
+
+describe('MergeAgentsInRoom', () => {
+  it('adds server agents, fills bot identities and generic names, and keeps local-only rows', () => {
+    const merged = MergeAgentsInRoom(
+      [
+        { SessionBridgeID: 'b1', TargetAgentID: null, Name: 'Agent', Removing: true },
+        { SessionBridgeID: 'b2', TargetAgentID: 't2', Name: 'Local only' },
+      ],
+      [
+        { SessionBridgeID: 'B1', AgentSessionID: 's1', Name: 'Sage', BotIdentity: 'agent-s1', TargetAgentID: 't1' },
+        { SessionBridgeID: 'b3', AgentSessionID: 's3', Name: '', BotIdentity: 'agent-s3' },
+      ],
+    );
+    expect(merged).toEqual([
+      { SessionBridgeID: 'b1', TargetAgentID: 't1', Name: 'Sage', Removing: true, BotIdentity: 'agent-s1' },
+      { SessionBridgeID: 'b2', TargetAgentID: 't2', Name: 'Local only' },
+      { SessionBridgeID: 'b3', TargetAgentID: null, Name: 'Agent', BotIdentity: 'agent-s3' },
+    ]);
   });
 });

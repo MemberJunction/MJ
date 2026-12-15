@@ -75,6 +75,19 @@ import { MJButtonDirective } from '@memberjunction/ng-ui-components';
                 <i class="fa-solid fa-display"></i>
               }
             </span>
+            @if (CanRemoveAgent && IsAgent(p)) {
+              <button
+                type="button"
+                class="lk-roster__remove"
+                [attr.data-testid]="'participants-remove-agent-' + p.Identity"
+                [attr.aria-label]="'Remove ' + p.DisplayName"
+                title="Remove {{ p.DisplayName }} from meeting"
+                (click)="RemoveAgent.emit(p)"
+              >
+                <i class="fa-solid fa-user-minus" aria-hidden="true"></i>
+                <span>Remove</span>
+              </button>
+            }
           </li>
         }
       </ul>
@@ -172,6 +185,25 @@ import { MJButtonDirective } from '@memberjunction/ng-ui-components';
       .lk-roster__muted {
         color: var(--mj-status-error, #ef4444);
       }
+      .lk-roster__remove {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+        padding: 3px 8px;
+        border: 1px solid var(--mj-border-default);
+        border-radius: 6px;
+        background: transparent;
+        color: var(--mj-text-secondary);
+        font-size: 0.72rem;
+        cursor: pointer;
+      }
+      .lk-roster__remove:hover,
+      .lk-roster__remove:focus-visible {
+        color: var(--mj-status-error);
+        border-color: var(--mj-status-error);
+        background: color-mix(in srgb, var(--mj-status-error) 10%, transparent);
+      }
       .lk-roster__hands {
         padding: 8px 12px;
         border-bottom: 1px solid var(--mj-border-subtle);
@@ -228,8 +260,17 @@ export class LiveKitParticipantsPanelComponent {
   @Output() public LowerHand = new EventEmitter<string>();
   /** Emits when host clears all raised hands. */
   @Output() public LowerAllHands = new EventEmitter<void>();
+  /** Whether the local user may remove AI agent participants (shows a "Remove" control on each agent row). */
+  @Input() public CanRemoveAgent = false;
+  /** Emits the agent participant the user asked to remove from the meeting. */
+  @Output() public RemoveAgent = new EventEmitter<LiveKitParticipantView>();
   /** Emits when the user closes the panel. */
   @Output() public Close = new EventEmitter<void>();
+
+  /** Whether a participant is an AI agent bot (its role, or the `agent-` identity prefix agent bots join with). */
+  public IsAgent(p: LiveKitParticipantView): boolean {
+    return p.Role === 'agent' || p.Identity.trim().toLowerCase().startsWith('agent-');
+  }
 
   /** Computes a participant's initials for the roster avatar. */
   public Initials(p: LiveKitParticipantView): string {

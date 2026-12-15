@@ -1395,6 +1395,57 @@ describe('LiveKitRoomComponent (DOM, fake controller)', () => {
       expect(reported.map((m) => m.Text)).toEqual(['Hi all', 'Can everyone see my screen?']);
     });
 
+    it('renders a sent message once after the host reconciles it with its persisted (server) ID', async () => {
+      const { f } = openChat(() => Promise.resolve(true));
+      const composed: string[] = [];
+      f.componentInstance.ChatComposed.subscribe((req) => composed.push(req.ClientMessageID ?? ''));
+      say(f, 'Saved once');
+      await settle(f);
+      expect(composed).toHaveLength(1);
+      const clientId = composed[0];
+      expect(clientId).toBeTruthy();
+      const optimistic = f.componentInstance.ChatMessages.find((m) => m.ID === clientId);
+      expect(optimistic).toBeDefined();
+
+      const serverId = 'A1B2C3D4-0000-4000-8000-000000000001';
+      f.componentInstance.ReconcileSentChatMessage(clientId, {
+        ID: serverId,
+        Sender: 'Me',
+        Text: 'Saved once',
+        Timestamp: optimistic?.Timestamp ?? Date.now(),
+        IsLocal: true,
+      });
+      f.detectChanges();
+      expect(shown(f)).toEqual([{ Text: 'Saved once', NotSent: false }]);
+      expect(f.componentInstance.ChatMessages.map((m) => m.ID)).toEqual([serverId]);
+
+      // Reconciling again (or archive hydration carrying the same server ID) never duplicates it.
+      f.componentInstance.ReconcileSentChatMessage(clientId, { ID: serverId.toLowerCase(), Sender: 'Me', Text: 'Saved once', Timestamp: 1, IsLocal: true });
+      f.componentInstance.SetArchivedChatMessages([{ ID: serverId, Sender: 'Me', Text: 'Saved once', Timestamp: 1, IsLocal: true }]);
+      f.detectChanges();
+      expect(shown(f)).toEqual([{ Text: 'Saved once', NotSent: false }]);
+    });
+
+    it("drops an echo of the user's own mj.chat payload, even after the message was reconciled to its server ID", async () => {
+      const { f, fc } = openChat(() => Promise.resolve(true));
+      const composed: string[] = [];
+      f.componentInstance.ChatComposed.subscribe((req) => composed.push(req.ClientMessageID ?? ''));
+      say(f, 'No echo please');
+      await settle(f);
+      const clientId = composed[0];
+      f.componentInstance.ReconcileSentChatMessage(clientId, { ID: 'server-id-1', Sender: 'Me', Text: 'No echo please', Timestamp: Date.now(), IsLocal: true });
+      fc.controller.Events.Emit('dataReceived', {
+        Text: JSON.stringify({ Kind: 'mj.chat', ID: clientId, Scope: 'Everyone', Text: 'No echo please' }),
+        Bytes: new Uint8Array(),
+        Topic: LIVEKIT_CHAT_TOPIC,
+        FromIdentity: 'someone-else',
+        FromDisplayName: 'Echo',
+        ReceivedAt: Date.now(),
+      });
+      f.detectChanges();
+      expect(shown(f)).toEqual([{ Text: 'No echo please', NotSent: false }]);
+    });
+
     it("counts a failure on the chat button's badge when the chat panel was closed meanwhile", async () => {
       const CHAT = 'mj-livekit-control-bar button[title="Chat"]';
       let answer: (sent: boolean) => void = () => undefined;

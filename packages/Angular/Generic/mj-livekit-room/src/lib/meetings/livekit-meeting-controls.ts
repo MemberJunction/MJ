@@ -262,7 +262,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
                     <span>Stop Video</span>
                   </button>
                 }
-                @if (CanModerate && ParticipantSharePermissionHandler && participant.Role !== 'host') {
+                @if (CanModerate && ParticipantSharePermissionHandler && participant.Role !== 'host' && !IsAgentParticipant(participant)) {
                   <button
                     mjButton
                     type="button"
@@ -274,7 +274,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
                     <span>{{ IsParticipantScreenShareAllowed(participant.Identity) ? 'Revoke Share' : 'Allow Share' }}</span>
                   </button>
                 }
-                @if (IsHost && PromoteCoHostHandler && participant.Role === 'participant' && !IsGuestIdentity(participant.Identity)) {
+                @if (IsHost && PromoteCoHostHandler && participant.Role === 'participant' && !IsGuestIdentity(participant.Identity) && !IsAgentParticipant(participant)) {
                   <button
                     mjButton
                     type="button"
@@ -286,7 +286,21 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
                     <span>{{ IsParticipantCoHost(participant.Identity) ? 'Demote' : 'Co-Host' }}</span>
                   </button>
                 }
-                @if (CanModerate && RemoveAndBanHandler && CanRemoveParticipant(participant)) {
+                @if (IsAgentParticipant(participant) && RemoveAgentHandler) {
+                  <button
+                    mjButton
+                    type="button"
+                    Size="sm"
+                    Variant="danger"
+                    [disabled]="RemovingAgentIdentity === participant.Identity"
+                    [attr.data-testid]="'remove-agent-' + participant.Identity"
+                    [attr.aria-label]="'Remove ' + (participant.DisplayName || participant.Identity) + ' from meeting'"
+                    (click)="RemoveAgentParticipant(participant.Identity)">
+                    <i class="fa-solid" [class.fa-user-minus]="RemovingAgentIdentity !== participant.Identity" [class.fa-spinner]="RemovingAgentIdentity === participant.Identity" [class.fa-spin]="RemovingAgentIdentity === participant.Identity" aria-hidden="true"></i>
+                    <span>{{ RemovingAgentIdentity === participant.Identity ? 'Removing...' : 'Remove Agent' }}</span>
+                  </button>
+                }
+                @if (CanModerate && RemoveAndBanHandler && CanRemoveParticipant(participant) && !IsAgentParticipant(participant)) {
                   <button
                     mjButton
                     type="button"
@@ -474,6 +488,8 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   @Input() public PromoteCoHostHandler?: (participantIdentity: string, promote: boolean) => Promise<void>;
   /** Server-backed Remove & Ban actuator. */
   @Input() public RemoveAndBanHandler?: LiveKitServerMuteHandler;
+  /** Server-backed actuator that removes an AI agent participant (stops its session) by its LiveKit identity. */
+  @Input() public RemoveAgentHandler?: LiveKitServerMuteHandler;
   /** Server-backed Lock / Unlock meeting toggle actuator. */
   @Input() public LockMeetingHandler?: (nextState: 'Unlocked' | 'Locked') => Promise<void>;
   /** Server-backed ScreenSharePolicy updater (`Everyone` | `HostOnly` | `Disabled`). */
@@ -513,6 +529,8 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   public TakeoverPromptVisible = false;
   public TakeoverSharerName = 'Another participant';
   public MutingIdentity: string | null = null;
+  /** The identity of the agent whose removal is in flight (disables its "Remove Agent" button). */
+  public RemovingAgentIdentity: string | null = null;
   public MutingAll = false;
   public TogglingLock = false;
   public ReclaimingHost = false;
@@ -802,6 +820,29 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
       await this.PromoteCoHostHandler(identity, promote);
     } catch (err) {
       this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Whether a participant is an AI agent bot (its role, or the `agent-` identity prefix agent bots join with). */
+  public IsAgentParticipant(participant: LiveKitParticipantView): boolean {
+    return participant.Role === 'agent' || participant.Identity.trim().toLowerCase().startsWith('agent-');
+  }
+
+  /** Removes an AI agent from the meeting through {@link RemoveAgentHandler}; a failure is surfaced, not swallowed. */
+  public async RemoveAgentParticipant(identity: string): Promise<void> {
+    if (!this.RemoveAgentHandler || this.RemovingAgentIdentity === identity) {
+      return;
+    }
+    this.ErrorMessage = null;
+    this.RemovingAgentIdentity = identity;
+    this.cdr.markForCheck();
+    try {
+      await this.RemoveAgentHandler(identity);
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.RemovingAgentIdentity = null;
+      this.cdr.markForCheck();
     }
   }
 

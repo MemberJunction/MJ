@@ -27,7 +27,7 @@ describe('MJ Meet stacking: control-bar popovers over the floating meeting toolb
   const layout = zIndexOf(roomCss, '.lk-room__layout-popover');
 
   it.each([
-    ['.mj-lk-share-policy', 'the Share / Annotations toolbar'],
+    ['.mj-lk-host-bar', 'the host moderation control'],
     ['.mj-lk-agents', 'the AI Agents control'],
     ['.mj-lk-notices', 'the room notices'],
     ['.mj-lk-turn', 'the turn-taking control'],
@@ -35,6 +35,22 @@ describe('MJ Meet stacking: control-bar popovers over the floating meeting toolb
     const overlay = zIndexOf(bindingSource, selector);
     expect(devices).toBeGreaterThan(overlay);
     expect(layout).toBeGreaterThan(overlay);
+  });
+
+  it('keeps the Share / Annotations toolbar in-flow in the footer action strip, never floating over the stage', () => {
+    const start = bindingSource.indexOf('.mj-lk-share-policy {');
+    const body = bindingSource.slice(start, bindingSource.indexOf('}', start));
+    expect(body).not.toMatch(/position:\s*absolute/);
+    expect(bindingSource).toContain('mjLiveKitRoomActionStrip');
+  });
+
+  it('opens the Devices and Layout popovers above the whole footer, including the projected action strip', () => {
+    const popoverBottom = (selector: string) => {
+      const start = roomCss.indexOf(`${selector} {`);
+      return roomCss.slice(start, roomCss.indexOf('}', start));
+    };
+    expect(popoverBottom('.lk-room__device-popover')).toContain('bottom: calc(100% + 6px)');
+    expect(popoverBottom('.lk-room__layout-popover')).toContain('bottom: calc(100% + 6px)');
   });
 
   it('keeps them under the modal backdrops (z 60) so a dialog still covers them', () => {

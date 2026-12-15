@@ -55,6 +55,12 @@ export interface LiveKitChatComposeRequest {
   ParentMessageID?: string;
   /** Attached `MJ: Files` descriptors for persistent drops. */
   Attachments?: LiveKitChatAttachment[];
+  /**
+   * Client-generated ID of the optimistic message the room appended locally. The host passes it back to
+   * `LiveKitRoomComponent.ReconcileSentChatMessage` once the persisted record (with its server ID) returns,
+   * so the sent message is replaced in place instead of rendering twice.
+   */
+  ClientMessageID?: string;
 }
 
 /** Snapshot metadata emitted when clicking "Save to MJ Artifact" on the whiteboard surface. */

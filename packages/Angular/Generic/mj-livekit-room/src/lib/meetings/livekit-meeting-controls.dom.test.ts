@@ -288,4 +288,65 @@ describe('LiveKitMeetingControlsComponent (DOM)', () => {
     await Promise.resolve();
     expect(reclaimSpy).toHaveBeenCalledTimes(1);
   });
+  it('shows only "Remove Agent" on AI agent rows (no Allow Share / Co-Host / Remove & Ban) and calls RemoveAgentHandler', async () => {
+    const agentByRole: LiveKitParticipantView = { ...makeParticipant('bot-sage', true), DisplayName: 'Sage', Role: 'agent' };
+    const agentByPrefix: LiveKitParticipantView = { ...makeParticipant('agent-coach', true), DisplayName: 'Coach' };
+    const human = makeParticipant('user-ada', true);
+    const { controller } = makeFakeController([agentByRole, agentByPrefix, human]);
+    let release: () => void = () => undefined;
+    const removeAgent = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: {
+        Controller: controller,
+        IsHost: true,
+        PromoteCoHostHandler: vi.fn(async () => undefined),
+        RemoveAndBanHandler: vi.fn(async () => undefined),
+        ParticipantSharePermissionHandler: vi.fn(async () => undefined),
+        RemoveAgentHandler: removeAgent,
+      },
+    });
+    const q = (sel: string) => f.nativeElement.querySelector(sel) as HTMLButtonElement | null;
+    for (const id of ['bot-sage', 'agent-coach']) {
+      expect(q(`[data-testid="toggle-share-${id}"]`)).toBeNull();
+      expect(q(`[data-testid="promote-cohost-${id}"]`)).toBeNull();
+      expect(q(`[data-testid="ban-participant-${id}"]`)).toBeNull();
+      expect(q(`[data-testid="remove-agent-${id}"]`)).not.toBeNull();
+    }
+    expect(q('[data-testid="remove-agent-user-ada"]')).toBeNull();
+    expect(q('[data-testid="ban-participant-user-ada"]')).not.toBeNull();
+
+    const btn = q('[data-testid="remove-agent-bot-sage"]')!;
+    expect(btn.textContent).toContain('Remove Agent');
+    btn.click();
+    f.detectChanges();
+    expect(removeAgent).toHaveBeenCalledExactlyOnceWith('bot-sage');
+    expect(f.componentInstance.RemovingAgentIdentity).toBe('bot-sage');
+    expect(q('[data-testid="remove-agent-bot-sage"]')!.disabled).toBe(true);
+    release();
+    await f.whenStable();
+    f.detectChanges();
+    expect(f.componentInstance.RemovingAgentIdentity).toBeNull();
+    expect(f.componentInstance.ErrorMessage).toBeNull();
+  });
+
+  it('surfaces a failed agent removal through ErrorMessage / ErrorOccurred', async () => {
+    const agent: LiveKitParticipantView = { ...makeParticipant('agent-sage', true), Role: 'agent' };
+    const { controller } = makeFakeController([agent]);
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: { Controller: controller, IsHost: true, RemoveAgentHandler: vi.fn(async () => Promise.reject(new Error('Could not remove Sage from the meeting.'))) },
+    });
+    const errors: string[] = [];
+    f.componentInstance.ErrorOccurred.subscribe((m: string) => errors.push(m));
+    await f.componentInstance.RemoveAgentParticipant('agent-sage');
+    expect(errors).toEqual(['Could not remove Sage from the meeting.']);
+    expect(f.componentInstance.ErrorMessage).toBe('Could not remove Sage from the meeting.');
+    expect(f.componentInstance.RemovingAgentIdentity).toBeNull();
+  });
+
+  it('hides "Remove Agent" when no RemoveAgentHandler is wired', () => {
+    const agent: LiveKitParticipantView = { ...makeParticipant('agent-sage', true), Role: 'agent' };
+    const { controller } = makeFakeController([agent]);
+    const f = renderComponentFixture(LiveKitMeetingControlsComponent, { inputs: { Controller: controller, IsHost: true } });
+    expect(f.nativeElement.querySelector('[data-testid="remove-agent-agent-sage"]')).toBeNull();
+  });
 });

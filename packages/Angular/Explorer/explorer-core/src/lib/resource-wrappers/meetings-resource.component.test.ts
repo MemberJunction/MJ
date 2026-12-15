@@ -13,6 +13,7 @@ const mockCreateMeetingGuestInvite = vi.fn();
 const mockResolveGuestMeetingPreview = vi.fn();
 const mockUpdateQueryParams = vi.fn();
 const mockMarkForCheck = vi.fn();
+const mockDetectChanges = vi.fn();
 const mockOpenEntityRecord = vi.fn();
 
 const mockEntityByName = vi.fn();
@@ -20,8 +21,20 @@ const mockRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
 const mockGetEntityObject = vi.fn();
 const mockLoadMeetAgentCatalog = vi.fn().mockResolvedValue({ CoAgentID: null, Targets: [] });
 
+const mockResolveCanPick = vi.fn().mockResolvedValue(false);
+const mockLoadRealtimeModels = vi.fn().mockResolvedValue([]);
+
 vi.mock('@memberjunction/ng-mj-livekit-room', () => ({
   LoadMeetAgentCatalog: (...args: [object]) => mockLoadMeetAgentCatalog(...args),
+  // The real pure helpers live in the Angular package (whose decorators this file mocks away); same contracts here.
+  MeetVoiceAvatarId: (voice: { AvatarID?: string | null } | null | undefined) => voice?.AvatarID?.trim() || null,
+  ShowMeetModelPicker: (canPick: boolean, models: readonly object[], allow: boolean | null | undefined) =>
+    models.length > 0 && (canPick || models.length > 1) && allow !== false,
+}));
+
+vi.mock('./meet-model-voice-access', () => ({
+  ResolveCanPickRealtimeModel: (...args: [object]) => mockResolveCanPick(...args),
+  LoadMeetRealtimeModels: (...args: [object]) => mockLoadRealtimeModels(...args),
 }));
 
 vi.mock('@angular/core', () => ({
@@ -32,7 +45,7 @@ vi.mock('@angular/core', () => ({
     if (token?.name === 'NavigationService') {
       return { OpenEntityRecord: mockOpenEntityRecord };
     }
-    return { markForCheck: mockMarkForCheck };
+    return { markForCheck: mockMarkForCheck, detectChanges: mockDetectChanges };
   }),
   ChangeDetectorRef: class ChangeDetectorRef {},
 }));
@@ -77,6 +90,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
     protected GetQueryParams(): Record<string, string> { return {}; }
     protected UpdateQueryParams(params: Record<string, string | null>): void { mockUpdateQueryParams(params); }
     public ngOnInit(): void {}
+    public ngOnDestroy(): void {}
   },
   NavigationService: class NavigationService {},
 }));
@@ -415,8 +429,11 @@ describe('MeetingsResource', () => {
       RedemptionUrl: 'https://meet.example.com/invite/abc',
     });
 
+    mockDetectChanges.mockClear();
     await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
     expect(mockCreateMeetingGuestInvite).toHaveBeenCalledWith({ MeetingID: sampleMeeting.ID });
+    // The toast paints as soon as the async invite completes, not on the next unrelated event.
+    expect(mockDetectChanges).toHaveBeenCalled();
     expect(resource.GeneratedInviteUrl).toBe('https://meet.example.com/invite/abc');
     // The toast states the outcome; it never prints the raw link (which carries a long redemption token).
     expect(resource.InviteNotice).toMatch(/^Invitation link (copied to clipboard|ready)$/);
@@ -426,6 +443,18 @@ describe('MeetingsResource', () => {
     resource.OnLiveRoomLeft();
     expect(resource.GeneratedInviteUrl).toBeNull();
     expect(resource.InviteNotice).toBeNull();
+  });
+
+  it('never runs detectChanges for an invite that completes after the resource is destroyed', async () => {
+    resource.ActiveMeeting = sampleMeeting;
+    let resolveInvite: (v: { Success: boolean; InviteID: string; RedemptionUrl: string }) => void = () => undefined;
+    mockCreateMeetingGuestInvite.mockReturnValueOnce(new Promise((r) => (resolveInvite = r)));
+    const pending = resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
+    resource.ngOnDestroy();
+    mockDetectChanges.mockClear();
+    resolveInvite({ Success: true, InviteID: 'inv-late', RedemptionUrl: 'https://meet.example.com/invite/late' });
+    await pending;
+    expect(mockDetectChanges).not.toHaveBeenCalled();
   });
 
   it('surfaces errors cleanly when CreateMeetingGuestInvite fails', async () => {
@@ -889,6 +918,116 @@ describe('MeetingsResource', () => {
 
       it("Bug 6: the room header gets the meeting's title", () => {
         expect(liveRoomTag).toContain('[Title]="ActiveMeeting?.Title || null"');
+      });
+    });
+  });
+  describe('Meet Home model & voice choice (matches the Realtime picker)', () => {
+    const MODELS = [
+      {
+        ModelID: 'model-a',
+        ModelName: 'Live',
+        Voices: [
+          { ID: 'Puck', Name: 'Puck', PersonaID: 'p-puck' },
+          { ID: 'Puck', Name: 'Ben', PersonaID: 'p-ben', AvatarID: ' Ben ' },
+        ],
+      },
+      { ModelID: 'model-b', ModelName: 'Fast', Voices: [{ ID: 'Sky', Name: 'Sky' }] },
+    ];
+    const AGENTS = [
+      { ID: 'agent-sage', Name: 'Sage' },
+      { ID: 'agent-locked', Name: 'Locked', AllowModelOverride: false },
+    ];
+    const flush = async () => {
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+    };
+
+    it('resolves the authorization and loads models + voices for every user on init', async () => {
+      mockResolveCanPick.mockResolvedValueOnce(true);
+      mockLoadRealtimeModels.mockResolvedValueOnce(MODELS);
+      resource.ngOnInit();
+      await flush();
+      expect(mockResolveCanPick).toHaveBeenCalledWith(resource.ProviderToUse);
+      expect(mockLoadRealtimeModels).toHaveBeenCalledWith(resource.ProviderToUse);
+      expect(resource.CanPickModelVoice).toBe(true);
+      expect(resource.RealtimeModels).toEqual(MODELS);
+    });
+
+    it('shows the model picker to authorized users, to everyone when there is a real choice, never for a locked agent', () => {
+      resource.AvailableAgents = AGENTS;
+      resource.RealtimeModels = [MODELS[0]];
+      resource.SelectedAgentID = 'agent-sage';
+      resource.CanPickModelVoice = false;
+      expect(resource.ShowModelPicker).toBe(false);
+      resource.CanPickModelVoice = true;
+      expect(resource.ShowModelPicker).toBe(true);
+      resource.CanPickModelVoice = false;
+      resource.RealtimeModels = MODELS;
+      expect(resource.ShowModelPicker).toBe(true);
+      resource.CanPickModelVoice = true;
+      resource.SelectedAgentID = 'agent-locked';
+      expect(resource.SelectedAgentAllowsModelOverride).toBe(false);
+      expect(resource.ShowModelPicker).toBe(false);
+    });
+
+    it('records the voice by identity with its id and trimmed avatar; a model switch clears them', () => {
+      const ben = MODELS[0].Voices[1];
+      resource.OnModelPicked('model-a');
+      resource.OnVoicePicked(ben);
+      expect(resource.SelectedVoiceOption).toBe(ben);
+      expect(resource.SelectedVoice).toBe('Puck');
+      expect(resource.SelectedAvatarId).toBe('Ben');
+      resource.OnModelPicked('model-b');
+      expect(resource.SelectedModelId).toBe('model-b');
+      expect(resource.SelectedVoiceOption).toBeNull();
+      expect(resource.SelectedVoice).toBeNull();
+      expect(resource.SelectedAvatarId).toBeNull();
+    });
+
+    it('clears model, voice and avatar when "No AI agent" is chosen, and the model for an agent that forbids it', () => {
+      resource.AvailableAgents = AGENTS;
+      resource.OnAgentSelected('agent-sage');
+      resource.OnModelPicked('model-a');
+      resource.OnVoicePicked(MODELS[0].Voices[1]);
+      resource.OnAgentSelected(null);
+      expect([resource.SelectedModelId, resource.SelectedVoice, resource.SelectedVoiceOption, resource.SelectedAvatarId]).toEqual([null, null, null, null]);
+
+      resource.OnAgentSelected('agent-sage');
+      resource.OnModelPicked('model-a');
+      resource.OnVoicePicked(MODELS[0].Voices[0]);
+      resource.OnAgentSelected('agent-locked');
+      expect(resource.SelectedModelId).toBeNull();
+      expect(resource.SelectedVoice).toBeNull();
+    });
+
+    it('keeps a default-model voice when switching to an agent that forbids model choice', () => {
+      resource.AvailableAgents = AGENTS;
+      resource.OnAgentSelected('agent-sage');
+      resource.OnVoicePicked(MODELS[0].Voices[0]);
+      resource.OnAgentSelected('agent-locked');
+      expect(resource.SelectedVoice).toBe('Puck');
+    });
+
+    describe('template contract', () => {
+      const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+      const liveRoomTag = source.slice(source.indexOf('<mj-livekit-agent-room'), source.indexOf('></mj-livekit-agent-room>'));
+      const agentCard = source.slice(source.indexOf('data-testid="meet-home-agent-picker"'), source.indexOf('data-testid="meet-home-start-with-agent-btn"'));
+
+      it('hands the live room the model, voice, avatar, authorization and models', () => {
+        expect(liveRoomTag).toContain('[RealtimeModelID]="SelectedModelId"');
+        expect(liveRoomTag).toContain('[RealtimeVoice]="SelectedVoice"');
+        expect(liveRoomTag).toContain('[PreferredAvatarId]="SelectedAvatarId"');
+        expect(liveRoomTag).toContain('[CanPickModelVoice]="CanPickModelVoice"');
+        expect(liveRoomTag).toContain('[AvailableModels]="RealtimeModels"');
+      });
+
+      it('renders the model/voice picker in the agent card, only once an agent is chosen, above the start button', () => {
+        expect(agentCard).toMatch(/@if \(SelectedAgentID\) \{\s*<mj-meet-model-voice-picker/);
+        expect(agentCard).toContain('[ShowModelPicker]="ShowModelPicker"');
+        expect(agentCard).toContain('[Voice]="SelectedVoiceOption"');
+        expect(agentCard).toContain('(VoiceChange)="OnVoicePicked($event)"');
+        expect(agentCard).toContain('(ModelIdChange)="OnModelPicked($event)"');
       });
     });
   });

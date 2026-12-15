@@ -373,6 +373,8 @@
             [RaisedHands]="RaisedHandsQueue"
             [LocalIdentity]="State.Local?.Identity ?? null"
             [IsHost]="IsHost"
+            [CanRemoveAgent]="CanRemoveAgent"
+            (RemoveAgent)="RemoveAgent.emit($event)"
             (LowerHand)="OnLowerHand($event)"
             (LowerAllHands)="OnLowerAllHands()"
             (Close)="onToggleParticipants()"
@@ -383,6 +385,9 @@
 
     @if (ShowControlBar) {
       <footer class="lk-room__footer">
+        <!-- Host-projected action strip (e.g. MJ Meet's agents / invite / host / turn controls) sits in-flow above the
+             control bar so it never overlaps the stage tiles, chat input or side panels. -->
+        <ng-content select="[mjLiveKitRoomActionStrip]"></ng-content>
         <mj-livekit-control-bar
           [LocalMedia]="State.LocalMedia"
           [ChatOpen]="SidePanel === 'chat'"

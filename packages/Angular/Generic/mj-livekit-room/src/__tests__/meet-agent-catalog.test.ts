@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BuildMeetAgentCatalog,
   FilterMeetAgentOptions,
+  IsAgentModelOverrideAllowed,
+  ResolveAgentDefaultModelId,
   type MeetAgentCatalogAgent,
   type MeetAgentCatalogAgentType,
 } from '../lib/meetings/meet-agent-catalog';
@@ -40,8 +42,8 @@ describe('BuildMeetAgentCatalog', () => {
       TYPES,
     );
     expect(catalog.Targets).toEqual([
-      { ID: 'a', Name: 'Alpha', Description: null },
-      { ID: 'z', Name: 'Zeta', Description: 'Last one' },
+      { ID: 'a', Name: 'Alpha', Description: null, AllowModelOverride: true, DefaultModelId: null },
+      { ID: 'z', Name: 'Zeta', Description: 'Last one', AllowModelOverride: true, DefaultModelId: null },
     ]);
   });
 
@@ -55,6 +57,57 @@ describe('BuildMeetAgentCatalog', () => {
     const catalog = BuildMeetAgentCatalog([agent('a', 'Alpha')], [{ ID: 'type-loop', Name: 'Loop' }]);
     expect(catalog.CoAgentID).toBeNull();
     expect(catalog.Targets.map((t) => t.ID)).toEqual(['a']);
+  });
+});
+
+describe('AllowModelOverride', () => {
+  const OFF = JSON.stringify({ realtime: { allowUserModelOverride: false } });
+  const ON = JSON.stringify({ realtime: { allowUserModelOverride: true } });
+
+  it('defaults to allowed when no layer declares a policy', () => {
+    expect(IsAgentModelOverrideAllowed(null, undefined, '')).toBe(true);
+    expect(IsAgentModelOverrideAllowed('{}', '{"realtime":{}}', '{"other":1}')).toBe(true);
+  });
+
+  it('treats malformed JSON and non-boolean values as no policy', () => {
+    expect(IsAgentModelOverrideAllowed('{not json', null, null)).toBe(true);
+    expect(IsAgentModelOverrideAllowed(null, '{"realtime":{"allowUserModelOverride":"false"}}', null)).toBe(true);
+    expect(IsAgentModelOverrideAllowed(null, '{"realtime":[1]}', '[]')).toBe(true);
+  });
+
+  it('turns the picker off when any layer says false and no higher layer turns it back on', () => {
+    expect(IsAgentModelOverrideAllowed(OFF, null, null)).toBe(false);
+    expect(IsAgentModelOverrideAllowed(null, OFF, null)).toBe(false);
+    expect(IsAgentModelOverrideAllowed(null, null, OFF)).toBe(false);
+    expect(IsAgentModelOverrideAllowed(ON, null, OFF)).toBe(false);
+  });
+
+  it('lets a higher layer re-allow what a lower layer turned off (server merge precedence)', () => {
+    expect(IsAgentModelOverrideAllowed(OFF, null, ON)).toBe(true);
+    expect(IsAgentModelOverrideAllowed(OFF, ON, null)).toBe(true);
+  });
+
+  it('populates each target from the Realtime type default, the co-agent and the target layers', () => {
+    const catalog = BuildMeetAgentCatalog(
+      [
+        agent('co-1', 'Realtime Co-Agent', { TypeID: 'TYPE-REALTIME', TypeConfiguration: null }),
+        agent('locked', 'Locked', { TypeConfiguration: OFF }),
+        agent('open', 'Open'),
+      ],
+      TYPES,
+    );
+    expect(catalog.Targets.find((t) => t.ID === 'locked')?.AllowModelOverride).toBe(false);
+    expect(catalog.Targets.find((t) => t.ID === 'open')?.AllowModelOverride).toBe(true);
+
+    const typeLocked = BuildMeetAgentCatalog(
+      [agent('co-1', 'Realtime Co-Agent', { TypeID: 'TYPE-REALTIME' }), agent('open', 'Open'), agent('reopened', 'Reopened', { TypeConfiguration: ON })],
+      [{ ID: 'TYPE-REALTIME', Name: 'Realtime', DefaultConfiguration: OFF }],
+    );
+    expect(typeLocked.Targets.find((t) => t.ID === 'open')?.AllowModelOverride).toBe(false);
+    expect(typeLocked.Targets.find((t) => t.ID === 'reopened')?.AllowModelOverride).toBe(true);
+
+    const coAgentLocked = BuildMeetAgentCatalog([agent('co-1', 'Co', { TypeID: 'TYPE-REALTIME', TypeConfiguration: OFF }), agent('open', 'Open')], TYPES);
+    expect(coAgentLocked.Targets[0].AllowModelOverride).toBe(false);
   });
 });
 
@@ -74,5 +127,26 @@ describe('FilterMeetAgentOptions', () => {
     expect(FilterMeetAgentOptions(options, 'COACH').map((o) => o.ID)).toEqual(['2']);
     expect(FilterMeetAgentOptions(options, 'assistant').map((o) => o.ID)).toEqual(['1']);
     expect(FilterMeetAgentOptions(options, 'nothing like it')).toEqual([]);
+  });
+});
+
+describe('ResolveAgentDefaultModelId', () => {
+  it('is null when no layer declares a Realtime model (absent, blank or malformed JSON)', () => {
+    expect(ResolveAgentDefaultModelId(null, undefined, '')).toBeNull();
+    expect(ResolveAgentDefaultModelId('{not json', '{"realtime":{}}', '{"realtime":{"modelID":"  "}}')).toBeNull();
+  });
+
+  it('reads realtime.modelID, else realtime.modelPreference, and lets a later layer win', () => {
+    expect(ResolveAgentDefaultModelId('{"realtime":{"modelPreference":"Type Model"}}', null, null)).toBe('Type Model');
+    expect(ResolveAgentDefaultModelId('{"realtime":{"modelPreference":"Type Model"}}', '{"realtime":{"modelID":"co-model"}}', null)).toBe('co-model');
+    expect(ResolveAgentDefaultModelId(null, '{"realtime":{"modelID":"co-model"}}', '{"realtime":{"modelID":" target-model "}}')).toBe('target-model');
+  });
+
+  it("sets each catalog target's DefaultModelId from the merged layers", () => {
+    const catalog = BuildMeetAgentCatalog(
+      [agent('co-1', 'Realtime Co-Agent', { TypeID: 'TYPE-REALTIME' }), agent('a', 'Alpha', { TypeConfiguration: '{"realtime":{"modelID":"model-a"}}' })],
+      TYPES,
+    );
+    expect(catalog.Targets[0].DefaultModelId).toBe('model-a');
   });
 });
