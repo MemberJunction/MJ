@@ -85,6 +85,7 @@ export * from './lib/components/message/agent-approval-card.component';
 export * from './lib/components/message/agent-handoff-card.component';
 export * from './lib/components/message/message-list.component';
 export * from './lib/components/message/message-input.component';
+export type { ChatSendProgress } from './lib/components/message/send-progress';
 // AI-aware composer wrapper (mj-ai-composer): mj-message-input-box + the three AI trigger
 // plugins built in, proxying the input box's full inputs/outputs/methods surface.
 export * from './lib/components/composer/ai-composer.component';

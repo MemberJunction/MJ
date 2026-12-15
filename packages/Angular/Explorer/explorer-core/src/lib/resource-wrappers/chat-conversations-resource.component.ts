@@ -97,6 +97,7 @@ import { debounceTime, filter } from 'rxjs/operators';
               [ExportArtifactLink]="ExportArtifactLink"
               [showSidebarToggle]="isSidebarCollapsed && isSidebarSettingsLoaded"
               (sidebarToggleClicked)="expandSidebar()"
+              (NewConversationRequested)="OnNewConversationRequested()"
               (conversationRenamed)="onConversationRenamed($event)"
               (conversationCreated)="onConversationCreated($event)"
               (pendingArtifactConsumed)="onPendingArtifactConsumed()"

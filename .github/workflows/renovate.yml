@@ -14,7 +14,7 @@
 #   on:
 #     schedule:
 #       - cron: '17 */4 * * *'
-#       - cron: '17 5-7,9-11 * * 1'
+#       - cron: '17 10 * * 1'
 #     workflow_dispatch:
 #   jobs:
 #     renovate:
@@ -31,12 +31,16 @@ name: Renovate
 
 on:
   # Every 4 hours for security fixes, Tier 0 automerge follow-ups (`platformAutomerge: false`),
-  # and Dependency Dashboard checkbox ticks; plus the remaining Monday hours (05:17-07:17 and
-  # 09:17-11:17 UTC, since `*/4` already covers 08:17 and 12:17) to cover America/Chicago's
-  # "before 6am on monday" window in both CDT and CST plus one post-window pass.
+  # and Dependency Dashboard checkbox ticks. The 08:17 UTC run falls inside America/Chicago's
+  # "before 6am on monday" window in both CDT (03:17) and CST (02:17), and `prHourlyLimit` in
+  # renovate/default.json lets that one run open the whole weekly batch. Monday 10:17 UTC
+  # (05:17 CDT, 04:17 CST) is a second pass inside the window, in case the first run fails.
+  # A run rebuilds each branch that conflicts with the base branch and each Tier 0 branch that
+  # is behind it, and a rebuilt branch runs the full CI suite, so add a run only when the
+  # schedule cannot do without it.
   schedule:
     - cron: '17 */4 * * *'
-    - cron: '17 5-7,9-11 * * 1'
+    - cron: '17 10 * * 1'
   workflow_dispatch:
   workflow_call:
     inputs:

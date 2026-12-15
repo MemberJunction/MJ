@@ -27,7 +27,8 @@ export class MJCommunicationBaseMessageTypeFormComponent extends BaseFormCompone
             { sectionKey: 'mJCommunicationSuppressions', sectionName: 'Communication Suppressions', isExpanded: false },
             { sectionKey: 'mJConversationDetailSourceTypes', sectionName: 'Conversation Detail Source Types', isExpanded: false },
             { sectionKey: 'mJCommunicationSubscriptions', sectionName: 'Communication Subscriptions', isExpanded: false },
-            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
+            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false },
+            { sectionKey: 'mJCommunicationSuppressionLists', sectionName: 'Communication Suppression Lists', isExpanded: false }
         ]);
     }
 }
