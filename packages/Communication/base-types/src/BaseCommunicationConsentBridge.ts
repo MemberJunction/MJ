@@ -32,11 +32,14 @@ export interface ExternalConsentDecision {
 }
 
 /**
- * External bridge decision tagged with the bridge's unique {@link BaseCommunicationConsentBridge.BridgeKey}.
+ * External bridge decision tagged with the bridge's unique {@link BaseCommunicationConsentBridge.BridgeKey}
+ * and the {@link PrincipalRecordRef} for which the decision was evaluated.
  */
 export interface ExternalConsentBridgeDecision {
   /** Unique key of the bridge that produced {@link Decision}. */
   BridgeKey: string;
+  /** Principal record whose external consent this decision applies to. */
+  Principal?: PrincipalRecordRef;
   /** Consent decision returned by the bridge. */
   Decision: ExternalConsentDecision;
 }

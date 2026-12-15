@@ -148,22 +148,26 @@ class MockExternalConsentBridgeB extends BaseCommunicationConsentBridge {
 void MockExternalConsentBridgeA;
 void MockExternalConsentBridgeB;
 
+function resetBridgeState(): void {
+  BRIDGE_STATE.BridgeAExternalDecisions.clear();
+  BRIDGE_STATE.BridgeAReceivedEvents.length = 0;
+  BRIDGE_STATE.BridgeBReceivedEvents.length = 0;
+  BRIDGE_STATE.BridgeAEchoEnabled = false;
+  BRIDGE_STATE.BridgeAAppliesCallCount = 0;
+  BRIDGE_STATE.BridgeAThrowOnAppliesEntityId = null;
+  BRIDGE_STATE.BridgeAEvalDelayMs = 0;
+  BRIDGE_STATE.BridgeAHangForever = false;
+  BRIDGE_STATE.BridgeAInFlightEvals = 0;
+  BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
+}
+
 describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop prevention (REQ-2.2.5)', () => {
   let db: FakeCommsDb;
   let users: InstalledEngine;
   let sendService: CommunicationSendService;
 
   beforeEach(() => {
-    BRIDGE_STATE.BridgeAExternalDecisions.clear();
-    BRIDGE_STATE.BridgeAReceivedEvents.length = 0;
-    BRIDGE_STATE.BridgeBReceivedEvents.length = 0;
-    BRIDGE_STATE.BridgeAEchoEnabled = false;
-    BRIDGE_STATE.BridgeAAppliesCallCount = 0;
-    BRIDGE_STATE.BridgeAThrowOnAppliesEntityId = null;
-    BRIDGE_STATE.BridgeAEvalDelayMs = 0;
-    BRIDGE_STATE.BridgeAHangForever = false;
-    BRIDGE_STATE.BridgeAInFlightEvals = 0;
-    BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
+    resetBridgeState();
 
     db = new FakeCommsDb();
     users = InstallCommsEngine(db);
@@ -839,5 +843,354 @@ describe('DOI confirm vs mirrored bridge Pending', () => {
     );
     expect(newerExternalPendingRes.Decision).toBe('Blocked');
     expect(newerExternalPendingRes.Reason).toBe('DoubleOptInPending');
+  });
+});
+
+describe('agent owner external opt-out inheritance', () => {
+  const resolver = new JurisdictionResolver({
+    Jurisdictions: [],
+    JurisdictionMembers: [],
+    ComplianceRuleTypes: [],
+    ComplianceRegimes: [],
+    ComplianceRegimeJurisdictions: [],
+    ComplianceRegimeRules: [],
+  });
+
+  it('blocks Marketing to an agent endpoint when the OWNER is externally opted out even if the agent principal locally opted in later', () => {
+    const t1 = new Date('2026-01-01T00:00:00Z');
+    const t2 = new Date('2026-02-01T00:00:00Z');
+    const owner = { EntityID: '11111111-1111-4111-8111-111111111111', RecordID: 'owner-1' };
+    const gate = new ComplianceGate(resolver);
+    const res = gate.Evaluate(
+      {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+        SenderAncestors: [],
+        Principal: { EntityID: '22222222-2222-4222-8222-222222222222', RecordID: 'agent-1' },
+        Endpoint: {
+          ID: 'e1',
+          Status: 'Active',
+          EndpointKind: 'Agent',
+          OwnerPrincipalEntityID: owner.EntityID,
+          OwnerPrincipalRecordID: owner.RecordID,
+        } as never,
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted In',
+        } as never,
+        MessageClass: 'Marketing',
+        ChannelID: 'c1',
+        PrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: t2,
+          ConfirmedAt: null,
+          OptInMethod: 'Single',
+          ConsentSource: 'API',
+          CommunicationLogID: null,
+        } as never,
+        OwnerPrincipal: owner,
+        Now: new Date('2026-03-01T00:00:00Z'),
+      } as never,
+      {
+        Suppressions: [],
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Decision: { State: 'Opted Out', ConsentAt: t1, Reason: 'owner DNC' } },
+        ],
+      },
+    );
+    expect(res.Decision).toBe('Blocked');
+    expect(res.Reason).toBe('ExternalOptOut');
+  });
+
+  it('blocks Marketing and Operational when tagged owner decision or OwnerExternalBridgeDecisions is Opted Out or Pending despite newer agent local opt-in', () => {
+    const t1 = new Date('2026-01-01T00:00:00Z');
+    const t2 = new Date('2026-02-01T00:00:00Z');
+    const owner = { EntityID: '11111111-1111-4111-8111-111111111111', RecordID: 'owner-1' };
+    const agent = { EntityID: '22222222-2222-4222-8222-222222222222', RecordID: 'agent-1' };
+    const gate = new ComplianceGate(resolver);
+
+    const baseCtx = {
+      Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+      SenderAncestors: [],
+      Principal: agent,
+      Endpoint: {
+        ID: 'e1',
+        Status: 'Active',
+        EndpointKind: 'Agent',
+        OwnerPrincipalEntityID: owner.EntityID,
+        OwnerPrincipalRecordID: owner.RecordID,
+      } as never,
+      Preference: {
+        ID: 'p1',
+        Name: 'News',
+        Status: 'Active',
+        MessageClass: 'Marketing',
+        DefaultState: 'Opted In',
+      } as never,
+      MessageClass: 'Marketing' as const,
+      ChannelID: 'c1',
+      PrincipalPreference: {
+        State: 'Opted In',
+        ConsentAt: t2,
+        ConfirmedAt: null,
+        OptInMethod: 'Single',
+        ConsentSource: 'API',
+        CommunicationLogID: null,
+      } as never,
+      OwnerPrincipal: owner,
+      Now: new Date('2026-03-01T00:00:00Z'),
+    };
+
+    // Tagged owner decision in ExternalBridgeDecisions
+    const taggedOwnerOptOut = gate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Opted Out', ConsentAt: t1, Reason: 'owner DNC' } },
+      ],
+    });
+    expect(taggedOwnerOptOut.Decision).toBe('Blocked');
+    expect(taggedOwnerOptOut.Reason).toBe('ExternalOptOut');
+
+    // Separate OwnerExternalBridgeDecisions for Operational
+    const ownerPendingOp = gate.Evaluate(
+      {
+        ...baseCtx,
+        Preference: {
+          ID: 'p1',
+          Name: 'Ops',
+          Status: 'Active',
+          MessageClass: 'Operational',
+          DefaultState: 'Opted In',
+        } as never,
+        MessageClass: 'Operational',
+      } as never,
+      {
+        Suppressions: [],
+        OwnerExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Pending', ConsentAt: t1, Reason: 'owner DOI pending' } },
+        ],
+      },
+    );
+    expect(ownerPendingOp.Decision).toBe('Blocked');
+    expect(ownerPendingOp.Reason).toBe('DoubleOptInPending');
+
+    // Same-principal recency still holds: owner's OWN newer local Opted In overrides owner's OWN older external Opted Out
+    const ownerSelfOverride = gate.Evaluate(
+      {
+        ...baseCtx,
+        OwnerPrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: t2,
+          ConfirmedAt: null,
+          OptInMethod: 'Single',
+          ConsentSource: 'Preference Center',
+          CommunicationLogID: null,
+        } as never,
+      } as never,
+      {
+        Suppressions: [],
+        OwnerExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Opted Out', ConsentAt: t1, Reason: 'old owner DNC' } },
+        ],
+      },
+    );
+    expect(ownerSelfOverride.Decision).toBe('Allowed');
+  });
+
+  it('blocks when the agent principal is externally opted out even if the owner principal locally opted in later', () => {
+    const t1 = new Date('2026-01-01T00:00:00Z');
+    const t2 = new Date('2026-02-01T00:00:00Z');
+    const owner = { EntityID: '11111111-1111-4111-8111-111111111111', RecordID: 'owner-1' };
+    const agent = { EntityID: '22222222-2222-4222-8222-222222222222', RecordID: 'agent-1' };
+    const gate = new ComplianceGate(resolver);
+
+    const res = gate.Evaluate(
+      {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+        SenderAncestors: [],
+        Principal: agent,
+        Endpoint: {
+          ID: 'e1',
+          Status: 'Active',
+          EndpointKind: 'Agent',
+          OwnerPrincipalEntityID: owner.EntityID,
+          OwnerPrincipalRecordID: owner.RecordID,
+        } as never,
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted In',
+        } as never,
+        MessageClass: 'Marketing',
+        ChannelID: 'c1',
+        PrincipalPreference: undefined,
+        OwnerPrincipal: owner,
+        OwnerPrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: t2,
+          ConfirmedAt: null,
+          OptInMethod: 'Single',
+          ConsentSource: 'API',
+          CommunicationLogID: null,
+        } as never,
+        Now: new Date('2026-03-01T00:00:00Z'),
+      } as never,
+      {
+        Suppressions: [],
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: agent, Decision: { State: 'Opted Out', ConsentAt: t1, Reason: 'agent DNC' } },
+        ],
+      },
+    );
+    expect(res.Decision).toBe('Blocked');
+    expect(res.Reason).toBe('ExternalOptOut');
+  });
+
+  it('enforces per-principal external bridge attribution end-to-end in CommunicationSendService.EvaluateEligibility and ComplianceGate.EvaluateWithBridges', async () => {
+    resetBridgeState();
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    const sendService = new CommunicationSendService();
+    SeedSender(db);
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'Newsletter',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted In',
+      CommunicationSenderID: null,
+    });
+
+    const t1 = new Date('2026-01-01T00:00:00Z');
+    const t2 = new Date('2026-02-01T00:00:00Z');
+
+    // Scenario A: owner externally opted out at t1, agent principal locally opted in at t2 -> MUST block
+    BRIDGE_STATE.BridgeAExternalDecisions.set('owner-e2e-1', {
+      State: 'Opted Out',
+      ConsentAt: t1,
+      Reason: 'Owner external DNC',
+    });
+    await RecordPublicConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'agent-e2e-1' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted In',
+        ConsentAt: t2,
+      },
+      users.CallerUser,
+    );
+    const agentEpA = SeedEndpoint(db, 'agent-e2e-1@example.test', {
+      EndpointKind: 'Agent',
+      AgentProtocol: 'Email',
+      OwnerPrincipalEntityID: IDS.ContactsEntity,
+      OwnerPrincipalRecordID: 'owner-e2e-1',
+    });
+
+    const eligA = await sendService.EvaluateEligibility(
+      {
+        Envelope: {
+          SenderID: IDS.Sender,
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          MessageClass: 'Marketing',
+        },
+        Recipients: [
+          {
+            Principal: { EntityID: IDS.ContactsEntity, RecordID: 'agent-e2e-1' },
+            Endpoint: { CommunicationEndpointID: String(agentEpA.ID) },
+          },
+        ],
+      },
+      users.CallerUser,
+    );
+    expect(eligA.Sendable).toHaveLength(0);
+    expect(eligA.Blocked).toHaveLength(1);
+    expect(eligA.Blocked[0].Reason).toBe('ExternalOptOut');
+
+    // Scenario B: agent externally opted out at t1, owner locally opted in at t2 -> MUST block
+    BRIDGE_STATE.BridgeAExternalDecisions.clear();
+    BRIDGE_STATE.BridgeAExternalDecisions.set('agent-e2e-2', {
+      State: 'Opted Out',
+      ConsentAt: t1,
+      Reason: 'Agent external DNC',
+    });
+    await RecordPublicConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-e2e-2' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted In',
+        ConsentAt: t2,
+      },
+      users.CallerUser,
+    );
+    const agentEpB = SeedEndpoint(db, 'agent-e2e-2@example.test', {
+      EndpointKind: 'Agent',
+      AgentProtocol: 'Email',
+      OwnerPrincipalEntityID: IDS.ContactsEntity,
+      OwnerPrincipalRecordID: 'owner-e2e-2',
+    });
+
+    const eligB = await sendService.EvaluateEligibility(
+      {
+        Envelope: {
+          SenderID: IDS.Sender,
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          MessageClass: 'Marketing',
+        },
+        Recipients: [
+          {
+            Principal: { EntityID: IDS.ContactsEntity, RecordID: 'agent-e2e-2' },
+            Endpoint: { CommunicationEndpointID: String(agentEpB.ID) },
+          },
+        ],
+      },
+      users.CallerUser,
+    );
+    expect(eligB.Sendable).toHaveLength(0);
+    expect(eligB.Blocked).toHaveLength(1);
+    expect(eligB.Blocked[0].Reason).toBe('ExternalOptOut');
+
+    // EvaluateWithBridges also blocks Scenario A
+    const gate = new ComplianceGate(resolver);
+    const senderRow = db.Rows(ENTITY.Senders)[0];
+    const prefRow = db.Rows(ENTITY.Preferences)[0];
+    BRIDGE_STATE.BridgeAExternalDecisions.clear();
+    BRIDGE_STATE.BridgeAExternalDecisions.set('owner-e2e-1', {
+      State: 'Opted Out',
+      ConsentAt: t1,
+      Reason: 'Owner external DNC',
+    });
+    const gateRes = await gate.EvaluateWithBridges(
+      {
+        Sender: senderRow as never,
+        SenderAncestors: [],
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'agent-e2e-1' },
+        Endpoint: agentEpA as never,
+        Preference: prefRow as never,
+        MessageClass: 'Marketing',
+        ChannelID: IDS.ChannelEmail,
+        PrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: t2,
+          ConfirmedAt: null,
+          OptInMethod: 'Single',
+          ConsentSource: 'API',
+          CommunicationLogID: null,
+        } as never,
+        OwnerPrincipal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-e2e-1' },
+        Now: new Date('2026-03-01T00:00:00Z'),
+      },
+      { Suppressions: [] },
+      users.CallerUser,
+    );
+    expect(gateRes.Decision).toBe('Blocked');
+    expect(gateRes.Reason).toBe('ExternalOptOut');
   });
 });

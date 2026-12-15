@@ -44,9 +44,16 @@ export interface ComplianceGateEvalOptions {
   UnsubscribeURL?: string;
   /**
    * Pre-evaluated external consent decisions from ClassFactory-registered
-   * `BaseCommunicationConsentBridge` subclasses.
+   * `BaseCommunicationConsentBridge` subclasses for `ctx.Principal` (or tagged per-principal via
+   * `ExternalConsentBridgeDecision.Principal`).
    */
   ExternalBridgeDecisions?: ExternalConsentBridgeDecision[];
+  /**
+   * Pre-evaluated external consent decisions specifically for an Agent endpoint's owner principal
+   * (`ctx.OwnerPrincipal` / `ctx.Endpoint.OwnerPrincipal*`). Recency is compared strictly against
+   * `ctx.OwnerPrincipalPreference` and owner opt-outs/pending states are inherited unconditionally.
+   */
+  OwnerExternalBridgeDecisions?: ExternalConsentBridgeDecision[];
 }
 
 interface SuppressionEvaluation {
@@ -106,26 +113,14 @@ export class ComplianceGate {
     provider?: IMetadataProvider,
     bridgeTimeoutMs?: number,
   ): Promise<ComplianceGateResult> {
-    const collected: ExternalConsentBridgeDecision[] = [...(options.ExternalBridgeDecisions ?? [])];
-    const principalsToEvaluate: PrincipalRecordRef[] = [];
-    if (ctx.Principal) {
-      principalsToEvaluate.push(ctx.Principal);
-    }
-    const owner = resolveAgentOwnerPrincipal(ctx);
-    if (
-      owner &&
-      (!ctx.Principal ||
-        !UUIDsEqual(owner.EntityID, ctx.Principal.EntityID) ||
-        owner.RecordID !== ctx.Principal.RecordID)
-    ) {
-      principalsToEvaluate.push(owner);
-    }
-
+    const collectedPrincipal: ExternalConsentBridgeDecision[] = [...(options.ExternalBridgeDecisions ?? [])];
+    const collectedOwner: ExternalConsentBridgeDecision[] = [...(options.OwnerExternalBridgeDecisions ?? [])];
     const discoveryCache = new ConsentBridgeDiscoveryCache();
-    for (const principal of principalsToEvaluate) {
-      const bridgeDecisions = await EvaluateConsentBridges(
+
+    if (ctx.Principal) {
+      const principalDecisions = await EvaluateConsentBridges(
         {
-          Principal: principal,
+          Principal: ctx.Principal,
           ChannelID: ctx.ChannelID,
           PreferenceID: ctx.Preference?.ID,
           SenderID: ctx.Sender.ID,
@@ -137,12 +132,32 @@ export class ComplianceGate {
         discoveryCache,
         bridgeTimeoutMs,
       );
-      collected.push(...bridgeDecisions);
+      collectedPrincipal.push(...principalDecisions);
+    }
+
+    const owner = resolveAgentOwnerPrincipal(ctx);
+    if (owner && (!ctx.Principal || !principalsMatch(owner, ctx.Principal))) {
+      const ownerDecisions = await EvaluateConsentBridges(
+        {
+          Principal: owner,
+          ChannelID: ctx.ChannelID,
+          PreferenceID: ctx.Preference?.ID,
+          SenderID: ctx.Sender.ID,
+          MessageClass: ctx.MessageClass,
+          Now: ctx.Now,
+          Provider: provider,
+        },
+        contextUser,
+        discoveryCache,
+        bridgeTimeoutMs,
+      );
+      collectedOwner.push(...ownerDecisions);
     }
 
     return this.Evaluate(ctx, {
       ...options,
-      ExternalBridgeDecisions: collected,
+      ExternalBridgeDecisions: collectedPrincipal,
+      OwnerExternalBridgeDecisions: collectedOwner,
     });
   }
 
@@ -171,13 +186,18 @@ export class ComplianceGate {
     );
 
     const externalDecisions = options.ExternalBridgeDecisions ?? [];
+    const ownerExternalDecisions = options.OwnerExternalBridgeDecisions ?? [];
+    const allExternalDecisions =
+      ownerExternalDecisions.length > 0
+        ? [...externalDecisions, ...ownerExternalDecisions]
+        : externalDecisions;
     const auditSnapshot: ComplianceAuditSnapshot = {
       EnforcementMode: enforcementMode,
       ApplicableRegimes: regimeResult.ApplicableRegimes,
       ExpandedRecipientJurisdictions: regimeResult.ExpandedRecipientJurisdictions,
       ExpandedSenderJurisdictions: regimeResult.ExpandedSenderJurisdictions,
       MergedRules: regimeResult.MergedRules,
-      ...(externalDecisions.length > 0 ? { ExternalBridgeDecisions: externalDecisions } : {}),
+      ...(allExternalDecisions.length > 0 ? { ExternalBridgeDecisions: allExternalDecisions } : {}),
     };
 
     // A Marketing message must be sent under a preference. The preference is what the recipient's
@@ -241,6 +261,7 @@ export class ComplianceGate {
       regimeResult.MergedRules,
       auditSnapshot,
       externalDecisions,
+      ownerExternalDecisions,
     );
     if (prefBlock) {
       return this.applyEnforcementMode({
@@ -524,8 +545,9 @@ export class ComplianceGate {
     mergedRules: Record<string, Record<string, unknown>>,
     auditSnapshot: ComplianceAuditSnapshot,
     externalDecisions: ExternalConsentBridgeDecision[] = [],
+    ownerExternalDecisions: ExternalConsentBridgeDecision[] = [],
   ): { Reason: string; Detail: string; SuppressionID?: string } | null {
-    // Agent endpoints inherit owner principal opt-out and pending double opt-in state.
+    // Agent endpoints inherit owner principal opt-out and pending double opt-in state unconditionally.
     if (ctx.Endpoint.EndpointKind === 'Agent' && ctx.OwnerPrincipalPreference) {
       if (ctx.OwnerPrincipalPreference.State === 'Opted Out') {
         return {
@@ -544,11 +566,60 @@ export class ComplianceGate {
       }
     }
 
-    const effectiveLocalPref = ctx.PrincipalPreference ?? (ctx.Endpoint.EndpointKind === 'Agent' ? ctx.OwnerPrincipalPreference : undefined);
-    const bridgeOutcome = this.evaluateExternalBridgeDecisions(ctx, effectiveLocalPref, externalDecisions);
-    if (bridgeOutcome.Blocked) {
-      return bridgeOutcome.Blocked;
+    const owner = resolveAgentOwnerPrincipal(ctx);
+    const hasDistinctOwner = Boolean(owner && (!ctx.Principal || !principalsMatch(owner, ctx.Principal)));
+    const partitioned = partitionExternalBridgeDecisions(
+      ctx,
+      owner,
+      hasDistinctOwner,
+      externalDecisions,
+      ownerExternalDecisions,
+    );
+
+    // Owner external opt-out and pending states are compared ONLY against the owner's own local
+    // preference and are inherited unconditionally — the agent principal's local opt-in never overrides them.
+    const ownerBridgeOutcome =
+      partitioned.OwnerDecisions.length > 0
+        ? this.evaluateExternalBridgeDecisions(
+            ctx,
+            ctx.OwnerPrincipalPreference,
+            partitioned.OwnerDecisions,
+          )
+        : { ExternalOptInSatisfied: false };
+    if (ownerBridgeOutcome.Blocked) {
+      return ownerBridgeOutcome.Blocked;
     }
+
+    // Recipient external decisions are compared ONLY against the recipient's own local preference
+    // when an Agent endpoint has a distinct owner — the owner's local opt-in never overrides them.
+    const recipientLocalPref = hasDistinctOwner
+      ? ctx.PrincipalPreference
+      : (ctx.PrincipalPreference ?? (ctx.Endpoint.EndpointKind === 'Agent' ? ctx.OwnerPrincipalPreference : undefined));
+    const principalBridgeOutcome =
+      partitioned.PrincipalDecisions.length > 0
+        ? this.evaluateExternalBridgeDecisions(
+            ctx,
+            recipientLocalPref,
+            partitioned.PrincipalDecisions,
+          )
+        : { ExternalOptInSatisfied: false };
+    if (principalBridgeOutcome.Blocked) {
+      return principalBridgeOutcome.Blocked;
+    }
+
+    const foreignBridgeOutcome =
+      partitioned.ForeignDecisions.length > 0
+        ? this.evaluateExternalBridgeDecisions(ctx, undefined, partitioned.ForeignDecisions)
+        : { ExternalOptInSatisfied: false };
+    if (foreignBridgeOutcome.Blocked) {
+      return foreignBridgeOutcome.Blocked;
+    }
+
+    const externalOptInSatisfied =
+      principalBridgeOutcome.ExternalOptInSatisfied ||
+      (!ctx.Principal && ownerBridgeOutcome.ExternalOptInSatisfied);
+    const effectiveLocalPref =
+      ctx.PrincipalPreference ?? (ctx.Endpoint.EndpointKind === 'Agent' ? ctx.OwnerPrincipalPreference : undefined);
 
     if (!ctx.Preference) {
       if (overridableSuppression) {
@@ -622,7 +693,7 @@ export class ComplianceGate {
       };
     }
 
-    if (bridgeOutcome.ExternalOptInSatisfied) {
+    if (externalOptInSatisfied) {
       return null;
     }
 
@@ -808,4 +879,57 @@ function resolveAgentOwnerPrincipal(ctx: ComplianceEvalContext): PrincipalRecord
     };
   }
   return null;
+}
+
+function principalsMatch(a: PrincipalRecordRef, b: PrincipalRecordRef): boolean {
+  return UUIDsEqual(a.EntityID, b.EntityID) && a.RecordID === b.RecordID;
+}
+
+function partitionExternalBridgeDecisions(
+  ctx: ComplianceEvalContext,
+  owner: PrincipalRecordRef | null,
+  hasDistinctOwner: boolean,
+  externalDecisions: ReadonlyArray<ExternalConsentBridgeDecision>,
+  ownerExternalDecisions: ReadonlyArray<ExternalConsentBridgeDecision>,
+): {
+  OwnerDecisions: ExternalConsentBridgeDecision[];
+  PrincipalDecisions: ExternalConsentBridgeDecision[];
+  ForeignDecisions: ExternalConsentBridgeDecision[];
+} {
+  const ownerDecisions: ExternalConsentBridgeDecision[] = [...ownerExternalDecisions];
+  const principalDecisions: ExternalConsentBridgeDecision[] = [];
+  const foreignDecisions: ExternalConsentBridgeDecision[] = [];
+
+  for (const entry of externalDecisions) {
+    const decisionPrincipal = entry.Principal;
+    if (!decisionPrincipal) {
+      if (hasDistinctOwner) {
+        // Unattributed decision on an Agent endpoint with a distinct owner: fail closed so neither
+        // principal's local opt-in alone can override an external opt-out/pending state.
+        ownerDecisions.push(entry);
+        if (ctx.Principal) {
+          principalDecisions.push(entry);
+        }
+      } else {
+        principalDecisions.push(entry);
+      }
+      continue;
+    }
+
+    const isOwner = Boolean(owner && principalsMatch(decisionPrincipal, owner));
+    const isRecipient = Boolean(ctx.Principal && principalsMatch(decisionPrincipal, ctx.Principal));
+    if (isOwner && !isRecipient) {
+      ownerDecisions.push(entry);
+    } else if (isRecipient) {
+      principalDecisions.push(entry);
+    } else {
+      foreignDecisions.push(entry);
+    }
+  }
+
+  return {
+    OwnerDecisions: ownerDecisions,
+    PrincipalDecisions: principalDecisions,
+    ForeignDecisions: foreignDecisions,
+  };
 }

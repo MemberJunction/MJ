@@ -572,7 +572,7 @@ export class CommunicationSendService {
           : undefined;
       const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal)) : undefined;
 
-      const externalBridgeDecisions = await this.evaluateBridgesForRecipient(
+      const bridgeDecisions = await this.evaluateBridgesForRecipient(
         rec.Principal,
         ownerPrincipal,
         params.Envelope,
@@ -604,7 +604,8 @@ export class CommunicationSendService {
           RecipientJurisdiction: jur,
           SenderJurisdiction: sender.JurisdictionID,
           InstanceEnforcementMode: this.config.InstanceEnforcementMode,
-          ExternalBridgeDecisions: externalBridgeDecisions,
+          ExternalBridgeDecisions: bridgeDecisions.PrincipalDecisions,
+          OwnerExternalBridgeDecisions: bridgeDecisions.OwnerDecisions,
         },
       );
 
@@ -2375,17 +2376,11 @@ export class CommunicationSendService {
     contextUser: UserInfo,
     preEvaluated: Map<string, ExternalConsentBridgeDecision[]>,
     discoveryCache: ConsentBridgeDiscoveryCache,
-  ): Promise<ExternalConsentBridgeDecision[]> {
-    const targets: PrincipalRecordRef[] = [];
-    if (principal) targets.push(principal);
-    if (
-      ownerPrincipal &&
-      (!principal || PrincipalRecordKey(ownerPrincipal) !== PrincipalRecordKey(principal))
-    ) {
-      targets.push(ownerPrincipal);
-    }
-    const decisions: ExternalConsentBridgeDecision[] = [];
-    for (const ref of targets) {
+  ): Promise<{
+    PrincipalDecisions: ExternalConsentBridgeDecision[];
+    OwnerDecisions: ExternalConsentBridgeDecision[];
+  }> {
+    const evaluateRef = async (ref: PrincipalRecordRef): Promise<ExternalConsentBridgeDecision[]> => {
       const key = PrincipalRecordKey(ref);
       let res = preEvaluated.get(key);
       if (!res) {
@@ -2405,9 +2400,20 @@ export class CommunicationSendService {
         );
         preEvaluated.set(key, res);
       }
-      decisions.push(...res);
-    }
-    return decisions;
+      return res;
+    };
+
+    const principalDecisions = principal ? await evaluateRef(principal) : [];
+    const hasDistinctOwner = Boolean(
+      ownerPrincipal &&
+        (!principal || PrincipalRecordKey(ownerPrincipal) !== PrincipalRecordKey(principal)),
+    );
+    const ownerDecisions = hasDistinctOwner && ownerPrincipal ? await evaluateRef(ownerPrincipal) : [];
+
+    return {
+      PrincipalDecisions: principalDecisions,
+      OwnerDecisions: ownerDecisions,
+    };
   }
 
   private async resolveAllAttributes(

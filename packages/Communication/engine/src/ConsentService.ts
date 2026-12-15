@@ -275,6 +275,7 @@ export async function EvaluateConsentBridges(
   for (const err of discovery.Errors) {
     decisions.push({
       BridgeKey: err.BridgeKey,
+      Principal: ctx.Principal,
       Decision: {
         State: 'Opted Out',
         ConsentAt: ctx.Now,
@@ -296,12 +297,13 @@ export async function EvaluateConsentBridges(
     discovery.Bridges.map(async (bridge): Promise<ExternalConsentBridgeDecision> => {
       try {
         const decision = await evaluateBridgeWithTimeout(bridge, evalCtx, contextUser, timeoutMs);
-        return { BridgeKey: bridge.BridgeKey, Decision: decision };
+        return { BridgeKey: bridge.BridgeKey, Principal: ctx.Principal, Decision: decision };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         LogError(`ConsentBridge '${bridge.BridgeKey}' EvaluateExternalConsent threw: ${msg}`);
         return {
           BridgeKey: bridge.BridgeKey,
+          Principal: ctx.Principal,
           Decision: {
             State: 'Opted Out',
             ConsentAt: ctx.Now,
