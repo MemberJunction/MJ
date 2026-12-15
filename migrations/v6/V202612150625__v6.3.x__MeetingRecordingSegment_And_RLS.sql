@@ -1555,11 +1555,8 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwMeetingRecordingSegments] WHERE [ID] = @__mj_InsertedID
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration];
 
-/* spCreate Permissions for MJ: Meeting Recording Segments */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration];
+/* spCreate Permissions for MJ: Meeting Recording Segments — System-only (CanCreate = 0 for UI, Developer, Integration) */
 
 /* spUpdate SQL for MJ: Meeting Recording Segments */
 -----------------------------------------------------------------
@@ -1636,9 +1633,6 @@ BEGIN
 END
 GO
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration]
-GO
-
 ------------------------------------------------------------
 ----- TRIGGER FOR __mj_UpdatedAt field for the MeetingRecordingSegment table
 ------------------------------------------------------------
@@ -1666,9 +1660,7 @@ BEGIN
 END;
 GO
 
-/* spUpdate Permissions for MJ: Meeting Recording Segments */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration];
+/* spUpdate Permissions for MJ: Meeting Recording Segments — System-only (CanUpdate = 0 for UI, Developer, Integration) */
 
 /* spDelete SQL for MJ: Meeting Recording Segments */
 -----------------------------------------------------------------
@@ -1706,11 +1698,142 @@ BEGIN
         SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration];
 
-/* spDelete Permissions for MJ: Meeting Recording Segments */
+/* spDelete Permissions for MJ: Meeting Recording Segments — System-only (CanDelete = 0 for UI, Developer, Integration) */
 
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteMeetingRecordingSegment] TO [cdp_Developer], [cdp_Integration];
+/* SQL text to insert 2 virtual entity field(s) for vwMeetingRecordingSegments */
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c4d716d4-7204-43d8-a0c6-ca5c1539694d' OR (EntityID = '32B37498-8C27-4240-A557-C046AF0F91C1' AND Name = 'Meeting')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            'c4d716d4-7204-43d8-a0c6-ca5c1539694d',
+            '32B37498-8C27-4240-A557-C046AF0F91C1', -- Entity: MJ: Meeting Recording Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '32B37498-8C27-4240-A557-C046AF0F91C1'),
+            'Meeting',
+            'Meeting',
+            NULL,
+            'nvarchar',
+            510,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '62faccfd-7413-4685-b9fd-2d80bbaccc87' OR (EntityID = '32B37498-8C27-4240-A557-C046AF0F91C1' AND Name = 'File')) BEGIN
+         INSERT INTO [${flyway:defaultSchema}].[EntityField]
+         (
+            [ID],
+            [EntityID],
+            [Sequence],
+            [Name],
+            [DisplayName],
+            [Description],
+            [Type],
+            [Length],
+            [Precision],
+            [Scale],
+            [AllowsNull],
+            [DefaultValue],
+            [AutoIncrement],
+            [AllowUpdateAPI],
+            [IsVirtual],
+            [IsComputed],
+            [RelatedEntityID],
+            [RelatedEntityFieldName],
+            [IsNameField],
+            [IncludeInUserSearchAPI],
+            [IncludeRelatedEntityNameFieldInBaseView],
+            [DefaultInView],
+            [IsPrimaryKey],
+            [IsUnique],
+            [RelatedEntityDisplayType],
+            [__mj_CreatedAt],
+            [__mj_UpdatedAt]
+         )
+         VALUES
+         (
+            '62faccfd-7413-4685-b9fd-2d80bbaccc87',
+            '32B37498-8C27-4240-A557-C046AF0F91C1', -- Entity: MJ: Meeting Recording Segments
+            (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '32B37498-8C27-4240-A557-C046AF0F91C1'),
+            'File',
+            'File',
+            NULL,
+            'nvarchar',
+            1000,
+            0,
+            0,
+            1,
+            NULL,
+            0,
+            0,
+            1,
+            0,
+            NULL,
+            NULL,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            'Search',
+            GETUTCDATE(),
+            GETUTCDATE()
+         )
+      END;
+
+/* SQL text to update entity field related entity name field map for entity field ID E43DE0A7-3060-4CA1-9498-5798AF1CCBA8 */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='E43DE0A7-3060-4CA1-9498-5798AF1CCBA8', @RelatedEntityNameFieldMap='Meeting';
+
+/* SQL text to update entity field related entity name field map for entity field ID 389D3CD9-597C-47AB-92C8-462114BC61DA */
+EXEC [${flyway:defaultSchema}].[spUpdateEntityFieldRelatedEntityNameFieldMap] @EntityFieldID='389D3CD9-597C-47AB-92C8-462114BC61DA', @RelatedEntityNameFieldMap='File';
 
 
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT 'bea31082-8897-4040-9f74-f256f1522c86', '32B37498-8C27-4240-A557-C046AF0F91C1', 'IDX_AUTO_MJ_FKEY_MeetingRecordingSegment_FileID', 'BTree', 'NONCLUSTERED', 0, 0, 0, NULL, 0, 'CodeGen', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '32B37498-8C27-4240-A557-C046AF0F91C1' AND existing.[Name] = 'IDX_AUTO_MJ_FKEY_MeetingRecordingSegment_FileID');

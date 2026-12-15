@@ -3730,31 +3730,6 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Meetings Section -->
-    <mj-collapsible-panel
-        SectionKey="mJMeetings"
-        SectionName="Meetings"
-        Icon="fa-solid fa-video"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJMeetings')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meetings','SourceEntityID')"
-                [NewRecordValues]="NewRecordValues('MJ: Meetings','SourceEntityID')"
-                [AllowLoad]="IsSectionExpanded('mJMeetings')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJMeetings', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
     <!-- Communication Endpoints Section -->
     <mj-collapsible-panel
         SectionKey="mJCommunicationEndpoints"
@@ -3774,6 +3749,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJCommunicationEndpoints', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meetings Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetings"
+        SectionName="Meetings"
+        Icon="fa-solid fa-video"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetings')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meetings','SourceEntityID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meetings','SourceEntityID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetings')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetings', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>
@@ -3999,7 +3999,6 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJEngagementEventsSourceEntityID', $event.totalRowCount)"
->>>>>>> origin/next
                 >
             </mj-explorer-entity-data-grid>
         </div>

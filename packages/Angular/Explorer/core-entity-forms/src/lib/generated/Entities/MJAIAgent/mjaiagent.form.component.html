@@ -1726,31 +1726,6 @@
         }
     </mj-collapsible-panel>
 
-    <!-- Workflow Enrollments Section -->
-    <mj-collapsible-panel
-        SectionKey="mJWorkflowEnrollments"
-        SectionName="Workflow Enrollments"
-        Icon="fa-solid fa-table"
-        Variant="related-entity"
-        [Form]="this"
-        [FormContext]="formContext"
-        [BadgeCount]="GetSectionRowCount('mJWorkflowEnrollments')"
-        [DefaultExpanded]="false">
-        @if (record.IsSaved) {
-        <div>
-            <mj-explorer-entity-data-grid
-                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Workflow Enrollments','AgentID')"
-                [NewRecordValues]="NewRecordValues('MJ: Workflow Enrollments','AgentID')"
-                [AllowLoad]="IsSectionExpanded('mJWorkflowEnrollments')"
-                [ShowToolbar]="true"
-                (Navigate)="OnFormNavigate($event)"
-                (AfterDataLoad)="SetSectionRowCount('mJWorkflowEnrollments', $event.totalRowCount)"
-                >
-            </mj-explorer-entity-data-grid>
-        </div>
-        }
-    </mj-collapsible-panel>
-
     <!-- Meeting Chat Messages Section -->
     <mj-collapsible-panel
         SectionKey="mJMeetingChatMessages"
@@ -1770,6 +1745,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJMeetingChatMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Workflow Enrollments Section -->
+    <mj-collapsible-panel
+        SectionKey="mJWorkflowEnrollments"
+        SectionName="Workflow Enrollments"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJWorkflowEnrollments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Workflow Enrollments','AgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Workflow Enrollments','AgentID')"
+                [AllowLoad]="IsSectionExpanded('mJWorkflowEnrollments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJWorkflowEnrollments', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612150615__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql source-sha256=670cba2fb8476151cbdf257485265e010a61352692cbe5b6c59fe2dc2f98eefa mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612150615__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql source-sha256=b599176f93cb20538c8212417250a04d0d871a7a2b8d667bc6335b84754936d4 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612150615__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -3211,25 +3211,28 @@ BEGIN
           AND p.prokind IN ('f', 'p')
     LOOP
         EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', r.sig);
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_UI');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Developer');
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
+            EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', r.sig, 'cdp_Integration');
+        END IF;
     END LOOP;
 END $$;
 REVOKE INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" FROM PUBLIC;
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_UI') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateMeetingWaitingRoomEntry" TO "cdp_UI"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_UI"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_UI"';
+        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" FROM "cdp_UI"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Developer') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateMeetingWaitingRoomEntry" TO "cdp_Developer"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_Developer"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_Developer"';
+        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" FROM "cdp_Developer"';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'cdp_Integration') THEN
-        EXECUTE 'GRANT EXECUTE ON FUNCTION "__mj"."spCreateMeetingWaitingRoomEntry" TO "cdp_Integration"';
-        EXECUTE 'GRANT INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_Integration"';
-        EXECUTE 'GRANT SELECT ("ID") ON TABLE "__mj"."MeetingWaitingRoomEntry" TO "cdp_Integration"';
+        EXECUTE 'REVOKE INSERT ON TABLE "__mj"."MeetingWaitingRoomEntry" FROM "cdp_Integration"';
     END IF;
 END $$;
 

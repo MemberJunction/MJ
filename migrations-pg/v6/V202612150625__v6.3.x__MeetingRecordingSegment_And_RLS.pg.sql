@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=ff776dd40c45717b517b29ddb59530abad5a0ad486ace7f7f40b0f6cfb250b37 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=804623e1c6c550ee1d21b4f0d787b50fa46550c3e2b58a927c7d274e74b5f9af mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -416,6 +416,23 @@ BEGIN
     INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('06315b2f-a1fc-4bb0-8a77-cebf3da837c7', '32B37498-8C27-4240-A557-C046AF0F91C1' /* Entity: MJ: Meeting Recording Segments */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '32B37498-8C27-4240-A557-C046AF0F91C1'), '__mj_UpdatedAt', 'Updated At', NULL, 'datetimeoffset', 10, 34, 7, FALSE, 'getutcdate()', FALSE, FALSE, FALSE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
   END IF;
 END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = 'c4d716d4-7204-43d8-a0c6-ca5c1539694d' OR ("EntityID" = '32B37498-8C27-4240-A557-C046AF0F91C1' AND "Name" = 'Meeting')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('c4d716d4-7204-43d8-a0c6-ca5c1539694d', '32B37498-8C27-4240-A557-C046AF0F91C1' /* Entity: MJ: Meeting Recording Segments */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '32B37498-8C27-4240-A557-C046AF0F91C1'), 'Meeting', 'Meeting', NULL, 'nvarchar', 510, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM __mj."EntityField" WHERE "ID" = '62faccfd-7413-4685-b9fd-2d80bbaccc87' OR ("EntityID" = '32B37498-8C27-4240-A557-C046AF0F91C1' AND "Name" = 'File')) THEN
+    INSERT INTO __mj."EntityField" ("ID", "EntityID", "Sequence", "Name", "DisplayName", "Description", "Type", "Length", "Precision", "Scale", "AllowsNull", "DefaultValue", "AutoIncrement", "AllowUpdateAPI", "IsVirtual", "IsComputed", "RelatedEntityID", "RelatedEntityFieldName", "IsNameField", "IncludeInUserSearchAPI", "IncludeRelatedEntityNameFieldInBaseView", "DefaultInView", "IsPrimaryKey", "IsUnique", "RelatedEntityDisplayType", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('62faccfd-7413-4685-b9fd-2d80bbaccc87', '32B37498-8C27-4240-A557-C046AF0F91C1' /* Entity: MJ: Meeting Recording Segments */, (SELECT COALESCE(MAX("Sequence"), 0) + 1 FROM __mj."EntityField" WHERE "EntityID" = '32B37498-8C27-4240-A557-C046AF0F91C1'), 'File', 'File', NULL, 'nvarchar', 1000, 0, 0, TRUE, NULL, FALSE, FALSE, TRUE, FALSE, NULL, NULL, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, 'Search', NOW(), NOW());
+  END IF;
+END $$;
+
+SELECT * FROM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"('e43de0a7-3060-4ca1-9498-5798af1ccba8', 'Meeting');
+SELECT * FROM __mj."spUpdateEntityFieldRelatedEntityNameFieldMap"('389d3cd9-597c-47ab-92c8-462114bc61da', 'File');
 
 /* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityUniqueKey" (

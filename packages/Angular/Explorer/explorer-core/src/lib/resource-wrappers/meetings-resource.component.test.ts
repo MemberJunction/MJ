@@ -653,9 +653,9 @@ describe('MeetingsResource', () => {
 
     it('navigates to whiteboard artifact when replay emits OpenWhiteboardRequested', async () => {
       await resource.OnReplayWhiteboardOpened({
-        ID: 'wb-77',
-        Title: 'Architecture Sketch',
         ArtifactID: 'art-77',
+        VersionID: 'wb-77',
+        Name: 'Architecture Sketch',
         CreatedAt: '2026-12-15T00:00:00Z',
       });
       expect(mockOpenEntityRecord).toHaveBeenCalledWith('MJ: Artifacts', expect.anything());

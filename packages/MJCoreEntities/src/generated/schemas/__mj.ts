@@ -35141,7 +35141,8 @@ export type MJListEntityType = z.infer<typeof MJListSchema>;
 /**
  * zod schema definition for the entity MJ: Live Kit Room Registries
  */
-export const MJLiveKitRoomRegistrySchema = z.object({
+export const MJLiveKitRoomRegistrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -35209,6 +35210,7 @@ export const MJLiveKitRoomRegistrySchema = z.object({
         * * Field Name: OwnerUser
         * * Display Name: Owner User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJLiveKitRoomRegistryEntityType = z.infer<typeof MJLiveKitRoomRegistrySchema>;
@@ -38502,7 +38504,8 @@ export type MJMaterializedResultEntityType = z.infer<typeof MJMaterializedResult
 /**
  * zod schema definition for the entity MJ: Meeting Chat Messages
  */
-export const MJMeetingChatMessageSchema = z.object({
+export const MJMeetingChatMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -38623,6 +38626,7 @@ export const MJMeetingChatMessageSchema = z.object({
         * * Field Name: RecipientUser
         * * Display Name: Recipient User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMeetingChatMessageEntityType = z.infer<typeof MJMeetingChatMessageSchema>;
@@ -38972,7 +38976,8 @@ export type MJMeetingProviderEntityType = z.infer<typeof MJMeetingProviderSchema
 /**
  * zod schema definition for the entity MJ: Meeting Recording Segments
  */
-export const MJMeetingRecordingSegmentSchema = z.object({
+export const MJMeetingRecordingSegmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39072,6 +39077,7 @@ export const MJMeetingRecordingSegmentSchema = z.object({
         * * Field Name: File
         * * Display Name: File
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJMeetingRecordingSegmentEntityType = z.infer<typeof MJMeetingRecordingSegmentSchema>;
@@ -39079,7 +39085,8 @@ export type MJMeetingRecordingSegmentEntityType = z.infer<typeof MJMeetingRecord
 /**
  * zod schema definition for the entity MJ: Meeting Waiting Room Entries
  */
-export const MJMeetingWaitingRoomEntrySchema = z.object({
+export const MJMeetingWaitingRoomEntrySchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39174,6 +39181,7 @@ export const MJMeetingWaitingRoomEntrySchema = z.object({
         * * Field Name: DecidedByUser
         * * Display Name: Decided By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJMeetingWaitingRoomEntryEntityType = z.infer<typeof MJMeetingWaitingRoomEntrySchema>;

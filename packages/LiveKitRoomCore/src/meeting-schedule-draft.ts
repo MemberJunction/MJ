@@ -121,7 +121,6 @@ export const COMMON_MEETING_TIMEZONES: readonly string[] = [
   'Australia/Sydney',
 ];
 
-const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /** Matches ISO-8601 wall-clock date/time strings without a trailing timezone designator. */
 const WALL_CLOCK_DATE_TIME_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
@@ -298,7 +297,10 @@ export function FormatMeetingJoinUrl(
 ): string {
   const cleanCode = joinCode.trim();
   const path = `/meet/${encodeURIComponent(cleanCode)}`;
-  const cleanBase = (baseUrl ?? '').trim().replace(/\/+$/, '');
+  let cleanBase = (baseUrl ?? '').trim();
+  while (cleanBase.endsWith('/')) {
+    cleanBase = cleanBase.slice(0, -1);
+  }
   return cleanBase ? `${cleanBase}${path}` : path;
 }
 
@@ -565,6 +567,24 @@ function validatePasscode(draft: MeetingScheduleDraft, errors: MeetingScheduleVa
   }
 }
 
+function isValidEmailAddress(email: string): boolean {
+  if (!email) {
+    return false;
+  }
+  for (let i = 0; i < email.length; i++) {
+    if (email[i].trim().length === 0) {
+      return false;
+    }
+  }
+  const atIndex = email.indexOf('@');
+  if (atIndex <= 0 || atIndex !== email.lastIndexOf('@') || atIndex === email.length - 1) {
+    return false;
+  }
+  const domain = email.slice(atIndex + 1);
+  const labels = domain.split('.');
+  return labels.length >= 2 && labels.every((label) => label.length > 0);
+}
+
 function validateInvitees(
   invitees: readonly MeetingScheduleInvitee[] | undefined,
   errors: MeetingScheduleValidationError[],
@@ -575,7 +595,7 @@ function validateInvitees(
   const seen = new Set<string>();
   for (let i = 0; i < invitees.length; i++) {
     const email = (invitees[i]?.Email ?? '').trim();
-    if (!email || !SIMPLE_EMAIL_PATTERN.test(email)) {
+    if (!isValidEmailAddress(email)) {
       errors.push({
         Field: `Invitees[${i}].Email`,
         Message: `Invitee email '${email}' is not a valid email address.`,

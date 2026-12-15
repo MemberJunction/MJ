@@ -370,7 +370,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     );
     f.componentInstance.OnScheduleClicked();
     expect(navEvents.at(-1)?.request?.queryParams).toEqual({ phase: 'schedule' });
-    f.componentInstance.OnReplayClicked({ MeetingID: 'mtg-up-1', Cancel: false });
+    f.componentInstance.OnReplayClicked({ MeetingID: 'mtg-up-1' });
     expect(navEvents.at(-1)?.request?.queryParams).toEqual({ meetingId: 'mtg-up-1', phase: 'replay' });
   });
 

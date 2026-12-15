@@ -16,7 +16,10 @@ const NANP_COUNTRY_DIGITS = 11; // '1' country prefix + 10-digit NANP number
 export function FormatMJMeetJoinUrl(joinCode: string, baseUrl?: string | null): string {
     const cleanCode = joinCode.trim();
     const path = `/meet/${encodeURIComponent(cleanCode)}`;
-    const cleanBase = (baseUrl ?? '').trim().replace(/\/+$/, '');
+    let cleanBase = (baseUrl ?? '').trim();
+    while (cleanBase.endsWith('/')) {
+        cleanBase = cleanBase.slice(0, -1);
+    }
     return cleanBase ? `${cleanBase}${path}` : path;
 }
 

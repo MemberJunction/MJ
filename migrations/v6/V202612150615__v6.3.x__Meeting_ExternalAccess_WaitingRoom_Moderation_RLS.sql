@@ -1483,11 +1483,8 @@ BEGIN
     SELECT * FROM [${flyway:defaultSchema}].[vwMeetingWaitingRoomEntries] WHERE [ID] = @__mj_InsertedID
 END
 GO
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMeetingWaitingRoomEntry] TO [cdp_Developer], [cdp_Integration];
 
-/* spCreate Permissions for MJ: Meeting Waiting Room Entries */
-
-GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateMeetingWaitingRoomEntry] TO [cdp_Developer], [cdp_Integration];
+/* spCreate Permissions for MJ: Meeting Waiting Room Entries — System-only (CanCreate = 0 for UI, Developer, Integration) */
 
 /* spUpdate SQL for MJ: Meeting Waiting Room Entries */
 -----------------------------------------------------------------
