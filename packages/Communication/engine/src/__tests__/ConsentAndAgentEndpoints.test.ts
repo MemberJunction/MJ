@@ -218,6 +218,89 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(res.ConfirmationToken).toBeTruthy();
       expect(res.ConfirmationURL).toBe(`https://public.example.test/comms/confirm/${res.ConfirmationToken}`);
     });
+
+    it('rejects invalid ConsentAt before any write and rolls back preference if audit persistence fails', async () => {
+      const badDate = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-bad-date' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentAt: new Date('invalid-date'),
+        },
+        users.CallerUser,
+      );
+      expect(badDate.Success).toBe(false);
+      expect(badDate.ErrorMessage).toMatch(/Invalid ConsentAt/i);
+      expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(0);
+
+      db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Audit write failed' });
+      const auditFail = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-audit-fail' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentAt: new Date('2026-12-01T00:00:00Z'),
+        },
+        users.CallerUser,
+      );
+      expect(auditFail.Success).toBe(false);
+      expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(0);
+    });
+
+    it('always honors public Opted Out even when an existing preference has a newer ConsentAt while still skipping stale Opted In', async () => {
+      const futureOptIn = new Date('2026-12-20T12:00:00Z');
+      const earlierOptOut = new Date('2026-12-20T11:55:00Z');
+      const staleOptIn = new Date('2026-12-20T11:50:00Z');
+
+      const first = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-skew' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentAt: futureOptIn,
+        },
+        users.CallerUser,
+      );
+      expect(first.Success).toBe(true);
+
+      // A stale Opted In is skipped as stale
+      const staleIn = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-skew' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentAt: staleOptIn,
+        },
+        users.CallerUser,
+      );
+      expect(staleIn.Success).toBe(true);
+      expect(staleIn.SkippedAsStale).toBe(true);
+
+      // A public Opted Out is NEVER silently dropped even if ConsentAt is slightly earlier than existing ConsentAt
+      const optOut = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-skew' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: earlierOptOut,
+          ConsentSource: 'Preference Center',
+        },
+        users.CallerUser,
+      );
+      expect(optOut.Success).toBe(true);
+      expect(optOut.SkippedAsStale).toBeUndefined();
+      expect(optOut.State).toBe('Opted Out');
+      expect(optOut.AuditLogID).toBeTruthy();
+
+      const prefs = db.Rows(ENTITY.PrincipalPreferences);
+      expect(prefs).toHaveLength(1);
+      expect(prefs[0].State).toBe('Opted Out');
+    });
   });
 
   describe("Agent Endpoints (EndpointKind = 'Agent') opt-out inheritance & dual-format dispatch", () => {

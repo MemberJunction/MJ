@@ -15,7 +15,7 @@ import {
   SuppressionReason,
 } from '@memberjunction/communication-types';
 import type { MJCommunicationSuppressionEntity } from '@memberjunction/core-entities';
-import { EvaluateConsentBridges } from '../ConsentService';
+import { ConsentBridgeDiscoveryCache, EvaluateConsentBridges } from '../ConsentService';
 import { JurisdictionResolver } from './JurisdictionResolver';
 import type { QuietHoursEvalContext } from './rules/QuietHoursRuleDriver';
 
@@ -120,6 +120,7 @@ export class ComplianceGate {
       principalsToEvaluate.push(owner);
     }
 
+    const discoveryCache = new ConsentBridgeDiscoveryCache();
     for (const principal of principalsToEvaluate) {
       const bridgeDecisions = await EvaluateConsentBridges(
         {
@@ -132,6 +133,7 @@ export class ComplianceGate {
           Provider: provider,
         },
         contextUser,
+        discoveryCache,
       );
       collected.push(...bridgeDecisions);
     }

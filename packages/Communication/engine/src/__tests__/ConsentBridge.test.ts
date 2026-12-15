@@ -30,16 +30,22 @@ import { ComplianceGate } from '../compliance/ComplianceGate';
 import { CommsActivityWorker } from '../CommsActivityWorker';
 import {
   DiscoverConsentBridges,
+  NotifyConsentBridges,
   RecordPublicConsent,
   SyncExternalConsent,
 } from '../ConsentService';
 
-// Shared mutable test state for the two dynamically discovered mock bridges.
+// Shared mutable test state for the dynamically discovered mock bridges.
 interface MockBridgeState {
   BridgeAExternalDecisions: Map<string, ExternalConsentDecision>;
   BridgeAReceivedEvents: ConsentChangeEvent[];
   BridgeBReceivedEvents: ConsentChangeEvent[];
   BridgeAEchoEnabled: boolean;
+  BridgeAAppliesCallCount: number;
+  BridgeAThrowOnAppliesEntityId: string | null;
+  BridgeAEvalDelayMs: number;
+  BridgeAInFlightEvals: number;
+  BridgeAMaxConcurrentEvals: number;
 }
 
 const BRIDGE_STATE: MockBridgeState = {
@@ -47,6 +53,11 @@ const BRIDGE_STATE: MockBridgeState = {
   BridgeAReceivedEvents: [],
   BridgeBReceivedEvents: [],
   BridgeAEchoEnabled: false,
+  BridgeAAppliesCallCount: 0,
+  BridgeAThrowOnAppliesEntityId: null,
+  BridgeAEvalDelayMs: 0,
+  BridgeAInFlightEvals: 0,
+  BridgeAMaxConcurrentEvals: 0,
 };
 
 @RegisterClass(BaseCommunicationConsentBridge, 'mock-external-bridge-a')
@@ -56,6 +67,13 @@ class MockExternalConsentBridgeA extends BaseCommunicationConsentBridge {
   }
 
   public AppliesToEntity(entityID: string): boolean {
+    BRIDGE_STATE.BridgeAAppliesCallCount++;
+    if (
+      BRIDGE_STATE.BridgeAThrowOnAppliesEntityId &&
+      entityID.toLowerCase() === BRIDGE_STATE.BridgeAThrowOnAppliesEntityId.toLowerCase()
+    ) {
+      throw new Error('Simulated AppliesToEntity metadata lookup crash');
+    }
     return entityID.toLowerCase() === IDS.ContactsEntity.toLowerCase();
   }
 
@@ -63,7 +81,18 @@ class MockExternalConsentBridgeA extends BaseCommunicationConsentBridge {
     ctx: ExternalConsentEvalContext,
     _contextUser: UserInfo,
   ): Promise<ExternalConsentDecision> {
-    return BRIDGE_STATE.BridgeAExternalDecisions.get(ctx.Principal.RecordID) ?? { State: 'Unknown' };
+    BRIDGE_STATE.BridgeAInFlightEvals++;
+    if (BRIDGE_STATE.BridgeAInFlightEvals > BRIDGE_STATE.BridgeAMaxConcurrentEvals) {
+      BRIDGE_STATE.BridgeAMaxConcurrentEvals = BRIDGE_STATE.BridgeAInFlightEvals;
+    }
+    try {
+      if (BRIDGE_STATE.BridgeAEvalDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, BRIDGE_STATE.BridgeAEvalDelayMs));
+      }
+      return BRIDGE_STATE.BridgeAExternalDecisions.get(ctx.Principal.RecordID) ?? { State: 'Unknown' };
+    } finally {
+      BRIDGE_STATE.BridgeAInFlightEvals--;
+    }
   }
 
   public async OnConsentChanged(event: ConsentChangeEvent, contextUser: UserInfo): Promise<void> {
@@ -119,6 +148,11 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     BRIDGE_STATE.BridgeAReceivedEvents.length = 0;
     BRIDGE_STATE.BridgeBReceivedEvents.length = 0;
     BRIDGE_STATE.BridgeAEchoEnabled = false;
+    BRIDGE_STATE.BridgeAAppliesCallCount = 0;
+    BRIDGE_STATE.BridgeAThrowOnAppliesEntityId = null;
+    BRIDGE_STATE.BridgeAEvalDelayMs = 0;
+    BRIDGE_STATE.BridgeAInFlightEvals = 0;
+    BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
 
     db = new FakeCommsDb();
     users = InstallCommsEngine(db);
@@ -437,5 +471,172 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
       walk(dir);
     }
     expect(offending).toEqual([]);
+  });
+
+  it('caches bridge discovery once per entity across multi-recipient EvaluateEligibility and evaluates recipients concurrently', async () => {
+    BRIDGE_STATE.BridgeAEvalDelayMs = 15;
+    const recipientList = [];
+    for (let i = 1; i <= 5; i++) {
+      const email = `batch-${i}@example.test`;
+      SeedEndpoint(db, email);
+      SeedPrincipal(db, IDS.ContactsEntity, `rec-batch-${i}`, email);
+      recipientList.push({
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: `rec-batch-${i}` },
+        Endpoint: { Address: email },
+      });
+    }
+
+    const res = await sendService.EvaluateEligibility(
+      {
+        Envelope: {
+          SenderID: IDS.Sender,
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          MessageClass: 'Marketing',
+        },
+        Recipients: recipientList,
+      },
+      users.CallerUser,
+    );
+
+    expect(res.Sendable).toHaveLength(5);
+    expect(res.Blocked).toHaveLength(0);
+    // AppliesToEntity was called once for IDS.ContactsEntity and cached for all 5 recipients
+    expect(BRIDGE_STATE.BridgeAAppliesCallCount).toBe(1);
+    // Multiple recipients evaluated concurrently rather than strictly one-by-one
+    expect(BRIDGE_STATE.BridgeAMaxConcurrentEvals).toBeGreaterThan(1);
+  });
+
+  it('catches AppliesToEntity exceptions fail-closed on evaluation without aborting the send, and records them as bridge errors on notify', async () => {
+    const throwingEntityId = '77777777-7777-4777-8777-777777777777';
+    BRIDGE_STATE.BridgeAThrowOnAppliesEntityId = throwingEntityId;
+
+    SeedEndpoint(db, 'healthy@example.test');
+    SeedPrincipal(db, IDS.ContactsEntity, 'rec-healthy', 'healthy@example.test');
+    SeedEndpoint(db, 'throwing-entity@example.test');
+    SeedPrincipal(db, throwingEntityId, 'rec-throw', 'throwing-entity@example.test');
+
+    // Discovery itself never throws
+    expect(() => DiscoverConsentBridges(throwingEntityId)).not.toThrow();
+
+    // Send/EvaluateEligibility does NOT abort: throwing entity recipient fails closed, healthy recipient succeeds
+    const evalRes = await sendService.EvaluateEligibility(
+      {
+        Envelope: {
+          SenderID: IDS.Sender,
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          MessageClass: 'Marketing',
+        },
+        Recipients: [
+          {
+            Principal: { EntityID: throwingEntityId, RecordID: 'rec-throw' },
+            Endpoint: { Address: 'throwing-entity@example.test' },
+          },
+          {
+            Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-healthy' },
+            Endpoint: { Address: 'healthy@example.test' },
+          },
+        ],
+      },
+      users.CallerUser,
+    );
+
+    expect(evalRes.Blocked).toHaveLength(1);
+    expect(evalRes.Blocked[0].Reason).toBe('ExternalOptOut');
+    expect(evalRes.Blocked[0].Detail).toContain('AppliesToEntity');
+    expect(evalRes.Sendable).toHaveLength(1);
+    expect(evalRes.Sendable[0].Principal?.RecordID).toBe('rec-healthy');
+
+    // On NotifyConsentBridges, AppliesToEntity throw is captured in Errors instead of throwing
+    const notifyRes = await NotifyConsentBridges(
+      {
+        Principal: { EntityID: throwingEntityId, RecordID: 'rec-throw' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('2026-12-01T00:00:00Z'),
+        Source: 'API',
+      },
+      users.CallerUser,
+    );
+    expect(notifyRes.Errors).toHaveLength(1);
+    expect(notifyRes.Errors[0].BridgeKey).toBe('mock-external-bridge-a');
+    expect(notifyRes.Errors[0].Message).toContain('AppliesToEntity');
+  });
+
+  it('rejects invalid ConsentAt before any DB write and rolls back preference changes if audit log persistence fails in SyncExternalConsent', async () => {
+    const invalidRes = await SyncExternalConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-bad-date' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('not-a-valid-date'),
+        Source: 'API',
+        OriginBridgeKey: 'mock-external-bridge-a',
+      },
+      users.CallerUser,
+    );
+    expect(invalidRes.Success).toBe(false);
+    expect(invalidRes.Applied).toBe(false);
+    expect(invalidRes.Reason).toBe('InvalidConsentAt');
+    expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(0);
+    expect(db.Rows('MJ: Communication Consent Audit Logs')).toHaveLength(0);
+
+    // Atomic create rollback: when audit save fails on a new preference, no orphan preference row remains
+    db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Simulated audit insert failure' });
+    const createFail = await SyncExternalConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-audit-fail' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('2026-12-01T00:00:00Z'),
+        Source: 'API',
+        OriginBridgeKey: 'mock-external-bridge-a',
+      },
+      users.CallerUser,
+    );
+    expect(createFail.Success).toBe(false);
+    expect(createFail.Applied).toBe(false);
+    expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(0);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(0);
+
+    // Seed an existing Opted In preference, then fail audit save on an Opted Out update -> state is restored
+    const initial = await SyncExternalConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-audit-update-fail' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted In',
+        ConsentAt: new Date('2026-12-01T00:00:00Z'),
+        Source: 'API',
+        OriginBridgeKey: 'mock-external-bridge-a',
+      },
+      users.CallerUser,
+    );
+    expect(initial.Success).toBe(true);
+    BRIDGE_STATE.BridgeBReceivedEvents.length = 0;
+
+    db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Simulated audit update failure' });
+    const updateFail = await SyncExternalConsent(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-audit-update-fail' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('2026-12-02T00:00:00Z'),
+        Source: 'API',
+        OriginBridgeKey: 'mock-external-bridge-a',
+      },
+      users.CallerUser,
+    );
+    expect(updateFail.Success).toBe(false);
+    expect(updateFail.Applied).toBe(false);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(0);
+    const prefs = db.Rows(ENTITY.PrincipalPreferences);
+    expect(prefs).toHaveLength(1);
+    expect(prefs[0].State).toBe('Opted In');
   });
 });

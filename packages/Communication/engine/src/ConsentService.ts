@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type IEntityDataProvider,
   type IMetadataProvider,
   LogError,
   Metadata,
+  RunInEntityTransaction,
   RunView,
   type UserInfo,
 } from '@memberjunction/core';
@@ -19,6 +21,10 @@ import {
   type PrincipalRecordRef,
 } from '@memberjunction/communication-types';
 import { EscapeSQLString, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { PrincipalRecordKey } from './DefaultCommunicationPrincipal';
+
+/** Default concurrency ceiling for batched external consent bridge evaluations per send. */
+const DEFAULT_BRIDGE_EVAL_CONCURRENCY = 10; // bounds concurrent external bridge I/O per send without serializing recipient-by-recipient
 
 /** Input parameters for {@link InitiateDoubleOptIn}. */
 export interface InitiateDoubleOptInParams {
@@ -170,7 +176,7 @@ export interface SyncExternalConsentOptions {
 export interface SyncExternalConsentResult {
   Success: boolean;
   Applied: boolean;
-  Reason?: 'StaleTimestamp' | 'NoChange' | 'MissingOriginBridgeKey' | 'MissingPreferenceID';
+  Reason?: 'StaleTimestamp' | 'NoChange' | 'MissingOriginBridgeKey' | 'MissingPreferenceID' | 'InvalidConsentAt';
   PrincipalPreferenceID?: string;
   AuditLogID?: string;
   NotifiedBridgeKeys: string[];
@@ -186,72 +192,100 @@ export interface ConsentBridgeNotificationResult {
   Errors: Array<{ BridgeKey: string; Message: string }>;
 }
 
+/** Result of discovering consent bridges for an entity, capturing any `AppliesToEntity` failures. */
+export interface ConsentBridgeDiscoveryResult {
+  Bridges: BaseCommunicationConsentBridge[];
+  Errors: Array<{ BridgeKey: string; Message: string }>;
+}
+
+/**
+ * Per-send / per-batch cache that instantiates registered `BaseCommunicationConsentBridge`
+ * classes from `ClassFactory` once and caches per-entity `AppliesToEntity` filtering results
+ * (including any errors thrown by `AppliesToEntity`) across recipients.
+ */
+export class ConsentBridgeDiscoveryCache {
+  private readonly allBridges: BaseCommunicationConsentBridge[];
+  private readonly byEntity = new Map<string, ConsentBridgeDiscoveryResult>();
+
+  constructor() {
+    this.allBridges = instantiateAllConsentBridges();
+  }
+
+  /** Returns applicable bridges and any `AppliesToEntity` errors for `(entityID, entityName)`, cached per entity. */
+  public GetForEntity(entityID: string, entityName?: string): ConsentBridgeDiscoveryResult {
+    const cacheKey = entityID.trim().toLowerCase();
+    const cached = this.byEntity.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const resolved = filterBridgesForEntitySafe(this.allBridges, entityID, entityName);
+    this.byEntity.set(cacheKey, resolved);
+    return resolved;
+  }
+}
+
+/** Options for {@link EvaluateConsentBridgesBatch}. */
+export interface EvaluateConsentBridgesBatchOptions {
+  /** Optional pre-created discovery cache shared across the send call. */
+  DiscoveryCache?: ConsentBridgeDiscoveryCache;
+  /** Maximum concurrent bridge evaluations across principals; defaults to 10. */
+  Concurrency?: number;
+}
+
 /**
  * Discovers all ClassFactory-registered {@link BaseCommunicationConsentBridge} subclasses,
  * deduplicated by normalized `BridgeKey` (highest priority wins per key), optionally filtered
  * to those whose {@link BaseCommunicationConsentBridge.AppliesToEntity} matches `(entityID, entityName)`.
+ * Any exception thrown by `AppliesToEntity` is caught and logged so discovery never aborts callers.
  */
 export function DiscoverConsentBridges(
   entityID?: string,
   entityName?: string,
 ): BaseCommunicationConsentBridge[] {
-  const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(
-    BaseCommunicationConsentBridge,
-  );
-  if (!registrations || registrations.length === 0) {
-    return [];
+  const allBridges = instantiateAllConsentBridges();
+  if (!entityID) {
+    return allBridges;
   }
-
-  const seenRegKeys = new Set<string>();
-  const seenBridgeKeys = new Set<string>();
-  const bridges: BaseCommunicationConsentBridge[] = [];
-  for (const reg of registrations) {
-    const regKey = reg.Key?.trim();
-    if (!regKey) continue;
-    const normalizedRegKey = regKey.toLowerCase();
-    if (seenRegKeys.has(normalizedRegKey)) continue;
-    seenRegKeys.add(normalizedRegKey);
-
-    const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
-      BaseCommunicationConsentBridge,
-      regKey,
-    );
-    if (!instance || instance.constructor === BaseCommunicationConsentBridge) {
-      continue;
-    }
-    const bridgeKey = instance.BridgeKey?.trim();
-    if (!bridgeKey) continue;
-    const normalizedBridgeKey = bridgeKey.toLowerCase();
-    if (seenBridgeKeys.has(normalizedBridgeKey)) continue;
-    seenBridgeKeys.add(normalizedBridgeKey);
-    if (entityID && !instance.AppliesToEntity(entityID, entityName)) {
-      continue;
-    }
-    bridges.push(instance);
-  }
-  return bridges;
+  return filterBridgesForEntitySafe(allBridges, entityID, entityName).Bridges;
 }
 
 /**
  * Evaluates all applicable ClassFactory-registered consent bridges for a principal.
- * Fails closed (`State: 'Opted Out'`) if an applicable bridge throws an unexpected error.
+ * Fails closed (`State: 'Opted Out'`) if an applicable bridge throws in either
+ * `AppliesToEntity` or `EvaluateExternalConsent`.
  */
 export async function EvaluateConsentBridges(
   ctx: ExternalConsentEvalContext,
   contextUser: UserInfo,
+  discoveryCache?: ConsentBridgeDiscoveryCache,
 ): Promise<ExternalConsentBridgeDecision[]> {
   const entityName = ctx.EntityName ?? resolveEntityName(ctx.Principal.EntityID, ctx.Provider);
-  const bridges = DiscoverConsentBridges(ctx.Principal.EntityID, entityName);
-  if (bridges.length === 0) {
-    return [];
+  const discovery = discoveryCache
+    ? discoveryCache.GetForEntity(ctx.Principal.EntityID, entityName)
+    : filterBridgesForEntitySafe(instantiateAllConsentBridges(), ctx.Principal.EntityID, entityName);
+
+  const decisions: ExternalConsentBridgeDecision[] = [];
+  for (const err of discovery.Errors) {
+    decisions.push({
+      BridgeKey: err.BridgeKey,
+      Decision: {
+        State: 'Opted Out',
+        ConsentAt: ctx.Now,
+        Reason: `Consent bridge '${err.BridgeKey}' AppliesToEntity error: ${err.Message}`,
+        Source: err.BridgeKey,
+      },
+    });
+  }
+
+  if (discovery.Bridges.length === 0) {
+    return decisions;
   }
 
   const evalCtx: ExternalConsentEvalContext = {
     ...ctx,
     EntityName: entityName,
   };
-  const decisions: ExternalConsentBridgeDecision[] = [];
-  for (const bridge of bridges) {
+  for (const bridge of discovery.Bridges) {
     try {
       const decision = await bridge.EvaluateExternalConsent(evalCtx, contextUser);
       decisions.push({ BridgeKey: bridge.BridgeKey, Decision: decision });
@@ -273,8 +307,42 @@ export async function EvaluateConsentBridges(
 }
 
 /**
+ * Evaluates external consent bridges for a batch of principals concurrently with a bounded worker
+ * pool, discovering and caching bridges once per entity via {@link ConsentBridgeDiscoveryCache}.
+ * Returns a map keyed by {@link PrincipalRecordKey}.
+ */
+export async function EvaluateConsentBridgesBatch(
+  contexts: ReadonlyArray<ExternalConsentEvalContext>,
+  contextUser: UserInfo,
+  options: EvaluateConsentBridgesBatchOptions = {},
+): Promise<Map<string, ExternalConsentBridgeDecision[]>> {
+  const results = new Map<string, ExternalConsentBridgeDecision[]>();
+  if (contexts.length === 0) {
+    return results;
+  }
+  const cache = options.DiscoveryCache ?? new ConsentBridgeDiscoveryCache();
+  const concurrency = Math.max(1, options.Concurrency ?? DEFAULT_BRIDGE_EVAL_CONCURRENCY);
+  let nextIndex = 0;
+
+  const runWorker = async (): Promise<void> => {
+    while (nextIndex < contexts.length) {
+      const idx = nextIndex++;
+      const ctx = contexts[idx];
+      const key = PrincipalRecordKey(ctx.Principal);
+      const decisions = await EvaluateConsentBridges(ctx, contextUser, cache);
+      results.set(key, decisions);
+    }
+  };
+
+  const workerCount = Math.min(concurrency, contexts.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+/**
  * Fans out a consent change event to all applicable ClassFactory-registered consent bridges,
  * strictly skipping the bridge whose `BridgeKey` matches `event.OriginBridgeKey` to prevent echo loops.
+ * Any error thrown by `AppliesToEntity` or `OnConsentChanged` is recorded in `Errors`.
  */
 export async function NotifyConsentBridges(
   event: ConsentChangeEvent,
@@ -282,18 +350,30 @@ export async function NotifyConsentBridges(
   provider?: IMetadataProvider,
 ): Promise<ConsentBridgeNotificationResult> {
   const entityName = event.EntityName ?? resolveEntityName(event.Principal.EntityID, provider);
-  const bridges = DiscoverConsentBridges(event.Principal.EntityID, entityName);
+  const discovery = filterBridgesForEntitySafe(
+    instantiateAllConsentBridges(),
+    event.Principal.EntityID,
+    entityName,
+  );
   const originKey = event.OriginBridgeKey?.trim().toLowerCase();
   const notified: string[] = [];
   const errors: Array<{ BridgeKey: string; Message: string }> = [];
   let skippedOrigin: string | undefined;
+
+  for (const err of discovery.Errors) {
+    if (originKey && err.BridgeKey.trim().toLowerCase() === originKey) {
+      skippedOrigin = err.BridgeKey;
+      continue;
+    }
+    errors.push(err);
+  }
 
   const enrichedEvent: ConsentChangeEvent = {
     ...event,
     EntityName: entityName,
   };
 
-  for (const bridge of bridges) {
+  for (const bridge of discovery.Bridges) {
     if (originKey && bridge.BridgeKey.trim().toLowerCase() === originKey) {
       skippedOrigin = bridge.BridgeKey;
       continue;
@@ -325,6 +405,20 @@ export async function InitiateDoubleOptIn(
   params: InitiateDoubleOptInParams,
   contextUser: UserInfo,
 ): Promise<InitiateDoubleOptInResult> {
+  const now = params.ConsentAt !== undefined ? parseDateValue(params.ConsentAt) : new Date();
+  if (!now) {
+    return {
+      Success: false,
+      ErrorMessage: `Invalid ConsentAt date: ${String(params.ConsentAt)}`,
+    };
+  }
+  if (params.ExpiresAt !== undefined && params.ExpiresAt !== null && !parseDateValue(params.ExpiresAt)) {
+    return {
+      Success: false,
+      ErrorMessage: `Invalid ExpiresAt date: ${String(params.ExpiresAt)}`,
+    };
+  }
+
   const md = resolveProvider(params.Provider);
   const existing = await findPrincipalPreference(
     md,
@@ -345,10 +439,10 @@ export async function InitiateDoubleOptIn(
     };
   }
 
-  const now = params.ConsentAt ?? new Date();
   const token = randomUUID();
   const source: MJCommunicationPrincipalPreferenceEntity['ConsentSource'] = params.ConsentSource ?? 'Signup Form';
   const prevValue = existing ? serializePreferenceAuditSnapshot(existing) : null;
+  const priorSnapshot = existing ? capturePreferenceSnapshot(existing) : null;
 
   const pref = existing ?? (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
     'MJ: Communication Principal Preferences',
@@ -373,17 +467,13 @@ export async function InitiateDoubleOptIn(
   pref.UserAgent = params.UserAgent ?? null;
   pref.ChangedByUserID = params.ChangedByUserID ?? null;
 
-  if (!(await pref.Save())) {
-    return {
-      Success: false,
-      ErrorMessage: pref.LatestResult?.CompleteMessage ?? 'Failed to save pending double opt-in preference',
-    };
-  }
-
-  const audit = await appendPreferenceAuditLog(
+  const saved = await savePreferenceWithAudit(
     md,
-    {
-      PrincipalPreferenceID: pref.ID,
+    pref,
+    Boolean(existing),
+    priorSnapshot,
+    (preferenceId) => ({
+      PrincipalPreferenceID: preferenceId,
       Action: existing ? 'Updated' : 'Created',
       PreviousValue: prevValue,
       NewValue: JSON.stringify({
@@ -400,9 +490,15 @@ export async function InitiateDoubleOptIn(
       UserAgent: params.UserAgent ?? null,
       ChangedByUserID: params.ChangedByUserID ?? null,
       ChangedAt: now,
-    },
+    }),
     contextUser,
   );
+  if (!saved.Success || !saved.Audit) {
+    return {
+      Success: false,
+      ErrorMessage: saved.ErrorMessage ?? 'Failed to save consent preference',
+    };
+  }
 
   const bridgeResult = await NotifyConsentBridges(
     {
@@ -430,20 +526,41 @@ export async function InitiateDoubleOptIn(
     ConfirmationToken: persistedToken,
     ConfirmationURL: buildConfirmationUrl(params.ConfirmationBaseURL, persistedToken),
     State: 'Pending',
-    AuditLogID: audit.ID,
+    AuditLogID: saved.Audit.ID,
     NotifiedBridgeKeys: bridgeResult.NotifiedBridgeKeys,
   };
 }
 
 /**
  * Records a public self-service consent decision (`'Opted In'` or `'Opted Out'`), enforcing
- * timestamp recency, writing an immutable `MJ: Communication Consent Audit Logs` entry, and
+ * timestamp recency for opt-ins while always honoring public opt-outs, writing an immutable
+ * `MJ: Communication Consent Audit Logs` entry atomically with the preference save, and
  * notifying applicable ClassFactory-registered consent bridges.
  */
 export async function RecordPublicConsent(
   params: RecordPublicConsentParams,
   contextUser: UserInfo,
 ): Promise<RecordPublicConsentResult> {
+  const consentAt = params.ConsentAt !== undefined ? parseDateValue(params.ConsentAt) : new Date();
+  if (!consentAt) {
+    return {
+      Success: false,
+      ErrorMessage: `Invalid ConsentAt date: ${String(params.ConsentAt)}`,
+    };
+  }
+  if (params.ConfirmedAt !== undefined && params.ConfirmedAt !== null && !parseDateValue(params.ConfirmedAt)) {
+    return {
+      Success: false,
+      ErrorMessage: `Invalid ConfirmedAt date: ${String(params.ConfirmedAt)}`,
+    };
+  }
+  if (params.ExpiresAt !== undefined && params.ExpiresAt !== null && !parseDateValue(params.ExpiresAt)) {
+    return {
+      Success: false,
+      ErrorMessage: `Invalid ExpiresAt date: ${String(params.ExpiresAt)}`,
+    };
+  }
+
   if (params.RequireDoubleOptIn && params.State === 'Opted In') {
     const doi = await InitiateDoubleOptIn(
       {
@@ -456,7 +573,7 @@ export async function RecordPublicConsent(
         CommunicationLogID: params.CommunicationLogID,
         IPAddress: params.IPAddress,
         UserAgent: params.UserAgent,
-        ConsentAt: params.ConsentAt,
+        ConsentAt: consentAt,
         ConfirmationBaseURL: params.ConfirmationBaseURL,
         OriginBridgeKey: params.OriginBridgeKey,
         Provider: params.Provider,
@@ -476,7 +593,6 @@ export async function RecordPublicConsent(
   }
 
   const md = resolveProvider(params.Provider);
-  const consentAt = params.ConsentAt ?? new Date();
   const source: MJCommunicationPrincipalPreferenceEntity['ConsentSource'] = params.ConsentSource ?? 'Signup Form';
   const existing = await findPrincipalPreference(
     md,
@@ -487,17 +603,27 @@ export async function RecordPublicConsent(
     contextUser,
   );
 
-  if (existing && !params.Force && isStrictlyNewer(existing.ConsentAt, consentAt)) {
+  // Public self-service opt-outs are ALWAYS applied so clock skew or earlier future-dated rows
+  // can never silently drop a recipient's unsubscribe request.
+  const isStaleExisting = Boolean(existing && isStrictlyNewer(existing.ConsentAt, consentAt));
+  if (params.State !== 'Opted Out' && isStaleExisting && !params.Force) {
     return {
       Success: true,
-      PrincipalPreferenceID: existing.ID,
-      State: existing.State,
+      PrincipalPreferenceID: existing!.ID,
+      State: existing!.State,
       SkippedAsStale: true,
       NotifiedBridgeKeys: [],
     };
   }
 
+  const effectiveConsentAt =
+    params.State === 'Opted Out' && isStaleExisting && existing?.ConsentAt
+      ? new Date(existing.ConsentAt.getTime())
+      : consentAt;
+  const clampedOptOut = effectiveConsentAt.getTime() !== consentAt.getTime();
+
   const prevValue = existing ? serializePreferenceAuditSnapshot(existing) : null;
+  const priorSnapshot = existing ? capturePreferenceSnapshot(existing) : null;
   const pref = existing ?? (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
     'MJ: Communication Principal Preferences',
     contextUser,
@@ -515,13 +641,13 @@ export async function RecordPublicConsent(
   pref.OptInMethod = optInMethod;
   pref.ConfirmedAt =
     params.State === 'Opted In'
-      ? (params.ConfirmedAt ?? (optInMethod === 'Double' ? consentAt : null))
+      ? (params.ConfirmedAt ?? (optInMethod === 'Double' ? effectiveConsentAt : null))
       : null;
   if (params.State === 'Opted Out') {
     pref.ConfirmationToken = null;
   }
   pref.ConsentSource = source;
-  pref.ConsentAt = consentAt;
+  pref.ConsentAt = effectiveConsentAt;
   pref.ConsentText = params.ConsentText ?? null;
   pref.ExpiresAt = params.ExpiresAt ?? null;
   pref.CommunicationLogID = params.CommunicationLogID ?? null;
@@ -529,24 +655,21 @@ export async function RecordPublicConsent(
   pref.UserAgent = params.UserAgent ?? null;
   pref.ChangedByUserID = null;
 
-  if (!(await pref.Save())) {
-    return {
-      Success: false,
-      ErrorMessage: pref.LatestResult?.CompleteMessage ?? 'Failed to save public consent preference',
-    };
-  }
-
-  const audit = await appendPreferenceAuditLog(
+  const saved = await savePreferenceWithAudit(
     md,
-    {
-      PrincipalPreferenceID: pref.ID,
+    pref,
+    Boolean(existing),
+    priorSnapshot,
+    (preferenceId) => ({
+      PrincipalPreferenceID: preferenceId,
       Action: existing ? 'Updated' : 'Created',
       PreviousValue: prevValue,
       NewValue: JSON.stringify({
         State: pref.State,
         OptInMethod: pref.OptInMethod,
         ConsentSource: source,
-        ConsentAt: consentAt.toISOString(),
+        ConsentAt: effectiveConsentAt.toISOString(),
+        ...(clampedOptOut ? { RequestedConsentAt: consentAt.toISOString() } : {}),
         ...(params.OriginBridgeKey ? { OriginBridgeKey: params.OriginBridgeKey } : {}),
       }),
       Source: source,
@@ -554,10 +677,16 @@ export async function RecordPublicConsent(
       IPAddress: params.IPAddress ?? null,
       UserAgent: params.UserAgent ?? null,
       ChangedByUserID: null,
-      ChangedAt: consentAt,
-    },
+      ChangedAt: effectiveConsentAt,
+    }),
     contextUser,
   );
+  if (!saved.Success || !saved.Audit) {
+    return {
+      Success: false,
+      ErrorMessage: saved.ErrorMessage ?? 'Failed to save consent preference',
+    };
+  }
 
   const bridgeResult = await NotifyConsentBridges(
     {
@@ -565,7 +694,7 @@ export async function RecordPublicConsent(
       PreferenceID: params.PreferenceID,
       SenderID: params.SenderID ?? null,
       State: pref.State,
-      ConsentAt: consentAt,
+      ConsentAt: effectiveConsentAt,
       Source: source,
       OptInMethod: pref.OptInMethod,
       ConsentText: params.ConsentText ?? null,
@@ -583,7 +712,7 @@ export async function RecordPublicConsent(
     Success: true,
     PrincipalPreferenceID: pref.ID,
     State: pref.State,
-    AuditLogID: audit.ID,
+    AuditLogID: saved.Audit.ID,
     NotifiedBridgeKeys: bridgeResult.NotifiedBridgeKeys,
   };
 }
@@ -696,6 +825,27 @@ export async function SyncExternalConsent(
       ErrorMessage: 'SyncExternalConsent requires PreferenceID',
     };
   }
+  const consentAt = event.ConsentAt != null ? parseDateValue(event.ConsentAt) : null;
+  if (!consentAt) {
+    return {
+      Success: false,
+      Applied: false,
+      Reason: 'InvalidConsentAt',
+      NotifiedBridgeKeys: [],
+      BridgeErrors: [],
+      ErrorMessage: `SyncExternalConsent requires a valid ConsentAt date (received: ${String(event.ConsentAt)})`,
+    };
+  }
+  if (event.ExpiresAt !== undefined && event.ExpiresAt !== null && !parseDateValue(event.ExpiresAt)) {
+    return {
+      Success: false,
+      Applied: false,
+      Reason: 'InvalidConsentAt',
+      NotifiedBridgeKeys: [],
+      BridgeErrors: [],
+      ErrorMessage: `SyncExternalConsent received an invalid ExpiresAt date: ${String(event.ExpiresAt)}`,
+    };
+  }
 
   const md = resolveProvider(options.Provider);
   const existing = await findPrincipalPreference(
@@ -707,7 +857,7 @@ export async function SyncExternalConsent(
     contextUser,
   );
 
-  if (existing && isStrictlyNewer(existing.ConsentAt, event.ConsentAt)) {
+  if (existing && isStrictlyNewer(existing.ConsentAt, consentAt)) {
     return {
       Success: true,
       Applied: false,
@@ -722,7 +872,7 @@ export async function SyncExternalConsent(
     existing &&
     existing.State === event.State &&
     existing.ConsentAt &&
-    existing.ConsentAt.getTime() === event.ConsentAt.getTime()
+    existing.ConsentAt.getTime() === consentAt.getTime()
   ) {
     return {
       Success: true,
@@ -736,6 +886,7 @@ export async function SyncExternalConsent(
 
   const prefSource = mapAuditSourceToPreferenceSource(event.Source);
   const prevValue = existing ? serializePreferenceAuditSnapshot(existing) : null;
+  const priorSnapshot = existing ? capturePreferenceSnapshot(existing) : null;
   const pref = existing ?? (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
     'MJ: Communication Principal Preferences',
     contextUser,
@@ -749,9 +900,9 @@ export async function SyncExternalConsent(
 
   pref.State = event.State;
   pref.OptInMethod = event.OptInMethod ?? (event.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
-  pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? event.ConsentAt : null;
+  pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? consentAt : null;
   pref.ConsentSource = prefSource;
-  pref.ConsentAt = event.ConsentAt;
+  pref.ConsentAt = consentAt;
   pref.ConsentText = event.ConsentText ?? pref.ConsentText ?? null;
   pref.ExpiresAt = event.ExpiresAt ?? null;
   pref.CommunicationLogID = event.CommunicationLogID ?? null;
@@ -759,27 +910,20 @@ export async function SyncExternalConsent(
   pref.UserAgent = event.UserAgent ?? null;
   pref.ChangedByUserID = contextUser.ID ?? null;
 
-  if (!(await pref.Save())) {
-    return {
-      Success: false,
-      Applied: false,
-      NotifiedBridgeKeys: [],
-      BridgeErrors: [],
-      ErrorMessage: pref.LatestResult?.CompleteMessage ?? 'Failed to save synced external consent',
-    };
-  }
-
-  const audit = await appendPreferenceAuditLog(
+  const saved = await savePreferenceWithAudit(
     md,
-    {
-      PrincipalPreferenceID: pref.ID,
+    pref,
+    Boolean(existing),
+    priorSnapshot,
+    (preferenceId) => ({
+      PrincipalPreferenceID: preferenceId,
       Action: existing ? 'Updated' : 'Created',
       PreviousValue: prevValue,
       NewValue: JSON.stringify({
         State: pref.State,
         OptInMethod: pref.OptInMethod,
         ConsentSource: prefSource,
-        ConsentAt: event.ConsentAt.toISOString(),
+        ConsentAt: consentAt.toISOString(),
         OriginBridgeKey: originBridgeKey,
       }),
       Source: event.Source,
@@ -787,13 +931,22 @@ export async function SyncExternalConsent(
       IPAddress: event.IPAddress ?? null,
       UserAgent: event.UserAgent ?? null,
       ChangedByUserID: contextUser.ID ?? null,
-      ChangedAt: event.ConsentAt,
-    },
+      ChangedAt: consentAt,
+    }),
     contextUser,
   );
+  if (!saved.Success || !saved.Audit) {
+    return {
+      Success: false,
+      Applied: false,
+      NotifiedBridgeKeys: [],
+      BridgeErrors: [],
+      ErrorMessage: saved.ErrorMessage ?? 'Failed to save synced external consent',
+    };
+  }
 
   const fanout = await NotifyConsentBridges(
-    { ...event, OriginBridgeKey: originBridgeKey },
+    { ...event, ConsentAt: consentAt, OriginBridgeKey: originBridgeKey },
     contextUser,
     md,
   );
@@ -802,7 +955,7 @@ export async function SyncExternalConsent(
     Success: true,
     Applied: true,
     PrincipalPreferenceID: pref.ID,
-    AuditLogID: audit.ID,
+    AuditLogID: saved.Audit.ID,
     NotifiedBridgeKeys: fanout.NotifiedBridgeKeys,
     SkippedOriginBridgeKey: fanout.SkippedOriginBridgeKey,
     BridgeErrors: fanout.Errors,
@@ -934,6 +1087,7 @@ async function applyBulkImportEntry(
   }
 
   const prevValue = existing ? serializePreferenceAuditSnapshot(existing) : null;
+  const priorSnapshot = existing ? capturePreferenceSnapshot(existing) : null;
   const pref = existing ?? (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
     'MJ: Communication Principal Preferences',
     contextUser,
@@ -956,15 +1110,13 @@ async function applyBulkImportEntry(
   pref.UserAgent = item.UserAgent ?? null;
   pref.ChangedByUserID = contextUser.ID ?? null;
 
-  if (!(await pref.Save())) {
-    throw new Error(pref.LatestResult?.CompleteMessage ?? 'Failed to save imported consent preference');
-  }
-  prefCache.set(key, pref);
-
-  await appendPreferenceAuditLog(
+  const saved = await savePreferenceWithAudit(
     md,
-    {
-      PrincipalPreferenceID: pref.ID,
+    pref,
+    Boolean(existing),
+    priorSnapshot,
+    (preferenceId) => ({
+      PrincipalPreferenceID: preferenceId,
       Action: existing ? 'Updated' : 'Created',
       PreviousValue: prevValue,
       NewValue: JSON.stringify({
@@ -979,11 +1131,191 @@ async function applyBulkImportEntry(
       UserAgent: item.UserAgent ?? null,
       ChangedByUserID: contextUser.ID ?? null,
       ChangedAt: consentAt,
-    },
+    }),
     contextUser,
   );
+  if (!saved.Success || !saved.Audit) {
+    throw new Error(saved.ErrorMessage ?? 'Failed to save imported consent preference');
+  }
+  prefCache.set(key, pref);
 
   return { CacheKey: key, AppliedLive: true, AuditCreated: true, ChangeEvent: changeEvent };
+}
+
+interface PreferenceSnapshot {
+  State: MJCommunicationPrincipalPreferenceEntity['State'];
+  OptInMethod: MJCommunicationPrincipalPreferenceEntity['OptInMethod'];
+  ConfirmedAt: Date | null;
+  ConfirmationToken: string | null;
+  ConsentSource: MJCommunicationPrincipalPreferenceEntity['ConsentSource'];
+  ConsentAt: Date;
+  ConsentText: string | null;
+  ExpiresAt: Date | null;
+  CommunicationLogID: string | null;
+  IPAddress: string | null;
+  UserAgent: string | null;
+  ChangedByUserID: string | null;
+}
+
+function instantiateAllConsentBridges(): BaseCommunicationConsentBridge[] {
+  const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(
+    BaseCommunicationConsentBridge,
+  );
+  if (!registrations || registrations.length === 0) {
+    return [];
+  }
+
+  const seenRegKeys = new Set<string>();
+  const seenBridgeKeys = new Set<string>();
+  const bridges: BaseCommunicationConsentBridge[] = [];
+  for (const reg of registrations) {
+    const regKey = reg.Key?.trim();
+    if (!regKey) continue;
+    const normalizedRegKey = regKey.toLowerCase();
+    if (seenRegKeys.has(normalizedRegKey)) continue;
+    seenRegKeys.add(normalizedRegKey);
+
+    const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
+      BaseCommunicationConsentBridge,
+      regKey,
+    );
+    if (!instance || instance.constructor === BaseCommunicationConsentBridge) {
+      continue;
+    }
+    const bridgeKey = instance.BridgeKey?.trim();
+    if (!bridgeKey) continue;
+    const normalizedBridgeKey = bridgeKey.toLowerCase();
+    if (seenBridgeKeys.has(normalizedBridgeKey)) continue;
+    seenBridgeKeys.add(normalizedBridgeKey);
+    bridges.push(instance);
+  }
+  return bridges;
+}
+
+function filterBridgesForEntitySafe(
+  allBridges: ReadonlyArray<BaseCommunicationConsentBridge>,
+  entityID: string,
+  entityName?: string,
+): ConsentBridgeDiscoveryResult {
+  const applicable: BaseCommunicationConsentBridge[] = [];
+  const errors: Array<{ BridgeKey: string; Message: string }> = [];
+  for (const bridge of allBridges) {
+    try {
+      if (bridge.AppliesToEntity(entityID, entityName)) {
+        applicable.push(bridge);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`ConsentBridge '${bridge.BridgeKey}' AppliesToEntity threw for entity '${entityID}': ${msg}`);
+      errors.push({ BridgeKey: bridge.BridgeKey, Message: msg });
+    }
+  }
+  return { Bridges: applicable, Errors: errors };
+}
+
+function capturePreferenceSnapshot(pref: MJCommunicationPrincipalPreferenceEntity): PreferenceSnapshot {
+  return {
+    State: pref.State,
+    OptInMethod: pref.OptInMethod,
+    ConfirmedAt: pref.ConfirmedAt,
+    ConfirmationToken: pref.ConfirmationToken,
+    ConsentSource: pref.ConsentSource,
+    ConsentAt: pref.ConsentAt,
+    ConsentText: pref.ConsentText,
+    ExpiresAt: pref.ExpiresAt,
+    CommunicationLogID: pref.CommunicationLogID,
+    IPAddress: pref.IPAddress,
+    UserAgent: pref.UserAgent,
+    ChangedByUserID: pref.ChangedByUserID,
+  };
+}
+
+function restorePreferenceSnapshot(
+  pref: MJCommunicationPrincipalPreferenceEntity,
+  snap: PreferenceSnapshot,
+): void {
+  pref.State = snap.State;
+  pref.OptInMethod = snap.OptInMethod;
+  pref.ConfirmedAt = snap.ConfirmedAt;
+  pref.ConfirmationToken = snap.ConfirmationToken;
+  pref.ConsentSource = snap.ConsentSource;
+  pref.ConsentAt = snap.ConsentAt;
+  pref.ConsentText = snap.ConsentText;
+  pref.ExpiresAt = snap.ExpiresAt;
+  pref.CommunicationLogID = snap.CommunicationLogID;
+  pref.IPAddress = snap.IPAddress;
+  pref.UserAgent = snap.UserAgent;
+  pref.ChangedByUserID = snap.ChangedByUserID;
+}
+
+function asTransactionalProvider(
+  provider: IMetadataProvider,
+): Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> | undefined {
+  return isTransactionalProvider(provider) ? provider : undefined;
+}
+
+function isTransactionalProvider(
+  provider: object,
+): provider is Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> {
+  return 'BeginEntityTransaction' in provider && typeof provider.BeginEntityTransaction === 'function';
+}
+
+interface SavePreferenceWithAuditResult {
+  Success: boolean;
+  Audit?: MJCommunicationConsentAuditLogEntity;
+  ErrorMessage?: string;
+}
+
+async function savePreferenceWithAudit(
+  md: IMetadataProvider,
+  pref: MJCommunicationPrincipalPreferenceEntity,
+  isExisting: boolean,
+  priorSnapshot: PreferenceSnapshot | null,
+  buildAuditInput: (preferenceId: string) => AppendAuditInput,
+  contextUser: UserInfo,
+): Promise<SavePreferenceWithAuditResult> {
+  const txProvider = asTransactionalProvider(md);
+  const hasRealTransaction = Boolean(txProvider?.SupportsEntityTransactions);
+
+  try {
+    const audit = await RunInEntityTransaction(txProvider, async () => {
+      if (!(await pref.Save())) {
+        throw new Error(pref.LatestResult?.CompleteMessage ?? 'Failed to save principal preference');
+      }
+      try {
+        return await appendPreferenceAuditLog(md, buildAuditInput(pref.ID), contextUser);
+      } catch (auditErr) {
+        if (!hasRealTransaction) {
+          await compensateFailedAudit(pref, isExisting, priorSnapshot);
+        }
+        throw auditErr;
+      }
+    });
+    return { Success: true, Audit: audit };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    LogError(`ConsentService.savePreferenceWithAudit: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+async function compensateFailedAudit(
+  pref: MJCommunicationPrincipalPreferenceEntity,
+  isExisting: boolean,
+  priorSnapshot: PreferenceSnapshot | null,
+): Promise<void> {
+  try {
+    if (isExisting && priorSnapshot) {
+      restorePreferenceSnapshot(pref, priorSnapshot);
+      await pref.Save();
+    } else if (!isExisting && typeof pref.Delete === 'function') {
+      await pref.Delete();
+    }
+  } catch (rollbackErr) {
+    LogError(
+      `ConsentService: compensating rollback after audit failure failed: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+    );
+  }
 }
 
 interface AppendAuditInput {

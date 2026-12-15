@@ -12,6 +12,8 @@ import {
   EnforcementMode,
   EvaluateEligibilityParams,
   EvaluateEligibilityResult,
+  ExternalConsentBridgeDecision,
+  ExternalConsentEvalContext,
   Message,
   MessageClass,
   MessagePayload,
@@ -62,7 +64,11 @@ import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUI
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
 import { ComplianceGate } from './compliance/ComplianceGate';
-import { EvaluateConsentBridges } from './ConsentService';
+import {
+  ConsentBridgeDiscoveryCache,
+  EvaluateConsentBridges,
+  EvaluateConsentBridgesBatch,
+} from './ConsentService';
 import { JurisdictionResolver } from './compliance/JurisdictionResolver';
 import {
   ComputeEndpointHash,
@@ -498,6 +504,24 @@ export class CommunicationSendService {
     const blocked: BlockedRecipient[] = [];
     const now = new Date();
 
+    // Discover registered consent bridges once per EvaluateEligibility/Send call (cached by entity)
+    // and evaluate all known recipients/owners concurrently with bounded concurrency.
+    const bridgeDiscoveryCache = new ConsentBridgeDiscoveryCache();
+    const bridgeEvalContexts: ExternalConsentEvalContext[] = compliancePrincipals.map((ref) => ({
+      Principal: ref,
+      ChannelID: params.Envelope.ChannelID,
+      PreferenceID: params.Envelope.PreferenceID,
+      SenderID: sender.ID,
+      MessageClass: params.Envelope.MessageClass,
+      Now: now,
+      Provider: metadataProvider,
+    }));
+    const preEvaluatedBridgeDecisions = await EvaluateConsentBridgesBatch(
+      bridgeEvalContexts,
+      contextUser,
+      { DiscoveryCache: bridgeDiscoveryCache },
+    );
+
     for (const rec of params.Recipients) {
       const endpoint = await this.pickEndpointForRecipient(
         rec,
@@ -548,6 +572,8 @@ export class CommunicationSendService {
         now,
         metadataProvider,
         contextUser,
+        preEvaluatedBridgeDecisions,
+        bridgeDiscoveryCache,
       );
 
       const gateResult = gate.Evaluate(
@@ -2351,7 +2377,9 @@ export class CommunicationSendService {
     now: Date,
     provider: IMetadataProvider | undefined,
     contextUser: UserInfo,
-  ) {
+    preEvaluated: Map<string, ExternalConsentBridgeDecision[]>,
+    discoveryCache: ConsentBridgeDiscoveryCache,
+  ): Promise<ExternalConsentBridgeDecision[]> {
     const targets: PrincipalRecordRef[] = [];
     if (principal) targets.push(principal);
     if (
@@ -2360,20 +2388,26 @@ export class CommunicationSendService {
     ) {
       targets.push(ownerPrincipal);
     }
-    const decisions = [];
+    const decisions: ExternalConsentBridgeDecision[] = [];
     for (const ref of targets) {
-      const res = await EvaluateConsentBridges(
-        {
-          Principal: ref,
-          ChannelID: envelope.ChannelID,
-          PreferenceID: envelope.PreferenceID,
-          SenderID: senderID,
-          MessageClass: envelope.MessageClass,
-          Now: now,
-          Provider: provider,
-        },
-        contextUser,
-      );
+      const key = PrincipalRecordKey(ref);
+      let res = preEvaluated.get(key);
+      if (!res) {
+        res = await EvaluateConsentBridges(
+          {
+            Principal: ref,
+            ChannelID: envelope.ChannelID,
+            PreferenceID: envelope.PreferenceID,
+            SenderID: senderID,
+            MessageClass: envelope.MessageClass,
+            Now: now,
+            Provider: provider,
+          },
+          contextUser,
+          discoveryCache,
+        );
+        preEvaluated.set(key, res);
+      }
       decisions.push(...res);
     }
     return decisions;
