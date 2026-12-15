@@ -6,6 +6,7 @@ import {
 import { BaseSingleton, EscapeSQLString, GroupByUUID, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
 import { UserCacheIndex, UserEmailKey, UserIDKey } from './userCacheIndex.js';
+import { UserReadOrder } from './userReadOrder.js';
 import {
     ChangedUserIDsFromEvent, FormatUsersChangedMessage, IsUserIDShape, ParseUsersChangedMessage, PendingUserChanges,
     USER_CACHE_CHANGED_CHANNEL, type PendingUserChangeBatch,
@@ -56,6 +57,25 @@ export const USER_CACHE_STAMP_KEY = '__MJ_UserCache_Stamp__';
 const USERS_ENTITY = 'MJ: Users';
 const USER_ROLES_ENTITY = 'MJ: User Roles';
 const USER_ENTITY_NAMES: ReadonlySet<string> = new Set([USERS_ENTITY.toLowerCase(), USER_ROLES_ENTITY.toLowerCase()]);
+
+/**
+ * Compacts `items` in place, moving kept items forward with read/write cursors and truncating
+ * `items.length` once when anything was removed. Returns `true` when at least one item was dropped.
+ */
+function compactInPlace<T>(items: T[], keep: (item: T, index: number) => boolean): boolean {
+    let write = 0;
+    for (let read = 0; read < items.length; read++) {
+        const item = items[read];
+        if (keep(item, read)) {
+            items[write++] = item;
+        }
+    }
+    if (write < items.length) {
+        items.length = write;
+        return true;
+    }
+    return false;
+}
 
 /**
  * Server-side cache of users and their roles, shared by every consumer in the process.
@@ -141,6 +161,11 @@ export class UserCache extends BaseSingleton<UserCache> {
     private _autoRefreshIntervalMs: number | undefined = undefined;
     /** In-flight reload, so a burst of events costs one database read. */
     private _refreshInFlight: Promise<void> | null = null;
+    /**
+     * The per-user reads and applies, one after another ({@link serializePerUserReload}). Never
+     * rejects. A full reload waits for it before reading; it never waits for a full reload.
+     */
+    private _perUserReloads: Promise<void> = Promise.resolve();
     /** What the database reported at the last reload; the staleness check compares against it. */
     private _lastStamp: UserDatabaseStamp | null = null;
     /** Lookups that missed both the cache and the database recently, so a retry storm cannot form. */
@@ -149,6 +174,11 @@ export class UserCache extends BaseSingleton<UserCache> {
     /** Keyed hint index over {@link _users} and change counter incremented on non-append mutations. */
     private readonly _index = new UserCacheIndex();
     private _usersVersion: number = 0;
+    /**
+     * Which read last applied each user. Lookups, per-user reloads and full reloads overlap; an
+     * apply happens only when its read started after the one that last applied that user.
+     */
+    private readonly _readOrder = new UserReadOrder();
 
     /** How long a burst of user changes is collected before one reload runs. */
     public static ChangeDebounceMs: number = 250;
@@ -267,16 +297,17 @@ export class UserCache extends BaseSingleton<UserCache> {
       this._provider = provider;
       this.wire();
       this.subscribeToUserChanges();
+      if (autoRefreshIntervalMS !== undefined) {
+        this._autoRefreshIntervalMs = autoRefreshIntervalMS;
+      }
       try {
-        if (await this.reloadEveryUser(provider, 'Refresh')) {
-          if (autoRefreshIntervalMS !== undefined) {
-            this._autoRefreshIntervalMs = autoRefreshIntervalMS;
-          }
-          this.scheduleAutoRefresh(provider, this._autoRefreshIntervalMs);
-        }
+        await (this._refreshInFlight ?? this.startFullReload(provider, 'Refresh'));
       }
       catch (err) {
         LogError(err);
+      }
+      finally {
+        this.scheduleAutoRefresh(provider, this._autoRefreshIntervalMs);
       }
     }
 
@@ -579,15 +610,7 @@ export class UserCache extends BaseSingleton<UserCache> {
      * bumping the index version once if anything was dropped.
      */
     private compactUsers(keep: (user: UserInfo, slot: number) => boolean): void {
-      let write = 0;
-      for (let read = 0; read < this._users.length; read++) {
-        const user = this._users[read];
-        if (keep(user, read)) {
-          this._users[write++] = user;
-        }
-      }
-      if (write < this._users.length) {
-        this._users.length = write;
+      if (compactInPlace(this._users, keep)) {
         this._usersVersion++;
       }
     }
@@ -641,6 +664,8 @@ export class UserCache extends BaseSingleton<UserCache> {
         return undefined; // asked recently and the database did not have it either
       }
       try {
+        // One number covers both reads: the fallback only runs when the indexed read found nothing.
+        const readSeq = this._readOrder.BeginRead();
         const indexedWhere = this.indexedEmailWhere(this._provider, criteria);
         const byIndex = indexedWhere ? await this.LoadUsers(this._provider, indexedWhere) : undefined;
         const loaded = byIndex?.[0] ? byIndex : await this.LoadUsers(this._provider, this.whereFor(criteria));
@@ -648,6 +673,11 @@ export class UserCache extends BaseSingleton<UserCache> {
         if (!user) {
           this.rememberMiss(key);
           return undefined;
+        }
+        if (!this._readOrder.Claim(user.ID, readSeq)) {
+          // A read that started after this one already applied (or removed) this user: what the
+          // cache holds now is newer than this row, so it decides the answer.
+          return this.findCached(criteria);
         }
         // Keep the array instance: callers (MJServer auth) hold and push to it.
         this.AddOrUpdateUser(user);
@@ -940,13 +970,24 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (this._refreshInFlight) {
         return this._refreshInFlight;
       }
-      const provider = this._provider;
       this.subscribeToUserChanges();
+      return this.startFullReload(this._provider, 'RefreshNow');
+    }
+
+    /**
+     * Starts the one full reload in flight ({@link _refreshInFlight}), which {@link Refresh} and
+     * {@link RefreshNow} both join, so two full reads never overlap. Callers check that none is in
+     * flight first.
+     */
+    private startFullReload(provider: DatabaseProviderBase, caller: 'Refresh' | 'RefreshNow'): Promise<void> {
       this._refreshInFlight = (async () => {
         try {
+          // A per-user read already in flight took its rows before this read will: let it apply
+          // first, or it would land after this reload and put its older rows back.
+          await this._perUserReloads;
           // A read that resolves to nothing failed as surely as one that throws: reject the same way,
           // so a pending change is put back and retried instead of announced as if it was applied.
-          if (!(await this.reloadEveryUser(provider, 'RefreshNow'))) {
+          if (!(await this.reloadEveryUser(provider, caller))) {
             throw new Error('UserCache: the full user read returned nothing; the cache was left as it was');
           }
         } finally {
@@ -971,11 +1012,12 @@ export class UserCache extends BaseSingleton<UserCache> {
       const started = Date.now();
       const stamp = await this.readDatabaseStamp(provider);
       const before = this.snapshotBeforeReload();
+      const readSeq = this._readOrder.BeginRead();
       const users = await this.LoadUsers(provider);
       if (!users) {
         return false;
       }
-      await this.reconcileReloadedUsers(provider, before, users);
+      await this.reconcileReloadedUsers(provider, before, users, readSeq);
       this._recentMisses.clear();
       this._lastStamp = stamp;
       LogStatusEx({ message: `UserCache: reloaded all ${this._users.length} users in ${Date.now() - started} ms (${caller})`, verboseOnly: false });
@@ -1011,19 +1053,45 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (unusable) {
         return everyUser(unusable);
       }
-      // A full reload that began before the change committed must not overwrite this one.
+      // A full reload that began before the change committed must not overwrite this one. Waited
+      // for here, outside the per-user chain: a full reload waits for that chain, so waiting for a
+      // full reload from inside it would wait forever.
       await this._refreshInFlight?.catch(() => undefined);
+      const fallback = await this.serializePerUserReload(() => this.readAndApplyUsers(provider, wanted));
+      if (fallback !== undefined) {
+        return everyUser(fallback);
+      }
+    }
+
+    /**
+     * Runs `reload` after every per-user reload already started, so reads apply in the order they
+     * were taken: an older read that finished last would otherwise put back what a newer one
+     * removed — a revoked role, a deactivation — and nothing would read that user again.
+     */
+    private serializePerUserReload<T>(reload: () => Promise<T>): Promise<T> {
+      const run = this._perUserReloads.then(reload);
+      this._perUserReloads = run.then(() => undefined, () => undefined);
+      return run;
+    }
+
+    /**
+     * Reads the named users and applies them. Returns why every user must be reloaded instead, or
+     * `undefined` when applied. The full reload itself runs outside the per-user chain.
+     */
+    private async readAndApplyUsers(provider: DatabaseProviderBase, wanted: readonly string[]): Promise<string | undefined> {
       let loaded: UserInfo[] | undefined;
+      const readSeq = this._readOrder.BeginRead();
       try {
         loaded = await this.LoadUsers(provider, this.idListWhere(provider, wanted));
       } catch (e) {
         LogError(`UserCache.RefreshUsers failed, reloading every user instead: ${e instanceof Error ? e.message : String(e)}`);
-        return everyUser('the per-user read failed');
+        return 'the per-user read failed';
       }
       if (!loaded) {
-        return everyUser('the per-user read returned nothing');
+        return 'the per-user read returned nothing';
       }
-      this.applyReloadedUsers(wanted, loaded);
+      this.applyReloadedUsers(wanted, loaded, readSeq);
+      return undefined;
     }
 
     /** Why a list cannot be reloaded user by user, or undefined when it can. */
@@ -1046,13 +1114,18 @@ export class UserCache extends BaseSingleton<UserCache> {
      * Applies a per-user read to the live array. Synchronous: no other write interleaves. Entries to
      * remove (users the database no longer has, later copies of a user) are only marked in the loop
      * and removed in one pass after it — each removal moves every later slot, so removing inside the
-     * loop cost a rebuild of the index at the next lookup of the same loop.
+     * loop cost a rebuild of the index at the next lookup of the same loop. A user a newer read
+     * already applied is left alone; a user the read did not find is claimed as a removal even when
+     * it is not cached, so an older lookup cannot add it afterwards.
      */
-    private applyReloadedUsers(wanted: readonly string[], loaded: readonly UserInfo[]): void {
+    private applyReloadedUsers(wanted: readonly string[], loaded: readonly UserInfo[], readSeq: number): void {
       const fresh = new Map(loaded.map((u) => [UserIDKey(u.ID), u] as const));
       const gone = new Set<string>();
       const keep = new Map<string, number>(); // ID held more than once -> the one slot that stays
       for (const id of wanted) {
+        if (!this._readOrder.Claim(id, readSeq)) {
+          continue;
+        }
         const user = fresh.get(id);
         const slot = this.findIDSlot(id);
         if (!user) {
@@ -1108,7 +1181,7 @@ export class UserCache extends BaseSingleton<UserCache> {
      * long as the user table does; a user FindUser loaded or MJServer pushed meanwhile was not in it,
      * and a user removed meanwhile was. The last check and the swap run with no `await` between them.
      */
-    private async reconcileReloadedUsers(provider: DatabaseProviderBase, before: ReloadSnapshot, target: UserInfo[]): Promise<void> {
+    private async reconcileReloadedUsers(provider: DatabaseProviderBase, before: ReloadSnapshot, target: UserInfo[], fullReadSeq: number): Promise<void> {
       let snapshot = before;
       for (let round = 0; round < UserCache.MaxReloadReconcileRounds; round++) {
         const live = this._users ?? [];
@@ -1124,9 +1197,11 @@ export class UserCache extends BaseSingleton<UserCache> {
           this.deferReconcile(ids);
           break;
         }
-        this.applyReconciledUsers(target, ids, await this.readUsersByID(provider, ids));
+        const roundSeq = this._readOrder.BeginRead();
+        this.applyReconciledUsers(target, ids, await this.readUsersByID(provider, ids), roundSeq);
         snapshot = { Array: live, Members: now }; // next pass: only what changed during this re-read
       }
+      this._readOrder.NoteFullSwap(fullReadSeq);
       this.setUserArray(target);
     }
 
@@ -1149,12 +1224,20 @@ export class UserCache extends BaseSingleton<UserCache> {
       this.scheduleRefresh(0);
     }
 
-    /** Reads users by ID in chunks of {@link MaxUsersPerPartialRefresh}, keyed by normalized ID. */
+    /**
+     * Reads users by ID in chunks of {@link MaxUsersPerPartialRefresh}, keyed by normalized ID.
+     * Throws when any chunk read returns `undefined` so the caller aborts the swap rather than
+     * treating a failed read as deleted users.
+     */
     private async readUsersByID(provider: DatabaseProviderBase, ids: readonly string[]): Promise<Map<string, UserInfo>> {
       const fresh = new Map<string, UserInfo>();
       for (let i = 0; i < ids.length; i += UserCache.MaxUsersPerPartialRefresh) {
         const chunk = ids.slice(i, i + UserCache.MaxUsersPerPartialRefresh);
-        for (const u of (await this.LoadUsers(provider, this.idListWhere(provider, chunk))) ?? []) {
+        const rows = await this.LoadUsers(provider, this.idListWhere(provider, chunk));
+        if (!rows) {
+          throw new Error('UserCache: a reconciliation read returned no result; the full reload was abandoned');
+        }
+        for (const u of rows) {
           fresh.set(UserIDKey(u.ID), u);
         }
       }
@@ -1164,8 +1247,11 @@ export class UserCache extends BaseSingleton<UserCache> {
     /**
      * Puts what the database has now for `ids` into `target`: replaced, appended, or removed. Users
      * the database no longer has are removed in one pass at the end, so slots do not move mid-loop.
+     * An ID a newer read already applied is skipped: that read changed the live array, so the next
+     * round (or the per-user reload a deferral queues) re-reads it. A removal claims the ID too,
+     * leaving a tombstone.
      */
-    private applyReconciledUsers(target: UserInfo[], ids: readonly string[], fresh: ReadonlyMap<string, UserInfo>): void {
+    private applyReconciledUsers(target: UserInfo[], ids: readonly string[], fresh: ReadonlyMap<string, UserInfo>, roundSeq: number): void {
       const slots = new Map<string, number>();
       target.forEach((u, slot) => {
         const id = UserIDKey(u?.ID);
@@ -1173,6 +1259,9 @@ export class UserCache extends BaseSingleton<UserCache> {
       });
       const drop = new Set<string>();
       for (const id of ids) {
+        if (!this._readOrder.Claim(id, roundSeq)) {
+          continue;
+        }
         const user = fresh.get(id);
         const slot = slots.get(id);
         if (user && slot !== undefined) {
@@ -1185,9 +1274,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         }
       }
       if (drop.size > 0) {
-        const kept = target.filter((u) => !drop.has(UserIDKey(u?.ID)));
-        target.length = 0;
-        target.push(...kept);
+        compactInPlace(target, (u) => !drop.has(UserIDKey(u?.ID)));
       }
     }
 
@@ -1591,6 +1678,11 @@ export class UserCache extends BaseSingleton<UserCache> {
         clearTimeout(this._refreshTimer);
         this._refreshTimer = null;
       }
+      if (this._autoRefreshTimer) {
+        clearTimeout(this._autoRefreshTimer);
+        this._autoRefreshTimer = null;
+      }
+      this._autoRefreshIntervalMs = undefined;
       this._unsubscribeCacheEvents?.();
       this._unsubscribeCacheEvents = null;
       this._entityEventSubscription?.unsubscribe();
