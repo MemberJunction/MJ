@@ -390,6 +390,20 @@ describe('Health Remotable Operations & Agent Tool Discovery (@memberjunction/he
             expect(res.Success).toBe(true);
         });
 
+        it('refuses a user who holds neither the health rule nor the consent authorization', async () => {
+            const ctx = createMockServerContext('User', true);
+            ctx.user.IsActive = true;
+            (ctx.provider as { Authorizations: { ID: string; Name: string }[] }).Authorizations.push({ ID: 'auth-2', Name: 'Telemetry: Manage Consent' });
+            vi.spyOn(AuthorizationEvaluator.prototype, 'UserCanExecuteWithAncestors').mockReturnValue(false);
+            const buildSpy = vi.spyOn(DatabaseTelemetrySendPorts.prototype, 'BuildPackage');
+
+            const res = await new HealthPreviewSharePackageOperation().ExecuteServer({ ConsentTier: 'HealthAndAggregatedUsage' }, ctx);
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('FORBIDDEN');
+            expect(buildSpy).not.toHaveBeenCalled();
+        });
+
         it('builds the preview as the system user', async () => {
             const buildSpy = vi.spyOn(ShareLayerPackager.Instance, 'BuildPackageWithSectionsAsync');
 
