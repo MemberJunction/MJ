@@ -80,17 +80,25 @@ import type {
     MJRecordProcessEntity,
 } from '@memberjunction/core-entities';
 import { BuildCwrsHandbookPdf, LoadCwrsHandbookSpec, LoadDocumentStructureQuestions } from './document-structure-world';
+import {
+    BuildMinimalDocxBuffer,
+    RunLiveDocumentStructureChecks,
+    VerifySearchActionOutlineHintsWithAudience,
+} from './document-structure-extended.helpers';
 
 const BUNDLE = 'document-structure';
 const MARKER = '(mj-integration-test — safe to delete)';
 const DRIVER_KEY = 'IT-DocumentStructureSource';
 const HANDBOOK_URL = 'it-docstruct://cwrs/org-handbook-cwrs-volunteer-facility.pdf';
+const DOCX_URL = 'it-docstruct://cwrs/clinic-policies.docx';
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const SECTION_SUMMARY_PROCESS = 'Content Pipeline — Section Summary';
 
-/** The handbook bytes the source serves; set in Setup. */
+/** The handbook and Word document bytes the source serves; set in Setup. */
 let HandbookBytes: Uint8Array = new Uint8Array();
+let DocxBytes: Uint8Array = new Uint8Array();
 
-/** A one-document source: the walk lists the handbook, the fetch returns its bytes. */
+/** A test source driver: Discover lists the handbook; Fetch serves both the handbook PDF and DS7's Word fixture. */
 @RegisterClass(AutotagBase, DRIVER_KEY)
 export class DocumentStructureSourceDriver extends AutotagBase {
     public async *Discover(request: DiscoverRequest): AsyncGenerator<DiscoveredItem, DiscoverWalkEnd | void, undefined> {
@@ -101,10 +109,13 @@ export class DocumentStructureSourceDriver extends AutotagBase {
         };
     }
     public async Fetch(request: LocatorFetchRequest): Promise<LocatorFetchResponse> {
-        if (request.URL !== HANDBOOK_URL) {
-            throw new Error(`'${request.URL}' not found`);
+        if (request.URL === HANDBOOK_URL) {
+            return { Content: HandbookBytes, ResolvedURL: request.URL };
         }
-        return { Content: HandbookBytes, ResolvedURL: request.URL };
+        if (request.URL === DOCX_URL) {
+            return { Content: DocxBytes, ContentType: DOCX_MIME, ResolvedURL: request.URL };
+        }
+        throw new Error(`'${request.URL}' not found`);
     }
 }
 
@@ -650,6 +661,134 @@ export const DocumentStructureChecks: NamedCheck[] = [
             console.log(`      → DS6: ${set.Questions.length} questions match the extracted document; benchmark recorded above`);
         },
     },
+    {
+        Id: `${BUNDLE}.DS7`,
+        Name: 'DS7: Word (.docx) extraction preserves headings ON and flattens OFF, and SearchAction honors Q3 outline hints with Audience suppression',
+        RequiresMutation: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            const docxItemsToClean: string[] = [];
+            const docxSourcesToClean: string[] = [];
+            try {
+                // 1. Word (.docx) PreserveStructure ON (default) + SectionSummaries ON: headings become nested chunks.
+                const docxOnItem = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                docxOnItem.NewRecord();
+                docxOnItem.ContentSourceID = S.SourceID;
+                docxOnItem.ContentTypeID = S.ContentTypeID;
+                docxOnItem.ContentFileTypeID = S.FileTypeID;
+                docxOnItem.ContentSourceTypeID = S.SourceTypeID;
+                docxOnItem.Name = `${S.Prefix}-docx-on ${MARKER}`;
+                docxOnItem.URL = DOCX_URL;
+                docxOnItem.ExtractionStatus = 'Pending';
+                Assert(await docxOnItem.Save(), `save docxOnItem: ${docxOnItem.LatestResult?.CompleteMessage}`);
+                docxItemsToClean.push(docxOnItem.ID);
+
+                await run(ctx, ['Extract', 'Segment'], [docxOnItem.ID]);
+                const onChunks = await rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${docxOnItem.ID}' AND DeleteStatus IS NULL`, 'Sequence');
+                AssertEqual(
+                    JSON.stringify(onChunks.map((c) => c.SegmentTitle)),
+                    JSON.stringify(['Clinic Policies', 'Badge Renewal', 'Emergency Procedures']),
+                    'Word PreserveStructure ON preserves H1/H2 headings as structured chunks',
+                );
+                Assert(
+                    onChunks[1].ParentChunkID != null && UUIDsEqual(onChunks[1].ParentChunkID, onChunks[0].ID),
+                    'Word H2 subsection "Badge Renewal" links to H1 parent "Clinic Policies"',
+                );
+                Assert(
+                    onChunks.every((c) => c.SummaryStatus === 'Pending'),
+                    'Word headed chunks under SectionSummaries ON enter SummaryStatus = Pending',
+                );
+                const { Result: docxOutlineRes, Output: docxOutlineOut } = await runAction(ctx, 'Get Document Outline', { ContentItemID: docxOnItem.ID });
+                AssertEqual(docxOutlineRes.Success, true, `Word Get Document Outline: ${docxOutlineRes.Message}`);
+                const docxSections = docxOutlineOut('Outline') as OutlineSectionOutput[];
+                AssertEqual(
+                    JSON.stringify(docxSections.map((s) => ({ Number: s.Number, ParentNumber: s.ParentNumber, HeadingPath: s.HeadingPath }))),
+                    JSON.stringify([
+                        { Number: 1, ParentNumber: null, HeadingPath: 'Clinic Policies' },
+                        { Number: 2, ParentNumber: 1, HeadingPath: 'Clinic Policies > Badge Renewal' },
+                        { Number: 3, ParentNumber: null, HeadingPath: 'Emergency Procedures' },
+                    ]),
+                    'Word outline numbering, ParentNumber nesting, and HeadingPath match',
+                );
+
+                // 2. Word (.docx) PreserveStructure OFF + SectionSummaries OFF: plain flat text, no heading titles or SummaryStatus.
+                const docxOffSource = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User);
+                docxOffSource.NewRecord();
+                docxOffSource.Name = `${S.Prefix}-docx-off-src ${MARKER}`;
+                docxOffSource.ContentTypeID = S.ContentTypeID;
+                docxOffSource.ContentSourceTypeID = S.SourceTypeID;
+                docxOffSource.ContentFileTypeID = S.FileTypeID;
+                docxOffSource.URL = 'it-docstruct://cwrs-docx-off';
+                docxOffSource.Configuration = JSON.stringify({ ExtractorOptions: { Word: { PreserveStructure: false } } });
+                Assert(await docxOffSource.Save(), `save docxOffSource: ${docxOffSource.LatestResult?.CompleteMessage}`);
+                docxSourcesToClean.push(docxOffSource.ID);
+                await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+
+                const docxOffItem = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+                docxOffItem.NewRecord();
+                docxOffItem.ContentSourceID = docxOffSource.ID;
+                docxOffItem.ContentTypeID = S.ContentTypeID;
+                docxOffItem.ContentFileTypeID = S.FileTypeID;
+                docxOffItem.ContentSourceTypeID = S.SourceTypeID;
+                docxOffItem.Name = `${S.Prefix}-docx-off ${MARKER}`;
+                docxOffItem.URL = DOCX_URL;
+                docxOffItem.ExtractionStatus = 'Pending';
+                Assert(await docxOffItem.Save(), `save docxOffItem: ${docxOffItem.LatestResult?.CompleteMessage}`);
+                docxItemsToClean.push(docxOffItem.ID);
+
+                await run(ctx, ['Extract', 'Segment'], [docxOffItem.ID]);
+                const offChunks = await rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${docxOffItem.ID}' AND DeleteStatus IS NULL`, 'Sequence');
+                Assert(offChunks.length >= 1, 'Word PreserveStructure OFF still extracts and segments text');
+                Assert(
+                    offChunks.every((c) => c.SegmentTitle == null && c.ParentChunkID == null && c.SummaryStatus == null),
+                    'Word PreserveStructure OFF produces flat chunks with NULL SegmentTitle, ParentChunkID, and SummaryStatus',
+                );
+
+                // 3. End-to-end SearchAction via ActionEngineServer: Q3 outline hints ON without Audience, suppressed under Audience.
+                const handbookChunks = await liveChunks(ctx);
+                const bgChunk = handbookChunks.find((c) => c.SegmentTitle === 'Background Checks');
+                Assert(bgChunk != null, 'handbook contains Background Checks chunk');
+                await VerifySearchActionOutlineHintsWithAudience(ctx, S.ItemID, bgChunk!.ID, S.OptOutItemID);
+                console.log('      → DS7: Word (.docx) PreserveStructure ON/OFF verified; SearchAction Q3 hints + Audience suppression verified');
+            } finally {
+                for (const itemID of docxItemsToClean) {
+                    for (const chunk of await rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${itemID}'`, 'Sequence DESC').catch(() => [])) {
+                        await chunk.Delete().catch(() => undefined);
+                    }
+                    const item = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User).catch(() => undefined);
+                    if (item && (await item.InnerLoad(CompositeKey.FromID(itemID)).catch(() => false))) {
+                        await item.Delete().catch(() => undefined);
+                    }
+                }
+                for (const sourceID of docxSourcesToClean) {
+                    const src = await ctx.Provider.GetEntityObject<MJContentSourceEntity>('MJ: Content Sources', ctx.User).catch(() => undefined);
+                    if (src && (await src.InnerLoad(CompositeKey.FromID(sourceID)).catch(() => false))) {
+                        await src.Delete().catch(() => undefined);
+                    }
+                }
+            }
+        },
+    },
+    {
+        Id: `${BUNDLE}.DS8`,
+        Name: 'DS8 (Live Model): Content Section Summary prompt summarizes a real section and a live agent follows Q3 outline hints via Get Document Outline / Read Document Section',
+        RequiresMutation: true,
+        RequiresLiveModel: true,
+        Fn: async (ctx): Promise<void> => {
+            guardSkip();
+            await RunLiveDocumentStructureChecks(ctx, {
+                Prefix: S.Prefix,
+                ItemID: S.ItemID,
+                OriginalSummarize: S.OriginalSummarize,
+                ReinstallStub: () => {
+                    installSummaryStub();
+                },
+                RunStages: run,
+                LoadLiveChunks: liveChunks,
+                LoadOutline: outline,
+            });
+        },
+    },
 ];
 
 for (const check of DocumentStructureChecks) {
@@ -663,6 +802,14 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         LoadContentPipelineExtractors();
         LoadDocumentOutlineActions();
         HandbookBytes = BuildCwrsHandbookPdf(LoadCwrsHandbookSpec());
+        DocxBytes = BuildMinimalDocxBuffer([
+            { Style: 'Heading1', Text: 'Clinic Policies' },
+            { Style: 'Normal', Text: 'All clinic doors stay locked after 19:00 and require badge tap entry.' },
+            { Style: 'Heading2', Text: 'Badge Renewal' },
+            { Style: 'Normal', Text: 'Volunteer and staff access badges expire every 12 months and must be renewed at reception.' },
+            { Style: 'Heading1', Text: 'Emergency Procedures' },
+            { Style: 'Normal', Text: 'In the event of a power outage, switch quarantine pumps to backup generator circuit B.' },
+        ]);
         await AIEngine.Instance.Config(false, ctx.User, ctx.Provider);
         const model = AIEngine.Instance.VectorIndexes[0]?.EmbeddingModelID ?? AIEngine.Instance.Models[0]?.ID;
         if (!model) {
