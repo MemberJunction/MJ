@@ -627,7 +627,7 @@ describe('integration.yml — snapshot wiring', () => {
         const saveStep = stepBlock(block, 'Save the provisioned-DB snapshot');
         const saveIf = stepIfLine(saveStep);
         expect(saveIf).toMatch(
-            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success'$/,
+            /^\(github\.event_name == 'push' \|\| github\.event_name == 'schedule'\) && steps\.db\.outputs\.cache-hit != 'true' && steps\.dbsnapshot\.outcome == 'success' && matrix\.worker == 'client'$/,
         );
         expect(saveIf).not.toMatch(/pull_request|workflow_dispatch/);
         expect(saveStep).toContain('key: ${{ steps.db.outputs.save-key }}');
