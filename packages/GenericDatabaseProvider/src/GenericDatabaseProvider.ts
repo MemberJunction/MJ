@@ -4141,6 +4141,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**************************************************************************/
 
     /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
+    }
+
+    /**
      * Loads a single entity record by composite key, with optional relationship loading.
      * Uses dialect-neutral quoting for all SQL construction.
      */
@@ -4185,6 +4198,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         const where = compositeKey.KeyValuePairs.map(val => {
             const pk = entityInfo.PrimaryKeys.find(p => p.Name.trim().toLowerCase() === val.FieldName.trim().toLowerCase());
             if (!pk) throw new Error(`Primary key ${val.FieldName} not found in entity ${entityInfo.Name}`);
+            if (pk.IsUniqueIdentifier) {
+                return `${this.QuoteIdentifier(pk.CodeName)}='${this.ValidatedUUIDKeyValue(val.Value, pk.Name, entityInfo.Name)}'`;
+            }
             const quotes = pk.NeedsQuotes ? "'" : '';
             // Escape embedded single quotes when the value is wrapped in quotes. A PK value can
             // legitimately contain apostrophes (e.g. an object-valued soft key whose JSON carries
@@ -4320,6 +4336,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         const pkWhere = entity.PrimaryKeys.map(pk => {
             const fieldInfo = entityInfo.FieldByName(pk.Name);
+            if (fieldInfo?.IsUniqueIdentifier) {
+                return `${this.QuoteIdentifier(pk.Name)}='${this.ValidatedUUIDKeyValue(pk.Value, pk.Name, entityInfo.Name)}'`;
+            }
             const quotes = fieldInfo?.NeedsQuotes ? "'" : '';
             // Escape embedded single quotes when the value is wrapped in quotes — see Load() above.
             const safeVal = quotes ? String(pk.Value).replace(/'/g, "''") : pk.Value;
