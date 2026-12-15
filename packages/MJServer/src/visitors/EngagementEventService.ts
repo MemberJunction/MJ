@@ -84,6 +84,12 @@ export const DEFAULT_ENGAGEMENT_MAX_BUFFERED_EVENTS = 50_000;
 /** 50 events max per single HTTP beacon POST to bound request parsing and payload size. */
 export const DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST = 50;
 
+/** 24-hour maximum historical clock skew accepted for client-supplied OccurredAt timestamps before falling back to server receipt time. */
+export const DEFAULT_OCCURRED_AT_MAX_PAST_MS = 24 * 60 * 60 * 1000;
+
+/** 5-minute maximum future clock skew accepted for client-supplied OccurredAt timestamps before falling back to server receipt time. */
+export const DEFAULT_OCCURRED_AT_MAX_FUTURE_MS = 5 * 60 * 1000;
+
 /** Column width ceiling for `EngagementEvent.PageURL` (nvarchar(1000)). */
 const MAX_PAGE_URL_LENGTH = 1000;
 
@@ -416,6 +422,30 @@ const PERMANENT_ERROR_CODES: ReadonlySet<string> = new Set([
     '8152',
     '2628',
 ]);
+
+/**
+ * Bounds a client-supplied `OccurredAt` timestamp to `[now - 24h, now + 5min]`, falling back
+ * to server receipt time (`nowMs`) when absent, unparseable, or outside the accepted skew window.
+ */
+export function BoundEventOccurredAt(
+    rawOccurredAt: Date | string | null | undefined,
+    nowMs: number = Date.now(),
+): string {
+    if (rawOccurredAt == null) {
+        return new Date(nowMs).toISOString();
+    }
+    const parsedDate = rawOccurredAt instanceof Date ? rawOccurredAt : new Date(rawOccurredAt);
+    const parsedMs = parsedDate.getTime();
+    if (Number.isNaN(parsedMs)) {
+        return new Date(nowMs).toISOString();
+    }
+    const minAllowedMs = nowMs - DEFAULT_OCCURRED_AT_MAX_PAST_MS;
+    const maxAllowedMs = nowMs + DEFAULT_OCCURRED_AT_MAX_FUTURE_MS;
+    if (parsedMs < minAllowedMs || parsedMs > maxAllowedMs) {
+        return new Date(nowMs).toISOString();
+    }
+    return parsedDate.toISOString();
+}
 
 /** Returns the trimmed UUID string when `value` matches canonical UUID format, otherwise `null`. */
 export function NormalizeUuidOrNull(value: string | null | undefined): string | null {
@@ -1060,15 +1090,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
 
         const principalPair = resolvePair(input.PrincipalEntityID, input.PrincipalRecordID);
         const sourcePair = resolvePair(input.SourceEntityID, input.SourceRecordID);
-        const occurredAtDate =
-            input.OccurredAt instanceof Date
-                ? input.OccurredAt
-                : input.OccurredAt
-                    ? new Date(input.OccurredAt)
-                    : new Date();
-        const occurredAtISO = Number.isNaN(occurredAtDate.getTime())
-            ? new Date().toISOString()
-            : occurredAtDate.toISOString();
+        const occurredAtISO = BoundEventOccurredAt(input.OccurredAt);
 
         return {
             EventID: crypto.randomUUID(),

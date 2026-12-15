@@ -160,6 +160,13 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         recordAssertion('public-edge-guard-fail-closed-verified');
 
         // 2. Anonymous desktop visits (human + bot scanner) via /engagement/events
+        const baseNowMs = Date.now();
+        const desktopFirstIso = new Date(baseNowMs - 4 * 60 * 60 * 1000).toISOString();
+        const desktopSecondIso = new Date(baseNowMs - 3 * 60 * 60 * 1000).toISOString();
+        const botHitIso = new Date(baseNowMs - 2 * 60 * 60 * 1000).toISOString();
+        const mobileHitIso = new Date(baseNowMs - 1 * 60 * 60 * 1000).toISOString();
+        const euHitIso = new Date(baseNowMs - 30 * 60 * 1000).toISOString();
+
         const desktopVisitRes = await fetch(`${baseUrl}/engagement/events`, {
             method: 'POST',
             headers: {
@@ -175,19 +182,23 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
                     {
                         EventType: 'Page View',
                         Channel: 'Web',
-                        PageURL: 'https://www.northstar.example/platform',
+                        PageURL: 'https://www.northstar.example/platform?email=elena.rostova@northstar.example&utm_source=google',
                         UTMSource: 'google',
                         UTMMedium: 'cpc',
                         UTMCampaign: 'enterprise-q4',
-                        OccurredAt: '2026-12-10T09:00:00.000Z',
+                        SessionID: 'sess-elena-desktop-1',
+                        ClickID: 'gclid-elena-1',
+                        Properties: { email: 'elena.rostova@northstar.example' },
+                        OccurredAt: desktopFirstIso,
                     },
                     {
                         EventType: 'Page CTA',
                         Channel: 'Web',
-                        PageURL: 'https://www.northstar.example/pricing',
+                        PageURL: 'https://www.northstar.example/pricing?plan=enterprise',
                         UTMSource: 'google',
                         UTMCampaign: 'enterprise-q4',
-                        OccurredAt: '2026-12-10T09:05:00.000Z',
+                        SessionID: 'sess-elena-desktop-1',
+                        OccurredAt: desktopSecondIso,
                     },
                 ],
             }),
@@ -209,7 +220,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
                 EventType: 'Page View',
                 Channel: 'Email',
                 PageURL: 'https://www.northstar.example/pricing',
-                OccurredAt: '2026-12-10T09:06:00.000Z',
+                OccurredAt: botHitIso,
             }),
         });
         assert.equal(botHitRes.status, 202);
@@ -230,10 +241,12 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
             body: JSON.stringify({
                 EventType: 'Form Start',
                 Channel: 'Web',
-                PageURL: 'https://www.northstar.example/demo',
+                PageURL: 'https://www.northstar.example/demo?ref=mobile-email',
                 UTMSource: 'newsletter',
                 UTMCampaign: 'demo-followup',
-                OccurredAt: '2026-12-12T14:00:00.000Z',
+                SessionID: 'sess-elena-mobile-1',
+                ClickID: 'fbclid-elena-2',
+                OccurredAt: mobileHitIso,
             }),
         });
         assert.equal(mobileRes.status, 202);
@@ -252,7 +265,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
             body: JSON.stringify({
                 EventType: 'Page View',
                 PageURL: 'https://www.northstar.example/de',
-                OccurredAt: '2026-12-12T15:00:00.000Z',
+                OccurredAt: euHitIso,
             }),
         });
         assert.equal(euBlockedRes.status, 202);
@@ -410,6 +423,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.ok((forgetRes.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
         const forgetBody = await forgetRes.json();
         assert.equal(forgetBody.visitorsErased, 2);
+        assert.equal(forgetBody.eventsAnonymized, 4);
 
         const erasedDesktop = await CoreVisitorService.Instance.FindVisitorByID(desktopVisitor.ID, systemUser, provider);
         const erasedMobile = await CoreVisitorService.Instance.FindVisitorByID(mobileVisitor.ID, systemUser, provider);
@@ -418,6 +432,27 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.equal(erasedDesktop.PrincipalRecordID, null);
         assert.equal(erasedMobile.IsErased, true);
         assert.equal(erasedMobile.PrincipalRecordID, null);
+
+        // Verify EngagementEvent PII columns were nulled and PageURL query strings stripped
+        const verifyRv = RunView.FromMetadataProvider(provider);
+        const anonymizedEventsRes = await verifyRv.RunView(
+            {
+                EntityName: 'MJ: Engagement Events',
+                ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
+                ResultType: 'simple',
+            },
+            systemUser,
+        );
+        assert.equal(anonymizedEventsRes.Success, true);
+        assert.equal(anonymizedEventsRes.Results.length, 4);
+        for (const evRow of anonymizedEventsRes.Results) {
+            assert.equal(evRow.PrincipalEntityID, null);
+            assert.equal(evRow.PrincipalRecordID, null);
+            assert.equal(evRow.Properties, null);
+            assert.equal(evRow.SessionID, null);
+            assert.equal(evRow.ClickID, null);
+            assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+        }
 
         // After GDPR erasure, retroactive attribution returns zero events for the erased visitor cluster
         const postForgetAttributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
@@ -669,6 +704,13 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             recordAssertion('db-public-edge-guard-fail-closed');
 
             // 2. Desktop (2 human + 1 Barracuda link-scanner), Mobile (sendBeacon text/plain), EU DE (unconsented)
+            const dbNowMs = Date.now();
+            const dbDesktopFirstIso = new Date(dbNowMs - 4 * 60 * 60 * 1000).toISOString();
+            const dbDesktopSecondIso = new Date(dbNowMs - 3 * 60 * 60 * 1000).toISOString();
+            const dbBotIso = new Date(dbNowMs - 2 * 60 * 60 * 1000).toISOString();
+            const dbMobileIso = new Date(dbNowMs - 1 * 60 * 60 * 1000).toISOString();
+            const dbEuIso = new Date(dbNowMs - 30 * 60 * 1000).toISOString();
+
             const desktopRes = await fetch(`${baseUrl}/engagement/events`, {
                 method: 'POST',
                 headers: {
@@ -684,19 +726,23 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                         {
                             EventType: 'Page View',
                             Channel: 'Web',
-                            PageURL: `https://www.northstar.example/platform-${tag}`,
+                            PageURL: `https://www.northstar.example/platform-${tag}?email=pii-${tag}@example.org`,
                             UTMSource: 'google',
                             UTMMedium: 'cpc',
                             UTMCampaign: `q4-${tag}`,
-                            OccurredAt: '2026-12-10T09:00:00.000Z',
+                            SessionID: `sess-db-${tag}`,
+                            ClickID: `gclid-db-${tag}`,
+                            Properties: { email: `pii-${tag}@example.org` },
+                            OccurredAt: dbDesktopFirstIso,
                         },
                         {
                             EventType: 'Page CTA',
                             Channel: 'Web',
-                            PageURL: `https://www.northstar.example/pricing-${tag}`,
+                            PageURL: `https://www.northstar.example/pricing-${tag}?plan=pro`,
                             UTMSource: 'google',
                             UTMCampaign: `q4-${tag}`,
-                            OccurredAt: '2026-12-10T09:05:00.000Z',
+                            SessionID: `sess-db-${tag}`,
+                            OccurredAt: dbDesktopSecondIso,
                         },
                     ],
                 }),
@@ -717,7 +763,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                     EventType: 'Page View',
                     Channel: 'Email',
                     PageURL: `https://www.northstar.example/pricing-${tag}`,
-                    OccurredAt: '2026-12-10T09:06:00.000Z',
+                    OccurredAt: dbBotIso,
                 }),
             });
             assert.equal(botRes.status, 202);
@@ -737,10 +783,12 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 body: JSON.stringify({
                     EventType: 'Form Start',
                     Channel: 'Web',
-                    PageURL: `https://www.northstar.example/demo-${tag}`,
+                    PageURL: `https://www.northstar.example/demo-${tag}?ref=mobile`,
                     UTMSource: 'newsletter',
                     UTMCampaign: `followup-${tag}`,
-                    OccurredAt: '2026-12-12T14:00:00.000Z',
+                    SessionID: `sess-mob-${tag}`,
+                    ClickID: `fbclid-mob-${tag}`,
+                    OccurredAt: dbMobileIso,
                 }),
             });
             assert.equal(mobileRes.status, 202);
@@ -758,7 +806,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 body: JSON.stringify({
                     EventType: 'Page View',
                     PageURL: `https://www.northstar.example/de-${tag}`,
-                    OccurredAt: '2026-12-12T15:00:00.000Z',
+                    OccurredAt: dbEuIso,
                 }),
             });
             assert.equal(euRes.status, 202);
@@ -893,6 +941,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.ok((forgetRes.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
             const forgetJson = await forgetRes.json();
             assert.equal(forgetJson.visitorsErased, 2);
+            assert.equal(forgetJson.eventsAnonymized, 4);
 
             const erasedDesktop = await CoreVisitorService.Instance.FindVisitorByID(desktopVisitor.ID, systemUser, provider);
             const erasedMobile = await CoreVisitorService.Instance.FindVisitorByID(mobileVisitor.ID, systemUser, provider);
@@ -901,6 +950,26 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(erasedDesktop.PrincipalRecordID, null);
             assert.equal(erasedMobile.IsErased, true);
             assert.equal(erasedMobile.PrincipalRecordID, null);
+
+            const dbVerifyRv = RunView.FromMetadataProvider(provider);
+            const dbAnonEvents = await dbVerifyRv.RunView(
+                {
+                    EntityName: 'MJ: Engagement Events',
+                    ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
+                    ResultType: 'simple',
+                },
+                systemUser,
+            );
+            assert.equal(dbAnonEvents.Success, true);
+            assert.equal(dbAnonEvents.Results.length, 4);
+            for (const evRow of dbAnonEvents.Results) {
+                assert.equal(evRow.PrincipalEntityID, null);
+                assert.equal(evRow.PrincipalRecordID, null);
+                assert.equal(evRow.Properties, null);
+                assert.equal(evRow.SessionID, null);
+                assert.equal(evRow.ClickID, null);
+                assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+            }
 
             const postForgetAttributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
                 {

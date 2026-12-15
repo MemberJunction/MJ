@@ -14,7 +14,10 @@ import type { WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-qu
 import { BotEventClassifier, ClassifyEngagementEvent } from '../../visitors/BotEventClassifier.js';
 import { CoreVisitorService, HashVisitorKey } from '../../visitors/CoreVisitorService.js';
 import {
+    BoundEventOccurredAt,
     BuildRetroactiveAttributionSQL,
+    DEFAULT_OCCURRED_AT_MAX_FUTURE_MS,
+    DEFAULT_OCCURRED_AT_MAX_PAST_MS,
     ENGAGEMENT_INGEST_HANDLER_KEY,
     EngagementEventService,
     EngagementIngestWorkHandler,
@@ -1166,5 +1169,51 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(new Date(reversedVisitor!.FirstSeenAt).toISOString()).toBe('2026-12-15T08:00:00.000Z');
         expect(new Date(forwardVisitor!.LastSeenAt).toISOString()).toBe('2026-12-15T10:00:00.000Z');
         expect(new Date(reversedVisitor!.LastSeenAt).toISOString()).toBe('2026-12-15T10:00:00.000Z');
+    });
+
+    it('bounds client-supplied OccurredAt timestamps to [now - 24h, now + 5min] and falls back to server receipt time otherwise', () => {
+        const nowMs = Date.parse('2026-12-15T12:00:00.000Z');
+        const nowIso = new Date(nowMs).toISOString();
+        const validPast = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+        const validNearFuture = new Date(nowMs + 2 * 60 * 1000).toISOString();
+        const tooOld = new Date(nowMs - DEFAULT_OCCURRED_AT_MAX_PAST_MS - 60_000).toISOString();
+        const tooFuture = new Date(nowMs + DEFAULT_OCCURRED_AT_MAX_FUTURE_MS + 60_000).toISOString();
+
+        expect(BoundEventOccurredAt(validPast, nowMs)).toBe(validPast);
+        expect(BoundEventOccurredAt(validNearFuture, nowMs)).toBe(validNearFuture);
+        expect(BoundEventOccurredAt(tooOld, nowMs)).toBe(nowIso);
+        expect(BoundEventOccurredAt(tooFuture, nowMs)).toBe(nowIso);
+        expect(BoundEventOccurredAt('not-a-timestamp', nowMs)).toBe(nowIso);
+        expect(BoundEventOccurredAt(undefined, nowMs)).toBe(nowIso);
+
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date(nowMs));
+            const ancient = EngagementEventService.Instance.EnqueueEvent({
+                EventType: 'Page View',
+                Channel: 'Web',
+                OccurredAt: '2020-01-01T00:00:00.000Z',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+            });
+            expect(ancient.NormalizedEvent?.OccurredAt).toBe(nowIso);
+
+            const farFuture = EngagementEventService.Instance.EnqueueEvent({
+                EventType: 'Page View',
+                Channel: 'Web',
+                OccurredAt: '2099-01-01T00:00:00.000Z',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+            });
+            expect(farFuture.NormalizedEvent?.OccurredAt).toBe(nowIso);
+
+            const inWindow = EngagementEventService.Instance.EnqueueEvent({
+                EventType: 'Page View',
+                Channel: 'Web',
+                OccurredAt: validPast,
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+            });
+            expect(inWindow.NormalizedEvent?.OccurredAt).toBe(validPast);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
