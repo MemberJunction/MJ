@@ -36,7 +36,7 @@ import {
 import { ComputeParentRollup, type TaskGraphInvocationEnvelope, type TaskGraphNodeStatus, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
 import { ClampReinvokeDepth, TaskGraphService, TaskGraphSubmitContext } from '../TaskGraphService';
 import { LoadWorkflowDraftOperation } from './WorkflowDraftOperation';
-import { authorizeGraphControl, LoadTaskGraphDebugOperations } from './TaskGraphDebugOperations';
+import { authorizeGraphControl, graphOfTask, LoadTaskGraphDebugOperations } from './TaskGraphDebugOperations';
 
 /**
  * The columns `GetStatus` reads. `Status` is pinned to the algorithm's own node-status union rather
@@ -189,6 +189,10 @@ export class TaskGraphRetryTaskServerOperation extends TaskGraphRetryTaskOperati
         user: UserInfo,
     ): Promise<TaskGraphControlOutput> {
         if (!input?.taskID) throw new Error('taskID is required');
+        const graph = await graphOfTask(input.taskID, provider, user);
+        if ('error' in graph) return { success: false, errorMessage: graph.error };
+        const denied = await authorizeGraphControl(graph.parentTaskID, provider, user);
+        if (denied) return { success: false, errorMessage: denied };
 
         const ok = await new TaskGraphService().Retry(input.taskID, submitContext(provider, user, ''), input.inputPayload);
         if (!ok) return { success: false, errorMessage: 'Retry failed; the task may not be in a Failed state.' };
