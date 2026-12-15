@@ -643,6 +643,55 @@ describe('dependency security in this repository', () => {
         for (const tag of ['arborist-v9.1.6', 'libnpmexec-v10.3.5', 'v12.0.0-pre.1']) expect(version.test(tag), tag).toBe(false);
     });
 
+    it('gives npm registry requests more than the default minute, and still stops a run on a registry error', () => {
+        // Renovate ends the whole repository run when a request to registry.npmjs.org fails, and
+        // its default request timeout is 60 seconds. On the runner the release list of a large
+        // package took longer than that in about one run in three.
+        const config = JSON.parse(readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8'));
+        const rules = (config.hostRules ?? []).filter((rule) => rule.matchHost === 'registry.npmjs.org');
+        expect(rules.map((rule) => rule.timeout)).toEqual([180000]);
+        // The run must still stop on a registry error. With abortOnError false a failed lookup
+        // reads as "no update", and Renovate closes the open pull request for that package.
+        for (const rule of config.hostRules ?? []) expect(rule.abortOnError, rule.matchHost).not.toBe(false);
+    });
+
+    it("keeps only Renovate's package cache between runs, and saves it even after a failed run", () => {
+        const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'renovate.yml'), 'utf8');
+        const steps = workflow.slice(workflow.indexOf('\n    steps:\n')).split(/\n {6}- name: /).slice(1);
+        const named = (name) => steps.findIndex((step) => step.startsWith(`${name}\n`));
+        const restore = named("Restore Renovate's package cache");
+        const handOver = named('Hand the cache folder to the Renovate container');
+        const run = named('Run Renovate');
+        const takeBack = named('Take the cache folder back');
+        const save = named("Save Renovate's package cache");
+        expect([restore, handOver, run, takeBack, save].every((index) => index >= 0), 'all five steps exist').toBe(true);
+        expect([restore, handOver, run, takeBack, save]).toEqual([restore, restore + 1, restore + 2, restore + 3, restore + 4]);
+        // Only the package cache: the rest of /tmp/renovate holds the clone, .npmrc files and
+        // package manager stores, which must not reach a cache other workflows can read.
+        const folder = '/tmp/renovate/cache/renovate/renovate-cache-v1';
+        const paths = [...workflow.matchAll(/^ {10}path: (.+)$/gm)].map((match) => match[1]);
+        expect(paths).toEqual([folder, folder]);
+        expect(steps[restore]).toContain('uses: actions/cache/restore@');
+        expect(steps[save]).toContain('uses: actions/cache/save@');
+        // The Renovate image runs as user 12021 and gets /tmp from the runner.
+        expect(steps[handOver]).toContain('sudo chown -R 12021:0 /tmp/renovate');
+        expect(steps[takeBack]).toContain(`sudo chown -R "$(id -u):$(id -g)" ${folder}`);
+        // A cache key cannot be overwritten, so every run saves under its own key and restores
+        // the newest earlier one by prefix. The save runs after a failed Renovate step too: what
+        // that run did fetch spares the next one.
+        const key = 'key: renovate-package-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}';
+        expect(steps[restore]).toContain(key);
+        expect(steps[save]).toContain(key);
+        expect(steps[restore]).toMatch(/restore-keys: \|\n {12}renovate-package-cache-v1-\n/);
+        expect(steps[save]).not.toContain('restore-keys');
+        const condition = 'if: ${{ !cancelled() }}';
+        expect(steps[takeBack]).toContain(condition);
+        expect(steps[save]).toContain(condition);
+        // A cache problem must never stop Renovate from running.
+        expect(steps[restore]).toContain('continue-on-error: true');
+        expect(steps[save]).toContain('continue-on-error: true');
+    });
+
     it('runs the tool from both workflows, by the path that exists', () => {
         for (const name of ['dependency-security.yml', 'dependency-pr-gate.yml']) {
             const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', name), 'utf8');

@@ -10,6 +10,13 @@
     "constraints.npm is one exact version, never a range. Renovate installs an exact version as written; for a range it asks the registry for the same document when it installs npm. A test checks that the version is exact and at least 11.10.0, that the lookup is off, and that the custom manager still matches."
   ],
   "extends": ["local>MemberJunction/MJ//renovate/default"],
+  "hostRules": [
+    {
+      "description": "Renovate gives a registry request 60 seconds, and ends the whole run when one for registry.npmjs.org fails. On the runner, while it looks up about 6,000 dependencies, the release list of a large package (aws-amplify, zod) has taken longer than that in about one run in three. Three minutes. Never set abortOnError to false here: a failed lookup would then look like 'no update', and Renovate would close the open pull request for that package.",
+      "matchHost": "registry.npmjs.org",
+      "timeout": 180000
+    }
+  ],
   "github-actions": {
     "enabled": false
   },
