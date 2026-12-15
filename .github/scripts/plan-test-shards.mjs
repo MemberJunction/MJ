@@ -90,19 +90,41 @@ export function loadWeights(weightsPath = DEFAULT_WEIGHTS_PATH) {
  * (never compound scripts like `vitest run && tsc ...` where forwarding `-- --shard=1/2`
  * would land on the second command).
  */
-export function extractTestPackageCommands(dryRunJson) {
+export function extractTestGraph(dryRunJson) {
     const tasks = dryRunJson?.tasks;
     if (!Array.isArray(tasks)) {
         throw new Error('plan-test-shards: turbo dry-run JSON has no `tasks` array — cannot plan shards.');
     }
     const commands = new Map();
+    const splitBuilds = new Map();
     for (const t of tasks) {
         if (t?.task !== 'test') continue;
         if (!t.command || t.command === '<NONEXISTENT>') continue;
         if (typeof t.package !== 'string' || t.package.length === 0) continue;
         commands.set(t.package, String(t.command).trim());
+
+        // --only bypasses test dependencies. A separate build can replay package#build
+        // edges (including their transitive dependencies), but no other task or root edge.
+        // Missing dependency data also leaves the package in the normal Turbo run.
+        if (Array.isArray(t.dependencies) && t.dependencies.every((id) =>
+            typeof id === 'string' && /^(?:@[a-z0-9._-]+\/)?[a-z0-9_][a-z0-9._-]*#build$/i.test(id))) {
+            splitBuilds.set(t.package, t.dependencies.map((id) => id.split('#')[0]).filter((pkg) => pkg !== t.package));
+        }
     }
-    return commands;
+    return { commands, splitBuilds };
+}
+
+export function extractTestPackageCommands(dryRunJson) {
+    return extractTestGraph(dryRunJson).commands;
+}
+
+function splitFields(specs, splitBuilds) {
+    if (!specs.length) return {};
+    const extras = new Set(specs.flatMap((spec) => splitBuilds?.get(spec.split(':')[0]) ?? []));
+    return {
+        splitPackages: specs.slice().sort().join(','),
+        ...(extras.size ? { splitBuildPackages: [...extras].sort().join(',') } : {}),
+    };
 }
 
 export function extractTestPackages(dryRunJson) {
@@ -117,17 +139,17 @@ export function extractTestPackages(dryRunJson) {
  * Reserve at most a quarter of the runners (two pairs out of 16) for isolated halves.
  * Keeping the rest in the concurrent pool protects throughput on hundreds of smaller suites.
  */
-function planBroadShards(names, count, options, weightOf) {
+function planBroadShards(names, count, options, weightOf, canSplit) {
     const { commands, splitThresholdSeconds } = options;
     const maxPairs = Math.floor(count / 8);
     const longest = names
-        .filter((name) => splitThresholdSeconds > 0 && weightOf(name) > splitThresholdSeconds && commands?.get(name) === 'vitest run')
+        .filter((name) => splitThresholdSeconds > 0 && weightOf(name) > splitThresholdSeconds && commands && canSplit(name))
         .sort((a, b) => weightOf(b) - weightOf(a))
         .slice(0, maxPairs);
 
     const halves = longest.flatMap((name) => [1, 2].map((part) => ({
         packages: '',
-        splitPackages: `${name}:${part}/2`,
+        ...splitFields([`${name}:${part}/2`], options.splitBuilds),
         weight: Math.round(weightOf(name) / 2 * SPLIT_SERIAL_COST_FACTOR),
     })));
     const whole = planShards(names.filter((name) => !longest.includes(name)), count - halves.length, {
@@ -167,14 +189,15 @@ export function planShards(
     if (packages.length === 0) return [];
 
     const weightOf = (name) => (typeof weights[name] === 'number' ? weights[name] : defaultSeconds) + PER_TASK_OVERHEAD_SECONDS;
-    const canSplit = (name) => !commands || commands.get(name) === 'vitest run';
+    const canSplit = (name) => (!commands || commands.get(name) === 'vitest run') &&
+        (!options.splitBuilds || options.splitBuilds.has(name));
 
     const sortedPackages = [...packages].sort();
     if (broadShards !== undefined) {
         if (!Number.isInteger(broadShards) || broadShards < shardCount) {
             throw new Error(`plan-test-shards: --broad-shards must be an integer >= ${shardCount}, got ${broadShards}`);
         }
-        return planBroadShards(sortedPackages, broadShards, options, weightOf);
+        return planBroadShards(sortedPackages, broadShards, options, weightOf, canSplit);
     }
 
     const totalWeight = sortedPackages.reduce((sum, name) => sum + weightOf(name), 0);
@@ -229,7 +252,7 @@ export function planShards(
             total: arr.length,
             // Sorted within the shard purely for readable logs; order does not affect turbo.
             packages: b.packages.slice().sort().join(','),
-            ...(b.splitPackages.length > 0 ? { splitPackages: b.splitPackages.slice().sort().join(',') } : {}),
+            ...splitFields(b.splitPackages, options.splitBuilds),
             weight: Math.round(b.weight),
         }));
 }
@@ -265,7 +288,7 @@ function assertTurboFlags(args) {
  * the default would truncate it into a parse error — a silent "no packages" plan, which would
  * skip the entire test tier while reporting success.
  */
-export function readTurboTestPackageCommands(filterArgs = [], { cwd = process.cwd() } = {}) {
+export function readTurboTestGraph(filterArgs = [], { cwd = process.cwd() } = {}) {
     assertTurboFlags(filterArgs);
     const args = ['turbo', 'run', 'test', '--dry=json', ...filterArgs];
     const stdout = execFileSync('npx', args, {
@@ -274,7 +297,11 @@ export function readTurboTestPackageCommands(filterArgs = [], { cwd = process.cw
         maxBuffer: 256 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'inherit'],
     });
-    return extractTestPackageCommands(JSON.parse(stdout));
+    return extractTestGraph(JSON.parse(stdout));
+}
+
+export function readTurboTestPackageCommands(filterArgs = [], options = {}) {
+    return readTurboTestGraph(filterArgs, options).commands;
 }
 
 export function readTurboTestPackages(filterArgs = [], { cwd = process.cwd() } = {}) {
@@ -450,11 +477,11 @@ async function main() {
         process.exit(2);
     }
 
-    const commands = readTurboTestPackageCommands(filterArgs, { cwd: resolve(args.cwd ?? process.cwd()) });
+    const { commands, splitBuilds } = readTurboTestGraph(filterArgs, { cwd: resolve(args.cwd ?? process.cwd()) });
     const packages = [...commands.keys()].sort();
     const weights = loadWeights(args.weights ? resolve(args.weights) : DEFAULT_WEIGHTS_PATH);
     const broadShards = args['broad-shards'] === undefined ? undefined : Number(args['broad-shards']);
-    const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands, broadShards });
+    const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands, splitBuilds, broadShards });
 
     const unweighted = packages.filter((p) => typeof weights.packages[p] !== 'number');
     console.log(`plan-test-shards: ${packages.length} package(s) with a test task → ${shards.length} shard(s)`);

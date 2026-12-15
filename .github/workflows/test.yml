@@ -1047,6 +1047,7 @@ jobs:
         env:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
+          SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}
         run: |
           # Via env, never interpolated into the script: package names must not reach the shell.
           FILTER_ARGS=()
@@ -1087,11 +1088,18 @@ jobs:
           # only its own test task. turbo hashes `-- --shard=j/k` into EVERY task of the run, so
           # `turbo run test --filter=pkg -- --shard=…` missed the cache on all ~80 dependency
           # builds and recompiled them (run 45512966433: 81/81 misses, 8m40s for a 219s suite).
+          # --only bypasses test.dependsOn, including any builds outside the package's
+          # normal graph. Restore these on the same worker before running either half.
+          EXTRA_BUILDS=()
+          IFS=',' read -ra BUILD_PKGS <<< "$SHARD_SPLIT_BUILDS"
+          for p in "${BUILD_PKGS[@]}"; do
+            [ -n "$p" ] && EXTRA_BUILDS+=("--filter=$p")
+          done
           for spec in "${SPLIT_SPECS[@]}"; do
             pkg="${spec%:*}"
             shard_arg="${spec##*:}"
             echo "Running split package ${pkg} (--shard=${shard_arg})..."
-            if npx turbo run build --filter="$pkg" 2>&1 | tee -a /tmp/shard-test.log; then
+            if npx turbo run build --filter="$pkg" "${EXTRA_BUILDS[@]}" 2>&1 | tee -a /tmp/shard-test.log; then
               npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
             else
               STATUS=1

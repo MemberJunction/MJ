@@ -428,6 +428,32 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         expect(body.slice(build, test)).not.toMatch(/--shard/);
     });
 
+    it('materializes test-only builds for a standalone split and never passes their filters to Vitest', () => {
+        const body = readJobSteps('test').find((s) => s.name === 'Run unit tests').body;
+        expect(body.join('\n')).toContain("SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}");
+        const start = body.indexOf('        run: |');
+        expect(start).toBeGreaterThan(-1);
+        const dir = mkdtempSync(join(tmpdir(), 'mj-split-'));
+        try {
+            const script = body.slice(start + 1).filter((line) => line.startsWith('          ')).join('\n')
+                .replaceAll('/tmp/shard-test.log', join(dir, 'test.log'))
+                .replaceAll('${{ matrix.shard.index }}', '4').replaceAll('${{ matrix.shard.total }}', '16');
+            for (const builds of ['', '@mj/extra,@mj/other', '@mj/fail']) {
+                const result = spawnSync('bash', ['-e', '-c', `npx() { echo "$*"; [[ "$*" != *--filter=@mj/fail* ]]; }\n${script}`], {
+                    encoding: 'utf8',
+                    env: { ...process.env, SHARD_PACKAGES: '', SHARD_SPLIT_PACKAGES: '@mj/app:2/2', SHARD_SPLIT_BUILDS: builds },
+                });
+                const extra = builds.split(',').filter(Boolean).map((p) => ' --filter=' + p).join('');
+                const expected = [`turbo run build --filter=@mj/app${extra}`];
+                if (builds !== '@mj/fail') expected.push('turbo run test --continue --only --filter=@mj/app -- --shard=2/2');
+                expect(result.status, result.stderr).toBe(builds === '@mj/fail' ? 1 : 0);
+                expect(result.stdout.split('\n').filter((line) => line.startsWith('turbo '))).toEqual(expected);
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('a red shard still runs every task it was given, then fails', () => {
         // Without --continue (and with `bash -e` exiting on the first failed pipeline) a shard
         // stopped at its first failing package, so later packages and split halves never ran.

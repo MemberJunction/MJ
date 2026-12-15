@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import {
     extractTestPackages,
+    extractTestGraph,
     extractTestPackageCommands,
     planShards,
     SPLIT_SERIAL_COST_FACTOR,
@@ -175,6 +176,43 @@ describe('planShards — balance', () => {
         const max = Math.max(...shards.map((s) => s.weight));
         expect(max).toBeLessThanOrEqual(mean * 1.25);
     });
+});
+
+describe('split build prerequisites', () => {
+    const task = (name, dependencies) => ({ package: name, task: 'test', command: 'vitest run', dependencies });
+    for (const broadShards of [undefined, 16]) {
+        const mode = broadShards ? 'broad' : 'scoped';
+        it(`preserves direct build edges on every ${mode} split without repeating the owner`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('@mj/ui', ['@mj/ui#build', 'shared#build', '@mj/agents#build', 'shared#build']),
+                task('isolated', ['isolated#build']),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, packages: { '@mj/ui': 870, isolated: 750 }, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(plan).toHaveLength(4);
+            for (const shard of plan) {
+                if (shard.splitPackages.startsWith('@mj/ui:')) {
+                    expect(shard.splitBuildPackages).toBe('@mj/agents,shared');
+                } else {
+                    expect(shard.splitBuildPackages).toBeUndefined();
+                }
+            }
+        });
+
+        it(`keeps unsupported or missing dependencies in the ${mode} whole-package run`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('custom', ['custom#build', 'tools#prepare']),
+                task('root', ['//#build']),
+                task('missing', undefined),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, defaultSeconds: 900, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(allPackages(plan).sort()).toEqual(['custom', 'missing', 'root']);
+            expect(plan.every((s) => !s.splitPackages && !s.splitBuildPackages)).toBe(true);
+        });
+    }
 });
 
 describe('planShards — cold full suite', () => {
