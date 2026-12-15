@@ -2375,4 +2375,500 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
       .filter((r) => r['SubjectKey'] === pausedPrincipalKey || r['SubjectKey'] === `v:${pausedVisitorId}`);
     expect(pausedRows).toHaveLength(2);
   });
+
+  it('serves the sticky principal assignment without throwing or inflating exposures when the orphan visitor Delete fails', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const now = new Date('2026-12-14T10:00:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: now };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Merge Delete Race',
+        Slug: 'merge-delete-race',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const controlId = created.VariantIDsByKey['control'];
+    const visitorId = '88000009-0000-0000-0000-000000000001';
+    const recordId = 'contact-race-1';
+    const principalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${recordId}`;
+    const base = {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      PromotedFromVisitorID: null,
+      AssignedAt: now,
+      FirstExposedAt: now,
+      LastExposedAt: now,
+    };
+    provider.InsertRow('MJ: Split Test Assignments', {
+      ...base,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: recordId,
+      VisitorID: null,
+      SubjectKey: principalKey,
+      AssignmentSource: 'Audience Partition',
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      ...base,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: visitorId,
+      SubjectKey: `v:${visitorId}`,
+      AssignmentSource: 'Hash',
+      ExposureCount: 2,
+    });
+
+    // Emulate the real provider: Delete() returns false when a concurrent merge already removed the row or delete is denied.
+    const failVisitorDelete = <R extends { Results: unknown[] }>(res: R): R => {
+      for (const row of res.Results as MJSplitTestAssignmentEntity[]) {
+        if (typeof row?.SubjectKey === 'string' && row.SubjectKey.startsWith('v:') && typeof row.Delete === 'function') {
+          row.Delete = async () => false;
+        }
+      }
+      return res;
+    };
+    const origRunView = provider.RunView.bind(provider);
+    const origRunViews = provider.RunViews.bind(provider);
+    provider.RunView = (async (...args: Parameters<typeof origRunView>) =>
+      failVisitorDelete(await origRunView(...args))) as typeof provider.RunView;
+    provider.RunViews = (async (...args: Parameters<typeof origRunViews>) =>
+      (await origRunViews(...args)).map(failVisitorDelete)) as typeof provider.RunViews;
+
+    const input = {
+      SplitTestID: created.SplitTestID,
+      Subject: { SubjectKind: 'Principal' as const, EntityID: TEST_ENTITY_IDS.Contacts, RecordID: recordId },
+      AnonymousVisitorID: visitorId,
+    };
+    // Must resolve with the sticky variant without throwing.
+    const first = await SplitTestEngine.Instance.Assign(input, opts);
+    expect(first.WasExisting).toBe(true);
+    expect(first.VariantID).toBe(controlId);
+    await SplitTestEngine.Instance.Assign(input, opts);
+    const principalRow = provider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === principalKey);
+    // Exposures must never be transferred more than once (and never committed when delete rolls back).
+    expect(Number(principalRow?.['ExposureCount'])).toBeLessThanOrEqual(3);
+  });
+
+  it('recovers from already-deleted visitor races across Assign, PromoteVisitorAssignments, and savePromotedAssignmentOrRecoverRace without inflating exposures, and rolls back failed deletes/saves atomically', async () => {
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:15:00.000Z');
+
+    // (a) Verify InMemorySplitTestProvider.Delete() returns false with LatestResult.CompleteMessage when row is absent
+    // and honors FailDeleteOnEntities.
+    const deleteCheckProvider = CreateInMemorySplitTestProvider({
+      FailDeleteOnEntities: ['MJ: Split Test Assignments'],
+    });
+    const missingRow = await deleteCheckProvider.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      contextUser,
+    );
+    missingRow.ID = '99000001-0000-0000-0000-000000000001';
+    expect(await missingRow.Delete()).toBe(false);
+    expect(missingRow.LatestResult?.CompleteMessage).toContain('Simulated delete failure');
+
+    const absentCheckProvider = CreateInMemorySplitTestProvider();
+    const absentRow = await absentCheckProvider.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      contextUser,
+    );
+    absentRow.ID = '99000001-0000-0000-0000-000000000002';
+    expect(await absentRow.Delete()).toBe(false);
+    expect(absentRow.LatestResult?.CompleteMessage).toContain('not found');
+
+    // (b) FailDeleteOnEntities on Assign fails open (serves sticky principal, WasPromoted: false, no exposure inflation)
+    // while PromoteVisitorAssignments rolls back ExposureCount and rejects.
+    const failDeleteProvider = CreateInMemorySplitTestProvider({
+      FailDeleteOnEntities: ['MJ: Split Test Assignments'],
+    });
+    const failDeleteOpts = { ContextUser: contextUser, Provider: failDeleteProvider, Now: t0 };
+    const failDeleteTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'FailDelete Atomicity',
+        Slug: 'fail-delete-atomicity',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      failDeleteOpts,
+    );
+    const fdControlId = failDeleteTest.VariantIDsByKey['control'];
+    const fdVisitorId = '88000010-0000-0000-0000-000000000001';
+    const fdRecordId = 'contact-fail-del-1';
+    const fdPrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${fdRecordId}`;
+    failDeleteProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: failDeleteTest.SplitTestID,
+      SplitTestVariantID: fdControlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: fdRecordId,
+      VisitorID: null,
+      SubjectKey: fdPrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    failDeleteProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: failDeleteTest.SplitTestID,
+      SplitTestVariantID: fdControlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: fdVisitorId,
+      SubjectKey: `v:${fdVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+      ExposureCount: 3,
+    });
+
+    const assignFailOpen = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: failDeleteTest.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: fdRecordId },
+        AnonymousVisitorID: fdVisitorId,
+      },
+      failDeleteOpts,
+    );
+    expect(assignFailOpen.WasExisting).toBe(true);
+    expect(assignFailOpen.WasPromoted).toBe(false);
+    expect(assignFailOpen.VariantID).toBe(fdControlId);
+    expect(assignFailOpen.PromotedFromVisitorID).toBeNull();
+    const fdPrincipalAfterAssign = failDeleteProvider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['SubjectKey'] === fdPrincipalKey);
+    expect(fdPrincipalAfterAssign?.['ExposureCount']).toBe(1);
+
+    await expect(
+      SplitTestEngine.Instance.PromoteVisitorAssignments(
+        {
+          VisitorID: fdVisitorId,
+          PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+          PrincipalRecordID: fdRecordId,
+          SplitTestID: failDeleteTest.SplitTestID,
+        },
+        failDeleteOpts,
+      ),
+    ).rejects.toThrow(/Failed to delete merged visitor assignment/);
+    const fdPrincipalAfterPromote = failDeleteProvider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['SubjectKey'] === fdPrincipalKey);
+    expect(fdPrincipalAfterPromote?.['ExposureCount']).toBe(1);
+
+    // (c) Save failure after Delete succeeds rolls back the Delete atomically (visitor row remains intact)
+    let failPrincipalSaveOnce = false;
+    const rollbackProvider = CreateInMemorySplitTestProvider({
+      BeforeSaveHook: (entityName, state) => {
+        if (entityName === 'MJ: Split Test Assignments' && state['SubjectKind'] === 'Principal' && failPrincipalSaveOnce) {
+          failPrincipalSaveOnce = false;
+          throw new Error('Simulated principal save abort after visitor delete');
+        }
+      },
+    });
+    const rbOpts = { ContextUser: contextUser, Provider: rollbackProvider, Now: t0 };
+    const rbTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Save Rollback Atomicity',
+        Slug: 'save-rollback-atomicity',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      rbOpts,
+    );
+    const rbControlId = rbTest.VariantIDsByKey['control'];
+    const rbVisitorId = '88000010-0000-0000-0000-000000000002';
+    const rbRecordId = 'contact-rb-2';
+    const rbPrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${rbRecordId}`;
+    rollbackProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: rbTest.SplitTestID,
+      SplitTestVariantID: rbControlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: rbRecordId,
+      VisitorID: null,
+      SubjectKey: rbPrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    rollbackProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: rbTest.SplitTestID,
+      SplitTestVariantID: rbControlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: rbVisitorId,
+      SubjectKey: `v:${rbVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+      ExposureCount: 2,
+    });
+    failPrincipalSaveOnce = true;
+    const rbAssign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: rbTest.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: rbRecordId },
+        AnonymousVisitorID: rbVisitorId,
+      },
+      rbOpts,
+    );
+    expect(rbAssign.WasExisting).toBe(true);
+    expect(rbAssign.WasPromoted).toBe(false);
+    expect(rbAssign.VariantID).toBe(rbControlId);
+    // Visitor row must have been restored by transaction rollback and principal ExposureCount left at 1
+    expect(
+      rollbackProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === `v:${rbVisitorId}`),
+    ).toBeDefined();
+    expect(
+      rollbackProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === rbPrincipalKey)?.['ExposureCount'],
+    ).toBe(1);
+
+    // (d) Concurrent-delete race recovery across ALL THREE callers:
+    //     1) Assign (handleExistingAssignment), 2) PromoteVisitorAssignments, 3) savePromotedAssignmentOrRecoverRace.
+    let simulateConcurrentMergeOnDeleteForVisitor: string | null = null;
+    let concurrentMergeTargetPrincipalKey: string | null = null;
+    let simulateRaceInsertPrincipalForKey: {
+      SplitTestID: string;
+      VariantID: string;
+      RecordID: string;
+      PrincipalKey: string;
+      VisitorID: string;
+    } | null = null;
+    const raceProvider = CreateInMemorySplitTestProvider({
+      EnforceUniqueAssignments: true,
+      BeforeSaveHook: (entityName, state) => {
+        if (
+          entityName === 'MJ: Split Test Assignments' &&
+          simulateRaceInsertPrincipalForKey &&
+          state['SubjectKey'] === simulateRaceInsertPrincipalForKey.PrincipalKey
+        ) {
+          const spec = simulateRaceInsertPrincipalForKey;
+          simulateRaceInsertPrincipalForKey = null;
+          // Concurrent request inserts principal already merged with the visitor and deletes the visitor row
+          raceProvider.InsertRow('MJ: Split Test Assignments', {
+            SplitTestID: spec.SplitTestID,
+            SplitTestVariantID: spec.VariantID,
+            SubjectKind: 'Principal',
+            EntityID: TEST_ENTITY_IDS.Contacts,
+            RecordID: spec.RecordID,
+            VisitorID: spec.VisitorID,
+            SubjectKey: spec.PrincipalKey,
+            AssignmentSource: 'Hash',
+            PromotedFromVisitorID: spec.VisitorID,
+            AssignedAt: t0,
+            FirstExposedAt: t0,
+            LastExposedAt: t1,
+            ExposureCount: 3,
+          });
+          const rows = raceProvider.GetTableRows('MJ: Split Test Assignments');
+          const vIdx = rows.findIndex((r) => r['SubjectKey'] === `v:${spec.VisitorID}`);
+          if (vIdx >= 0) {
+            rows.splice(vIdx, 1);
+          }
+        }
+      },
+    });
+    const origBeginTx = raceProvider.BeginEntityTransaction.bind(raceProvider);
+    raceProvider.BeginEntityTransaction = async () => {
+      // Simulate another connection committing the merge right before our transaction starts
+      // so our rollback does not undo the other connection's committed rows.
+      if (simulateConcurrentMergeOnDeleteForVisitor) {
+        const visitorToRemove = simulateConcurrentMergeOnDeleteForVisitor;
+        const principalKeyToBump = concurrentMergeTargetPrincipalKey;
+        simulateConcurrentMergeOnDeleteForVisitor = null;
+        concurrentMergeTargetPrincipalKey = null;
+        const rows = raceProvider.GetTableRows('MJ: Split Test Assignments');
+        const vIdx = rows.findIndex((r) => r['SubjectKey'] === `v:${visitorToRemove}`);
+        if (vIdx >= 0) {
+          rows.splice(vIdx, 1);
+        }
+        const pRow = rows.find((r) => r['SubjectKey'] === principalKeyToBump);
+        if (pRow) {
+          pRow['PromotedFromVisitorID'] = visitorToRemove;
+          pRow['VisitorID'] = visitorToRemove;
+          pRow['ExposureCount'] = Number(pRow['ExposureCount'] ?? 0) + 2;
+        }
+      }
+      return origBeginTx();
+    };
+    const raceOpts = { ContextUser: contextUser, Provider: raceProvider, Now: t0 };
+    const raceTest = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Concurrent Delete Recovery',
+        Slug: 'concurrent-delete-recovery',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      raceOpts,
+    );
+    const raceControlId = raceTest.VariantIDsByKey['control'];
+
+    // Caller 1: Assign (handleExistingAssignment)
+    const c1Visitor = '88000011-0000-0000-0000-000000000001';
+    const c1Record = 'contact-c1';
+    const c1PrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${c1Record}`;
+    raceProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: raceTest.SplitTestID,
+      SplitTestVariantID: raceControlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: c1Record,
+      VisitorID: null,
+      SubjectKey: c1PrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    raceProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: raceTest.SplitTestID,
+      SplitTestVariantID: raceControlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: c1Visitor,
+      SubjectKey: `v:${c1Visitor}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+      ExposureCount: 2,
+    });
+    simulateConcurrentMergeOnDeleteForVisitor = c1Visitor;
+    concurrentMergeTargetPrincipalKey = c1PrincipalKey;
+    const c1Res = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: raceTest.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: c1Record },
+        AnonymousVisitorID: c1Visitor,
+      },
+      raceOpts,
+    );
+    expect(c1Res.WasExisting).toBe(true);
+    expect(c1Res.VariantID).toBe(raceControlId);
+    expect(c1Res.PromotedFromVisitorID).toBe(c1Visitor);
+    expect(
+      raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c1PrincipalKey)?.['ExposureCount'],
+    ).toBe(3);
+
+    // Caller 2: PromoteVisitorAssignments
+    const c2Visitor = '88000011-0000-0000-0000-000000000002';
+    const c2Record = 'contact-c2';
+    const c2PrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${c2Record}`;
+    raceProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: raceTest.SplitTestID,
+      SplitTestVariantID: raceControlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: c2Record,
+      VisitorID: null,
+      SubjectKey: c2PrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    raceProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: raceTest.SplitTestID,
+      SplitTestVariantID: raceControlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: c2Visitor,
+      SubjectKey: `v:${c2Visitor}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+      ExposureCount: 2,
+    });
+    simulateConcurrentMergeOnDeleteForVisitor = c2Visitor;
+    concurrentMergeTargetPrincipalKey = c2PrincipalKey;
+    const c2Promo = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: c2Visitor,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: c2Record,
+        SplitTestID: raceTest.SplitTestID,
+      },
+      raceOpts,
+    );
+    expect(c2Promo.MergedCount).toBe(1);
+    expect(
+      raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c2PrincipalKey)?.['ExposureCount'],
+    ).toBe(3);
+
+    // Caller 3: savePromotedAssignmentOrRecoverRace (visitor promotion Save races with concurrent principal insert + visitor delete)
+    const c3Visitor = '88000011-0000-0000-0000-000000000003';
+    const c3Record = 'contact-c3';
+    const c3PrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${c3Record}`;
+    raceProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: raceTest.SplitTestID,
+      SplitTestVariantID: raceControlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: c3Visitor,
+      SubjectKey: `v:${c3Visitor}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+      ExposureCount: 2,
+    });
+    simulateRaceInsertPrincipalForKey = {
+      SplitTestID: raceTest.SplitTestID,
+      VariantID: raceControlId,
+      RecordID: c3Record,
+      PrincipalKey: c3PrincipalKey,
+      VisitorID: c3Visitor,
+    };
+    const c3Promo = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: c3Visitor,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: c3Record,
+        SplitTestID: raceTest.SplitTestID,
+      },
+      raceOpts,
+    );
+    expect(c3Promo.MergedCount).toBe(1);
+    expect(
+      raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c3PrincipalKey)?.['ExposureCount'],
+    ).toBe(3);
+  });
 });

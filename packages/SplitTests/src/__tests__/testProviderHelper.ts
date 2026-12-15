@@ -31,10 +31,14 @@ export interface InMemorySplitTestProviderOptions {
   CaseInsensitiveSubjectKeyUniqueness?: boolean;
   /** Optional async hook invoked right before persisting a row (useful for deterministic race tests). */
   BeforeSaveHook?: (entityName: string, state: RowRecord) => Promise<void> | void;
+  /** Optional async hook invoked right before deleting a row (useful for deterministic race tests). */
+  BeforeDeleteHook?: (entityName: string, state: RowRecord) => Promise<void> | void;
   /** Optional entity names whose RunView calls should fail with Success: false. */
   FailRunViewOnEntities?: string[];
   /** Optional entity names whose Save calls should fail with false. */
   FailSaveOnEntities?: string[];
+  /** Optional entity names whose Delete calls should fail with false. */
+  FailDeleteOnEntities?: string[];
   /** When true, omits 'MJ: Users' from metadata (for testing missing-entity fail-loud behavior). */
   OmitUsersEntity?: boolean;
   /**
@@ -405,13 +409,24 @@ function createEntityProxy(
       return true;
     },
     async Delete(): Promise<boolean> {
+      if (options.BeforeDeleteHook) {
+        await options.BeforeDeleteHook(entityName, state);
+      }
+      if (options.FailDeleteOnEntities?.includes(entityName)) {
+        recordObj['LatestResult'] = { CompleteMessage: `Simulated delete failure on ${entityName}` };
+        return false;
+      }
       const rows = tables.get(entityName) ?? [];
       const idx = rows.findIndex(
         (r) => String(r['ID'] ?? '').toLowerCase() === String(state['ID']).toLowerCase(),
       );
-      if (idx >= 0) {
-        rows.splice(idx, 1);
+      if (idx < 0) {
+        recordObj['LatestResult'] = {
+          CompleteMessage: `Record '${String(state['ID'] ?? '')}' not found in ${entityName}`,
+        };
+        return false;
       }
+      rows.splice(idx, 1);
       return true;
     },
   };
