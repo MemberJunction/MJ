@@ -59,6 +59,7 @@
     "@memberjunction/ai-bridge-twilio": "6.3.0-edge.5",
     "@memberjunction/ai-bridge-vonage": "6.3.0-edge.5",
     "@memberjunction/ai-cerebras": "6.3.0-edge.5",
+    "@memberjunction/ai-cli-harnesses": "6.3.0-edge.5",
     "@memberjunction/ai-cloudflare": "6.3.0-edge.5",
     "@memberjunction/ai-cohere": "6.3.0-edge.5",
     "@memberjunction/ai-core-plus": "6.3.0-edge.5",

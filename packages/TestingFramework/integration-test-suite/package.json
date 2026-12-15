@@ -25,6 +25,7 @@
     "@memberjunction/ai-anthropic": "6.3.0-edge.5",
     "@memberjunction/ai-bridge-base": "6.3.0-edge.5",
     "@memberjunction/ai-bridge-server": "6.3.0-edge.5",
+    "@memberjunction/ai-cli-harnesses": "6.3.0-edge.5",
     "@memberjunction/ai-cloudflare": "6.3.0-edge.5",
     "@memberjunction/ai-core-plus": "6.3.0-edge.5",
     "@memberjunction/ai-engine-base": "6.3.0-edge.5",
