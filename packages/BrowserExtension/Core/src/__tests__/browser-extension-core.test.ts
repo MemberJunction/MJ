@@ -343,6 +343,18 @@ describe('@memberjunction/browser-extension-core', () => {
                 }),
             });
 
+            // Autonomous FillInput while a password input is in the DOM MUST pause (auth_screen_paused)
+            const blockedFillOnPwdPage = await autoAdapter.FillInput({
+                Selector: '#wiki-search',
+                Value: 'ShouldNotTypeOnAuthScreen',
+            });
+            expect(blockedFillOnPwdPage.Success).toBe(false);
+            expect(blockedFillOnPwdPage.ErrorCode).toBe('auth_screen_paused');
+            expect(cdpCommands.length).toBe(0);
+
+            // Remove the password input so the page is a regular non-auth workspace page
+            document.getElementById('secret-pwd')?.remove();
+
             // Normal FillInput runs in Mode 1 (content-script) without attaching debugger
             const fillRes = await autoAdapter.FillInput({
                 Selector: '#wiki-search',
@@ -1643,11 +1655,11 @@ describe('@memberjunction/browser-extension-core', () => {
 
             const clickMoveCancel = await runClickSequence('mouseMoved');
             expect(clickMoveCancel.result.ErrorCode).toBe('operation_superseded');
-            expect(clickMoveCancel.commands.map((c) => c.type)).toEqual(['mouseMoved']);
+            expect(clickMoveCancel.commands.map((c) => c.type).filter(Boolean)).toEqual(['mouseMoved']);
 
             const clickPressCancel = await runClickSequence('mousePressed');
             expect(clickPressCancel.result.ErrorCode).toBe('operation_superseded');
-            expect(clickPressCancel.commands.map((c) => c.type)).toEqual([
+            expect(clickPressCancel.commands.map((c) => c.type).filter(Boolean)).toEqual([
                 'mouseMoved',
                 'mousePressed',
                 'mouseReleased',
@@ -1709,9 +1721,22 @@ describe('@memberjunction/browser-extension-core', () => {
                         method: string,
                         params?: Record<string, unknown>
                     ): Promise<T> => {
-                        if (method === 'Runtime.evaluate' && evaluateCount === 0) {
+                        const expr = typeof params?.['expression'] === 'string' ? params['expression'] : '';
+                        if (method === 'Runtime.evaluate' && !expr.includes('document.activeElement')) {
                             evaluateCount += 1;
-                            return { result: { value: { Found: true, X: 10, Y: 20 } } } as T;
+                            return {
+                                result: {
+                                    value: {
+                                        Found: true,
+                                        X: 10,
+                                        Y: 20,
+                                        Url: 'https://example.org/work',
+                                        Title: 'Work',
+                                        HasPasswordInput: false,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as T;
                         }
                         const evtType = typeof params?.['type'] === 'string' ? params['type'] : undefined;
                         commands.push({ method, type: evtType });
@@ -1791,13 +1816,15 @@ describe('@memberjunction/browser-extension-core', () => {
                 IsAttached: () => true,
                 SendCommand: async <T>(
                     _id: number,
-                    _method: string,
+                    method: string,
                     params?: Record<string, unknown>
                 ): Promise<T> => {
-                    const type = String(params?.['type']);
-                    events.push(type);
-                    if (type === 'mouseMoved') {
-                        channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                    if (method === 'Input.dispatchMouseEvent') {
+                        const type = String(params?.['type']);
+                        events.push(type);
+                        if (type === 'mouseMoved') {
+                            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                        }
                     }
                     return {} as T;
                 },
@@ -1848,13 +1875,15 @@ describe('@memberjunction/browser-extension-core', () => {
                 IsAttached: () => true,
                 SendCommand: async <T>(
                     _id: number,
-                    _method: string,
+                    method: string,
                     params?: Record<string, unknown>
                 ): Promise<T> => {
-                    const type = String(params?.['type']);
-                    events.push(type);
-                    if (type === 'mousePressed') {
-                        channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                    if (method === 'Input.dispatchMouseEvent') {
+                        const type = String(params?.['type']);
+                        events.push(type);
+                        if (type === 'mousePressed') {
+                            channel.SetManagedPolicy({ LockedSupportPermissionCeiling: 'SeeOnly' });
+                        }
                     }
                     return {} as T;
                 },
@@ -1880,13 +1909,15 @@ describe('@memberjunction/browser-extension-core', () => {
                 IsAttached: () => true,
                 SendCommand: async <T>(
                     _id: number,
-                    _method: string,
+                    method: string,
                     params?: Record<string, unknown>
                 ): Promise<T> => {
-                    const type = String(params?.['type']);
-                    exposureEvents.push(type);
-                    if (type === 'mouseMoved') {
-                        agentChannel.ApplyExposure({ User: 'none' });
+                    if (method === 'Input.dispatchMouseEvent') {
+                        const type = String(params?.['type']);
+                        exposureEvents.push(type);
+                        if (type === 'mouseMoved') {
+                            agentChannel.ApplyExposure({ User: 'none' });
+                        }
                     }
                     return {} as T;
                 },
@@ -3029,6 +3060,474 @@ describe('@memberjunction/browser-extension-core', () => {
             // P1-2: Zero hardcoded MemberJunction strings in channel descriptor or reference playbooks
             expect(JSON.stringify(LOCAL_BROWSER_CHANNEL_DESCRIPTOR)).not.toMatch(/MemberJunction/i);
             expect(JSON.stringify(REFERENCE_BROWSER_PLAYBOOKS)).not.toMatch(/MemberJunction|MJ Central|MJ Vault|MJ Credential/i);
+        });
+    });
+
+    describe('Slice 3 Adversarial Review Regressions (P0-1, P0-2, P1-2, P1-3, P2-3)', () => {
+        it('P0-1: never escalates domain_blocked or policy denials to ChromeDebuggerBrowserAdapter and enforces IsDomainBlocked across all mutation paths', async () => {
+            const cdpCalls: string[] = [];
+            const deniedCodes = [
+                'domain_blocked',
+                'auth_screen_paused',
+                'operation_superseded',
+                'support_permission_mutating_blocked',
+                'support_permission_highlight_blocked',
+                'supervisor_blocked',
+            ] as const;
+
+            const cdpAdapter = new ChromeDebuggerBrowserAdapter({
+                GetActiveTabId: async () => 7,
+                GetActiveTabMetadata: async () => ({
+                    Url: 'https://my.1password.com/vaults',
+                    Title: '1Password',
+                }),
+                DebuggerTransport: {
+                    Attach: async () => {
+                        cdpCalls.push('attach');
+                    },
+                    Detach: async () => {},
+                    IsAttached: () => false,
+                    SendCommand: async <TResult>(_tab: number, method: string): Promise<TResult> => {
+                        cdpCalls.push(method);
+                        return {} as TResult;
+                    },
+                },
+                DebuggerIdleDetachMs: 0,
+            });
+
+            for (const code of deniedCodes) {
+                const csAdapter: IBrowserControlAdapter = {
+                    BackendMode: 'content-script',
+                    Navigate: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    GetPageState: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    ClickElement: async () => ({
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: code,
+                        ErrorMessage: `Denied: ${code}`,
+                    }),
+                    FillInput: async () => ({
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: code,
+                        ErrorMessage: `Denied: ${code}`,
+                    }),
+                    Scroll: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    HighlightElement: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    ClearHighlights: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { ClearedCount: 0 } }),
+                    WaitForUserAction: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    CaptureScreenshot: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false, ErrorCode: code }),
+                    DetachDebugger: async () => {},
+                };
+                const ext = new ExtensionBrowserAdapter({
+                    ContentScriptAdapter: csAdapter,
+                    DebuggerAdapter: cdpAdapter,
+                    Cascade: new ControlModeCascade(),
+                    GetCascadeInput: () => ({
+                        BrandDefaultBackend: 'auto',
+                        AgentAllowDebuggerCDP: true,
+                        RuntimeSupportsDebuggerCDP: true,
+                    }),
+                });
+                const clickRes = await ext.ClickElement({ X: 50, Y: 50 });
+                expect(clickRes.Success).toBe(false);
+                expect(clickRes.ErrorCode).toBe(code);
+                expect(clickRes.EscalatedToDebugger).toBe(false);
+
+                const fillRes = await ext.FillInput({ Selector: '#pwd', Value: 'secret' });
+                expect(fillRes.Success).toBe(false);
+                expect(fillRes.ErrorCode).toBe(code);
+                expect(fillRes.EscalatedToDebugger).toBe(false);
+            }
+            expect(cdpCalls).toEqual([]);
+
+            // Direct Mode 2 CDP adapter calls on blocked domain must refuse before Attach
+            expect((await cdpAdapter.ClickElement({ X: 50, Y: 50 })).ErrorCode).toBe('domain_blocked');
+            expect((await cdpAdapter.FillInput({ Selector: '#x', Value: 'abc' })).ErrorCode).toBe('domain_blocked');
+            expect((await cdpAdapter.Scroll({ Direction: 'down' })).ErrorCode).toBe('domain_blocked');
+            expect((await cdpAdapter.HighlightElement({ Selector: '#x', Label: 'hi' })).ErrorCode).toBe('domain_blocked');
+            expect(cdpCalls).toEqual([]);
+
+            // ContentScriptBrowserAdapter + InPageContentScriptExecutor on blocked domain
+            const blockedWin = {
+                location: { href: 'https://my.1password.com/vaults' },
+                innerWidth: 1280,
+                innerHeight: 720,
+                scrollBy: vi.fn(),
+            } as unknown as Window;
+            const blockedExecutor = new InPageContentScriptExecutor({
+                Document: document,
+                Window: blockedWin,
+            });
+            expect((await blockedExecutor.ClickElement({ Selector: '#btn' })).ErrorCode).toBe('domain_blocked');
+            expect((await blockedExecutor.FillInput({ Selector: '#inp', Value: 'v' })).ErrorCode).toBe('domain_blocked');
+            expect((await blockedExecutor.Scroll({ Direction: 'down' })).ErrorCode).toBe('domain_blocked');
+            expect((await blockedExecutor.HighlightElement({ Selector: '#btn', Label: 'L' })).ErrorCode).toBe('domain_blocked');
+            expect(await blockedExecutor.ExtractSecretValue('#inp')).toBeNull();
+
+            const csBlockedAdapter = new ContentScriptBrowserAdapter({
+                DomBridge: blockedExecutor,
+                GetActiveTabId: async () => 1,
+                GetActiveTabMetadata: async () => ({ Url: 'https://my.1password.com/vaults', Title: '1Password' }),
+            });
+            expect((await csBlockedAdapter.ClickElement({ Selector: '#btn' })).ErrorCode).toBe('domain_blocked');
+            expect((await csBlockedAdapter.FillInput({ Selector: '#inp', Value: 'v' })).ErrorCode).toBe('domain_blocked');
+            expect((await csBlockedAdapter.Scroll({ Direction: 'down' })).ErrorCode).toBe('domain_blocked');
+            expect((await csBlockedAdapter.HighlightElement({ Selector: '#btn', Label: 'L' })).ErrorCode).toBe('domain_blocked');
+        });
+
+        it('P0-2 & P2-3: redacts sensitive textarea Name and VisibleTextExcerpt, blocks CDP screenshot on live password/OTP DOM, and supports xpath= in CDP ClickElement', async () => {
+            const guard = new SensitivePageGuard();
+            const el: BrowserInteractiveElement = {
+                Index: 1,
+                Role: 'textbox',
+                Name: 'SecretRecoveryPhrase_555',
+                TagName: 'textarea',
+                Autocomplete: 'current-password',
+                Value: 'SecretRecoveryPhrase_555',
+                Selector: '#recovery-phrase',
+                Disabled: false,
+                Scrollable: false,
+            };
+            const sanitized = guard.SanitizePageSnapshot({
+                Url: 'https://app.example.com/account?code=oauth_secret_xyz',
+                Title: 'Account Security Verification',
+                Hostname: 'app.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [el],
+                VisibleTextExcerpt: 'Recovery backup: SecretRecoveryPhrase_555',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: { FullUrl: 'https://app.example.com/account?code=oauth_secret_xyz' },
+                IsAuthOrMfaScreen: true,
+                ActiveBackend: 'debugger-cdp',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            expect(JSON.stringify(sanitized)).not.toContain('SecretRecoveryPhrase_555');
+            expect(sanitized.VisibleTextExcerpt).toBe('');
+            expect(sanitized.CapturedSignals).toEqual({});
+
+            // Non-auth page with sensitive API secret textarea still scrubs Name and VisibleTextExcerpt
+            const nonAuthSanitized = guard.SanitizePageSnapshot({
+                Url: 'https://app.example.com/api-keys',
+                Title: 'API Keys',
+                Hostname: 'app.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [
+                    {
+                        Index: 0,
+                        Role: 'textbox',
+                        Name: 'sk_live_999888777',
+                        TagName: 'textarea',
+                        ElementName: 'client_secret',
+                        Value: 'sk_live_999888777',
+                        Selector: '#secret-key',
+                        Disabled: false,
+                        Scrollable: false,
+                    },
+                ],
+                VisibleTextExcerpt: 'Active key: sk_live_999888777 (keep private)',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+            expect(JSON.stringify(nonAuthSanitized)).not.toContain('sk_live_999888777');
+            expect(nonAuthSanitized.VisibleTextExcerpt).toContain('Active key:');
+
+            // ChromeDebuggerBrowserAdapter.CaptureScreenshot queries live DOM password/OTP input before Page.captureScreenshot
+            const shotMethods: string[] = [];
+            const cdpShotAdapter = new ChromeDebuggerBrowserAdapter({
+                GetActiveTabId: async () => 9,
+                GetActiveTabMetadata: async () => ({
+                    Url: 'https://app.example.com/sensitive-form',
+                    Title: 'Account Security Verification',
+                }),
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <TResult>(_tab: number, method: string): Promise<TResult> => {
+                        shotMethods.push(method);
+                        if (method === 'Runtime.evaluate') {
+                            return {
+                                result: {
+                                    value: {
+                                        Url: 'https://app.example.com/sensitive-form',
+                                        Title: 'Account Security Verification',
+                                        HasPasswordInput: true,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as TResult;
+                        }
+                        return { data: 'SHOULD_NEVER_BE_RETURNED' } as TResult;
+                    },
+                },
+                DebuggerIdleDetachMs: 0,
+            });
+            const shotRes = await cdpShotAdapter.CaptureScreenshot();
+            expect(shotRes.Success).toBe(false);
+            expect(shotRes.ErrorCode).toBe('auth_screen_paused');
+            expect(shotMethods).toContain('Runtime.evaluate');
+            expect(shotMethods).not.toContain('Page.captureScreenshot');
+
+            // P2-3: resolveTargetCoordinates supports xpath= selectors via document.evaluate
+            let capturedEvalExpr = '';
+            const cdpXpathAdapter = new ChromeDebuggerBrowserAdapter({
+                GetActiveTabId: async () => 11,
+                GetActiveTabMetadata: async () => ({ Url: 'https://app.example.com/work', Title: 'Work' }),
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <TResult>(
+                        _tab: number,
+                        method: string,
+                        params?: Record<string, unknown>
+                    ): Promise<TResult> => {
+                        if (method === 'Runtime.evaluate') {
+                            capturedEvalExpr = String(params?.['expression'] ?? '');
+                            return {
+                                result: {
+                                    value: {
+                                        Found: true,
+                                        X: 80,
+                                        Y: 120,
+                                        Url: 'https://app.example.com/work',
+                                        Title: 'Work',
+                                        HasPasswordInput: false,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as TResult;
+                        }
+                        return {} as TResult;
+                    },
+                },
+                DebuggerIdleDetachMs: 0,
+            });
+            const xpathClick = await cdpXpathAdapter.ClickElement({ Selector: 'xpath=/html/body/button[1]' });
+            expect(xpathClick.Success).toBe(true);
+            expect(capturedEvalExpr).toContain('document.evaluate');
+            expect(capturedEvalExpr).toContain('XPathResult.FIRST_ORDERED_NODE_TYPE');
+        });
+
+        it('P1-2: LocalBrowserChannel blocks ClickElement & FillInput when an in-page password/MFA modal opens after initial GetPageContext', async () => {
+            let modalOpen = false;
+            const clickSpy = vi.fn(async () => ({
+                Success: true,
+                BackendUsed: 'content-script' as const,
+                EscalatedToDebugger: false,
+                Data: { Healed: false },
+            }));
+            const channel = new LocalBrowserChannel();
+            channel.SetAdapter({
+                BackendMode: 'content-script',
+                Navigate: async (url) => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { Url: url } }),
+                GetPageState: async () => ({
+                    Success: true,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    Data: {
+                        Url: 'https://app.example.com/work',
+                        Title: 'Work',
+                        Hostname: 'app.example.com',
+                        ViewportWidth: 1280,
+                        ViewportHeight: 720,
+                        InteractiveElements: [],
+                        VisibleTextExcerpt: '',
+                        OpenGraph: {},
+                        SchemaOrgEntities: [],
+                        MetaTags: {},
+                        CapturedSignals: {},
+                        IsAuthOrMfaScreen: modalOpen,
+                        ActiveBackend: 'content-script',
+                        CapturedAtIso: new Date().toISOString(),
+                    },
+                }),
+                ClickElement: clickSpy,
+                FillInput: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { Healed: false } }),
+                Scroll: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { ScrollX: 0, ScrollY: 0 } }),
+                HighlightElement: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { HighlightId: 'h' } }),
+                ClearHighlights: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { ClearedCount: 0 } }),
+                WaitForUserAction: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false, Data: { Completed: true, TriggeredBy: 'user' } }),
+                CaptureScreenshot: async () => ({ Success: false, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                DetachDebugger: async () => {},
+            });
+            channel.ApplyExposure({ User: 'state' });
+            channel.SetSupportPermissionPolicy({ UserRequestedLevel: 'ActSupervised', OrgCeilingLevel: null });
+
+            await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            modalOpen = true; // SPA session-expired login modal appears dynamically in DOM
+            const clickRes = await channel.ApplyVerb('ClickElement', { selector: '#modal-submit' }, 'agent');
+            expect(clickRes.Success).toBe(false);
+            expect(clickRes.ErrorCode).toBe('auth_screen_paused');
+            expect(clickSpy).not.toHaveBeenCalled();
+        });
+
+        it('P1-3: InPageContentScriptExecutor redacts secrets straddling the 12000-char boundary before slicing and does not corrupt page text on 1-char sensitive inputs', async () => {
+            const prefix = 'x'.repeat(11990);
+            const secret = 'sk_live_SUPER_SECRET_TOKEN_987654321';
+            document.body.innerHTML = `
+                <main>
+                    <p id="banner">alpha beta gamma ${prefix}${secret}</p>
+                    <input id="short-cvv" name="cvv" type="text" value="a" />
+                    <textarea id="api-key-box" name="client_secret">${secret}</textarea>
+                </main>
+            `;
+            const executor = new InPageContentScriptExecutor({ Document: document, Window: window });
+            const snap = await executor.GetPageState();
+            expect(snap.VisibleTextExcerpt).toContain('alpha beta gamma');
+            expect(snap.VisibleTextExcerpt).not.toContain('sk_live_SU');
+            expect(snap.VisibleTextExcerpt).not.toContain(secret);
+            expect(snap.VisibleTextExcerpt.length).toBeLessThanOrEqual(12000);
+        });
+
+        it('P0-1: ChromeDebuggerBrowserAdapter blocks GetPageState, ClickElement({ X, Y }), FillInput, and HighlightElement on 1password.com when GetActiveTabMetadata is omitted', async () => {
+            const cdpCalls: string[] = [];
+            const cdp = new ChromeDebuggerBrowserAdapter({
+                GetActiveTabId: async () => 7, // GetActiveTabMetadata intentionally omitted
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(_tab: number, method: string): Promise<T> => {
+                        cdpCalls.push(method);
+                        if (method === 'Runtime.evaluate') {
+                            return {
+                                result: {
+                                    value: {
+                                        Url: 'https://my.1password.com/vaults',
+                                        Title: '1Password',
+                                        ViewportWidth: 1280,
+                                        ViewportHeight: 720,
+                                        RawElements: [],
+                                        VisibleText: 'vault',
+                                        HasPasswordInput: false,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as T;
+                        }
+                        return {} as T;
+                    },
+                },
+                DebuggerIdleDetachMs: 0,
+            });
+
+            const state = await cdp.GetPageState();
+            expect(state.Success).toBe(false);
+            expect(state.ErrorCode).toBe('domain_blocked');
+            expect(cdpCalls).not.toContain('DOM.getDocument');
+
+            cdpCalls.length = 0;
+            const click = await cdp.ClickElement({ X: 50, Y: 50 });
+            expect(click.Success).toBe(false);
+            expect(click.ErrorCode).toBe('domain_blocked');
+            expect(cdpCalls).not.toContain('Input.dispatchMouseEvent');
+
+            cdpCalls.length = 0;
+            const fill = await cdp.FillInput({ Selector: '#vault-search', Value: 'secret' });
+            expect(fill.Success).toBe(false);
+            expect(fill.ErrorCode).toBe('domain_blocked');
+            expect(cdpCalls).not.toContain('Input.dispatchMouseEvent');
+            expect(cdpCalls).not.toContain('Input.insertText');
+
+            cdpCalls.length = 0;
+            const highlight = await cdp.HighlightElement({ Selector: '#unlock', Label: 'Unlock' });
+            expect(highlight.Success).toBe(false);
+            expect(highlight.ErrorCode).toBe('domain_blocked');
+            // Only the live safety check Runtime.evaluate should run — never the coach-mark injection
+            expect(cdpCalls).toEqual(['Runtime.evaluate']);
+        });
+
+        it('P1-2: ChromeDebuggerBrowserAdapter blocks ClickElement({ index: 1 }) and FillInput({ index: 1 }) when an in-page password/MFA modal opens dynamically after GetPageContext', async () => {
+            let modalOpen = false;
+            const dispatched: string[] = [];
+            const cdp = new ChromeDebuggerBrowserAdapter({
+                GetActiveTabId: async () => 1,
+                GetActiveTabMetadata: async () => ({ Url: 'https://app.example.com/work', Title: 'Work' }),
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => true,
+                    SendCommand: async <T>(_tab: number, method: string): Promise<T> => {
+                        dispatched.push(method);
+                        if (method === 'Runtime.evaluate') {
+                            return {
+                                result: {
+                                    value: {
+                                        Url: 'https://app.example.com/work',
+                                        Title: 'Work',
+                                        ViewportWidth: 1280,
+                                        ViewportHeight: 720,
+                                        RawElements: [
+                                            {
+                                                role: 'link',
+                                                name: 'Home',
+                                                xpath: '//a[@id="home"]',
+                                                tagName: 'a',
+                                                disabled: false,
+                                                scrollable: false,
+                                                x: 5,
+                                                y: 5,
+                                                width: 40,
+                                                height: 20,
+                                            },
+                                            {
+                                                role: 'button',
+                                                name: 'Continue',
+                                                xpath: '//button[@id="btn"]',
+                                                tagName: 'button',
+                                                disabled: false,
+                                                scrollable: false,
+                                                x: 10,
+                                                y: 10,
+                                                width: 80,
+                                                height: 40,
+                                            },
+                                        ],
+                                        VisibleText: 'Work',
+                                        HasPasswordInput: modalOpen,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as T;
+                        }
+                        return {} as T;
+                    },
+                },
+                DebuggerIdleDetachMs: 0,
+            });
+            const channel = new LocalBrowserChannel();
+            channel.SetAdapter(cdp);
+            channel.ApplyExposure({ User: 'state' });
+            channel.SetSupportPermissionPolicy({ UserRequestedLevel: 'ActSupervised', OrgCeilingLevel: null });
+            const initialCtx = await channel.ApplyVerb('GetPageContext', { refresh: true }, 'agent');
+            expect(initialCtx.Success).toBe(true);
+
+            modalOpen = true; // In-page password/MFA modal opens dynamically without changing URL/title
+            dispatched.length = 0;
+            const clickByIndex = await channel.ApplyVerb('ClickElement', { index: 1 }, 'agent');
+            expect(clickByIndex.Success).toBe(false);
+            expect(clickByIndex.ErrorCode).toBe('auth_screen_paused');
+            expect(dispatched).not.toContain('Input.dispatchMouseEvent');
+
+            dispatched.length = 0;
+            const fillByIndex = await channel.ApplyVerb('FillInput', { index: 1, value: 'abc' }, 'agent');
+            expect(fillByIndex.Success).toBe(false);
+            expect(fillByIndex.ErrorCode).toBe('auth_screen_paused');
+            expect(dispatched).not.toContain('Input.dispatchMouseEvent');
+            expect(dispatched).not.toContain('Input.insertText');
         });
     });
 });

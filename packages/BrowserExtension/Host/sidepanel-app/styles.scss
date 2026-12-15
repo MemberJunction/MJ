@@ -45,8 +45,8 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--mj-bg-surface, #ffffff);
-  color: var(--mj-text-primary, #0f172a);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
   font-family: var(--mj-font-family, var(--mj-ext-sans-stack));
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

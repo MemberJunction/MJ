@@ -2,12 +2,16 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     BootstrapContentScript,
     ChromeDebuggerServiceWorkerTransport,
+    ExtensionContentScriptRuntime,
     ExtensionOffscreenAudioDaemon,
     ExtensionServiceWorkerRuntime,
     ExtensionSidePanelController,
     WebExtensionBrowserBridge,
 } from '../index.js';
-import type { ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
+import {
+    ExtensionSessionHandoffCoordinator,
+    type ExtensionBrandProfile,
+} from '@memberjunction/browser-extension-core';
 
 describe('@memberjunction/browser-extension-host', () => {
     beforeEach(() => {
@@ -470,6 +474,114 @@ describe('@memberjunction/browser-extension-host', () => {
             release();
             ensure.mockRestore();
             ExtensionOffscreenAudioDaemon.Instance.StopSession();
+        }
+    });
+
+    it('P0-1: ExtensionContentScriptRuntime blocks ClickElement, FillInput, Scroll, HighlightElement, and ExtractSecretValue on blocked domains', async () => {
+        const blockedWin = {
+            location: { href: 'https://my.1password.com/vaults' },
+            innerWidth: 1280,
+            innerHeight: 720,
+            addEventListener: vi.fn(),
+        } as unknown as Window;
+        const runtime = new ExtensionContentScriptRuntime({
+            Document: document,
+            Window: blockedWin,
+        });
+
+        const clickRes = await runtime.HandleCommand({
+            Type: 'MJ_CS_CLICK_ELEMENT',
+            Payload: { Selector: '#unlock' },
+        });
+        expect((clickRes as { Success?: boolean; ErrorCode?: string }).Success).toBe(false);
+        expect((clickRes as { ErrorCode?: string }).ErrorCode).toBe('domain_blocked');
+
+        const fillRes = await runtime.HandleCommand({
+            Type: 'MJ_CS_FILL_INPUT',
+            Payload: { Selector: '#pwd', Value: 'secret' },
+        });
+        expect((fillRes as { ErrorCode?: string }).ErrorCode).toBe('domain_blocked');
+
+        const scrollRes = await runtime.HandleCommand({
+            Type: 'MJ_CS_SCROLL',
+            Payload: { Direction: 'down' },
+        });
+        expect((scrollRes as { ErrorCode?: string }).ErrorCode).toBe('domain_blocked');
+
+        const highlightRes = await runtime.HandleCommand({
+            Type: 'MJ_CS_HIGHLIGHT_ELEMENT',
+            Payload: { Selector: '#unlock', Label: 'hi' },
+        });
+        expect((highlightRes as { ErrorCode?: string }).ErrorCode).toBe('domain_blocked');
+
+        const secretRes = await runtime.HandleCommand({
+            Type: 'MJ_CS_EXTRACT_SECRET_VALUE',
+            Payload: { Selector: '#pwd' },
+        });
+        expect((secretRes as { SecretValue: string | null }).SecretValue).toBeNull();
+    });
+
+    it('P0-3: ExtensionServiceWorkerRuntime stamps HostOrigin from verified sender.url over spoofed payload origin on external and runtime handoffs', async () => {
+        const sw = ExtensionServiceWorkerRuntime.Instance;
+        const runtimeId = 'test-ext-origin-stamp';
+        vi.stubGlobal('chrome', {
+            runtime: {
+                id: runtimeId,
+                getURL: (p: string) => `chrome-extension://${runtimeId}/${p}`,
+            },
+        });
+        try {
+            sw.Initialize({
+                BrandSlug: 'demo',
+                Version: '1.0.0',
+                ExternallyConnectableMatches: ['https://portal.example.com/*', 'http://localhost:*/*'],
+            });
+
+            // 1. External sender on http://localhost:3000 spoofing HostOrigin: 'https://portal.example.com'
+            const extAck = await sw.HandleExternalMessage(
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: {
+                        Topology: 'topology-a-shared-daemon',
+                        SessionID: 'sess-spoof-1',
+                        ConversationID: 'conv-spoof-1',
+                        AgentID: 'agent-1',
+                        HostOrigin: 'https://portal.example.com',
+                    },
+                },
+                { url: 'http://localhost:3000/evil-page' }
+            );
+            expect(extAck).toMatchObject({ Accepted: true });
+            expect(ExtensionSessionHandoffCoordinator.Instance.CurrentState.AttachedHostOrigin).toBe(
+                'http://localhost:3000'
+            );
+
+            // 2. Content script runtime sender on http://localhost:3000 omitting/spoofing HostOrigin
+            const rtAck = await sw.HandleRuntimeMessage(
+                {
+                    Type: 'MJ_EXT_SESSION_HANDOFF',
+                    Payload: {
+                        Topology: 'topology-a-shared-daemon',
+                        SessionID: 'sess-spoof-2',
+                        ConversationID: 'conv-spoof-2',
+                        AgentID: 'agent-1',
+                        HostOrigin: 'https://portal.example.com',
+                    },
+                },
+                {
+                    id: runtimeId,
+                    url: 'http://localhost:3000/tab-path',
+                    tab: { id: 5, url: 'http://localhost:3000/tab-path' },
+                }
+            );
+            expect(rtAck).toMatchObject({ Accepted: true });
+            expect(ExtensionSessionHandoffCoordinator.Instance.CurrentState.AttachedHostOrigin).toBe(
+                'http://localhost:3000'
+            );
+        } finally {
+            ExtensionOffscreenAudioDaemon.Instance.StopSession();
+            ExtensionSessionHandoffCoordinator.Instance.Reset();
+            vi.unstubAllGlobals();
         }
     });
 });

@@ -1382,17 +1382,101 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         };
     }
 
+    private async checkLivePageSafetyBeforeAction(
+        actor: RealtimeChannelActor,
+        operation: string,
+        options: { checkAuthOrMfa: boolean },
+        executionGuard?: BrowserExecutionGuard
+    ): Promise<RealtimeChannelVerbResult | null> {
+        if (this.lastPageState?.Url && this.sensitivePageGuard.IsDomainBlocked(this.lastPageState.Url)) {
+            return {
+                Success: false,
+                ErrorCode: 'domain_blocked',
+                Error: `${operation} on "${this.lastPageState.Url}" is blocked by SensitivePageGuard policy.`,
+            };
+        }
+        if (options.checkAuthOrMfa && actor === 'agent' && this.lastPageState?.IsAuthOrMfaScreen) {
+            return {
+                Success: false,
+                ErrorCode: 'auth_screen_paused',
+                Error: `Autonomous ${operation} is paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.`,
+            };
+        }
+
+        // Re-verify live DOM/adapter state for content-script/auto adapters so dynamically injected
+        // login/MFA modals or blocked-domain transitions cannot bypass cached/null lastPageState.
+        // Mode 2 (debugger-cdp) enforces live tab metadata + in-session DOM safety directly without
+        // paying for a redundant full DOM.getDocument attach/detach cycle.
+        if (
+            this.adapter &&
+            !this.adapter.EnforcesLivePageSafetyOnDispatch &&
+            this.adapter.BackendMode !== 'debugger-cdp' &&
+            typeof this.adapter.GetPageState === 'function'
+        ) {
+            try {
+                const liveRes = await this.adapter.GetPageState();
+                if (executionGuard?.IsCancelled?.()) {
+                    return {
+                        Success: false,
+                        ErrorCode: 'operation_superseded',
+                        Error: `${operation} was superseded or cancelled before dispatch.`,
+                    };
+                }
+                if (liveRes?.ErrorCode === 'domain_blocked' || liveRes?.ErrorCode === 'blocked_domain') {
+                    return {
+                        Success: false,
+                        ErrorCode: 'domain_blocked',
+                        Error: liveRes.ErrorMessage ?? `${operation} is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                const liveSnap = liveRes?.Success ? liveRes.Data : undefined;
+                if (liveSnap?.Url && this.sensitivePageGuard.IsDomainBlocked(liveSnap.Url)) {
+                    return {
+                        Success: false,
+                        ErrorCode: 'domain_blocked',
+                        Error: `${operation} on "${liveSnap.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                if (
+                    options.checkAuthOrMfa &&
+                    actor === 'agent' &&
+                    liveSnap &&
+                    (liveSnap.IsAuthOrMfaScreen ||
+                        this.sensitivePageGuard.DetectAuthOrMfaScreen({
+                            Url: liveSnap.Url,
+                            Title: liveSnap.Title,
+                            VisibleText: '',
+                            HasPasswordInput: false,
+                            HasOtpInput: false,
+                        }))
+                ) {
+                    this.lastPageState = liveSnap;
+                    return {
+                        Success: false,
+                        ErrorCode: 'auth_screen_paused',
+                        Error: `Autonomous ${operation} is paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.`,
+                    };
+                }
+            } catch {
+                // Fall through to adapter-level checks if GetPageState is unavailable on a minimal mock
+            }
+        }
+        return null;
+    }
+
     private async handleClickElement(
         args: JSONObject,
         actor: RealtimeChannelActor,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
-            return {
-                Success: false,
-                ErrorCode: 'auth_screen_paused',
-                Error: 'Autonomous clicks are paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.',
-            };
+        const safetyDenial = await this.checkLivePageSafetyBeforeAction(
+            actor,
+            'ClickElement',
+            { checkAuthOrMfa: true },
+            executionGuard
+        );
+        if (safetyDenial) {
+            return safetyDenial;
         }
 
         const res = await this.adapter!.ClickElement({
@@ -1436,12 +1520,14 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         actor: RealtimeChannelActor,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
-            return {
-                Success: false,
-                ErrorCode: 'auth_screen_paused',
-                Error: 'Autonomous input is paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.',
-            };
+        const safetyDenial = await this.checkLivePageSafetyBeforeAction(
+            actor,
+            'FillInput',
+            { checkAuthOrMfa: true },
+            executionGuard
+        );
+        if (safetyDenial) {
+            return safetyDenial;
         }
 
         const value = typeof args['value'] === 'string' ? args['value'] : '';
@@ -1486,6 +1572,15 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         args: JSONObject,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
+        const safetyDenial = await this.checkLivePageSafetyBeforeAction(
+            'agent',
+            'HighlightElement',
+            { checkAuthOrMfa: false },
+            executionGuard
+        );
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         const label = typeof args['label'] === 'string' ? args['label'] : '';
         const calloutPos = (typeof args['calloutPosition'] === 'string'
             ? args['calloutPosition']
@@ -1589,12 +1684,14 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         actor: RealtimeChannelActor,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
-        if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
-            return {
-                Success: false,
-                ErrorCode: 'auth_screen_paused',
-                Error: 'Autonomous playbook steps are paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.',
-            };
+        const safetyDenial = await this.checkLivePageSafetyBeforeAction(
+            actor,
+            'RunPlaybookStep',
+            { checkAuthOrMfa: true },
+            executionGuard
+        );
+        if (safetyDenial) {
+            return safetyDenial;
         }
         if (!this.playbookExecutor) {
             return {

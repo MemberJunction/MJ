@@ -145,6 +145,14 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('ClickElement');
         }
+        const safetyDenial = await this.checkActivePageSafety<{
+            ClickedIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>('ClickElement', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         return this.domBridge.ClickElement(request);
     }
 
@@ -159,6 +167,14 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('FillInput');
         }
+        const safetyDenial = await this.checkActivePageSafety<{
+            FilledIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>('FillInput', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         return this.domBridge.FillInput(request);
     }
 
@@ -172,6 +188,13 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('Scroll');
         }
+        const safetyDenial = await this.checkActivePageSafety<{
+            ScrollX: number;
+            ScrollY: number;
+        }>('Scroll', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         return this.domBridge.Scroll(request);
     }
 
@@ -183,6 +206,12 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     }>> {
         if (await this.isIdentityBlocked(request.ExecutionGuard)) {
             return this.cancelledResult('HighlightElement');
+        }
+        const safetyDenial = await this.checkActivePageSafety<{
+            HighlightId: string;
+        }>('HighlightElement', { checkAuthOrMfa: false });
+        if (safetyDenial) {
+            return safetyDenial;
         }
         return this.domBridge.HighlightElement(request);
     }
@@ -328,6 +357,93 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
      */
     public async DetachDebugger(): Promise<void> {
         // Mode 1 never attaches chrome.debugger
+    }
+
+    private async checkActivePageSafety<TData>(
+        operation: string,
+        options: { checkAuthOrMfa: boolean }
+    ): Promise<BrowserOperationResult<TData> | null> {
+        if (this.getActiveTabId && this.getActiveTabMetadata) {
+            try {
+                const tabId = await this.getActiveTabId();
+                const meta = await this.getActiveTabMetadata(tabId);
+                if (this.guard.IsDomainBlocked(meta.Url)) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'domain_blocked',
+                        ErrorMessage: `${operation} on "${meta.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                if (
+                    options.checkAuthOrMfa &&
+                    this.guard.DetectAuthOrMfaScreen({
+                        Url: meta.Url,
+                        Title: meta.Title,
+                        VisibleText: '',
+                        HasPasswordInput: false,
+                        HasOtpInput: false,
+                    })
+                ) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'auth_screen_paused',
+                        ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+                    };
+                }
+            } catch {
+                return {
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'domain_blocked',
+                    ErrorMessage: `${operation} blocked: unable to verify active tab safety.`,
+                };
+            }
+            return null;
+        }
+
+        if (typeof this.domBridge.GetPageState === 'function') {
+            try {
+                const snapshot = await this.domBridge.GetPageState();
+                if (snapshot?.Url) {
+                    if (this.guard.IsDomainBlocked(snapshot.Url)) {
+                        return {
+                            Success: false,
+                            BackendUsed: 'content-script',
+                            EscalatedToDebugger: false,
+                            ErrorCode: 'domain_blocked',
+                            ErrorMessage: `${operation} on "${snapshot.Url}" is blocked by SensitivePageGuard policy.`,
+                        };
+                    }
+                    if (
+                        options.checkAuthOrMfa &&
+                        (snapshot.IsAuthOrMfaScreen ||
+                            this.guard.DetectAuthOrMfaScreen({
+                                Url: snapshot.Url,
+                                Title: snapshot.Title,
+                                VisibleText: '',
+                                HasPasswordInput: false,
+                                HasOtpInput: false,
+                            }))
+                    ) {
+                        return {
+                            Success: false,
+                            BackendUsed: 'content-script',
+                            EscalatedToDebugger: false,
+                            ErrorCode: 'auth_screen_paused',
+                            ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+                        };
+                    }
+                }
+            } catch {
+                // Fall through to domBridge which enforces its own domain/auth checks
+            }
+        }
+        return null;
     }
 
     private async isIdentityBlocked(guard?: BrowserExecutionGuard): Promise<boolean> {

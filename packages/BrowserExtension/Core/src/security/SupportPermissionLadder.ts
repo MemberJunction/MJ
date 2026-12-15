@@ -97,6 +97,8 @@ const READ_ONLY_VERBS: ReadonlySet<string> = new Set([
     'getpagecontext',
     'getpagetext',
     'describepage',
+    'getactivetabpagestate',
+    'readpage',
 ]);
 
 const HIGHLIGHT_VERBS: ReadonlySet<string> = new Set([
@@ -108,6 +110,8 @@ const HIGHLIGHT_VERBS: ReadonlySet<string> = new Set([
 const KNOWN_MUTATING_VERBS: ReadonlySet<string> = new Set([
     'clickelement',
     'fillinput',
+    'presskey',
+    'selectoption',
     'navigate',
     'runplaybookstep',
     'click',

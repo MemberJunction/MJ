@@ -39,7 +39,7 @@ import { ChromeDebuggerBrowserAdapter } from './ChromeDebuggerBrowserAdapter.js'
  */
 export interface ExtensionBrowserAdapterOptions {
     /** Mode 1 Content Script adapter (always required). */
-    ContentScriptAdapter: ContentScriptBrowserAdapter;
+    ContentScriptAdapter: IBrowserControlAdapter;
     /** Mode 2 Chrome Debugger CDP adapter (optional; required for `'debugger-cdp'` or `'auto'` escalation). */
     DebuggerAdapter?: ChromeDebuggerBrowserAdapter;
     /** 4-Layer Configuration Cascade resolver. */
@@ -52,7 +52,21 @@ export interface ExtensionBrowserAdapterOptions {
  * Unified Browser Control Adapter routing between `'content-script'`, `'debugger-cdp'`, and `'auto'`.
  */
 export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
-    private readonly contentScriptAdapter: ContentScriptBrowserAdapter;
+    private static readonly nonEscalatableErrorCodes: ReadonlySet<string> = new Set([
+        'domain_blocked',
+        'blocked_domain',
+        'auth_screen_paused',
+        'operation_superseded',
+        'support_permission_mutating_blocked',
+        'support_permission_highlight_blocked',
+        'support_permission_disabled',
+        'exposure_restricted',
+        'supervisor_blocked',
+        'supervisor_denied',
+        'authorization_superseded',
+    ]);
+
+    private readonly contentScriptAdapter: IBrowserControlAdapter;
     private readonly debuggerAdapter?: ChromeDebuggerBrowserAdapter;
     private readonly cascade: ControlModeCascade;
     private getCascadeInput: () => BrowserControlCascadeInput;
@@ -70,6 +84,13 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
      */
     public get BackendMode(): BrowserControlBackendMode {
         return this.ResolveCurrentCascade().ConfiguredMode;
+    }
+
+    /**
+     * Propagates whether the underlying content-script adapter enforces live DOM safety on dispatch.
+     */
+    public get EnforcesLivePageSafetyOnDispatch(): boolean {
+        return Boolean(this.contentScriptAdapter.EnforcesLivePageSafetyOnDispatch);
     }
 
     /**
@@ -157,17 +178,11 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
             return csRes;
         }
 
-        // In 'auto' mode, if Mode 1 failed (not superseded) and CDP is permitted + available, escalate for this step
-        if (
-            csRes.ErrorCode !== 'operation_superseded' &&
-            !request.ExecutionGuard?.IsCancelled?.() &&
-            resolution.ConfiguredMode === 'auto' &&
-            resolution.DebuggerPermitted &&
-            this.debuggerAdapter
-        ) {
+        // In 'auto' mode, if Mode 1 failed for a non-policy/non-security reason and CDP is permitted + available, escalate for this step
+        if (this.shouldEscalateToDebugger(csRes, request.ExecutionGuard, resolution)) {
             this.lastActionFailedInContentScript = true;
-            const escalatedRes = await this.debuggerAdapter.ClickElement(request);
-            await this.debuggerAdapter.DetachDebugger();
+            const escalatedRes = await this.debuggerAdapter!.ClickElement(request);
+            await this.debuggerAdapter!.DetachDebugger();
             this.lastActionFailedInContentScript = false;
             return {
                 ...escalatedRes,
@@ -209,16 +224,10 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
             return csRes;
         }
 
-        if (
-            csRes.ErrorCode !== 'operation_superseded' &&
-            !request.ExecutionGuard?.IsCancelled?.() &&
-            resolution.ConfiguredMode === 'auto' &&
-            resolution.DebuggerPermitted &&
-            this.debuggerAdapter
-        ) {
+        if (this.shouldEscalateToDebugger(csRes, request.ExecutionGuard, resolution)) {
             this.lastActionFailedInContentScript = true;
-            const escalatedRes = await this.debuggerAdapter.FillInput(request);
-            await this.debuggerAdapter.DetachDebugger();
+            const escalatedRes = await this.debuggerAdapter!.FillInput(request);
+            await this.debuggerAdapter!.DetachDebugger();
             this.lastActionFailedInContentScript = false;
             return {
                 ...escalatedRes,
@@ -293,6 +302,24 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
             return 'debugger-cdp';
         }
         return 'content-script';
+    }
+
+    private shouldEscalateToDebugger(
+        csRes: BrowserOperationResult<unknown>,
+        executionGuard: BrowserExecutionGuard | undefined,
+        resolution: BrowserControlCascadeResolution
+    ): boolean {
+        if (csRes.ErrorCode && ExtensionBrowserAdapter.nonEscalatableErrorCodes.has(csRes.ErrorCode)) {
+            return false;
+        }
+        if (executionGuard?.IsCancelled?.()) {
+            return false;
+        }
+        return (
+            resolution.ConfiguredMode === 'auto' &&
+            resolution.DebuggerPermitted &&
+            Boolean(this.debuggerAdapter)
+        );
     }
 
     private selectPrimaryAdapter(): IBrowserControlAdapter {

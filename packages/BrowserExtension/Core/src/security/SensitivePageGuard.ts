@@ -421,9 +421,15 @@ export class SensitivePageGuard {
     }
 
     /**
-     * Returns a sanitized copy of a {@link BrowserPageStateSnapshot} with sensitive element values masked.
+     * Returns a sanitized copy of a {@link BrowserPageStateSnapshot} with sensitive element values
+     * and leaked sensitive `<textarea>` names masked, sensitive values scrubbed from
+     * `VisibleTextExcerpt`, and `VisibleTextExcerpt` / `CapturedSignals` cleared on Auth/MFA screens.
      */
     public SanitizePageSnapshot(snapshot: BrowserPageStateSnapshot): BrowserPageStateSnapshot {
+        const sensitiveValues: string[] = [];
+        let hasPasswordElement = false;
+        let hasOtpElement = false;
+
         const sanitizedElements: BrowserInteractiveElement[] = snapshot.InteractiveElements.map((el) => {
             const clone = new InteractiveElement() as BrowserInteractiveElement;
             clone.Index = el.Index;
@@ -456,6 +462,24 @@ export class SensitivePageGuard {
                 box.YMax = el.BoundingBox.YMax;
                 clone.BoundingBox = box;
             }
+
+            const inputTypeLower = (el.InputType ?? '').trim().toLowerCase();
+            const autoTokens = (el.Autocomplete ?? '')
+                .trim()
+                .toLowerCase()
+                .split(/\s+/)
+                .filter(Boolean);
+            if (
+                inputTypeLower === 'password' ||
+                autoTokens.includes('current-password') ||
+                autoTokens.includes('new-password')
+            ) {
+                hasPasswordElement = true;
+            }
+            if (autoTokens.includes('one-time-code')) {
+                hasOtpElement = true;
+            }
+
             const isSensitive = this.IsSensitiveFieldDescriptor({
                 TagName: el.TagName,
                 InputType: el.InputType,
@@ -464,13 +488,77 @@ export class SensitivePageGuard {
                 Id: el.ElementId,
                 AriaLabel: [el.Name, el.Scope].filter(Boolean).join(' '),
             });
-            clone.Value = isSensitive && el.Value ? REDACTED_SENTINEL : el.Value;
+
+            if (isSensitive) {
+                const rawVal = typeof el.Value === 'string' ? el.Value.trim() : '';
+                if (rawVal && rawVal !== REDACTED_SENTINEL) {
+                    if (rawVal.length >= 4) {
+                        sensitiveValues.push(rawVal);
+                    }
+                    if (clone.Name && clone.Name.includes(rawVal)) {
+                        clone.Name = clone.Name.split(rawVal).join(REDACTED_SENTINEL);
+                    }
+                }
+                const tagLower = (el.TagName ?? '').trim().toLowerCase();
+                if (tagLower === 'textarea' && clone.Name) {
+                    const nameTrimmed = clone.Name.trim();
+                    const matchesExplicitIdentity =
+                        (el.ElementName && nameTrimmed.toLowerCase() === el.ElementName.trim().toLowerCase()) ||
+                        (el.ElementId && nameTrimmed.toLowerCase() === el.ElementId.trim().toLowerCase());
+                    if (
+                        !matchesExplicitIdentity &&
+                        (!rawVal || rawVal === REDACTED_SENTINEL || nameTrimmed === rawVal)
+                    ) {
+                        if (nameTrimmed.length >= 4 && nameTrimmed !== REDACTED_SENTINEL) {
+                            sensitiveValues.push(nameTrimmed);
+                        }
+                        clone.Name = REDACTED_SENTINEL;
+                    }
+                }
+                clone.Value = el.Value ? REDACTED_SENTINEL : el.Value;
+            } else {
+                clone.Value = el.Value;
+            }
+
             return clone;
         });
 
+        const isAuthOrMfa =
+            Boolean(snapshot.IsAuthOrMfaScreen) ||
+            this.DetectAuthOrMfaScreen({
+                Url: snapshot.Url,
+                Title: snapshot.Title,
+                VisibleText: '',
+                HasPasswordInput: hasPasswordElement,
+                HasOtpInput: hasOtpElement,
+            });
+
+        const sanitizedVisibleText = isAuthOrMfa
+            ? ''
+            : this.scrubSensitiveValuesFromText(snapshot.VisibleTextExcerpt ?? '', sensitiveValues);
+
         return {
             ...snapshot,
+            IsAuthOrMfaScreen: isAuthOrMfa,
+            VisibleTextExcerpt: sanitizedVisibleText,
+            CapturedSignals: isAuthOrMfa ? {} : snapshot.CapturedSignals,
             InteractiveElements: sanitizedElements,
         };
+    }
+
+    private scrubSensitiveValuesFromText(text: string, sensitiveValues: string[]): string {
+        if (!text || sensitiveValues.length === 0) {
+            return text;
+        }
+        const uniqueSorted = Array.from(
+            new Set(sensitiveValues.map((v) => v.trim()).filter((v) => v.length >= 4 && v !== REDACTED_SENTINEL))
+        ).sort((a, b) => b.length - a.length);
+        let result = text;
+        for (const secret of uniqueSorted) {
+            if (result.includes(secret)) {
+                result = result.split(secret).join(REDACTED_SENTINEL);
+            }
+        }
+        return result;
     }
 }

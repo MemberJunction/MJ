@@ -35,7 +35,7 @@ import type {
     IChromeDebuggerTransport,
     IContentScriptDomBridge,
 } from '../types/extension-types.js';
-import { IsAllowedNavigationUrlScheme, SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsAllowedNavigationUrlScheme, REDACTED_SENTINEL, SensitivePageGuard } from '../security/SensitivePageGuard.js';
 import { IsExecutionIdentityBlocked, NormalizeExecutionIdentityUrl } from './ExecutionGuardHelper.js';
 
 /** Default idle timeout (ms) before automatically detaching `chrome.debugger`. */
@@ -136,6 +136,7 @@ export interface ChromeDebuggerBrowserAdapterOptions {
  */
 export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     public readonly BackendMode = 'debugger-cdp' as const;
+    public readonly EnforcesLivePageSafetyOnDispatch = true;
 
     private readonly debuggerTransport: IChromeDebuggerTransport;
     private readonly getActiveTabId: () => Promise<number>;
@@ -147,7 +148,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     private readonly tabSessions = new Map<number, CdpTabSessionState>();
     private readonly lastElementsByTab = new Map<
         number,
-        { NormalizedUrl: string; Elements: BrowserInteractiveElement[] }
+        { NormalizedUrl: string; Elements: BrowserInteractiveElement[]; IsAuthOrMfa: boolean }
     >();
 
     public constructor(options: ChromeDebuggerBrowserAdapterOptions) {
@@ -248,6 +249,49 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
 
             // 1. Evaluate INTERACTIVITYPROBE + form attribute metadata collection inside page context
             const evalExpr = `(function() {
+                const REDACTED = ${JSON.stringify(REDACTED_SENTINEL)};
+                const isSensitiveNode = function(node) {
+                    if (!node || !node.tagName) return false;
+                    const tag = String(node.tagName).toLowerCase();
+                    if (tag !== 'input' && tag !== 'textarea') return false;
+                    const t = String(node.getAttribute('type') || (tag === 'input' ? node.type : '') || 'text').toLowerCase();
+                    if (t === 'password') return true;
+                    const ac = String(node.getAttribute('autocomplete') || '').trim().toLowerCase();
+                    if (ac) {
+                        const toks = ac.split(/\\s+/).filter(Boolean);
+                        for (let i = 0; i < toks.length; i++) {
+                            if (toks[i].startsWith('cc-') || toks[i] === 'one-time-code' || toks[i] === 'current-password' || toks[i] === 'new-password') {
+                                return true;
+                            }
+                        }
+                    }
+                    const combined = [
+                        node.getAttribute('name') || '',
+                        node.id || '',
+                        node.getAttribute('aria-label') || '',
+                        node.getAttribute('placeholder') || ''
+                    ].join(' ').toLowerCase();
+                    return /\\b(password|passcode|passphrase|one[-_]?time[-_]?code|otp|totp|2fa|mfa[-_]?code|cvv|cvc|card[-_]?number|cc[-_]?num|ssn|social[-_]?security|client[-_]?secret|api[-_]?secret|private[-_]?key|recovery[-_]?code|secret[-_]?key)\\b/.test(combined);
+                };
+                const safeFormName = function(node) {
+                    const aria = node.getAttribute('aria-label');
+                    if (aria && aria.trim()) return aria.trim();
+                    const lby = node.getAttribute('aria-labelledby');
+                    if (lby) {
+                        const ref = document.getElementById(lby);
+                        if (ref && ref.textContent && ref.textContent.trim()) return ref.textContent.trim();
+                    }
+                    if (node.id) {
+                        const esc = node.id.replace(/["\\\\]/g, '\\\\$&');
+                        const lbl = document.querySelector('label[for="' + esc + '"]');
+                        if (lbl && lbl.textContent && lbl.textContent.trim()) return lbl.textContent.trim();
+                    }
+                    const ph = node.getAttribute('placeholder');
+                    if (ph && ph.trim()) return ph.trim();
+                    const ti = node.getAttribute('title');
+                    if (ti && ti.trim()) return ti.trim();
+                    return '';
+                };
                 const probeFn = ${INTERACTIVITYPROBE};
                 const rawElements = probeFn().map(function(el) {
                     try {
@@ -262,14 +306,56 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                                 if (node.id) el.elementId = node.id;
                                 const nm = node.getAttribute('name');
                                 if (nm) el.elementName = nm;
+                                if (el.tagName === 'input' || el.tagName === 'textarea' || isSensitiveNode(node)) {
+                                    el.name = safeFormName(node);
+                                }
                             }
                         }
                     } catch {}
                     return el;
                 });
-                const textContent = (document.body ? document.body.innerText : '').slice(0, 12000);
-                const hasPasswordInput = document.querySelectorAll('input[type="password"]').length > 0;
-                const hasOtpInput = document.querySelectorAll('input[autocomplete="one-time-code"]').length > 0;
+                const hasPasswordInput = document.querySelectorAll(
+                    'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], textarea[autocomplete~="current-password"], textarea[autocomplete~="new-password"]'
+                ).length > 0;
+                const hasOtpInput = document.querySelectorAll(
+                    'input[autocomplete~="one-time-code"], textarea[autocomplete~="one-time-code"]'
+                ).length > 0;
+                let textContent = '';
+                if (!hasPasswordInput && !hasOtpInput && document.body) {
+                    if (typeof document.createTreeWalker === 'function') {
+                        const parts = [];
+                        const walker = document.createTreeWalker(document.body, 4);
+                        let cur = walker.nextNode();
+                        while (cur) {
+                            const p = cur.parentElement;
+                            if (p) {
+                                const pt = (p.tagName || '').toLowerCase();
+                                const closestField = typeof p.closest === 'function' ? p.closest('input, textarea') : null;
+                                if (pt !== 'script' && pt !== 'style' && pt !== 'noscript' && !isSensitiveNode(p) && (!closestField || !isSensitiveNode(closestField))) {
+                                    const chunk = (cur.nodeValue || '').trim();
+                                    if (chunk) parts.push(chunk);
+                                }
+                            }
+                            cur = walker.nextNode();
+                        }
+                        textContent = parts.join(' ');
+                    } else {
+                        textContent = document.body.innerText || '';
+                    }
+                    const secrets = [];
+                    document.querySelectorAll('input, textarea').forEach(function(fieldEl) {
+                        if (!isSensitiveNode(fieldEl)) return;
+                        const val = String(fieldEl.value || '').trim();
+                        if (val.length >= 4) secrets.push(val);
+                    });
+                    secrets.sort(function(a, b) { return b.length - a.length; });
+                    for (let i = 0; i < secrets.length; i++) {
+                        if (textContent.includes(secrets[i])) {
+                            textContent = textContent.split(secrets[i]).join(REDACTED);
+                        }
+                    }
+                    textContent = textContent.trim().slice(0, 12000);
+                }
                 return {
                     Url: window.location.href,
                     Title: document.title || '',
@@ -308,6 +394,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             }
 
             if (this.guard.IsDomainBlocked(val.Url)) {
+                this.lastElementsByTab.delete(tabId);
                 return {
                     Success: false,
                     BackendUsed: 'debugger-cdp',
@@ -325,7 +412,8 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 { depth: -1, pierce: true }
             );
 
-            const baseElements: BrowserInteractiveElement[] = val.RawElements.map((raw, idx) => {
+            const rawElements = Array.isArray(val.RawElements) ? val.RawElements : [];
+            const baseElements: BrowserInteractiveElement[] = rawElements.map((raw, idx) => {
                 const mapped = MapRawToInteractiveElement(raw, idx) as BrowserInteractiveElement;
                 if (raw.tagName) {
                     mapped.TagName = raw.tagName;
@@ -348,19 +436,20 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 ? await this.extractPiercedShadowAndFrameNodes(tabId, docTree.root, baseElements.length)
                 : [];
 
-            const combinedElements: BrowserInteractiveElement[] = [...baseElements, ...piercedExtras];
-            const normalizedUrl = NormalizeExecutionIdentityUrl(val.Url) ?? val.Url;
-            this.lastElementsByTab.set(tabId, {
-                NormalizedUrl: normalizedUrl,
-                Elements: combinedElements,
-            });
-
             const isAuthOrMfa = this.guard.DetectAuthOrMfaScreen({
                 Url: val.Url,
                 Title: val.Title,
                 VisibleText: val.VisibleText,
                 HasPasswordInput: val.HasPasswordInput,
                 HasOtpInput: val.HasOtpInput,
+            });
+
+            const combinedElements: BrowserInteractiveElement[] = [...baseElements, ...piercedExtras];
+            const normalizedUrl = NormalizeExecutionIdentityUrl(val.Url) ?? val.Url;
+            this.lastElementsByTab.set(tabId, {
+                NormalizedUrl: normalizedUrl,
+                Elements: combinedElements,
+                IsAuthOrMfa: isAuthOrMfa,
             });
 
             const rawSnapshot: BrowserPageStateSnapshot = {
@@ -370,7 +459,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 ViewportWidth: val.ViewportWidth,
                 ViewportHeight: val.ViewportHeight,
                 InteractiveElements: combinedElements,
-                VisibleTextExcerpt: val.VisibleText,
+                VisibleTextExcerpt: isAuthOrMfa ? '' : val.VisibleText,
                 OpenGraph: {},
                 SchemaOrgEntities: [],
                 MetaTags: {},
@@ -404,13 +493,41 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('ClickElement');
         }
+        const preAttachDenial = await this.checkPreAttachTabSafety<{
+            ClickedIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>(tabId, 'ClickElement', { checkAuthOrMfa: true });
+        if (preAttachDenial) {
+            return preAttachDenial;
+        }
         return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('ClickElement');
+            }
+            const liveDenial = await this.checkLiveDomSafetyInSession<{
+                ClickedIndex?: number;
+                Selector?: string;
+                Healed: boolean;
+            }>(tabId!, 'ClickElement', { checkAuthOrMfa: true });
+            if (liveDenial) {
+                return liveDenial;
+            }
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
             }
             const coords = await this.resolveTargetCoordinates(tabId!, request);
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('ClickElement');
+            }
+            if (coords?.BlockedErrorCode) {
+                return {
+                    Success: false,
+                    BackendUsed: 'debugger-cdp',
+                    EscalatedToDebugger: false,
+                    ErrorCode: coords.BlockedErrorCode,
+                    ErrorMessage: coords.BlockedErrorMessage,
+                };
             }
             if (!coords) {
                 return {
@@ -484,7 +601,26 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('FillInput');
         }
+        const preAttachDenial = await this.checkPreAttachTabSafety<{
+            FilledIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>(tabId, 'FillInput', { checkAuthOrMfa: true });
+        if (preAttachDenial) {
+            return preAttachDenial;
+        }
         return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('FillInput');
+            }
+            const liveDenial = await this.checkLiveDomSafetyInSession<{
+                FilledIndex?: number;
+                Selector?: string;
+                Healed: boolean;
+            }>(tabId!, 'FillInput', { checkAuthOrMfa: true });
+            if (liveDenial) {
+                return liveDenial;
+            }
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('FillInput');
             }
@@ -495,6 +631,15 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             });
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('FillInput');
+            }
+            if (coords?.BlockedErrorCode) {
+                return {
+                    Success: false,
+                    BackendUsed: 'debugger-cdp',
+                    EscalatedToDebugger: false,
+                    ErrorCode: coords.BlockedErrorCode,
+                    ErrorMessage: coords.BlockedErrorMessage,
+                };
             }
 
             if (!coords) {
@@ -601,9 +746,23 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('Scroll');
         }
+        const preAttachDenial = await this.checkPreAttachTabSafety<{
+            ScrollX: number;
+            ScrollY: number;
+        }>(tabId, 'Scroll', { checkAuthOrMfa: true });
+        if (preAttachDenial) {
+            return preAttachDenial;
+        }
         return this.withDebuggerSession(tabId!, async () => {
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('Scroll');
+            }
+            const liveDenial = await this.checkLiveDomSafetyInSession<{
+                ScrollX: number;
+                ScrollY: number;
+            }>(tabId!, 'Scroll', { checkAuthOrMfa: true });
+            if (liveDenial) {
+                return liveDenial;
             }
             const amount = request.AmountPx ?? 500;
             let deltaX = 0;
@@ -657,11 +816,26 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
             return this.cancelledResult('HighlightElement');
         }
+        const preAttachDenial = await this.checkPreAttachTabSafety<{
+            HighlightId: string;
+        }>(tabId, 'HighlightElement', { checkAuthOrMfa: false });
+        if (preAttachDenial) {
+            return preAttachDenial;
+        }
         if (this.domBridge) {
             return this.domBridge.HighlightElement(request);
         }
         const highlightId = request.HighlightId ?? `mj-cdp-coach-${Date.now()}`;
         return this.withDebuggerSession(tabId!, async () => {
+            if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
+                return this.cancelledResult('HighlightElement');
+            }
+            const liveDenial = await this.checkLiveDomSafetyInSession<{
+                HighlightId: string;
+            }>(tabId!, 'HighlightElement', { checkAuthOrMfa: false });
+            if (liveDenial) {
+                return liveDenial;
+            }
             if (await this.isIdentityBlocked(tabId, request.ExecutionGuard)) {
                 return this.cancelledResult('HighlightElement');
             }
@@ -758,6 +932,14 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         }
 
         return this.withDebuggerSession(tabId, async () => {
+            const liveDenial = await this.checkLiveDomSafetyInSession<{ Base64Jpeg: string }>(
+                tabId,
+                'Screenshot capture',
+                { checkAuthOrMfa: true }
+            );
+            if (liveDenial) {
+                return liveDenial;
+            }
             const res = await this.debuggerTransport.SendCommand<CdpScreenshotResult>(
                 tabId,
                 'Page.captureScreenshot',
@@ -960,6 +1142,130 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         }, this.idleDetachMs);
     }
 
+    private async checkPreAttachTabSafety<TData>(
+        tabId: number | null,
+        operation: string,
+        options: { checkAuthOrMfa: boolean }
+    ): Promise<BrowserOperationResult<TData> | null> {
+        if (tabId !== null && this.getActiveTabMetadata) {
+            try {
+                const meta = await this.getActiveTabMetadata(tabId);
+                if (this.guard.IsDomainBlocked(meta.Url)) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'debugger-cdp',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'domain_blocked',
+                        ErrorMessage: `${operation} on "${meta.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                if (
+                    options.checkAuthOrMfa &&
+                    this.guard.DetectAuthOrMfaScreen({
+                        Url: meta.Url,
+                        Title: meta.Title,
+                        VisibleText: '',
+                        HasPasswordInput: false,
+                        HasOtpInput: false,
+                    })
+                ) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'debugger-cdp',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'auth_screen_paused',
+                        ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+                    };
+                }
+            } catch {
+                return {
+                    Success: false,
+                    BackendUsed: 'debugger-cdp',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'domain_blocked',
+                    ErrorMessage: `${operation} blocked: unable to verify active tab safety.`,
+                };
+            }
+        }
+        if (tabId !== null && options.checkAuthOrMfa) {
+            const tabEntry = this.lastElementsByTab.get(tabId);
+            if (tabEntry?.IsAuthOrMfa) {
+                return {
+                    Success: false,
+                    BackendUsed: 'debugger-cdp',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'auth_screen_paused',
+                    ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+                };
+            }
+        }
+        return null;
+    }
+
+    private async checkLiveDomSafetyInSession<TData>(
+        tabId: number,
+        operation: string,
+        options: { checkAuthOrMfa: boolean }
+    ): Promise<BrowserOperationResult<TData> | null> {
+        const evalRes = await this.debuggerTransport.SendCommand<
+            CdpEvaluateResult<{
+                Url?: string;
+                Title?: string;
+                HasPasswordInput?: boolean;
+                HasOtpInput?: boolean;
+            }>
+        >(tabId, 'Runtime.evaluate', {
+            expression: `(function() {
+                const hasPasswordInput = document.querySelectorAll(
+                    'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], textarea[autocomplete~="current-password"], textarea[autocomplete~="new-password"]'
+                ).length > 0;
+                const hasOtpInput = document.querySelectorAll(
+                    'input[autocomplete~="one-time-code"], textarea[autocomplete~="one-time-code"]'
+                ).length > 0;
+                return {
+                    Url: window.location ? window.location.href : '',
+                    Title: document.title || '',
+                    HasPasswordInput: hasPasswordInput,
+                    HasOtpInput: hasOtpInput
+                };
+            })()`,
+            returnByValue: true,
+        });
+        const val = evalRes?.result?.value;
+        if (!val) {
+            return null;
+        }
+        if (val.Url && this.guard.IsDomainBlocked(val.Url)) {
+            this.lastElementsByTab.delete(tabId);
+            return {
+                Success: false,
+                BackendUsed: 'debugger-cdp',
+                EscalatedToDebugger: false,
+                ErrorCode: 'domain_blocked',
+                ErrorMessage: `${operation} on "${val.Url}" is blocked by SensitivePageGuard policy.`,
+            };
+        }
+        if (
+            options.checkAuthOrMfa &&
+            this.guard.DetectAuthOrMfaScreen({
+                Url: val.Url ?? '',
+                Title: val.Title ?? '',
+                VisibleText: '',
+                HasPasswordInput: Boolean(val.HasPasswordInput),
+                HasOtpInput: Boolean(val.HasOtpInput),
+            })
+        ) {
+            return {
+                Success: false,
+                BackendUsed: 'debugger-cdp',
+                EscalatedToDebugger: false,
+                ErrorCode: 'auth_screen_paused',
+                ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+            };
+        }
+        return null;
+    }
+
     private async resolveTargetCoordinates(
         tabId: number,
         request: {
@@ -969,7 +1275,15 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             Y?: number;
             ExpectedFingerprint?: BrowserClickRequest['ExpectedFingerprint'];
         }
-    ): Promise<{ X: number; Y: number; Index?: number; Selector?: string; Healed: boolean } | null> {
+    ): Promise<{
+        X: number;
+        Y: number;
+        Index?: number;
+        Selector?: string;
+        Healed: boolean;
+        BlockedErrorCode?: string;
+        BlockedErrorMessage?: string;
+    } | null> {
         if (typeof request.X === 'number' && typeof request.Y === 'number') {
             return {
                 X: request.X,
@@ -1013,27 +1327,86 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 Found: boolean;
                 X: number;
                 Y: number;
+                Url?: string;
+                Title?: string;
+                HasPasswordInput?: boolean;
+                HasOtpInput?: boolean;
             }>>(tabId, 'Runtime.evaluate', {
                 expression: `(function() {
-                    const el = document.querySelector(${JSON.stringify(request.Selector)});
-                    if (!el) return { Found: false, X: 0, Y: 0 };
+                    const sel = ${JSON.stringify(request.Selector)};
+                    let el = null;
+                    try {
+                        if (sel.startsWith('xpath=') || sel.startsWith('/')) {
+                            const xpathExpr = sel.startsWith('xpath=') ? sel.slice(6) : sel;
+                            el = document.evaluate(xpathExpr, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                        } else {
+                            el = document.querySelector(sel);
+                        }
+                    } catch {
+                        el = null;
+                    }
+                    const hasPasswordInput = document.querySelectorAll(
+                        'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], textarea[autocomplete~="current-password"], textarea[autocomplete~="new-password"]'
+                    ).length > 0;
+                    const hasOtpInput = document.querySelectorAll(
+                        'input[autocomplete~="one-time-code"], textarea[autocomplete~="one-time-code"]'
+                    ).length > 0;
+                    const url = window.location ? window.location.href : '';
+                    const title = document.title || '';
+                    if (!el || typeof el.getBoundingClientRect !== 'function') {
+                        return { Found: false, X: 0, Y: 0, Url: url, Title: title, HasPasswordInput: hasPasswordInput, HasOtpInput: hasOtpInput };
+                    }
                     const rect = el.getBoundingClientRect();
                     return {
                         Found: rect.width > 0 && rect.height > 0,
                         X: rect.left + rect.width / 2,
-                        Y: rect.top + rect.height / 2
+                        Y: rect.top + rect.height / 2,
+                        Url: url,
+                        Title: title,
+                        HasPasswordInput: hasPasswordInput,
+                        HasOtpInput: hasOtpInput
                     };
                 })()`,
                 returnByValue: true,
             });
             const box = evalRes?.result?.value;
-            if (box?.Found) {
-                return {
-                    X: box.X,
-                    Y: box.Y,
-                    Selector: request.Selector,
-                    Healed: false,
-                };
+            if (box) {
+                if (box.Url && this.guard.IsDomainBlocked(box.Url)) {
+                    return {
+                        X: 0,
+                        Y: 0,
+                        Selector: request.Selector,
+                        Healed: false,
+                        BlockedErrorCode: 'domain_blocked',
+                        BlockedErrorMessage: `Action on "${box.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                if (
+                    this.guard.DetectAuthOrMfaScreen({
+                        Url: box.Url ?? '',
+                        Title: box.Title ?? '',
+                        VisibleText: '',
+                        HasPasswordInput: Boolean(box.HasPasswordInput),
+                        HasOtpInput: Boolean(box.HasOtpInput),
+                    })
+                ) {
+                    return {
+                        X: 0,
+                        Y: 0,
+                        Selector: request.Selector,
+                        Healed: false,
+                        BlockedErrorCode: 'auth_screen_paused',
+                        BlockedErrorMessage: 'Autonomous interaction is paused on login/MFA screens by SensitivePageGuard policy.',
+                    };
+                }
+                if (box.Found) {
+                    return {
+                        X: box.X,
+                        Y: box.Y,
+                        Selector: request.Selector,
+                        Healed: false,
+                    };
+                }
             }
         }
 

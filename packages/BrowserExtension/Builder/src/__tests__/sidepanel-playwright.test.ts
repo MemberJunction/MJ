@@ -733,7 +733,11 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                                         Type: 'MJ_EXT_HOST_SYNC',
                                         Payload: { ConversationID: convId, RunPrivacyMode: 'EphemeralPayload' },
                                     },
-                                    { id: 'test', url: 'chrome-extension://test/sidepanel.html' },
+                                    {
+                                        id: 'test',
+                                        url: 'https://acme.example.com/workspace',
+                                        tab: { id: 1, url: 'https://acme.example.com/workspace' },
+                                    },
                                     resolve
                                 );
                             }

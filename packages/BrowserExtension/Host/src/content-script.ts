@@ -96,20 +96,35 @@ export class ExtensionContentScriptRuntime {
         | BrowserOperationResult<Record<string, unknown>>
         | { SecretValue: string | null }
     > {
+        const currentUrl = this.win.location?.href ?? '';
+        const domainBlocked = Boolean(currentUrl && this.Guard.IsDomainBlocked(currentUrl));
+
         switch (message.Type) {
             case 'MJ_CS_GET_PAGE_STATE':
                 return this.Executor.GetPageState();
 
             case 'MJ_CS_CLICK_ELEMENT':
+                if (domainBlocked) {
+                    return this.blockedDomainResult('ClickElement', currentUrl);
+                }
                 return this.Executor.ClickElement(message.Payload);
 
             case 'MJ_CS_FILL_INPUT':
+                if (domainBlocked) {
+                    return this.blockedDomainResult('FillInput', currentUrl);
+                }
                 return this.Executor.FillInput(message.Payload);
 
             case 'MJ_CS_SCROLL':
+                if (domainBlocked) {
+                    return this.blockedDomainResult('Scroll', currentUrl);
+                }
                 return this.Executor.Scroll(message.Payload);
 
             case 'MJ_CS_HIGHLIGHT_ELEMENT':
+                if (domainBlocked) {
+                    return this.blockedDomainResult('HighlightElement', currentUrl);
+                }
                 return this.Executor.HighlightElement(message.Payload);
 
             case 'MJ_CS_CLEAR_HIGHLIGHTS':
@@ -119,10 +134,26 @@ export class ExtensionContentScriptRuntime {
                 return this.Executor.WaitForUserAction(message.Payload);
 
             case 'MJ_CS_EXTRACT_SECRET_VALUE': {
+                if (domainBlocked) {
+                    return { SecretValue: null };
+                }
                 const secret = await this.Executor.ExtractSecretValue(message.Payload.Selector);
                 return { SecretValue: secret };
             }
         }
+    }
+
+    private blockedDomainResult(
+        operation: string,
+        currentUrl: string
+    ): BrowserOperationResult<Record<string, unknown>> {
+        return {
+            Success: false,
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: `${operation} on "${currentUrl}" is blocked by SensitivePageGuard policy.`,
+        };
     }
 
     private registerChromeMessageListener(): void {

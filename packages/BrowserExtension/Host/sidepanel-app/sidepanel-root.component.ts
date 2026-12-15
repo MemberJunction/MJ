@@ -24,6 +24,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
+  RunView,
   SetProvider,
   UserInfo,
 } from '@memberjunction/core';
@@ -31,6 +32,8 @@ import {
   ArtifactMetadataEngine,
   ConversationEngine,
   MJConversationEntity,
+  MJCredentialEntity,
+  MJCredentialTypeEntity,
   MJEnvironmentEntityExtended,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
@@ -63,18 +66,24 @@ import {
   type BrowserExecutionGuard,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
+  ChromeDebuggerBrowserAdapter,
   ControlModeCascade,
   DomainPolicyPreferencesStore,
   EnterpriseManagedPolicy,
   ExtensionBrandProfile,
+  ExtensionBrowserAdapter,
   ExtensionOAuthProviderConfig,
   ExtensionOAuthProviderKind,
   ExtensionRunPrivacyMode,
   GuidedPlaybookRunner,
   type IBrowserControlAdapter,
+  type IChromeDebuggerTransport,
+  type IContentScriptDomBridge,
+  type IMJCredentialVaultWriter,
   IsAllowedNavigationUrlScheme,
   LocalBrowserChannel,
   MatchesExternallyConnectable,
+  ModelBlindSecretVaultPipe,
   type PreActSupervisorContext,
   type PreActSupervisorHook,
   RuntimeBrandKitHydrator,
@@ -1168,6 +1177,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         align-items: center;
         gap: 6px;
         min-width: 0;
+        overflow: hidden;
       }
       .mj-sidepanel-title {
         margin: 0;
@@ -1175,7 +1185,10 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         font-weight: 700;
         letter-spacing: -0.01em;
         white-space: nowrap;
-        flex-shrink: 0;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex-shrink: 1;
       }
       .mj-sidepanel-tagline {
         margin: 1px 0 0;
@@ -1279,6 +1292,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         display: flex;
         align-items: center;
         justify-content: space-between;
+        flex-wrap: wrap;
         gap: 8px;
       }
       .mj-drawer-title {
@@ -1369,6 +1383,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
       .mj-input,
       .mj-select {
         width: 100%;
+        min-width: 0;
+        max-width: 100%;
         font-family: inherit;
         font-size: 12px;
         padding: 6px 8px;
@@ -1379,7 +1395,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
       }
       .mj-trust-row {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         gap: 6px;
       }
       .mj-el-counter {
@@ -1388,7 +1404,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
       }
       .mj-nav-tabs {
         display: grid;
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 4px;
         padding: 5px 10px;
         background: var(--mj-bg-surface-sunken);
@@ -1396,6 +1412,10 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         flex-shrink: 0;
       }
       .mj-nav-tab {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
         padding: 6px 4px;
         font-family: inherit;
         font-size: 12px;
@@ -1703,6 +1723,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         display: flex;
         justify-content: space-between;
         align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
         margin-bottom: 6px;
       }
       .mj-facet-app {
@@ -1753,6 +1775,11 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         justify-content: space-between;
         gap: 8px;
         font-size: 11px;
+        min-width: 0;
+      }
+      .mj-signal-line code {
+        overflow-wrap: anywhere;
+        text-align: right;
       }
       .mj-sensitive-banner {
         padding: 8px 10px;
@@ -1898,6 +1925,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly brandHydrator = new RuntimeBrandKitHydrator();
   private readonly cascade = new ControlModeCascade();
   private readonly browserChannel = new LocalBrowserChannel();
+  private activeBrowserAdapter: IBrowserControlAdapter | null = null;
+  private secretVaultPipe: ModelBlindSecretVaultPipe | null = null;
   private sensitivePageGuard = new SensitivePageGuard({
     ExtraBlockedDomains: DEFAULT_BRAND_PROFILE.BlockedDomains ?? [],
   });
@@ -2165,8 +2194,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   private isLoopbackHostname(hostname: string): boolean {
-    const lower = hostname.toLowerCase();
-    return lower === 'localhost' || lower === '127.0.0.1' || lower === '[::1]';
+    const lower = hostname.trim().toLowerCase();
+    return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
   }
 
   private isValidOAuthEndpointUrl(rawUrl: string): boolean {
@@ -2555,6 +2584,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public ngOnInit(): void {
     this.hydrateBrandProfile();
     this.configureBrowserChannelAdapter();
+    this.registerSidePanelSupervisorHostHook();
     this.rebuildAgentAppContext();
     this.wireInProcessBrowserToolBridge();
     this.wireChromeExtensionListeners();
@@ -2589,6 +2619,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       document.removeEventListener('mj-ext-command', this.boundForwardListener);
       this.boundForwardListener = null;
     }
+    this.unregisterSidePanelSupervisorHostHook();
     if (this.toastTimer) {
       clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -2620,10 +2651,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public OnServerUrlInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
     if (this.IsServerUrlLocked) {
+      if (input && input.value !== this.ConnectedServerUrl) {
+        input.value = this.ConnectedServerUrl;
+      }
       return;
     }
-    const input = event.target as HTMLInputElement | null;
     if (input) {
       const nextUrl = input.value.trim();
       if (nextUrl !== this.ConnectedServerUrl) {
@@ -2655,6 +2689,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.policyChangeEpoch += 1;
       }
       this.ExposureMode = clamped;
+      if (select && select.value !== clamped) {
+        select.value = clamped;
+      }
       this.browserChannel.ApplyExposure({
         User: clamped,
       });
@@ -2705,6 +2742,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
       });
       this.ControlBackendMode = resolution.EffectiveMode;
+      if (select && select.value !== resolution.EffectiveMode) {
+        select.value = resolution.EffectiveMode;
+      }
       void this.persistDomainPreferences(
         { ControlBackend: resolution.EffectiveMode },
         { ControlBackend: prevRequestedBackend }
@@ -2743,6 +2783,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.policyChangeEpoch += 1;
       }
       this.SupportPermissionLevel = resolved.EffectiveLevel;
+      if (select && select.value !== resolved.EffectiveLevel) {
+        select.value = resolved.EffectiveLevel;
+      }
       this.browserChannel.SetSupportPermissionPolicy({
         UserRequestedLevel: requested,
         OrgCeilingLevel: this.SupportPermissionCeiling,
@@ -4575,18 +4618,316 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private registerSidePanelSupervisorHostHook(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const win = window as unknown as SidePanelWindowGlobals;
+    if (typeof win.__MJ_EXTENSION_PRE_ACT_SUPERVISOR_HOOK__ === 'function') {
+      this.SetPreActSupervisorHook(win.__MJ_EXTENSION_PRE_ACT_SUPERVISOR_HOOK__);
+    }
+    win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__ = (hook: PreActSupervisorHook | null): void => {
+      this.SetPreActSupervisorHook(hook);
+    };
+  }
+
+  private unregisterSidePanelSupervisorHostHook(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const win = window as unknown as SidePanelWindowGlobals;
+    if (win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__) {
+      delete win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__;
+    }
+  }
+
+  private createServiceWorkerDebuggerTransport(): IChromeDebuggerTransport {
+    const attachedTabs = new Set<number>();
+    const sendRuntimeCdp = async <TResult>(
+      type: 'MJ_EXT_CDP_ATTACH' | 'MJ_EXT_CDP_DETACH' | 'MJ_EXT_CDP_SEND_COMMAND',
+      payload: Record<string, unknown>
+    ): Promise<TResult> => {
+      const chromeApi = this.getChromeApi();
+      if (!chromeApi?.runtime?.sendMessage) {
+        throw new Error('Extension runtime messaging is unavailable for CDP transport.');
+      }
+      const response = (await chromeApi.runtime.sendMessage<Record<string, unknown>>({
+        Type: type,
+        Payload: payload,
+      })) as Record<string, unknown> | undefined;
+      if (!response || response['Success'] === false) {
+        const msg =
+          typeof response?.['ErrorMessage'] === 'string'
+            ? response['ErrorMessage']
+            : typeof response?.['Error'] === 'string'
+              ? response['Error']
+              : `CDP service worker command "${type}" failed.`;
+        throw new Error(msg);
+      }
+      return (response['Result'] ?? response) as TResult;
+    };
+
+    return {
+      Attach: async (tabId: number): Promise<void> => {
+        if (attachedTabs.has(tabId)) {
+          return;
+        }
+        await sendRuntimeCdp('MJ_EXT_CDP_ATTACH', { TabId: tabId });
+        attachedTabs.add(tabId);
+      },
+      Detach: async (tabId: number): Promise<void> => {
+        if (!attachedTabs.has(tabId)) {
+          return;
+        }
+        try {
+          await sendRuntimeCdp('MJ_EXT_CDP_DETACH', { TabId: tabId });
+        } finally {
+          attachedTabs.delete(tabId);
+        }
+      },
+      IsAttached: (tabId: number): boolean => attachedTabs.has(tabId),
+      SendCommand: async <TResult = Record<string, unknown>>(
+        tabId: number,
+        method: string,
+        params?: Record<string, unknown>
+      ): Promise<TResult> => {
+        return sendRuntimeCdp<TResult>('MJ_EXT_CDP_SEND_COMMAND', {
+          TabId: tabId,
+          Method: method,
+          Params: params,
+        });
+      },
+    };
+  }
+
+  private hasServiceWorkerCdpTransport(): boolean {
+    const chromeApi = this.getChromeApi();
+    return Boolean(chromeApi?.runtime?.sendMessage) && this.AllowDebuggerCDP;
+  }
+
+  private createContentScriptDomBridge(): IContentScriptDomBridge {
+    return {
+      GetPageState: async () => {
+        const res = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        if (!res || !res.Url) {
+          throw new Error('No active tab content script response for GetPageState.');
+        }
+        return this.sensitivePageGuard.SanitizePageSnapshot(res);
+      },
+      ClickElement: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_CLICK_ELEMENT',
+          { Index: req.Index, Selector: req.Selector },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      FillInput: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_FILL_INPUT',
+          {
+            Selector: req.Selector,
+            Index: req.Index,
+            Value: req.Value,
+            ClearFirst: req.ClearFirst,
+            PressEnter: req.PressEnter,
+          },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      Scroll: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { ScrollX?: number; ScrollY?: number };
+        }>(
+          'MJ_CS_SCROLL',
+          { Direction: req.Direction, AmountPx: req.AmountPx, Selector: req.Selector },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: { ScrollX: res?.Data?.ScrollX ?? 0, ScrollY: res?.Data?.ScrollY ?? 0 },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      HighlightElement: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { HighlightId?: string };
+        }>(
+          'MJ_CS_HIGHLIGHT_ELEMENT',
+          { Index: req.Index, Selector: req.Selector, StepBadge: req.StepBadge, Label: req.Label },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { HighlightId: res.Data?.HighlightId ?? 'active-spotlight' } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      ClearHighlights: async (highlightId) => {
+        await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_CLEAR_HIGHLIGHTS', {
+          HighlightId: highlightId,
+        });
+        return {
+          Success: true,
+          Data: { ClearedCount: 1 },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      WaitForUserAction: async () => ({
+        Success: true,
+        Data: { Completed: true, TriggeredBy: 'user' },
+        BackendUsed: 'content-script',
+        EscalatedToDebugger: false,
+      }),
+      ExtractSecretValue: async (selector: string): Promise<string | null> => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return null;
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          SecretValue?: string | null;
+        }>('MJ_CS_EXTRACT_SECRET_VALUE', { Selector: selector });
+        return typeof res?.SecretValue === 'string' && res.SecretValue.trim().length > 0
+          ? res.SecretValue.trim()
+          : null;
+      },
+    };
+  }
+
+  private createVaultWriter(): IMJCredentialVaultWriter {
+    return {
+      WriteSecretToVault: async (params) => {
+        if (!this.GraphQLProvider || !this.IsProviderReady) {
+          return {
+            Success: false,
+            ErrorMessage: 'Sign in and connect to the workspace server before vaulting credentials.',
+          };
+        }
+        try {
+          const rv = new RunView(this.GraphQLProvider);
+          const typeFilter = params.CredentialTypeName
+            ? `Name='${EscapeSQLString(params.CredentialTypeName)}'`
+            : '';
+          const typeRes = await rv.RunView<MJCredentialTypeEntity>(
+            {
+              EntityName: 'MJ: Credential Types',
+              ExtraFilter: typeFilter,
+              MaxRows: 1,
+              ResultType: 'entity_object',
+            },
+            this.CurrentUser ?? undefined
+          );
+          const credTypeId =
+            typeRes.Success && typeRes.Results.length > 0 ? typeRes.Results[0].ID : '';
+          if (!credTypeId) {
+            return {
+              Success: false,
+              ErrorMessage: 'Unable to resolve Credential Type in workspace metadata.',
+            };
+          }
+          const cred = await this.GraphQLProvider.GetEntityObject<MJCredentialEntity>(
+            'MJ: Credentials',
+            this.CurrentUser ?? undefined
+          );
+          cred.Name = params.CredentialName;
+          cred.CredentialTypeID = credTypeId;
+          cred.Values = JSON.stringify({
+            [params.TargetFieldName]: params.PlaintextSecretValue,
+          });
+          cred.IsActive = true;
+          const saved = await cred.Save();
+          if (!saved) {
+            return {
+              Success: false,
+              ErrorMessage: cred.LatestResult?.Message ?? 'Failed to save credential to vault.',
+            };
+          }
+          return { Success: true, CredentialID: cred.ID };
+        } catch (err) {
+          return {
+            Success: false,
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+          };
+        }
+      },
+    };
+  }
+
   private configureBrowserChannelAdapter(): void {
-    const activeConcreteBackend = (): 'content-script' | 'debugger-cdp' =>
-      this.ControlBackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script';
-    const adapter: IBrowserControlAdapter = {
-      BackendMode: this.ControlBackendMode,
+    const domBridge = this.createContentScriptDomBridge();
+    const resolveTabId = async (): Promise<number> => {
+      if (this.ActiveTabId !== null) {
+        return this.ActiveTabId;
+      }
+      const resolved = await this.resolveCurrentWindowActiveWebTabTarget();
+      if (!resolved) {
+        throw new Error('No active web tab available.');
+      }
+      this.ActiveTabId = resolved.TabId;
+      return resolved.TabId;
+    };
+    const resolveTabMeta = async (tabId: number): Promise<{ Url: string; Title: string }> => {
+      const chromeApi = this.getChromeApi();
+      if (chromeApi?.tabs?.get) {
+        const tab = await chromeApi.tabs.get(tabId);
+        if (tab?.url) {
+          return { Url: tab.url, Title: tab.title ?? '' };
+        }
+      }
+      const target = await this.resolveCurrentWindowActiveWebTabTarget();
+      return {
+        Url: target?.TabUrl ?? this.getCurrentPageIdentityUrl() ?? '',
+        Title: this.PageSnapshot?.Title ?? '',
+      };
+    };
+
+    const mode1Adapter: IBrowserControlAdapter = {
+      BackendMode: 'content-script',
+      EnforcesLivePageSafetyOnDispatch: true,
       Navigate: async (url, executionGuard) => {
         if (!IsAllowedNavigationUrlScheme(url)) {
           return {
             Success: false,
             ErrorCode: 'disallowed_url_scheme',
             ErrorMessage: 'Navigate rejected: only http:// and https:// URLs are permitted.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4595,7 +4936,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'blocked_domain',
             ErrorMessage: 'Navigate rejected: destination domain is blocked by SensitivePageGuard.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4604,13 +4945,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'Navigate was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
         const chromeApi = this.getChromeApi();
         if (!chromeApi?.tabs) {
-          return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+          return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: 'content-script', EscalatedToDebugger: false };
         }
         let targetTabId = this.ActiveTabId;
         let targetTabUrl: string | undefined;
@@ -4638,7 +4979,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'Navigate was superseded or tab changed before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4653,13 +4994,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               Success: false,
               ErrorCode: 'operation_superseded',
               ErrorMessage: 'Navigate was superseded or cancelled before completion.',
-              BackendUsed: activeConcreteBackend(),
+              BackendUsed: 'content-script',
               EscalatedToDebugger: false,
             };
           }
-          return { Success: true, Data: { Url: url }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+          return { Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false };
         }
-        return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: 'content-script', EscalatedToDebugger: false };
       },
       GetPageState: async (readOpts) => {
         const scanSeq = ++this.activeScanSeq;
@@ -4671,7 +5012,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               this.SupportPermissionLevel === 'Disabled'
                 ? 'Browser tab perception is suppressed while SupportPermissionLevel is Disabled.'
                 : 'Browser tab perception is paused (Exposure: none).',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4681,14 +5022,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (outcome.Status === 'ok') {
           this.rebuildAgentAppContext();
           this.cdr.markForCheck();
-          return { Success: true, Data: outcome.Snapshot, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+          return { Success: true, Data: outcome.Snapshot, BackendUsed: 'content-script', EscalatedToDebugger: false };
         }
         if (outcome.Status === 'blocked') {
           return {
             Success: false,
             ErrorCode: 'blocked_domain',
             ErrorMessage: 'Browser tab perception is blocked on this sensitive domain.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4697,7 +5038,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
             ErrorMessage: 'Browser tab perception was paused or restricted while reading page state.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4706,20 +5047,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'stale_page_state_read',
             ErrorMessage: 'Browser tab perception was superseded by a newer page-state read.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: 'content-script', EscalatedToDebugger: false };
       },
       ClickElement: async (req) => {
         const currentUrl = this.getCurrentPageIdentityUrl();
         if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
           return {
             Success: false,
-            ErrorCode: 'blocked_domain',
+            ErrorCode: 'domain_blocked',
             ErrorMessage: 'ClickElement rejected on blocked domain.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4728,11 +5069,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'ClickElement was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
           'MJ_CS_CLICK_ELEMENT',
           {
             Index: req.Index,
@@ -4743,7 +5088,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
         return {
           Success: !blockedAfterDispatch && Boolean(res?.Success),
-          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : undefined,
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
           ErrorMessage: blockedAfterDispatch
             ? 'ClickElement was superseded or cancelled before completion.'
             : res?.ErrorMessage,
@@ -4751,7 +5096,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             !blockedAfterDispatch && res?.Success
               ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false }
               : undefined,
-          BackendUsed: activeConcreteBackend(),
+          BackendUsed: 'content-script',
           EscalatedToDebugger: false,
         };
       },
@@ -4760,9 +5105,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
           return {
             Success: false,
-            ErrorCode: 'blocked_domain',
+            ErrorCode: 'domain_blocked',
             ErrorMessage: 'FillInput rejected on blocked domain.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4771,11 +5116,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'FillInput was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
           'MJ_CS_FILL_INPUT',
           {
             Selector: req.Selector,
@@ -4789,7 +5138,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
         return {
           Success: !blockedAfterDispatch && Boolean(res?.Success),
-          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : undefined,
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
           ErrorMessage: blockedAfterDispatch
             ? 'FillInput was superseded or cancelled before completion.'
             : res?.ErrorMessage,
@@ -4797,7 +5146,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             !blockedAfterDispatch && res?.Success
               ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false }
               : undefined,
-          BackendUsed: activeConcreteBackend(),
+          BackendUsed: 'content-script',
           EscalatedToDebugger: false,
         };
       },
@@ -4806,9 +5155,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
           return {
             Success: false,
-            ErrorCode: 'blocked_domain',
+            ErrorCode: 'domain_blocked',
             ErrorMessage: 'Scroll rejected on blocked domain.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4817,11 +5166,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'Scroll was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        const res = await this.sendToActiveTab<{ Success?: boolean }>(
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { ScrollX?: number; ScrollY?: number };
+        }>(
           'MJ_CS_SCROLL',
           {
             Direction: req.Direction,
@@ -4833,9 +5187,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
         return {
           Success: !blockedAfterDispatch && Boolean(res?.Success),
-          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : undefined,
-          Data: { ScrollX: 0, ScrollY: 0 },
-          BackendUsed: activeConcreteBackend(),
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
+          ErrorMessage: blockedAfterDispatch
+            ? 'Scroll was superseded or cancelled before completion.'
+            : res?.ErrorMessage,
+          Data: { ScrollX: res?.Data?.ScrollX ?? 0, ScrollY: res?.Data?.ScrollY ?? 0 },
+          BackendUsed: 'content-script',
           EscalatedToDebugger: false,
         };
       },
@@ -4844,9 +5201,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
           return {
             Success: false,
-            ErrorCode: 'blocked_domain',
+            ErrorCode: 'domain_blocked',
             ErrorMessage: 'HighlightElement rejected on blocked domain.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4855,11 +5212,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'HighlightElement was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        const res = await this.sendToActiveTab<{ Success?: boolean; ErrorMessage?: string }>(
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { HighlightId?: string };
+        }>(
           'MJ_CS_HIGHLIGHT_ELEMENT',
           {
             Index: req.Index,
@@ -4872,10 +5234,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
         return {
           Success: !blockedAfterDispatch && Boolean(res?.Success),
-          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : undefined,
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
           ErrorMessage: res?.ErrorMessage,
-          Data: !blockedAfterDispatch && res?.Success ? { HighlightId: 'active-spotlight' } : undefined,
-          BackendUsed: activeConcreteBackend(),
+          Data:
+            !blockedAfterDispatch && res?.Success
+              ? { HighlightId: res.Data?.HighlightId ?? 'active-spotlight' }
+              : undefined,
+          BackendUsed: 'content-script',
           EscalatedToDebugger: false,
         };
       },
@@ -4885,7 +5250,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'ClearHighlights was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
@@ -4899,11 +5264,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'ClearHighlights was superseded or cancelled before dispatch.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
-        return { Success: true, Data: { ClearedCount: 1 }, BackendUsed: activeConcreteBackend(), EscalatedToDebugger: false };
+        return { Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false };
       },
       WaitForUserAction: async (req) => {
         if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
@@ -4911,28 +5276,164 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             Success: false,
             ErrorCode: 'operation_superseded',
             ErrorMessage: 'WaitForUserAction was superseded or cancelled.',
-            BackendUsed: activeConcreteBackend(),
+            BackendUsed: 'content-script',
             EscalatedToDebugger: false,
           };
         }
         return {
           Success: true,
           Data: { Completed: true, TriggeredBy: 'user' },
-          BackendUsed: activeConcreteBackend(),
+          BackendUsed: 'content-script',
           EscalatedToDebugger: false,
         };
       },
-      CaptureScreenshot: async () => ({
-        Success: false,
-        ErrorMessage: 'Screenshot capture handled via active tab capture',
-        BackendUsed: activeConcreteBackend(),
-        EscalatedToDebugger: false,
-      }),
+      CaptureScreenshot: async () => {
+        if (this.isPerceptionSuppressed()) {
+          return {
+            Success: false,
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
+            ErrorMessage: 'Screenshot capture is suppressed by current perception/support policy.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const chromeApi = this.getChromeApi();
+        if (!chromeApi?.tabs?.captureVisibleTab) {
+          return {
+            Success: false,
+            ErrorCode: 'screenshot_unavailable',
+            ErrorMessage: 'chrome.tabs.captureVisibleTab is unavailable in this runtime.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: `Screenshot capture on "${currentUrl}" is blocked by SensitivePageGuard policy.`,
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        try {
+          const liveState = await this.sendToActiveTab<BrowserPageStateSnapshot>(
+            'MJ_CS_GET_PAGE_STATE',
+            {}
+          );
+          if (!liveState || !liveState.Url) {
+            return {
+              Success: false,
+              ErrorCode: 'domain_blocked',
+              ErrorMessage: 'Screenshot capture blocked: unable to verify active tab safety.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          if (this.sensitivePageGuard.IsDomainBlocked(liveState.Url)) {
+            return {
+              Success: false,
+              ErrorCode: 'domain_blocked',
+              ErrorMessage: `Screenshot capture on "${liveState.Url}" is blocked by SensitivePageGuard policy.`,
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          if (
+            liveState.IsAuthOrMfaScreen ||
+            this.sensitivePageGuard.DetectAuthOrMfaScreen({
+              Url: liveState.Url,
+              Title: liveState.Title,
+              VisibleText: '',
+              HasPasswordInput: false,
+              HasOtpInput: false,
+            })
+          ) {
+            return {
+              Success: false,
+              ErrorCode: 'auth_screen_paused',
+              ErrorMessage: 'Screenshot capture is paused on login/MFA screens.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          const dataUrl = await chromeApi.tabs.captureVisibleTab(
+            this.activeWindowId ?? undefined,
+            { format: 'jpeg', quality: 80 }
+          );
+          const cleaned =
+            typeof dataUrl === 'string' && dataUrl.startsWith('data:') && dataUrl.includes(',')
+              ? dataUrl.slice(dataUrl.indexOf(',') + 1)
+              : dataUrl;
+          if (!cleaned) {
+            return {
+              Success: false,
+              ErrorCode: 'screenshot_empty',
+              ErrorMessage: 'Active tab screenshot returned empty data.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          return {
+            Success: true,
+            Data: { Base64Jpeg: cleaned },
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        } catch (err) {
+          return {
+            Success: false,
+            ErrorCode: 'screenshot_failed',
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+      },
       DetachDebugger: async () => {},
     };
-    this.browserChannel.SetAdapter(adapter);
+
+    const debuggerAdapter = new ChromeDebuggerBrowserAdapter({
+      DebuggerTransport: this.createServiceWorkerDebuggerTransport(),
+      GetActiveTabId: resolveTabId,
+      GetActiveTabMetadata: resolveTabMeta,
+      DomBridge: domBridge,
+      Guard: this.sensitivePageGuard,
+    });
+
+    const unifiedAdapter = new ExtensionBrowserAdapter({
+      ContentScriptAdapter: mode1Adapter,
+      DebuggerAdapter: debuggerAdapter,
+      Cascade: this.cascade,
+      GetCascadeInput: () => ({
+        BrandDefaultBackend: this.defaultControlBackendMode,
+        UserRuntimeOverride: this.ControlBackendMode,
+        AgentAllowDebuggerCDP: this.AllowDebuggerCDP,
+        RuntimeSupportsDebuggerCDP: this.hasServiceWorkerCdpTransport(),
+        ManagedPolicy: this.ManagedPolicy,
+        BrandDefaultExposure: this.defaultExposureMode,
+        UserRequestedExposure: this.ExposureMode,
+        BrandDefaultSupportPermission: this.defaultSupportPermissionLevel,
+        UserRequestedSupportPermission: this.SupportPermissionLevel,
+        BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+        RequestedServerUrl: this.ConnectedServerUrl,
+      }),
+    });
+
+    this.activeBrowserAdapter = unifiedAdapter;
+    this.secretVaultPipe = new ModelBlindSecretVaultPipe({
+      DomBridge: domBridge,
+      VaultWriter: this.createVaultWriter(),
+      Guard: this.sensitivePageGuard,
+      GetActiveTabId: resolveTabId,
+      GetActiveTabMetadata: resolveTabMeta,
+    });
+
+    this.browserChannel.SetAdapter(unifiedAdapter);
     this.playbookRunner = new GuidedPlaybookRunner({
-      Adapter: adapter,
+      Adapter: unifiedAdapter,
+      SecretVaultPipe: this.secretVaultPipe,
       Playbooks: [],
       AutoApproveDomMutations: false,
       ConfirmationGate: async (playbook, step) =>
@@ -5836,6 +6337,28 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
 
       const isReadOnlyCommand = mappedVerb === 'GetPageContext';
+      const preCheckVerb = mappedVerb ?? 'Scroll';
+      const preCheckDecision = SupportPermissionLadder.EvaluateVerb(
+        preCheckVerb,
+        this.SupportPermissionLevel,
+        { EnterpriseCeiling: this.SupportPermissionCeiling }
+      );
+      if (!preCheckDecision.Allowed) {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: {
+                Success: false,
+                ErrorCode: preCheckDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                ErrorMessage: preCheckDecision.Reason,
+              },
+            },
+          })
+        );
+        return;
+      }
+
       const isDomMutationCommand =
         mappedVerb === 'ClickElement' ||
         mappedVerb === 'FillInput' ||
@@ -5997,18 +6520,32 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             });
             return;
           }
-          const result = await this.sendToActiveTab<Record<string, string | number | boolean | object | null>>(
-            'MJ_CS_SCROLL',
-            commandPayload,
-            executionGuard
-          );
+          const rawDir = typeof commandPayload['Direction'] === 'string' ? commandPayload['Direction'].toLowerCase() : 'down';
+          const direction: 'up' | 'down' | 'left' | 'right' =
+            rawDir === 'up' || rawDir === 'left' || rawDir === 'right' ? rawDir : 'down';
+          const scrollResult = this.activeBrowserAdapter
+            ? await this.activeBrowserAdapter.Scroll({
+                Direction: direction,
+                AmountPx: typeof commandPayload['AmountPx'] === 'number' ? commandPayload['AmountPx'] : undefined,
+                Selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : undefined,
+                ExecutionGuard: executionGuard,
+              })
+            : null;
           const finalResult = executionGuard.IsCancelled?.()
             ? {
                 Success: false,
                 ErrorCode: 'operation_superseded',
                 ErrorMessage: 'Tool command was superseded before completion.',
               }
-            : (result ?? { Success: false, ErrorMessage: 'No active tab content script response' });
+            : scrollResult
+              ? {
+                  Success: scrollResult.Success,
+                  ErrorCode: scrollResult.ErrorCode,
+                  ErrorMessage: scrollResult.ErrorMessage,
+                  Data: scrollResult.Data,
+                  BackendUsed: scrollResult.BackendUsed,
+                }
+              : { Success: false, ErrorMessage: 'No active tab content script response' };
           dispatchResponse(finalResult);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -6359,10 +6896,32 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return true;
   }
 
+  private resolveTrustedHandoffOrigin(p: PersistedHandoffSession | null | undefined): string | null {
+    if (!p) {
+      return null;
+    }
+    const incomingOrigin = (p.Origin || p.HostOrigin || '').trim();
+    if (!incomingOrigin) {
+      return null;
+    }
+    const parsedOrigin = this.extractOriginSafe(incomingOrigin);
+    if (!parsedOrigin || !this.isTrustedPortalTabUrl(incomingOrigin)) {
+      return null;
+    }
+    if (p.GraphQLUrl && !this.isAutomatedSyncServerUrlAllowed(p.GraphQLUrl, parsedOrigin)) {
+      return null;
+    }
+    return parsedOrigin;
+  }
+
   private async applyHandoffSessionPayload(
     p: PersistedHandoffSession,
     options?: { fromBootstrap?: boolean; expectedHydrationSeq?: number }
   ): Promise<void> {
+    const parsedOrigin = this.resolveTrustedHandoffOrigin(p);
+    if (!parsedOrigin) {
+      return;
+    }
     if (!options?.fromBootstrap) {
       this.handoffMetadataSeq += 1;
     }
@@ -6374,24 +6933,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.RunPrivacyMode = p.RunPrivacyMode;
       this.browserChannel.SetRunPrivacyMode(p.RunPrivacyMode);
     }
-    if (p.GraphQLUrl && !this.isServerUrlAllowedByMdm(p.GraphQLUrl)) {
-      return;
-    }
-    const incomingOrigin = p.Origin || p.HostOrigin;
-    if (incomingOrigin) {
-      const parsedOrigin = this.extractOriginSafe(incomingOrigin);
-      if (!parsedOrigin) {
-        return;
-      }
-      const mdmOrigins = this.getMdmAllowedServerOrigins();
-      if (mdmOrigins.Enforced && !mdmOrigins.Origins.includes(parsedOrigin)) {
-        return;
-      }
-      this.ExplorerOrigin = parsedOrigin;
-    }
+    this.ExplorerOrigin = parsedOrigin;
     const serverUrlChanged =
       Boolean(p.GraphQLUrl) &&
-      this.isServerUrlAllowedByMdm(p.GraphQLUrl!) &&
+      this.isAutomatedSyncServerUrlAllowed(p.GraphQLUrl!, parsedOrigin) &&
       p.GraphQLUrl !== this.ConnectedServerUrl;
     const shouldAcceptToken =
       Boolean(p.IdToken) &&
@@ -6580,12 +7125,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         //    and no persisted handoff carries a fresher token), keeping conversation selection separate
         //    so any authoritative persisted or live handoff ConversationID is preserved.
         const persistedHandoff = storedItems.handoff;
-        const handoffActive = this.acceptHandoffIfGenerationCurrent(persistedHandoff, {
-          source: 'bootstrap',
-          expectedMetadataSeq: metadataSeq,
-          startSignOutEpoch,
-          startUnversionedSeq,
-        });
+        const handoffTrusted = this.resolveTrustedHandoffOrigin(persistedHandoff) !== null;
+        const handoffActive =
+          handoffTrusted &&
+          this.acceptHandoffIfGenerationCurrent(persistedHandoff, {
+            source: 'bootstrap',
+            expectedMetadataSeq: metadataSeq,
+            startSignOutEpoch,
+            startUnversionedSeq,
+          });
         if (!handoffActive && hydrationSeq !== this.sessionHydrationSeq) {
           return;
         }
@@ -6722,6 +7270,77 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return { Enforced: true, Origins: origins };
   }
 
+  private extractHostnameFromUrlSafe(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+      return parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Validates a `GraphQLUrl` received from automated tab/portal synchronization
+   * (`MJ_CS_GET_MJ_HOST_SESSION`, `MJ_EXT_HOST_SYNC`, `MJ_EXT_HANDOFF_SESSION`).
+   *
+   * - Under MDM `LockedServerUrl` / `AllowedServerUrls`, strictly enforces MDM policy.
+   * - When unmanaged, prevents a localhost dev tab or any tab from redirecting
+   *   `ConnectedServerUrl` to an arbitrary third-party origin not declared in the Brand Profile.
+   */
+  private isAutomatedSyncServerUrlAllowed(
+    candidateGraphQLUrl: string,
+    sourceOrigin?: string | null
+  ): boolean {
+    if (!this.isValidHttpUrl(candidateGraphQLUrl) || !this.isServerUrlAllowedByMdm(candidateGraphQLUrl)) {
+      return false;
+    }
+    const mdmOrigins = this.getMdmAllowedServerOrigins();
+    if (mdmOrigins.Enforced) {
+      return true;
+    }
+
+    const candidateOrigin = this.extractOriginSafe(candidateGraphQLUrl);
+    const candidateHost = this.extractHostnameFromUrlSafe(candidateGraphQLUrl);
+    if (!candidateOrigin || !candidateHost) {
+      return false;
+    }
+
+    const defaultServerOrigin = this.extractOriginSafe(this.BrandProfile.DefaultServerUrl);
+    if (defaultServerOrigin !== null && candidateOrigin === defaultServerOrigin) {
+      return true;
+    }
+
+    const configuredServerOrigin = this.extractOriginSafe(this.ConnectedServerUrl);
+    if (configuredServerOrigin !== null && candidateOrigin === configuredServerOrigin) {
+      return true;
+    }
+
+    const sourceHost = this.extractHostnameFromUrlSafe(sourceOrigin);
+    if (
+      this.isLoopbackHostname(candidateHost) ||
+      (sourceHost !== null && this.isLoopbackHostname(sourceHost))
+    ) {
+      return false;
+    }
+
+    if (
+      MatchesExternallyConnectable(
+        candidateGraphQLUrl,
+        this.BrandProfile.ExternallyConnectableMatches ?? []
+      )
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
   private isTrustedPortalTabUrl(rawUrl: string): boolean {
     const candidateOrigin = this.extractOriginSafe(rawUrl);
     if (!candidateOrigin) {
@@ -6736,12 +7355,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!matchesDefaultPortal && !matchesConnectable) {
       return false;
     }
+    // Fail closed if MDM specifies a malformed/empty server policy (e.g., AllowedServerUrls: []),
+    // but allow split-origin BrandProfile portal URLs when MDM locks the GraphQL API to a valid origin.
     const mdmOrigins = this.getMdmAllowedServerOrigins();
-    if (mdmOrigins.Enforced) {
-      if (mdmOrigins.Origins.length === 0) {
-        return false;
-      }
-      return mdmOrigins.Origins.includes(candidateOrigin);
+    if (mdmOrigins.Enforced && mdmOrigins.Origins.length === 0) {
+      return false;
     }
     return true;
   }
@@ -6916,56 +7534,71 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           const isDefaultPortalTab = defaultPortalOrigin !== null && tabOrigin === defaultPortalOrigin;
 
           if (hostSession?.Success && (hostSession.HasHostSession || isDefaultPortalTab)) {
-            if (hostSession.Origin && !this.isTrustedPortalTabUrl(hostSession.Origin)) {
-              continue;
-            }
-            if (hostSession.GraphQLUrl && !this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)) {
-              continue;
-            }
-            const resolvedOrigin = hostSession.Origin || tabOrigin || this.ExplorerOrigin;
-            this.ExplorerTabId = tab.id;
-            if (isDefaultPortalTab) {
+            if (isDefaultPortalTab && fallbackExplorerTabId === null) {
               fallbackExplorerTabId = tab.id;
             }
+            if (hostSession.Origin) {
+              const reportedOrigin = this.extractOriginSafe(hostSession.Origin);
+              if (
+                !reportedOrigin ||
+                !this.isTrustedPortalTabUrl(hostSession.Origin) ||
+                (tabOrigin && reportedOrigin !== tabOrigin)
+              ) {
+                continue;
+              }
+            }
+            const syncSourceOrigin = tabOrigin || this.extractOriginSafe(hostSession.Origin);
+            if (!syncSourceOrigin || !this.isTrustedPortalTabUrl(syncSourceOrigin)) {
+              continue;
+            }
+            if (
+              hostSession.GraphQLUrl &&
+              !this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+            ) {
+              continue;
+            }
+            if (!hostSession.IdToken || this.isJwtExpired(hostSession.IdToken)) {
+              continue;
+            }
+            const resolvedOrigin = syncSourceOrigin || this.ExplorerOrigin;
+            const resolvedGraphQLUrl =
+              hostSession.GraphQLUrl &&
+              this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+                ? hostSession.GraphQLUrl
+                : this.ConnectedServerUrl;
+            this.ExplorerTabId = tab.id;
             if (resolvedOrigin && this.isTrustedPortalTabUrl(resolvedOrigin)) {
               this.ExplorerOrigin = resolvedOrigin;
             }
-            if (hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)) {
-              this.ConnectedServerUrl = hostSession.GraphQLUrl;
-            }
+            this.ConnectedServerUrl = resolvedGraphQLUrl;
             if (hostSession.ConversationID) {
               this.setActiveConversationSelection(hostSession.ConversationID);
             }
-            if (hostSession.IdToken && !this.isJwtExpired(hostSession.IdToken)) {
-              const claims = this.decodeJwtClaims(hostSession.IdToken);
-              await this.applyAuthenticatedSession(
-                {
-                  Provider: this.PortalDisplayName,
-                  IdToken: hostSession.IdToken,
-                  UserName:
-                    hostSession.UserName ||
-                    claims.name ||
-                    claims.preferred_username ||
-                    claims.nickname ||
-                    'Signed-In User',
-                  Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
-                  GraphQLUrl:
-                    hostSession.GraphQLUrl && this.isServerUrlAllowedByMdm(hostSession.GraphQLUrl)
-                      ? hostSession.GraphQLUrl
-                      : this.ConnectedServerUrl,
-                  ExplorerOrigin: resolvedOrigin,
-                  ActiveConversationId: hostSession.ConversationID ?? undefined,
-                },
-                { expectedHydrationSeq: hydrationSeq }
-              );
-              if (hydrationSeq !== this.sessionHydrationSeq) {
-                return false;
-              }
-              if (!silent) {
-                this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
-              }
-              return true;
+            const claims = this.decodeJwtClaims(hostSession.IdToken);
+            await this.applyAuthenticatedSession(
+              {
+                Provider: this.PortalDisplayName,
+                IdToken: hostSession.IdToken,
+                UserName:
+                  hostSession.UserName ||
+                  claims.name ||
+                  claims.preferred_username ||
+                  claims.nickname ||
+                  'Signed-In User',
+                Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
+                GraphQLUrl: resolvedGraphQLUrl,
+                ExplorerOrigin: resolvedOrigin,
+                ActiveConversationId: hostSession.ConversationID ?? undefined,
+              },
+              { expectedHydrationSeq: hydrationSeq }
+            );
+            if (hydrationSeq !== this.sessionHydrationSeq) {
+              return false;
             }
+            if (!silent) {
+              this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
+            }
+            return true;
           }
         }
 

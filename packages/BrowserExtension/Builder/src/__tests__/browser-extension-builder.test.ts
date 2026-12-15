@@ -2683,4 +2683,174 @@ describe('@memberjunction/browser-extension-builder', () => {
             }
         });
     });
+
+    describe('Slice 3 Adversarial Review Builder Regressions (P0-3, P1-2, P1-3, P1-4)', () => {
+        it('implements MJ_CS_SCROLL, removes performance.getEntriesByType GraphQL takeover, aligns auth/MFA checks & TreeWalker redaction, and implements MJ_EXT_CDP_* in service-worker.js', () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-slice3-builder-'));
+            try {
+                const res = new ExtensionBrandBuilder().BuildFromMetadata({
+                    MetadataDir: REPO_METADATA_DIR,
+                    ApplicationName: 'Data Explorer',
+                    OutputRootDir: outDir,
+                    CreateZipArchive: false,
+                });
+                const csJs = fs.readFileSync(
+                    path.join(res.PrimaryResult.UnpackedDir, 'content-script.js'),
+                    'utf8'
+                );
+                const swJs = fs.readFileSync(
+                    path.join(res.PrimaryResult.UnpackedDir, 'service-worker.js'),
+                    'utf8'
+                );
+
+                // P1-4: MJ_CS_SCROLL implemented in content-script.js
+                expect(csJs).toContain("case 'MJ_CS_SCROLL':");
+                expect(csJs).toContain('function scrollPage(req)');
+
+                // P0-3: performance.getEntriesByType resource GraphQL scraping removed
+                expect(csJs).not.toContain('performance.getEntriesByType');
+
+                // P1-2: Challenge route & title parity + live auth/MFA pause on mutations + CapturedSignals cleared
+                expect(csJs).toContain("segments.includes('oauth2')");
+                expect(csJs).toContain('two-factor authentication|multi-factor authentication|verify your identity');
+                expect(csJs).toContain('if (isCurrentPageAuthOrMfa())');
+                expect(csJs).toContain('CapturedSignals: isAuthOrMfa');
+
+                // P1-3: TreeWalker subtree exclusion + pre-slice scrubbing of secrets >= 4 chars
+                expect(csJs).toContain('createTreeWalker');
+                expect(csJs).toContain('secretVal.length >= 4');
+                const sliceIdx = csJs.indexOf('fullText.trim().slice(0, 12000)');
+                const scrubIdx = csJs.indexOf('fullText.split(secretVal).join(REDACTED_SENTINEL)');
+                expect(scrubIdx).toBeGreaterThan(-1);
+                expect(sliceIdx).toBeGreaterThan(scrubIdx);
+
+                // P1-4: MJ_EXT_CDP_ATTACH / DETACH / SEND_COMMAND implemented in service-worker.js inside internal sender gate
+                expect(swJs).toContain("msgType === 'MJ_EXT_CDP_ATTACH'");
+                expect(swJs).toContain("msgType === 'MJ_EXT_CDP_DETACH'");
+                expect(swJs).toContain("msgType === 'MJ_EXT_CDP_SEND_COMMAND'");
+                expect(swJs).toContain('isAuthorizedExtensionInternalSender(sender)');
+            } finally {
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        });
+
+        it('P0-3: generated service-worker.js overwrites spoofed or omitted Origin and HostOrigin with verified sender.url origin on MJ_EXT_SESSION_HANDOFF and MJ_EXT_HOST_SYNC', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const swSource = builder['generateServiceWorkerBundle']({
+                ...profile,
+                ExternallyConnectableMatches: [
+                    'https://*.memberjunction.com/*',
+                    'http://localhost:*/*',
+                ],
+            }).replace("import './brand-config.js';", '');
+
+            type MsgListener = (msg: object, sender: object, reply: (r: Record<string, unknown>) => void) => void;
+            let onMessage!: MsgListener;
+            let onMessageExternal!: MsgListener;
+            const db: Record<string, unknown> = {};
+            const local = {
+                get: async () => ({ ...db }),
+                set: async (entries: Record<string, unknown>) => {
+                    Object.assign(db, entries);
+                },
+                remove: async (keys: string | string[]) => {
+                    for (const k of Array.isArray(keys) ? keys : [keys]) {
+                        delete db[k];
+                    }
+                },
+            };
+
+            vm.runInNewContext(swSource, {
+                URL,
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                        onMessage: { addListener: (fn: MsgListener) => { onMessage = fn; } },
+                        onMessageExternal: { addListener: (fn: MsgListener) => { onMessageExternal = fn; } },
+                        sendMessage: vi.fn(async () => {}),
+                    },
+                    offscreen: {
+                        hasDocument: vi.fn(async () => true),
+                        createDocument: vi.fn(async () => {}),
+                    },
+                    sidePanel: { open: vi.fn(async () => {}) },
+                    storage: {
+                        local,
+                        onChanged: { addListener: vi.fn() },
+                    },
+                },
+            });
+
+            // 1. External MJ_EXT_SESSION_HANDOFF from http://localhost:3000 spoofing Origin & HostOrigin
+            const extAck = await new Promise<Record<string, unknown>>((resolve) =>
+                onMessageExternal(
+                    {
+                        Type: 'MJ_EXT_SESSION_HANDOFF',
+                        Payload: {
+                            ConversationID: 'conv-spoof-ext',
+                            Origin: 'https://portal.memberjunction.com',
+                            HostOrigin: 'https://portal.memberjunction.com',
+                        },
+                    },
+                    { url: 'http://localhost:3000/malicious-page?x=1' },
+                    resolve
+                )
+            );
+            expect(extAck).toMatchObject({ Accepted: true });
+            expect(db['mj_ext_handoff_session']).toMatchObject({
+                ConversationID: 'conv-spoof-ext',
+                Origin: 'http://localhost:3000',
+                HostOrigin: 'http://localhost:3000',
+            });
+
+            // 2. External MJ_EXT_SESSION_HANDOFF omitting Origin entirely still gets verified sender.url origin stamped
+            const omitAck = await new Promise<Record<string, unknown>>((resolve) =>
+                onMessageExternal(
+                    {
+                        Type: 'MJ_EXT_SESSION_HANDOFF',
+                        Payload: { ConversationID: 'conv-omit-ext' },
+                    },
+                    { tab: { id: 9, url: 'https://portal.memberjunction.com/app' } },
+                    resolve
+                )
+            );
+            expect(omitAck).toMatchObject({ Accepted: true });
+            expect(db['mj_ext_handoff_session']).toMatchObject({
+                ConversationID: 'conv-omit-ext',
+                Origin: 'https://portal.memberjunction.com',
+                HostOrigin: 'https://portal.memberjunction.com',
+            });
+
+            // 3. Content-script MJ_EXT_HOST_SYNC from http://localhost:3000 spoofing Origin gets overwritten
+            const syncAck = await new Promise<Record<string, unknown>>((resolve) =>
+                onMessage(
+                    {
+                        Type: 'MJ_EXT_HOST_SYNC',
+                        Payload: {
+                            ConversationID: 'conv-spoof-sync',
+                            Origin: 'https://portal.memberjunction.com',
+                            HostOrigin: 'https://portal.memberjunction.com',
+                        },
+                    },
+                    {
+                        id: TEST_EXT_ID,
+                        url: 'http://localhost:3000/storybook',
+                        tab: { id: 12, url: 'http://localhost:3000/storybook' },
+                    },
+                    resolve
+                )
+            );
+            expect(syncAck).toMatchObject({ Accepted: true });
+            expect(db['mj_ext_handoff_session']).toMatchObject({
+                ConversationID: 'conv-spoof-sync',
+                Origin: 'http://localhost:3000',
+                HostOrigin: 'http://localhost:3000',
+            });
+        });
+    });
 });

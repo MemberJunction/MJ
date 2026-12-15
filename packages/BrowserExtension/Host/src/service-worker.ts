@@ -369,9 +369,21 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
             if (!this.IsAuthorizedPortalRuntimeSender(sender)) {
                 return { Success: false, Accepted: false, Error: 'unauthorized_sender' };
             }
+            const verifiedOrigin = this.extractVerifiedSenderOrigin(sender);
+            const incomingPayload = message.Payload as unknown as
+                | (ExtensionSessionHandoffPayload & { Origin?: string })
+                | undefined;
+            const stampedPayload =
+                incomingPayload && verifiedOrigin
+                    ? {
+                          ...incomingPayload,
+                          HostOrigin: verifiedOrigin,
+                          Origin: verifiedOrigin,
+                      }
+                    : incomingPayload;
             return this.HandleExternalMessage({
                 Type: msgType as ServiceWorkerExternalMessage['Type'],
-                Payload: message.Payload as unknown as ExtensionSessionHandoffPayload | undefined,
+                Payload: stampedPayload,
             });
         }
         if (!this.IsAuthorizedInternalSender(sender)) {
@@ -437,9 +449,13 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
             };
         }
 
+        const verifiedSenderOrigin = this.extractVerifiedSenderOrigin(sender);
         const resolvedPrivacyMode = payload.RunPrivacyMode ?? this.runPrivacyMode;
-        const normalizedPayload = {
+        const normalizedPayload: ExtensionSessionHandoffPayload & { Origin?: string } = {
             ...payload,
+            ...(verifiedSenderOrigin
+                ? { HostOrigin: verifiedSenderOrigin, Origin: verifiedSenderOrigin }
+                : {}),
             RunPrivacyMode: resolvedPrivacyMode,
         };
 
@@ -497,6 +513,22 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         return coordinator.HandleExternalHandoffRequest(normalizedPayload, {
             ExpectedGeneration: coordinatorGeneration,
         });
+    }
+
+    private extractVerifiedSenderOrigin(sender?: ServiceWorkerMessageSender | null): string | null {
+        const rawUrl = sender?.url || sender?.tab?.url || '';
+        if (!rawUrl.trim()) {
+            return null;
+        }
+        try {
+            const parsed = new URL(rawUrl.trim());
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                return parsed.origin;
+            }
+        } catch {
+            return null;
+        }
+        return null;
     }
 
     private getRuntimeIdentity(): { RuntimeId: string | null; ExtensionBaseUrl: string } {

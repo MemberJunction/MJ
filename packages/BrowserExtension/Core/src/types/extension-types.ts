@@ -378,6 +378,12 @@ export interface BrowserOperationResult<TData = Record<string, unknown>> {
  */
 export interface IBrowserControlAdapter {
     readonly BackendMode: BrowserControlBackendMode;
+    /**
+     * When `true`, the adapter enforces live blocked-domain and Auth/MFA DOM checks directly
+     * inside its mutation methods so `LocalBrowserChannel` does not need a redundant pre-flight
+     * `GetPageState()` round-trip before every action.
+     */
+    readonly EnforcesLivePageSafetyOnDispatch?: boolean;
     Navigate(
         url: string,
         executionGuard?: BrowserExecutionGuard

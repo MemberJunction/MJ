@@ -14,7 +14,7 @@ import {
     ShouldAcceptHeal,
     TraceTarget,
 } from '@memberjunction/computer-use/browser-probe';
-import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { REDACTED_SENTINEL, SensitivePageGuard } from '../security/SensitivePageGuard.js';
 import { CoachMarkOverlayRenderer } from './CoachMarkOverlayRenderer.js';
 import type {
     BrowserClickRequest,
@@ -60,6 +60,27 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
      * OpenGraph / Schema.org / meta signals, and sanitizes sensitive fields via {@link SensitivePageGuard}.
      */
     public async GetPageState(): Promise<BrowserPageStateSnapshot> {
+        const url = this.win.location?.href ?? 'https://localhost/';
+        if (this.guard.IsDomainBlocked(url)) {
+            this.cachedElements = [];
+            return {
+                Url: url,
+                Title: '',
+                Hostname: this.guard.ExtractHostname(url),
+                ViewportWidth: this.win.innerWidth || 1280,
+                ViewportHeight: this.win.innerHeight || 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: '',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+        }
+
         const rawElements: BrowserInteractiveElement[] = ProbeDomInteractiveElements().map((el) => {
             const enriched = el as BrowserInteractiveElement;
             const domEl = el.Selector ? ResolveDomSelector(el.Selector, this.doc) : null;
@@ -82,64 +103,67 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
                 if (elemName) {
                     enriched.ElementName = elemName;
                 }
+                // Never allow raw <input>/<textarea> value/textContent to leak through InteractiveElement.Name
+                if (
+                    enriched.TagName === 'input' ||
+                    enriched.TagName === 'textarea' ||
+                    this.isSensitiveDomElement(domEl)
+                ) {
+                    enriched.Name = this.extractSafeFormControlName(domEl);
+                }
             }
             return enriched;
         });
-        const url = this.win.location?.href ?? 'https://localhost/';
-        const title = this.doc.title ?? '';
-        const visibleText = (this.doc.body?.innerText ?? this.doc.body?.textContent ?? '').trim().slice(0, 12000);
 
-        const hasPasswordInput = this.doc.querySelectorAll('input[type="password"]').length > 0;
-        const hasOtpInput = this.doc.querySelectorAll('input[autocomplete="one-time-code"]').length > 0;
-        const isAuthOrMfa = this.guard.DetectAuthOrMfaScreen({
-            Url: url,
-            Title: title,
-            VisibleText: visibleText,
-            HasPasswordInput: hasPasswordInput,
-            HasOtpInput: hasOtpInput,
-        });
+        const title = this.doc.title ?? '';
+        const isAuthOrMfa = this.isCurrentDomAuthOrMfa(url, title);
+        const visibleText = isAuthOrMfa ? '' : this.collectSafeVisibleText();
 
         const openGraph: Record<string, string> = {};
         const metaTags: Record<string, string> = {};
-        this.doc.querySelectorAll('meta').forEach((meta) => {
-            const content = (meta.getAttribute('content') ?? '').trim();
-            if (!content) {
-                return;
-            }
-            const prop = (meta.getAttribute('property') ?? '').trim().toLowerCase();
-            const name = (meta.getAttribute('name') ?? '').trim().toLowerCase();
-            if (prop) {
-                openGraph[prop] = content;
-                if (prop.startsWith('og:')) {
-                    openGraph[prop.slice(3)] = content;
+        if (!isAuthOrMfa) {
+            this.doc.querySelectorAll('meta').forEach((meta) => {
+                const content = (meta.getAttribute('content') ?? '').trim();
+                if (!content) {
+                    return;
                 }
-            }
-            if (name) {
-                metaTags[name] = content;
-            }
-        });
+                const prop = (meta.getAttribute('property') ?? '').trim().toLowerCase();
+                const name = (meta.getAttribute('name') ?? '').trim().toLowerCase();
+                if (prop) {
+                    openGraph[prop] = content;
+                    if (prop.startsWith('og:')) {
+                        openGraph[prop.slice(3)] = content;
+                    }
+                }
+                if (name) {
+                    metaTags[name] = content;
+                }
+            });
+        }
 
         const schemaOrgEntities: Record<string, unknown>[] = [];
-        this.doc.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
-            const rawJson = (script.textContent ?? '').trim();
-            if (!rawJson) {
-                return;
-            }
-            try {
-                const parsed: unknown = JSON.parse(rawJson);
-                if (Array.isArray(parsed)) {
-                    for (const item of parsed) {
-                        if (item && typeof item === 'object') {
-                            schemaOrgEntities.push(item as Record<string, unknown>);
-                        }
-                    }
-                } else if (parsed && typeof parsed === 'object') {
-                    schemaOrgEntities.push(parsed as Record<string, unknown>);
+        if (!isAuthOrMfa) {
+            this.doc.querySelectorAll('script[type="application/ld+json"]').forEach((script) => {
+                const rawJson = (script.textContent ?? '').trim();
+                if (!rawJson) {
+                    return;
                 }
-            } catch {
-                // Ignore malformed JSON-LD
-            }
-        });
+                try {
+                    const parsed: unknown = JSON.parse(rawJson);
+                    if (Array.isArray(parsed)) {
+                        for (const item of parsed) {
+                            if (item && typeof item === 'object') {
+                                schemaOrgEntities.push(item as Record<string, unknown>);
+                            }
+                        }
+                    } else if (parsed && typeof parsed === 'object') {
+                        schemaOrgEntities.push(parsed as Record<string, unknown>);
+                    }
+                } catch {
+                    // Ignore malformed JSON-LD
+                }
+            });
+        }
 
         const snapshot: BrowserPageStateSnapshot = {
             Url: url,
@@ -148,7 +172,7 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
             ViewportWidth: this.win.innerWidth || 1280,
             ViewportHeight: this.win.innerHeight || 720,
             InteractiveElements: rawElements,
-            VisibleTextExcerpt: visibleText,
+            VisibleTextExcerpt: isAuthOrMfa ? '' : visibleText,
             OpenGraph: openGraph,
             SchemaOrgEntities: schemaOrgEntities,
             MetaTags: metaTags,
@@ -171,6 +195,14 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
         Selector?: string;
         Healed: boolean;
     }>> {
+        const safetyDenial = this.checkCurrentPageSafety<{
+            ClickedIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>('ClickElement', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         const resolved = await this.resolveTargetElement(request);
         if (!resolved.Element) {
             return {
@@ -212,6 +244,14 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
         Selector?: string;
         Healed: boolean;
     }>> {
+        const safetyDenial = this.checkCurrentPageSafety<{
+            FilledIndex?: number;
+            Selector?: string;
+            Healed: boolean;
+        }>('FillInput', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         const resolved = await this.resolveTargetElement(request);
         if (!resolved.Element) {
             return {
@@ -271,6 +311,13 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
         ScrollX: number;
         ScrollY: number;
     }>> {
+        const safetyDenial = this.checkCurrentPageSafety<{
+            ScrollX: number;
+            ScrollY: number;
+        }>('Scroll', { checkAuthOrMfa: true });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         const amount = request.AmountPx ?? 400;
         const dx = request.Direction === 'right' ? amount : request.Direction === 'left' ? -amount : 0;
         const dy = request.Direction === 'down' ? amount : request.Direction === 'up' ? -amount : 0;
@@ -296,6 +343,12 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
     public async HighlightElement(request: BrowserCoachMarkRequest): Promise<BrowserOperationResult<{
         HighlightId: string;
     }>> {
+        const safetyDenial = this.checkCurrentPageSafety<{
+            HighlightId: string;
+        }>('HighlightElement', { checkAuthOrMfa: false });
+        if (safetyDenial) {
+            return safetyDenial;
+        }
         let targetEl: HTMLElement | null = null;
         if (request.Index !== undefined) {
             if (this.cachedElements.length === 0) {
@@ -378,6 +431,164 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
         }
         const text = (el.getAttribute('data-secret-value') ?? el.textContent ?? '').trim();
         return text || null;
+    }
+
+    private checkCurrentPageSafety<TData>(
+        operation: string,
+        options: { checkAuthOrMfa: boolean }
+    ): BrowserOperationResult<TData> | null {
+        const currentUrl = this.win.location?.href ?? '';
+        if (currentUrl && this.guard.IsDomainBlocked(currentUrl)) {
+            return {
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                ErrorCode: 'domain_blocked',
+                ErrorMessage: `${operation} on "${currentUrl}" is blocked by SensitivePageGuard policy.`,
+            };
+        }
+        if (options.checkAuthOrMfa && this.isCurrentDomAuthOrMfa(currentUrl, this.doc.title ?? '')) {
+            return {
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                ErrorCode: 'auth_screen_paused',
+                ErrorMessage: `${operation} is paused on login/MFA screens by SensitivePageGuard policy.`,
+            };
+        }
+        return null;
+    }
+
+    private isCurrentDomAuthOrMfa(url: string, title: string): boolean {
+        const hasPasswordInput =
+            typeof this.doc.querySelectorAll === 'function' &&
+            this.doc.querySelectorAll(
+                'input[type="password"], input[autocomplete~="current-password"], input[autocomplete~="new-password"], textarea[autocomplete~="current-password"], textarea[autocomplete~="new-password"]'
+            ).length > 0;
+        const hasOtpInput =
+            typeof this.doc.querySelectorAll === 'function' &&
+            this.doc.querySelectorAll(
+                'input[autocomplete~="one-time-code"], textarea[autocomplete~="one-time-code"]'
+            ).length > 0;
+        return this.guard.DetectAuthOrMfaScreen({
+            Url: url,
+            Title: title,
+            VisibleText: '',
+            HasPasswordInput: hasPasswordInput,
+            HasOtpInput: hasOtpInput,
+        });
+    }
+
+    private isSensitiveDomElement(el: Element): boolean {
+        const tag = el.tagName.toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea') {
+            return false;
+        }
+        const inputType =
+            el.getAttribute('type') ?? (el instanceof HTMLInputElement ? el.type : undefined) ?? undefined;
+        return this.guard.IsSensitiveFieldDescriptor({
+            TagName: tag,
+            InputType: inputType,
+            Autocomplete: el.getAttribute('autocomplete') ?? undefined,
+            Name: el.getAttribute('name') ?? undefined,
+            Id: el.id || undefined,
+            AriaLabel: [el.getAttribute('aria-label') ?? '', el.getAttribute('placeholder') ?? '']
+                .filter(Boolean)
+                .join(' '),
+        });
+    }
+
+    private extractSafeFormControlName(el: HTMLElement): string {
+        const aria = el.getAttribute('aria-label');
+        if (aria?.trim()) {
+            return aria.trim();
+        }
+        const labelledBy = el.getAttribute('aria-labelledby');
+        if (labelledBy && typeof this.doc.getElementById === 'function') {
+            const parts = labelledBy
+                .split(/\s+/)
+                .map((id) => this.doc.getElementById(id)?.textContent?.trim() ?? '')
+                .filter(Boolean);
+            if (parts.length > 0) {
+                return parts.join(' ');
+            }
+        }
+        if (el.id && typeof this.doc.querySelector === 'function') {
+            const escaped = el.id.replace(/["\\]/g, '\\$&');
+            const label = this.doc.querySelector(`label[for="${escaped}"]`);
+            if (label?.textContent?.trim()) {
+                return label.textContent.trim();
+            }
+        }
+        const placeholder = el.getAttribute('placeholder');
+        if (placeholder?.trim()) {
+            return placeholder.trim();
+        }
+        const title = el.getAttribute('title');
+        if (title?.trim()) {
+            return title.trim();
+        }
+        return '';
+    }
+
+    private collectSafeVisibleText(): string {
+        const body = this.doc.body;
+        if (!body) {
+            return '';
+        }
+
+        let fullText = '';
+        if (typeof this.doc.createTreeWalker === 'function') {
+            const parts: string[] = [];
+            const walker = this.doc.createTreeWalker(body, 4 /* NodeFilter.SHOW_TEXT */);
+            let node: Node | null = walker.nextNode();
+            while (node) {
+                const parentEl = node.parentElement;
+                if (parentEl) {
+                    const tag = parentEl.tagName.toLowerCase();
+                    const isIgnoredTag = tag === 'script' || tag === 'style' || tag === 'noscript';
+                    const isSensitiveHost =
+                        this.isSensitiveDomElement(parentEl) ||
+                        Boolean(
+                            typeof parentEl.closest === 'function' &&
+                                parentEl.closest('input, textarea') &&
+                                this.isSensitiveDomElement(parentEl.closest('input, textarea')!)
+                        );
+                    if (!isIgnoredTag && !isSensitiveHost) {
+                        const chunk = (node.nodeValue ?? '').trim();
+                        if (chunk) {
+                            parts.push(chunk);
+                        }
+                    }
+                }
+                node = walker.nextNode();
+            }
+            fullText = parts.join(' ');
+        } else {
+            fullText = (body.innerText ?? body.textContent ?? '').trim();
+        }
+
+        if (fullText && typeof this.doc.querySelectorAll === 'function') {
+            const secrets: string[] = [];
+            this.doc.querySelectorAll('input, textarea').forEach((fieldEl) => {
+                if (!this.isSensitiveDomElement(fieldEl)) {
+                    return;
+                }
+                const formEl = fieldEl as HTMLInputElement | HTMLTextAreaElement;
+                const val = String(formEl.value ?? '').trim();
+                if (val.length >= 4) {
+                    secrets.push(val);
+                }
+            });
+            const sortedSecrets = Array.from(new Set(secrets)).sort((a, b) => b.length - a.length);
+            for (const secret of sortedSecrets) {
+                if (fullText.includes(secret)) {
+                    fullText = fullText.split(secret).join(REDACTED_SENTINEL);
+                }
+            }
+        }
+
+        return fullText.trim().slice(0, 12000);
     }
 
     private async resolveTargetElement(request: {

@@ -3,7 +3,7 @@
  * MemberJunction Browser Extension.
  *
  * Wires together:
- * - {@link RuntimeBrandKitHydrator} (hydrates `--mj-*` CSS design tokens for `mj-copilot`, `betty`, `sidecar`)
+ * - {@link RuntimeBrandKitHydrator} (hydrates `--mj-*` CSS design tokens for `mj-copilot`, `acme-assist`, `northwind-portal`, `contoso-ops`)
  * - {@link LocalBrowserChannel} (Channels v2 contract + `EnableVisualPerception`)
  * - {@link BrowserContextEngine} (2-stage batched `RunViews()` Multi-App Context Braiding)
  * - {@link GuidedPlaybookRunner} (cross-site playbooks + Model-Blind Secret Vault Pipe)

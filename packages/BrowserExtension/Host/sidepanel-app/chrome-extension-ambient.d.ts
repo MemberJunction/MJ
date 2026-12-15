@@ -11,6 +11,7 @@ import type {
   ExtensionBrandProfile,
   ExtensionRunPrivacyMode,
   ExtensionSessionHandoffPayload,
+  PreActSupervisorHook,
 } from '@memberjunction/browser-extension-core';
 import type { PersistedAuthSession } from './chrome-extension-types';
 
@@ -70,6 +71,10 @@ export interface ChromeTabsApi {
   create(createProperties: { url: string; active?: boolean }): Promise<ChromeTabInfo>;
   update(tabId: number, updateProperties: { active?: boolean; url?: string }): Promise<ChromeTabInfo>;
   remove(tabIds: number | number[]): Promise<void>;
+  captureVisibleTab?(
+    windowId: number | undefined,
+    options: { format: 'jpeg' | 'png'; quality?: number }
+  ): Promise<string>;
   onActivated?: {
     addListener(callback: (activeInfo: ChromeTabActiveInfo) => void): void;
   };
@@ -246,7 +251,9 @@ export type ChromeRuntimeMessageListener = (
 export interface ChromeRuntimeApi {
   lastError?: { message?: string };
   getURL?: (path: string) => string;
-  sendMessage?: (message: ChromeRuntimeInboundMessage) => Promise<void> | void;
+  sendMessage?: <TResponse = unknown>(
+    message: ChromeRuntimeInboundMessage | Record<string, unknown>
+  ) => Promise<TResponse> | void;
   onMessage?: {
     addListener(callback: ChromeRuntimeMessageListener): void;
     removeListener?(callback: ChromeRuntimeMessageListener): void;
@@ -282,6 +289,8 @@ export interface ChromeExtensionNamespace {
  */
 export interface SidePanelWindowGlobals {
   __MJ_EXTENSION_BRAND_PROFILE__?: ExtensionBrandProfile;
+  __MJ_EXTENSION_PRE_ACT_SUPERVISOR_HOOK__?: PreActSupervisorHook | null;
+  __MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__?: (hook: PreActSupervisorHook | null) => void;
   chrome?: ChromeExtensionNamespace;
   browser?: ChromeExtensionNamespace;
 }

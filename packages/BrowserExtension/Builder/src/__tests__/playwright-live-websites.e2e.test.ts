@@ -232,7 +232,9 @@ async function sendCommandToLiveContentScript<TResult>(
     );
 }
 
-describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wikipedia.org & Amazon.com with MV3 Extension', () => {
+describe.runIf(hasPlaywrightChromium || process.env.MJ_EXTENSION_E2E_REQUIRED === '1')(
+    'Headless Playwright E2E Proof — Live Wikipedia.org & Amazon.com with MV3 Extension',
+    () => {
     let buildOutDir = '';
     let unpackedCopilotDir = '';
     let unpackedAcmeDir = '';

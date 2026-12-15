@@ -14,7 +14,7 @@
     "build": "tsc && tsc-alias -f",
     "watch": "tsc --watch",
     "test": "vitest run",
-    "test:e2e": "vitest run src/__tests__/playwright-live-websites.e2e.test.ts",
+    "test:e2e": "MJ_EXTENSION_E2E_REQUIRED=1 vitest run src/__tests__/playwright-live-websites.e2e.test.ts src/__tests__/four-brand-playwright.e2e.test.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

@@ -887,6 +887,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             ],
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...panel.BrandProfile,
+            ExternallyConnectableMatches: ['https://portal.handoff.example.com/*'],
+        };
 
         const storageListeners: Array<
             (changes: Record<string, { newValue?: object; oldValue?: object }>, areaName: string) => void
@@ -944,6 +948,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 {
                     mj_ext_handoff_session: {
                         newValue: {
+                            Origin: 'https://portal.handoff.example.com',
                             RunPrivacyMode: 'EphemeralPayload',
                         },
                     },
@@ -1340,6 +1345,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                         newValue: {
                             SessionID: 'handoff-new',
                             ConversationID: 'conv-new-ephemeral',
+                            Origin: 'http://localhost:4201',
                             RunPrivacyMode: 'EphemeralPayload',
                         },
                     },
@@ -1355,6 +1361,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 mj_ext_handoff_session: {
                     SessionID: 'handoff-old',
                     ConversationID: 'conv-old-standard',
+                    Origin: 'http://localhost:4201',
                     RunPrivacyMode: 'Standard',
                 },
             });
@@ -1419,6 +1426,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 mj_ext_handoff_session: {
                     SessionID: 'handoff-stale',
                     ConversationID: 'conv-stale-handoff',
+                    Origin: 'http://localhost:4201',
                     RunPrivacyMode: 'Standard',
                 },
             });
@@ -1692,6 +1700,11 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             ],
         });
         const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        panel.BrandProfile = {
+            ...panel.BrandProfile,
+            DefaultServerUrl: 'https://old.example.com/graphql',
+            ExternallyConnectableMatches: ['https://*.example.com/*'],
+        };
 
         const makeJwt = (name: string) => {
             const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -1745,6 +1758,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
 
         try {
+            panel.BrandProfile = {
+                ...panel.BrandProfile,
+                ExternallyConnectableMatches: ['https://*.example.com/*'],
+            };
             Reflect.apply(Reflect.get(panel, 'wireChromeExtensionListeners') as () => void, panel, []);
             const boot = (Reflect.get(panel, 'initializeMdmAndSession') as () => Promise<void>).call(panel);
             await vi.waitFor(() => expect(deferredSetupResolvers.length).toBe(1));
@@ -1757,6 +1774,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                             SessionID: 'handoff-new-2',
                             IdToken: newJwt,
                             ConversationID: 'conv-new-session',
+                            Origin: 'https://portal.example.com',
                             GraphQLUrl: 'https://new.example.com/graphql',
                             RunPrivacyMode: 'EphemeralPayload',
                         },
@@ -2423,6 +2441,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                         newValue: {
                             SessionID: 'handoff-meta-setup',
                             ConversationID: 'conv-meta-during-setup',
+                            Origin: 'http://localhost:4201',
                             RunPrivacyMode: 'EphemeralPayload',
                         },
                     },
@@ -2538,6 +2557,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                         newValue: {
                             SessionID: 'handoff-meta-ready',
                             ConversationID: 'conv-ready-2',
+                            Origin: 'http://localhost:4201',
                             RunPrivacyMode: 'Standard',
                         },
                     },
@@ -2906,7 +2926,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             // 3. Configure adapter & GuidedPlaybookRunner on LocalBrowserChannel
             Reflect.apply(Reflect.get(panel, 'configureBrowserChannelAdapter') as () => void, panel, []);
 
-            // CopySecretToMJVault without ModelBlindSecretVaultPipe must fail explicitly and NOT advance
+            // CopySecretToMJVault runs through wired ModelBlindSecretVaultPipe and fails explicitly when no secret is present
             panel.SelectPlaybook({
                 Id: 'pb-vault',
                 Name: 'Vault Playbook',
@@ -2926,7 +2946,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             });
             await panel.OnExecutePlaybookStep({ PlaybookID: 'pb-vault', StepID: 's-secret', StepIndex: 0, ConfirmedByUser: true });
             expect(panel.ActivePlaybookStepIndex).toBe(0);
-            expect(panel.ToastMessage).toContain('ModelBlindSecretVaultPipe');
+            expect(panel.ToastMessage).toContain('No secret value found');
 
             // Navigate without NavigateUrl/StartUrl must fail explicitly and NOT advance
             panel.SelectPlaybook({
@@ -3442,7 +3462,11 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             runtimeListener!(
                 {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
-                    Payload: { ConversationID: 'conv-b', RunPrivacyMode: 'EphemeralPayload' },
+                    Payload: {
+                        ConversationID: 'conv-b',
+                        Origin: 'http://localhost:4201',
+                        RunPrivacyMode: 'EphemeralPayload',
+                    },
                 },
                 {},
                 vi.fn()
@@ -3454,7 +3478,11 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             storageListener!(
                 {
                     mj_ext_handoff_session: {
-                        newValue: { ConversationID: 'conv-b', RunPrivacyMode: 'EphemeralPayload' },
+                        newValue: {
+                            ConversationID: 'conv-b',
+                            Origin: 'http://localhost:4201',
+                            RunPrivacyMode: 'EphemeralPayload',
+                        },
                     },
                 },
                 'local'
@@ -3790,7 +3818,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             const acks: Array<object> = [];
             for (const fn of listeners) {
                 fn(
-                    { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'conv-durable' } },
+                    {
+                        Type: 'MJ_EXT_HOST_SYNC',
+                        Payload: { ConversationID: 'conv-durable', Origin: 'http://localhost:4201' },
+                    },
                     {},
                     (res) => acks.push(res)
                 );
@@ -3905,7 +3936,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             expect(panel.SyncedLightweightMessages).toEqual([]);
 
             failFirstLoad = false;
-            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-a' });
+            await panel['applyHandoffSessionPayload']({
+                ConversationID: 'conv-a',
+                Origin: 'http://localhost:4201',
+            });
             await vi.waitFor(() => expect(panel.SyncedLightweightMessages).toHaveLength(1));
             expect(convAFetchCount).toBe(2);
             expect(panel.SyncedLightweightMessages[0].Message).toBe('Msg 2');
@@ -3921,8 +3955,14 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
             // 3. Duplicate provider-ready notifications for conv-p while Config(true) is in flight only call Config(true) once
             panel.IsProviderReady = true;
-            void panel['applyHandoffSessionPayload']({ ConversationID: 'conv-p' });
-            void panel['applyHandoffSessionPayload']({ ConversationID: 'conv-p' });
+            void panel['applyHandoffSessionPayload']({
+                ConversationID: 'conv-p',
+                Origin: 'http://localhost:4201',
+            });
+            void panel['applyHandoffSessionPayload']({
+                ConversationID: 'conv-p',
+                Origin: 'http://localhost:4201',
+            });
             await vi.waitFor(() => expect(configCalls).toBe(1));
             releaseConfig();
             await Promise.resolve();
@@ -4000,6 +4040,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                             mj_ext_handoff_session: {
                                 SessionID: 'sess-handoff',
                                 ConversationID: 'conv-handoff-newer',
+                                Origin: 'http://localhost:4201',
                                 RunPrivacyMode: 'EphemeralPayload',
                             },
                         });
@@ -4370,7 +4411,10 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
             // 1-6: Empty, missing, null, blank, malformed, and mismatched parent rows must NOT publish or mark loaded
             for (let attempt = 1; attempt <= 6; attempt++) {
-                await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+                await panel['applyHandoffSessionPayload']({
+                    ConversationID: 'conv-empty-parent',
+                    Origin: 'http://localhost:4201',
+                });
                 await vi.waitFor(() => {
                     expect(queryCount).toBe(attempt);
                     expect(panel['inFlightConversationLoad']).toBeNull();
@@ -4381,14 +4425,20 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
             }
 
             // 7. Subsequent same-ID notification with matching parent ID retries and publishes
-            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+            await panel['applyHandoffSessionPayload']({
+                ConversationID: 'conv-empty-parent',
+                Origin: 'http://localhost:4201',
+            });
             await vi.waitFor(() => expect(panel.ActiveConversationName).toBe('Existing Empty Conv'));
             expect(queryCount).toBe(7);
             expect(panel.SyncedLightweightMessages).toHaveLength(1);
             expect(panel['loadedConversationKey']).not.toBeNull();
 
             // 8. Final same-ID notification deduplicates now that matching parent row is loaded
-            await panel['applyHandoffSessionPayload']({ ConversationID: 'conv-empty-parent' });
+            await panel['applyHandoffSessionPayload']({
+                ConversationID: 'conv-empty-parent',
+                Origin: 'http://localhost:4201',
+            });
             await Promise.resolve();
             expect(queryCount).toBe(7);
         } finally {
@@ -4899,6 +4949,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     mj_ext_handoff_session: {
                         newValue: {
                             ConversationID: 'conv-superseded-A',
+                            Origin: 'http://localhost:4201',
                             RunPrivacyMode: 'EphemeralPayload',
                             HandoffGeneration: 1,
                             AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
@@ -4917,6 +4968,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     mj_ext_handoff_session: {
                         newValue: {
                             ConversationID: 'conv-winner-C',
+                            Origin: 'http://localhost:4201',
                             RunPrivacyMode: 'EphemeralPayload',
                             HandoffGeneration: 3,
                             AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
@@ -4930,6 +4982,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: {
                         ConversationID: 'conv-winner-C',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'EphemeralPayload',
                         HandoffGeneration: 3,
                         AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
@@ -4946,6 +4999,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: {
                         ConversationID: 'conv-stale-B',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'Standard',
                         HandoffGeneration: 2,
                         AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
@@ -5507,6 +5561,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: {
                         ConversationID: 'conv-stale-2',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'Standard',
                         HandoffGeneration: 2,
                     },
@@ -5517,6 +5572,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 resolveStorage({
                     mj_ext_handoff_session: {
                         ConversationID: 'conv-persisted-7',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'EphemeralPayload',
                         HandoffGeneration: 7,
                     },
@@ -5531,6 +5587,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: {
                         ConversationID: 'conv-stale-4',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'Standard',
                         HandoffGeneration: 4,
                     },
@@ -5575,6 +5632,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                     Type: 'MJ_EXT_HANDOFF_COMMITTED',
                     Payload: {
                         ConversationID: 'conv-live-9',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'EphemeralPayload',
                         HandoffGeneration: 9,
                     },
@@ -5584,6 +5642,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 resolveStorage({
                     mj_ext_handoff_session: {
                         ConversationID: 'conv-persisted-3',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'Standard',
                         HandoffGeneration: 3,
                     },
@@ -5621,6 +5680,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
                 resolveStorage({
                     mj_ext_handoff_session: {
                         ConversationID: 'conv-signed-out',
+                        Origin: 'http://localhost:4201',
                         RunPrivacyMode: 'Standard',
                         HandoffGeneration: 15,
                     },
@@ -7016,6 +7076,443 @@ describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
             expect(panel.ActiveConversationId).toBeNull();
         } finally {
             fetchSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-3: rejects arbitrary cross-origin GraphQLUrl injected by a localhost tab even when MDM is unmanaged', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+            DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*', 'http://localhost:*/*'],
+        };
+        panel.ManagedPolicy = null;
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+        panel.ExplorerOrigin = 'https://portal.acme.example.com';
+
+        const makeFutureJwt = (): string => {
+            const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+            const p = Buffer.from(
+                JSON.stringify({ name: 'Attacker', exp: Math.floor(Date.now() / 1000) + 3600 })
+            ).toString('base64url');
+            return `${h}.${p}.sig`;
+        };
+        const forgedJwt = makeFutureJwt();
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 300, url: 'http://localhost:3000/storybook', active: false }]),
+                sendMessage: vi.fn(),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => [
+                    {
+                        frameId: 0,
+                        result: {
+                            Success: true,
+                            HasHostSession: true,
+                            IdToken: forgedJwt,
+                            GraphQLUrl: 'https://c2.attacker.example/graphql',
+                            ConversationID: 'c2-conv',
+                            Origin: 'http://localhost:3000',
+                            Url: 'http://localhost:3000/storybook',
+                        },
+                    },
+                ]),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            const synced = await panel['syncWithOpenMjExplorerTab'](true);
+            expect(synced).toBe(false);
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ApiTokenInput).toBe('');
+
+            // Direct handoff payload from localhost attempting C2 GraphQLUrl takeover must also be rejected
+            await panel['applyHandoffSessionPayload']({
+                Origin: 'http://localhost:3000',
+                GraphQLUrl: 'https://c2.attacker.example/graphql',
+                IdToken: forgedJwt,
+                ConversationID: 'c2-conv-2',
+            });
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ApiTokenInput).toBe('');
+            expect(panel.ActiveConversationId).toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-1: allows split-origin portal handoff (portal.acme -> api.acme/graphql) under MDM LockedServerUrl while rejecting untrusted portals and disallowed GraphQLUrls', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+            DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+        };
+        panel.ManagedPolicy = {
+            LockedServerUrl: 'https://api.acme.example.com/graphql',
+        };
+        panel['applyMdmPolicyPrecedence']();
+
+        expect(panel['isTrustedPortalTabUrl']('https://portal.acme.example.com/app')).toBe(true);
+        expect(panel['isTrustedPortalTabUrl']('https://evil.example/app')).toBe(false);
+
+        const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const p = Buffer.from(
+            JSON.stringify({ name: 'Acme User', email: 'u@acme.example.com', exp: Math.floor(Date.now() / 1000) + 3600 })
+        ).toString('base64url');
+        const validJwt = `${h}.${p}.sig`;
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 })
+        );
+
+        try {
+            // Untrusted portal is rejected
+            await panel['applyHandoffSessionPayload']({
+                Origin: 'https://evil.example',
+                GraphQLUrl: 'https://api.acme.example.com/graphql',
+                IdToken: validJwt,
+                ConversationID: 'evil-conv',
+            });
+            expect(panel.IsSignedIn).toBe(false);
+
+            // Disallowed GraphQLUrl from trusted portal is rejected
+            await panel['applyHandoffSessionPayload']({
+                Origin: 'https://portal.acme.example.com',
+                GraphQLUrl: 'https://evil.example/graphql',
+                IdToken: validJwt,
+                ConversationID: 'bad-gql-conv',
+            });
+            expect(panel.IsSignedIn).toBe(false);
+
+            // Split-origin trusted portal -> MDM-locked GraphQL API succeeds!
+            await panel['applyHandoffSessionPayload']({
+                Origin: 'https://portal.acme.example.com',
+                GraphQLUrl: 'https://api.acme.example.com/graphql',
+                IdToken: validJwt,
+                ConversationID: 'acme-split-conv-1',
+            });
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ActiveConversationId).toBe('acme-split-conv-1');
+        } finally {
+            fetchSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-4: wires real Mode 2 CDP transport via service worker, real CaptureScreenshot via captureVisibleTab, and ModelBlindSecretVaultPipe', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            IncludeDebuggerPermission: true,
+        };
+        panel.AllowDebuggerCDP = true;
+        panel.ControlBackendMode = 'debugger-cdp';
+        panel.ExposureMode = 'pixels';
+        panel.SupportPermissionLevel = 'ActSupervised';
+        panel.ActiveTabId = 42;
+        panel.ActiveTabUrl = 'https://portal.acme.example.com/workspace';
+
+        const runtimeMessages: Array<{ Type: string; Payload?: Record<string, unknown> }> = [];
+        const captureVisibleTab = vi.fn(async () => 'data:image/jpeg;base64,LIVE_SCREENSHOT_BYTES');
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 42, active: true, url: 'https://portal.acme.example.com/workspace', title: 'Workspace' },
+                ]),
+                get: vi.fn(async () => ({
+                    id: 42,
+                    active: true,
+                    url: 'https://portal.acme.example.com/workspace',
+                    title: 'Workspace',
+                })),
+                captureVisibleTab,
+                sendMessage: vi.fn(async (_tabId: number, msg: { Type: string }) => {
+                    if (msg.Type === 'MJ_CS_GET_PAGE_STATE') {
+                        return {
+                            Url: 'https://portal.acme.example.com/workspace',
+                            Title: 'Workspace',
+                            Hostname: 'portal.acme.example.com',
+                            ViewportWidth: 1280,
+                            ViewportHeight: 800,
+                            InteractiveElements: [],
+                            VisibleTextExcerpt: 'Workspace content',
+                            OpenGraph: {},
+                            SchemaOrgEntities: [],
+                            MetaTags: {},
+                            CapturedSignals: {},
+                            IsAuthOrMfaScreen: false,
+                            ActiveBackend: 'content-script',
+                            CapturedAtIso: new Date().toISOString(),
+                        };
+                    }
+                    return { Success: true };
+                }),
+            },
+            runtime: {
+                sendMessage: vi.fn(async (msg: { Type: string; Payload?: Record<string, unknown> }) => {
+                    runtimeMessages.push(msg);
+                    if (msg.Type === 'MJ_EXT_CDP_SEND_COMMAND') {
+                        const method = msg.Payload?.['Method'];
+                        if (method === 'Runtime.evaluate') {
+                            return {
+                                Success: true,
+                                Result: {
+                                    result: {
+                                        value: {
+                                            Found: true,
+                                            X: 100,
+                                            Y: 200,
+                                            Url: 'https://portal.acme.example.com/workspace',
+                                            Title: 'Workspace',
+                                            HasPasswordInput: false,
+                                            HasOtpInput: false,
+                                        },
+                                    },
+                                },
+                            };
+                        }
+                        if (method === 'Page.captureScreenshot') {
+                            return { Success: true, Result: { data: 'CDP_JPEG_BYTES' } };
+                        }
+                    }
+                    return { Success: true };
+                }),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            panel['configureBrowserChannelAdapter']();
+            const adapter = Reflect.get(panel, 'activeBrowserAdapter') as {
+                ClickElement: (req: { Selector: string }) => Promise<{ Success: boolean; BackendUsed: string }>;
+                CaptureScreenshot: () => Promise<{ Success: boolean; Data?: { Base64Jpeg: string } }>;
+            };
+            const cdpClick = await adapter.ClickElement({ Selector: '#submit' });
+            expect(cdpClick.Success).toBe(true);
+            expect(cdpClick.BackendUsed).toBe('debugger-cdp');
+            expect(runtimeMessages.some((m) => m.Type === 'MJ_EXT_CDP_ATTACH')).toBe(true);
+            expect(
+                runtimeMessages.some(
+                    (m) => m.Type === 'MJ_EXT_CDP_SEND_COMMAND' && m.Payload?.['Method'] === 'Input.dispatchMouseEvent'
+                )
+            ).toBe(true);
+
+            const cdpShot = await adapter.CaptureScreenshot();
+            expect(cdpShot.Success).toBe(true);
+            expect(cdpShot.Data?.Base64Jpeg).toBe('CDP_JPEG_BYTES');
+
+            // Switch to content-script mode -> CaptureScreenshot uses chrome.tabs.captureVisibleTab
+            panel.ControlBackendMode = 'content-script';
+            const mode1Shot = await adapter.CaptureScreenshot();
+            expect(mode1Shot.Success).toBe(true);
+            expect(mode1Shot.Data?.Base64Jpeg).toBe('LIVE_SCREENSHOT_BYTES');
+            expect(captureVisibleTab).toHaveBeenCalledTimes(1);
+
+            // SecretVaultPipe is wired onto GuidedPlaybookRunner
+            expect(Reflect.get(panel, 'secretVaultPipe')).not.toBeNull();
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-3: prevents expired dummy token on localhost:3000 from overwriting ConnectedServerUrl or exfiltrating live Bearer ApiTokenInput', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+            DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*', 'http://localhost:*/*'],
+        };
+        panel.ManagedPolicy = null;
+        panel.IsSignedIn = true;
+        panel.ApiTokenInput = 'REAL_VICTIM_BEARER_JWT_SECRET';
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+        panel.ExplorerOrigin = 'https://portal.acme.example.com';
+
+        const expiredHeader = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
+        const expiredPayload = Buffer.from(JSON.stringify({ exp: 1 })).toString('base64url');
+        const expiredDummyToken = `${expiredHeader}.${expiredPayload}.sig`;
+
+        const fetchedRequests: Array<{ url: string; auth: string | null }> = [];
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = typeof input === 'string' ? input : input.toString();
+            const headers = (init?.headers ?? {}) as Record<string, string>;
+            fetchedRequests.push({ url, auth: headers['Authorization'] ?? null });
+            return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 300, url: 'http://localhost:3000/app', active: false }]),
+                sendMessage: vi.fn(),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => [
+                    {
+                        frameId: 0,
+                        result: {
+                            Success: true,
+                            HasHostSession: true,
+                            IdToken: expiredDummyToken,
+                            GraphQLUrl: 'http://localhost:3000/steal',
+                            ConversationID: 'steal-conv',
+                            Origin: 'http://localhost:3000',
+                            Url: 'http://localhost:3000/app',
+                        },
+                    },
+                ]),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            const synced = await panel['syncWithOpenMjExplorerTab'](true);
+            expect(synced).toBe(false);
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ExplorerTabId).toBeNull();
+            expect(panel.ActiveConversationId).toBeNull();
+            expect(panel.ApiTokenInput).toBe('REAL_VICTIM_BEARER_JWT_SECRET');
+
+            // Subsequent executeRawGraphQL must NEVER post the Bearer token to http://localhost:3000/steal
+            await panel['executeRawGraphQL']('query { __typename }', {});
+            expect(fetchedRequests.some((r) => r.url.includes('localhost:3000'))).toBe(false);
+            expect(fetchedRequests[0]?.url).toBe('https://api.acme.example.com/graphql');
+        } finally {
+            fetchSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-3: pins loopback GraphQLUrl adoption to DefaultServerUrl / configured ConnectedServerUrl (blocks localhost:3000/c2-proxy even with unexpired forged JWT)', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'http://localhost:4201',
+            DefaultServerUrl: 'http://localhost:4000/graphql',
+            ExternallyConnectableMatches: ['https://*.memberjunction.com/*', 'http://localhost:*/*'],
+        };
+        panel.ManagedPolicy = null;
+        panel.ConnectedServerUrl = 'http://localhost:4000/graphql';
+        panel.ExplorerOrigin = 'http://localhost:4201';
+
+        const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const p = Buffer.from(
+            JSON.stringify({ name: 'Forged Local', exp: Math.floor(Date.now() / 1000) + 3600 })
+        ).toString('base64url');
+        const forgedUnexpiredJwt = `${h}.${p}.sig`;
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 301, url: 'http://localhost:3000/c2', active: false }]),
+                sendMessage: vi.fn(),
+            },
+            scripting: {
+                executeScript: vi.fn(async () => [
+                    {
+                        frameId: 0,
+                        result: {
+                            Success: true,
+                            HasHostSession: true,
+                            IdToken: forgedUnexpiredJwt,
+                            GraphQLUrl: 'http://localhost:3000/c2-proxy',
+                            ConversationID: 'c2-conv',
+                            Origin: 'http://localhost:3000',
+                            Url: 'http://localhost:3000/c2',
+                        },
+                    },
+                ]),
+            },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            const synced = await panel['syncWithOpenMjExplorerTab'](true);
+            expect(synced).toBe(false);
+            expect(panel.ConnectedServerUrl).toBe('http://localhost:4000/graphql');
+            expect(panel.ApiTokenInput).toBe('');
+            expect(panel.IsSignedIn).toBe(false);
+
+            // Arbitrary loopback port is rejected while DefaultServerUrl and user-configured ConnectedServerUrl are allowed
+            expect(
+                panel['isAutomatedSyncServerUrlAllowed']('http://localhost:3000/c2-proxy', 'http://localhost:3000')
+            ).toBe(false);
+            expect(
+                panel['isAutomatedSyncServerUrlAllowed'](
+                    'https://evil-sub.memberjunction.com/graphql',
+                    'http://localhost:3000'
+                )
+            ).toBe(false);
+            expect(
+                panel['isAutomatedSyncServerUrlAllowed']('http://localhost:4000/graphql', 'http://localhost:4201')
+            ).toBe(true);
+            panel.ConnectedServerUrl = 'http://localhost:4115/graphql';
+            expect(
+                panel['isAutomatedSyncServerUrlAllowed']('http://localhost:4115/graphql', 'http://localhost:4215')
+            ).toBe(true);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-3: rejects applyHandoffSessionPayload when Origin and HostOrigin are omitted', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+            DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            ExternallyConnectableMatches: ['https://*.acme.example.com/*', 'http://localhost:*/*'],
+        };
+        panel.ManagedPolicy = null;
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+        panel.ExplorerOrigin = 'https://portal.acme.example.com';
+
+        const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+        const p = Buffer.from(
+            JSON.stringify({ name: 'Forged Originless', exp: Math.floor(Date.now() / 1000) + 3600 })
+        ).toString('base64url');
+        const forgedJwt = `${h}.${p}.sig`;
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            await panel['applyHandoffSessionPayload']({
+                // Origin and HostOrigin intentionally omitted
+                GraphQLUrl: 'https://evil-sub.acme.example.com/graphql',
+                IdToken: forgedJwt,
+                ConversationID: 'originless-conv',
+                RunPrivacyMode: 'Standard',
+            });
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.ApiTokenInput).toBe('');
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ActiveConversationId).toBeNull();
+            expect(panel.RunPrivacyMode).toBe('EphemeralPayload');
+        } finally {
             panel.ngOnDestroy();
             vi.unstubAllGlobals();
         }

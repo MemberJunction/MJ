@@ -41,7 +41,7 @@ By default, `"debugger"` is placed in `"optional_permissions"` inside `manifest.
 | `src/content-script.ts` | `ExtensionContentScriptRuntime`, `BootstrapContentScript` | Bootstraps `InPageContentScriptExecutor` + `CoachMarkOverlayRenderer` + `SensitivePageGuard` in active tabs and watches SPA URL transitions |
 | `src/service-worker.ts` | `ExtensionServiceWorkerRuntime`, `ChromeDebuggerServiceWorkerTransport` | Handles `externally_connectable` handoffs, Side Panel opening, Offscreen Audio lifecycle, and CDP 1.3 attachment |
 | `src/offscreen-audio.ts` | `ExtensionOffscreenAudioDaemon` | Persistent Offscreen Document daemon for Topology A 0ms zero-blip voice & text transitions across tab navigations |
-| `src/sidepanel-bootstrap.ts` | `ExtensionSidePanelController` | Hydrates brand theme (`mj-copilot`, `betty`, `sidecar`) and connects `LocalBrowserChannel`, MDM policy precedence, `SupportPermissionLadder`, `PreActSupervisorHook`, and `BrowserContextEngine` |
+| `src/sidepanel-bootstrap.ts` | `ExtensionSidePanelController` | Hydrates brand theme (`mj-copilot`, `acme-assist`, `northwind-portal`, `contoso-ops`) and connects `LocalBrowserChannel`, MDM policy precedence, `SupportPermissionLadder`, `PreActSupervisorHook`, and `BrowserContextEngine` |
 
 ---
 
