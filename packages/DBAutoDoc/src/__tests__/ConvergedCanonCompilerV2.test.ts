@@ -7,10 +7,12 @@ import {
     ConvergedCanonCompilerV2,
     DetectOrderedTemporalKinks,
     DistillLosslessCanonBundle,
+    FormatInformationFieldPacket,
     GeneratorSetUnionRollup,
     IsExcludedFromCategoricalProfiling,
     NormalizeAndSanitizeFindings,
     SanitizeBucketLabel,
+    ShouldTestNumericKeyPair,
     VerifyZeroPiiArtifact,
     type QuotientUnitInput,
     type Stage2CompiledFinding,
@@ -489,5 +491,134 @@ describe('Step 9 v2 Converged — Stage 2B/3 Mechanical Sanitizer, Generator-Set
         expect(out.Bundle.proposedConcepts).toHaveLength(1);
         expect(out.Bundle.proposedConcepts[0].verifiedSubRules[0].VerificationReceipt).toContain('0 orphan orders');
         expect(out.Bundle.compilationMetrics.zeroPiiVerified).toBe(true);
+    });
+
+    it('retires intra-DB OtherPart partition evictions out of UK_valley while preserving true missing worlds and enforces non-empty questionForSME', () => {
+        const bundle = DistillLosslessCanonBundle({
+            Stage2: {
+                DatabaseName: 'EnterpriseDB',
+                OrganizationName: 'Enterprise',
+                SweepsRun: 1,
+                TotalProbesAttempted: 5,
+                TotalProbesSucceeded: 5,
+                OrgExecutiveSummary: 'Summary.',
+                InducedInvariantsV: [],
+                EmergentCancellations: [],
+                SystemicErrorRollups: [],
+                GraphReshapeDelta: {
+                    EvictedUnits: [
+                        {
+                            Unit: 'dbo.SHOPPING_SESSION',
+                            FromPartId: 'q0.p9',
+                            Destination: 'OtherPart',
+                            Reason: 'Belongs in Commerce Catalog (q0.p1).',
+                        },
+                    ],
+                    ReattachedUnits: [
+                        {
+                            Unit: 'dbo.SHOPPING_SESSION',
+                            TargetPartId: 'q0.p1',
+                            Evidence: '100% FK match to SHOPPING_EVENT.',
+                        },
+                    ],
+                    RegimeSplitRecommendations: [],
+                },
+                Findings: [
+                    {
+                        Track: 'UK_valley',
+                        Kind: 'missing-world',
+                        Title: 'Misplaced Shopping Session Fragment',
+                        Statement: 'SHOPPING_SESSION belongs in q0.p1, not q0.p9.',
+                        WhyItMatters: 'Partition alignment.',
+                        SupportingProbeIds: [],
+                        SupportingDocTitles: [],
+                        TargetUnits: ['dbo.SHOPPING_SESSION'],
+                        EvictUnitFromPart: 'dbo.SHOPPING_SESSION',
+                    },
+                    {
+                        Track: 'UK_valley',
+                        Kind: 'missing-world',
+                        Title: 'Missing World: External Support Helpdesk',
+                        Statement: 'Support ticket docs have zero backing tables in database.',
+                        WhyItMatters: 'Prevents hallucinated support counts.',
+                        SupportingProbeIds: [],
+                        SupportingDocTitles: ['HelpdeskDictionary.pdf'],
+                        TargetUnits: ['HelpdeskDictionary.pdf'],
+                    },
+                    {
+                        Track: 'UK_local',
+                        Kind: 'policy-fork',
+                        Title: 'Closed Multi-Currency Policy',
+                        Statement: 'Two currency rates exist without documented precedence.',
+                        WhyItMatters: 'Affects revenue totals.',
+                        SupportingProbeIds: ['p1.S1.P1'],
+                        SupportingDocTitles: [],
+                        TargetUnits: ['dbo.ExchangeRate'],
+                        QuestionForHuman: 'None',
+                    },
+                ],
+                Edges: [],
+                SanitizerNotes: [],
+            },
+            LlmGrouping: {
+                BusinessUnknownsUKLocal: [
+                    {
+                        Title: 'Closed Multi-Currency Policy',
+                        PlainEnglishTension: 'Two currency rates exist.',
+                        QuestionForSME: 'None',
+                        ImpactIfWrong: 'Revenue drift.',
+                        AbsorbedGeneratorIds: ['U1'],
+                    },
+                ],
+                MissingWorldsUKValley: [
+                    {
+                        Title: 'Partition Alignment: Shopping Session',
+                        PlainEnglishGap: 'Misplaced in wrong part.',
+                        RuntimeFenceForSkip: 'Relocate to q0.p1.',
+                        OnboardingRequest: 'None.',
+                        EvictedUnit: 'dbo.SHOPPING_SESSION',
+                        AbsorbedGeneratorIds: ['V1'],
+                    },
+                    {
+                        Title: 'Missing World: External Support Helpdesk',
+                        PlainEnglishGap: 'Zero helpdesk tables exist.',
+                        RuntimeFenceForSkip: 'Disclose helpdesk system is absent.',
+                        OnboardingRequest: 'Connect external helpdesk warehouse.',
+                        AbsorbedGeneratorIds: ['V2'],
+                    },
+                ],
+            },
+            TablesScanned: 20,
+            DocsScanned: 2,
+        });
+
+        // Intra-DB OtherPart eviction retired cleanly; true absent external world preserved!
+        expect(bundle.compilationMetrics.retiredPartitionRelocationsFromUKValley).toBe(1);
+        expect(bundle.missingExternalWorldsUKValley).toHaveLength(1);
+        expect(bundle.missingExternalWorldsUKValley[0].title).toContain('External Support Helpdesk');
+        // "None" replaced by a valid SME question!
+        expect(bundle.openBusinessDecisionsUKLocal).toHaveLength(1);
+        expect(bundle.openBusinessDecisionsUKLocal[0].questionForSME).not.toBe('None');
+        expect(bundle.openBusinessDecisionsUKLocal[0].questionForSME.length).toBeGreaterThan(20);
+    });
+
+    it('guards against sequential integer PK collisions and formats compact Information Field packets', () => {
+        expect(ShouldTestNumericKeyPair('VehicleID', 'LossControlSurveyID', 20, 20)).toBe(false);
+        expect(ShouldTestNumericKeyPair('ID', 'ID', 100, 100)).toBe(false);
+        expect(ShouldTestNumericKeyPair('ClaimID', 'ClaimID', 10, 10)).toBe(true);
+        expect(ShouldTestNumericKeyPair('ParentOrderId', 'OrderId', 50, 50)).toBe(true);
+
+        const packet = FormatInformationFieldPacket({
+            PartId: 'q0.p1',
+            PartLabel: 'Claims',
+            Tables: ['clm.Claim'],
+            DeadOrConstantByTable: { 'clm.Claim': ['UnusedCol(100% null)'] },
+            UnivariateSurprises: [],
+            TemporalKinks: [],
+            VerifiedEdges: [{ FromTable: 'clm.Claim', FromCol: 'PolicyID', ToTable: 'pol.Policy', ToCol: 'PolicyID', FromRows: 100, MatchedFromRows: 100, SurvivalRate: 1 }],
+            FunctionalSignals: [],
+        });
+        expect(packet).toBeDefined();
+        expect((packet!.VerifiedEdges as string[])[0]).toContain('100.0%');
     });
 });

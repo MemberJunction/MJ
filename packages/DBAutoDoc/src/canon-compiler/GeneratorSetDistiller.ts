@@ -225,12 +225,58 @@ export interface ConvergedCanonBundle extends CanonProposalBundle {
         emergentCancellationsCount: number;
         stage3RescuedKGenerators: number;
         stage3DroppedPlumbingCount: number;
+        retiredPartitionRelocationsFromUKValley: number;
         sanitizerConceptDemotions: number;
         zeroPiiVerified: boolean;
     };
 }
 
 const VALID_TRACKS = new Set<EpistemicTrack>(['K', 'UK_local', 'UK_valley', 'E']);
+
+function normalizeUnitKey(raw: string): string {
+    return raw.replace(/^tbl:/i, '').replace(/[\[\]]/g, '').trim().toLowerCase();
+}
+
+function ensureValidSmeQuestion(rawQ: unknown, title: string): string {
+    const cleaned = String(rawQ ?? '').trim();
+    if (cleaned.length < 10 || /^(?:none|n\/a|null|undefined|unknown|tbd)$/i.test(cleaned)) {
+        return `Clarify the authoritative organizational policy for "${title}".`;
+    }
+    return cleaned;
+}
+
+/**
+ * Pure predicate identifying UK_valley items that are actually intra-database Q0 -> Q1
+ * partition relocations (Destination === 'OtherPart' or ReattachedUnits) rather than
+ * genuinely absent external worlds or historical data cliffs.
+ */
+function buildRelocatedIntraDbUnitSet(delta: QuotientReshapeDelta | undefined): Set<string> {
+    const set = new Set<string>();
+    if (!delta) return set;
+    for (const ev of delta.EvictedUnits ?? []) {
+        if (ev.Destination === 'OtherPart' && ev.Unit) {
+            const norm = normalizeUnitKey(ev.Unit);
+            set.add(norm);
+            if (norm.includes('.')) set.add(norm.split('.').slice(1).join('.'));
+        }
+    }
+    for (const re of delta.ReattachedUnits ?? []) {
+        if (re.Unit) {
+            const norm = normalizeUnitKey(re.Unit);
+            set.add(norm);
+            if (norm.includes('.')) set.add(norm.split('.').slice(1).join('.'));
+        }
+    }
+    return set;
+}
+
+function isRelocatedIntraDbUnit(unit: string | undefined, relocatedSet: ReadonlySet<string>): boolean {
+    if (!unit || relocatedSet.size === 0) return false;
+    const norm = normalizeUnitKey(unit);
+    if (relocatedSet.has(norm)) return true;
+    if (norm.includes('.') && relocatedSet.has(norm.split('.').slice(1).join('.'))) return true;
+    return false;
+}
 
 function slug(s: unknown): string {
     return String(s ?? '')
@@ -638,7 +684,7 @@ export function DistillLosslessCanonBundle(params: {
             category: u.Category ?? 'metric-definition-clarification',
             priority: u.Priority ?? 'medium',
             tension: u.PlainEnglishTension,
-            questionForSME: u.QuestionForSME,
+            questionForSME: ensureValidSmeQuestion(u.QuestionForSME, u.Title),
             impactIfWrong: u.ImpactIfWrong,
             relatedTables: [...tables],
             supportingProbeIds: [...probes],
@@ -685,7 +731,7 @@ export function DistillLosslessCanonBundle(params: {
             category: 'metric-definition-clarification',
             priority: 'medium',
             tension: gen.Statement,
-            questionForSME: gen.QuestionForHuman ?? `Clarify the authoritative policy for "${gen.Title}".`,
+            questionForSME: ensureValidSmeQuestion(gen.QuestionForHuman, gen.Title),
             impactIfWrong: gen.WhyItMatters,
             relatedTables: gen.TargetUnits,
             supportingProbeIds: gen.SupportingProbeIds,
@@ -708,14 +754,30 @@ export function DistillLosslessCanonBundle(params: {
         });
     }
 
+    // Reserve UK_valley strictly for genuinely absent external worlds or historical cliffs:
+    // auto-retire any item whose evicted unit was relocated intra-DB (`Destination === 'OtherPart'` or `ReattachedUnits`).
+    const relocatedIntraDbUnits = buildRelocatedIntraDbUnitSet(Stage2.GraphReshapeDelta);
+    let retiredPartitionRelocations = 0;
+
     const valItems: ConvergedCanonBundle['missingExternalWorldsUKValley'] = [];
     for (const v of LlmGrouping.MissingWorldsUKValley ?? []) {
         let bounds = v.SocketBounds;
+        let evictedUnit = v.EvictedUnit;
+        const absorbedTargets: string[] = [];
         for (const h of v.AbsorbedGeneratorIds ?? []) {
             const gen = vByHandle.get(h);
             if (!gen) continue;
             absorbedV.add(h);
             if (!bounds && gen.SocketBounds) bounds = gen.SocketBounds;
+            if (!evictedUnit && gen.EvictUnitFromPart) evictedUnit = gen.EvictUnitFromPart;
+            absorbedTargets.push(...gen.TargetUnits);
+        }
+        const isIntraDbRelocation =
+            isRelocatedIntraDbUnit(evictedUnit, relocatedIntraDbUnits) ||
+            (absorbedTargets.length > 0 && absorbedTargets.every((t) => isRelocatedIntraDbUnit(t, relocatedIntraDbUnits)));
+        if (isIntraDbRelocation) {
+            retiredPartitionRelocations++;
+            continue;
         }
         valItems.push({
             socketId: `ukv:${orgSlug}:${valItems.length + 1}-${slug(v.Title)}`,
@@ -725,12 +787,19 @@ export function DistillLosslessCanonBundle(params: {
             gap: v.PlainEnglishGap,
             runtimeFenceForSkip: v.RuntimeFenceForSkip,
             onboardingRequest: v.OnboardingRequest,
-            ...(v.EvictedUnit ? { evictedUnitFromQ0: v.EvictedUnit } : {}),
+            ...(evictedUnit ? { evictedUnitFromQ0: evictedUnit } : {}),
             ...(bounds ? { socketBounds: bounds } : {}),
         });
     }
     for (const [h, gen] of vByHandle.entries()) {
         if (absorbedV.has(h)) continue;
+        const isIntraDbRelocation =
+            isRelocatedIntraDbUnit(gen.EvictUnitFromPart, relocatedIntraDbUnits) ||
+            (gen.TargetUnits.length > 0 && gen.TargetUnits.every((t) => isRelocatedIntraDbUnit(t, relocatedIntraDbUnits)));
+        if (isIntraDbRelocation) {
+            retiredPartitionRelocations++;
+            continue;
+        }
         valItems.push({
             socketId: `ukv:${orgSlug}:${valItems.length + 1}-${slug(gen.Title)}`,
             isFact: false,
@@ -790,6 +859,7 @@ export function DistillLosslessCanonBundle(params: {
             emergentCancellationsCount: params.EmergentCancellationsCount ?? Stage2.EmergentCancellations.length,
             stage3RescuedKGenerators: rescuedK,
             stage3DroppedPlumbingCount: droppedPlumbing.size,
+            retiredPartitionRelocationsFromUKValley: retiredPartitionRelocations,
             sanitizerConceptDemotions: demotedCount,
             zeroPiiVerified: true,
         },

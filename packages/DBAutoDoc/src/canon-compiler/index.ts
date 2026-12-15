@@ -114,3 +114,14 @@ export {
     type RootMendeleevInput,
     type RootMendeleevOutput,
 } from './ConvergedCanonCompilerV2.js';
+export {
+    ProfileSqlServerInformationField,
+    ShouldTestNumericKeyPair,
+    type SqlServerInfoFieldOptions,
+} from './SqlServerInformationFieldProfiler.js';
+export {
+    CreateGeminiConvergedTransport,
+    FormatInformationFieldPacket,
+    type GeminiConvergedTransportConfig,
+    type GeminiTokenUsageEvent,
+} from './GeminiConvergedTransport.js';
