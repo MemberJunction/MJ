@@ -103,7 +103,7 @@ describe('R1 — public class members are PascalCase', () => {
     });
 });
 
-describe('R2 — private members are camelCase, protected is not checked', () => {
+describe('R2 — private and protected members are camelCase (inherited base contracts exempt)', () => {
     it('flags a private PascalCase method', async () => {
         writePackage('a', { 'a.ts': 'export class A {\n    private LoadData(): void {}\n}' });
         expect(await messages()).toEqual([
@@ -125,13 +125,29 @@ describe('R2 — private members are camelCase, protected is not checked', () =>
         expect((await run()).Violations).toEqual([]);
     });
 
-    it('does NOT flag protected PascalCase — it is MJ’s template-method pattern', async () => {
-        // BaseAction.InternalRunAction and friends. Subclasses cannot deviate from the parent's
-        // casing, so enforcing camelCase here would demand a breaking rename of the framework.
+    it('flags standalone protected PascalCase members and suggests camelCase', async () => {
         writePackage('a', {
-            'a.ts': 'export abstract class A {\n    protected abstract InternalRunAction(): void;\n    protected AdditionalLoading(): void {}\n}',
+            'a.ts': 'export class A {\n    protected BuildHelper(): void {}\n    protected _CachedCount = 0;\n    protected validHelper(): void {}\n    protected static readonly MAX_RETRIES = 3;\n}',
         });
-        expect((await run()).Violations).toEqual([]);
+        expect(await messages()).toEqual([
+            'protected member "BuildHelper" is PascalCase — protected members are camelCase; rename to "buildHelper"',
+            'protected member "_CachedCount" is PascalCase — protected members are camelCase; rename to "_cachedCount"',
+        ]);
+    });
+
+    it('exempts protected overrides matching an inherited base-class contract or known MJ base hook', async () => {
+        writePackage('base', {
+            'base.ts': 'export abstract class CustomBase {\n    // case-violation-ok-legacy-back-compat: grandfathered base hook\n    protected abstract RunCustomStep(): void;\n}',
+        });
+        writePackage('sub', {
+            'sub.ts':
+                'export class MySub extends CustomBase {\n    protected RunCustomStep(): void {}\n    protected LocalHelper(): void {}\n}\n' +
+                'export class MyAction extends BaseAction {\n    protected async InternalRunAction(): Promise<void> {}\n}',
+        });
+        const result = await run();
+        expect(result.Violations.map((v) => v.Message)).toEqual([
+            'protected member "LocalHelper" is PascalCase — protected members are camelCase; rename to "localHelper"',
+        ]);
     });
 });
 
@@ -165,9 +181,38 @@ describe('R3/R4 — exported symbols are PascalCase', () => {
         ]);
     });
 
-    it('does not flag a non-exported function', async () => {
-        writePackage('a', { 'a.ts': 'function helper(): void {}\nexport const X = helper;' });
+    it('accepts camelCase non-exported functions and flags PascalCase non-exported functions', async () => {
+        writePackage('a', {
+            'a.ts':
+                'function helper(): void {}\n' +
+                'function BuildPayload(): void {}\n' +
+                'const ParseRow = () => {};\n' +
+                'const formatCell = () => {};\n' +
+                'export const X = [helper, formatCell, BuildPayload, ParseRow];',
+        });
+        expect(await messages()).toEqual([
+            'non-exported function "BuildPayload" is not camelCase — internal functions are camelCase; rename to "buildPayload"',
+            'non-exported function "ParseRow" is not camelCase — internal functions are camelCase; rename to "parseRow"',
+        ]);
+    });
+
+    it('keeps non-exported PascalCase functions that are re-exported via export { ... } as valid PascalCase exports', async () => {
+        writePackage('a', {
+            'a.ts': 'function ExportedHelper(): void {}\nexport { ExportedHelper };',
+        });
         expect((await run()).Violations).toEqual([]);
+    });
+
+    it('exempts non-exported PascalCase React JSX components in .tsx while still flagging plain .tsx helpers', async () => {
+        writePackage('a', {
+            'view.tsx':
+                'function HeaderBanner() { return <div>Hi</div>; }\n' +
+                'function FormatLabel(s: string) { return s.trim(); }\n' +
+                'export function App() { return <HeaderBanner />; }',
+        });
+        expect(await messages()).toEqual([
+            'non-exported function "FormatLabel" is not camelCase — internal functions are camelCase; rename to "formatLabel"',
+        ]);
     });
 });
 
@@ -305,6 +350,24 @@ describe('the reviewed-exception marker', () => {
     it('works on exported functions too', async () => {
         writePackage('a', { 'a.ts': '// case-violation-ok-legacy-back-compat: matches the upstream API\nexport function useAuth0Auth(): void {}' });
         expect((await run()).Violations).toEqual([]);
+    });
+
+    it('rejects a bare marker with no reason', async () => {
+        writePackage('a', { 'a.ts': '// case-violation-ok-legacy-back-compat\nexport function useAuth0Auth(): void {}' });
+        expect((await run()).Violations).toHaveLength(1);
+    });
+
+    it('grandfathers all members of an exported interface, type alias, or enum when marked on the header line above', async () => {
+        writePackage('a', {
+            'a.ts':
+                '// case-violation-ok-legacy-back-compat: published v6 wire contract\n' +
+                'export interface LegacyWire {\n    access_token: string;\n    expiresIn: number;\n}\n' +
+                '// case-violation-ok-legacy-back-compat: published v6 union shape\n' +
+                'export type LegacyOptions = { retryCount: number; nested: { innerVal: string } };\n' +
+                '// case-violation-ok-legacy-back-compat: published v6 enum\n' +
+                'export enum LegacyStatus { inFlight }',
+        });
+        expect((await run({ enforceTypeMembers: true })).Violations).toEqual([]);
     });
 });
 
@@ -622,9 +685,13 @@ describe('constructor parameter properties are class members', () => {
         ]);
     });
 
-    it('does not check a protected parameter property, consistent with protected members', async () => {
-        writePackage('a', { 'a.ts': 'export class A {\n    constructor(protected Metadata: Meta) {}\n}' });
-        expect((await run()).Violations).toEqual([]);
+    it('flags a PascalCase protected parameter property and accepts camelCase', async () => {
+        writePackage('a', {
+            'a.ts': 'export class A {\n    constructor(protected Service: Svc, protected helper: Hlp) {}\n}',
+        });
+        expect(await messages()).toEqual([
+            'protected parameter property "Service" is PascalCase — protected members are camelCase; rename to "service"',
+        ]);
     });
 });
 

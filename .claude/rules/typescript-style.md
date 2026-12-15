@@ -234,11 +234,11 @@ public static readonly DEFAULT_IDLE_TTL_MS = 24 * 60 * 60 * 1000; // 24h fallbac
 - No explicit `any` types - see above
 - Prefer union types over enums for better package exports (e.g., `type Status = 'active' | 'inactive'` instead of `enum Status`)
 - Prefer object shorthand syntax
-- Follow existing naming conventions. **Pick a member's case by its visibility first** — public → PascalCase, `private` → camelCase, a new `protected` extension point → PascalCase — and treat SCREAMING_SNAKE as an allowed alternative for any constant. **An override always keeps its parent's casing** (some base classes, e.g. `BaseDashboard.initDashboard()`, have camelCase protected hooks), so check the base class before naming a `protected` member. `static` and `readonly` never change the case: a `public static` member is PascalCase, but a `private static readonly` is `maxEntries` or `MAX_ENTRIES`, **never** `MaxEntries`.
+- Follow existing naming conventions. **Pick a member's case by its visibility first** — public API surface → PascalCase, internal (`private`, `protected`, non-exported module functions) → camelCase — and treat SCREAMING_SNAKE as an allowed alternative for constants. **An override always keeps its parent's casing** (grandfathered legacy base classes such as `BaseAction.InternalRunAction` keep PascalCase; all new `protected` members and non-overridden helpers use camelCase). `static` and `readonly` never change the case: a `public static` member is PascalCase, but a `private static readonly` or `protected static readonly` is `maxEntries` or `MAX_ENTRIES`, **never** `MaxEntries`.
   - PascalCase for classes and interfaces
   - **PascalCase for public class members** (properties, methods, `@Input()`, `@Output()`) — and remember TypeScript's default visibility is *public*, so a member with **no** access modifier follows this rule too
-  - **camelCase for `private` class members** (a leading `_` is fine — `_config` backing a `public get Config()` is idiomatic)
-  - **PascalCase for `protected` extension points** — see the carve-out below; `protected` is NOT camelCase in MJ
+  - **camelCase for `private` and `protected` class members** (a leading `_` is fine — `_config` backing a `public get Config()` is idiomatic; overrides of grandfathered PascalCase base hooks stay exempt)
+  - **camelCase for non-exported module-level functions** (`function buildHelper()`, `const parseRow = () => ...`; React JSX function components in `.tsx` files remain PascalCase)
   - **PascalCase for exported functions, classes, interfaces, types and enums**; exported value `const`s are PascalCase or `SCREAMING_SNAKE`
   - `SCREAMING_SNAKE_CASE` is allowed for constants at any visibility — an alternative to the case above, not a third option for privates (a private constant is camelCase or SCREAMING_SNAKE, never PascalCase)
   - camelCase for local variables and function parameters
@@ -254,7 +254,7 @@ public static readonly DEFAULT_IDLE_TTL_MS = 24 * 60 * 60 * 1000; // 24h fallbac
 
 ### Class Member Naming Convention (IMPORTANT)
 
-MemberJunction uses **PascalCase for all public class members** and **camelCase for `private` members**. `protected` members are PascalCase when they are inherited extension points — see the carve-out below. This applies to:
+MemberJunction uses **PascalCase for all public API surface** and **camelCase for internal members (`private`, `protected`, and non-exported module functions)**. Overrides of legacy PascalCase base hooks keep their parent’s casing. This applies to:
 
 ```typescript
 // ✅ CORRECT - MemberJunction naming convention
@@ -286,8 +286,8 @@ export class MyComponent {
     // Private methods - camelCase
     private buildColumnDefs(): void { }
 
-    // Protected extension points - PascalCase (see the carve-out below)
-    protected ApplyVisualConfig(): void { }
+    // Protected members - camelCase (overrides of legacy PascalCase base hooks keep parent casing)
+    protected applyVisualConfig(): void { }
 }
 
 // ❌ WRONG - Standard TypeScript convention (not used in MJ)
@@ -305,9 +305,8 @@ export class MyService {
 ```
 
 **Don't copy a neighbor's casing without checking its visibility.** A public static member next to
-your new one is PascalCase because it is public; that says nothing about a `private` constant you add
-beside it. After adding or renaming class members, run `pnpm run check:naming` — it checks public and
-private members but not `protected`, so for a protected member check the base class yourself.
+your new one is PascalCase because it is public; that says nothing about a `private` or `protected` constant you add
+beside it. After adding or renaming symbols, run `pnpm run check:naming`.
 
 **Why this matters:**
 - Consistency across the entire MemberJunction codebase
@@ -315,23 +314,23 @@ private members but not `protected`, so for a protected member check the base cl
 - Matches the naming style used in MJ's generated entity classes
 - HTML template bindings must match the PascalCase property names
 
-#### 🚨 `protected` is PascalCase, not camelCase
+#### `protected` and non-exported functions are `camelCase` (legacy base overrides exempt)
 
-MJ's base classes declare **PascalCase protected extension points**, and an override must match the
-parent's casing exactly. `BaseAction.InternalRunAction` is overridden ~300 times;
-`BaseEngine.AdditionalLoading`, `BaseResourceComponent.OnQueryParamsChanged` and `ProviderToUse` are
-the same shape. This is the template-method pattern and it is load-bearing, so **write new protected
-extension points in PascalCase** and never "fix" an existing one — renaming it breaks every subclass.
-
-The `private`/`protected` split is therefore not symmetric: `private` has no inheritance contract to
-honour, so it stays camelCase and is the only half the gate enforces.
+Write all new `protected` members, `protected` parameter properties, and non-exported module-level
+functions in `camelCase` (React JSX components in `.tsx` files remain PascalCase). Legacy
+PascalCase base-class extension points (`BaseAction.InternalRunAction`, `BaseEngine.AdditionalLoading`,
+`BaseResourceComponent.OnQueryParamsChanged`, `ProviderToUse`) are grandfathered on their base
+declarations with `// case-violation-ok-legacy-back-compat: <reason>`, and all subclass overrides
+are automatically exempt via base-contract inheritance.
 
 ```typescript
 export class MyAction extends BaseAction {
-    protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> { }  // ✅ matches the base
+    protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> { }  // ✅ inherited legacy base contract
+    protected buildQueryFilter(): string { return ''; }                                          // ✅ new protected helper → camelCase
     private buildPayload(): Payload { }                                                          // ✅ camelCase
     private BuildPayload(): Payload { }                                                          // ❌ flagged
 }
+function parseInternalRow(row: unknown): void { }                                                // ✅ non-exported function → camelCase
 ```
 
 #### Exported members are API surface too
@@ -361,11 +360,9 @@ export const TERMINAL_STATUSES = ['Complete'];           // ✅ value const — 
 
 #### The gate
 
-Enforced on every PR by the `naming-conventions` standard — an AST pass over every `.ts` file.
-Severity says whether a **compatible fix exists**: anything a deprecated stub can fix — class
-members, exported functions and consts — is an `error` and fails the build. Members of an exported
-data shape are a `warn`, because an interface is erased at compile time, so there is no carrier for
-a stub and no rename that keeps consumers compiling.
+Enforced on every PR by the `naming-conventions` standard — a streamed AST pass over every `.ts` / `.tsx` file.
+MJ sets `enforceTypeMembers: true` in `.mj-standards.json`, so public members, exported types/members,
+exported functions/consts, `private`/`protected` members, and non-exported functions are all enforced at `error`.
 
 **The fix is a rename plus a deprecated stub**, which is what the gate is built around:
 

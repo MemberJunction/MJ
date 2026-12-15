@@ -4,43 +4,32 @@
  * Enforces the convention documented in the MJ repo's `.claude/rules/typescript-style.md`, which is
  * deliberately inverted from ordinary TypeScript style:
  *
- *   public class members      PascalCase      `public IsLoading`, `@Input() QueryId`
- *   private class members     camelCase       `private destroy$`, `private _internalState`
- *   exported functions        PascalCase      `export function EscapeSQLString()`
- *   exported types            PascalCase      classes, interfaces, type aliases, enums
+ *   public class members        PascalCase      `public IsLoading`, `@Input() QueryId`
+ *   exported types & members    PascalCase      interfaces, type literals, enums, classes
+ *   exported functions & consts PascalCase      `export function EscapeSQLString()` (SCREAMING_SNAKE allowed for value constants)
+ *   private class members       camelCase       `private destroy$`, `private _internalState`
+ *   protected class members     camelCase       `protected buildPayload()` (inherited base-class contracts exempt)
+ *   non-exported functions      camelCase       `function buildHelper()`, `const parseRow = () => ...`
  *
  * ## Why an AST and not a regex
  *
  * The rule keys off information only a parser has. Visibility is the obvious part — TypeScript's
  * default is *public*, so `foo()` with no modifier is a public member and must be PascalCase, which
- * no regex can tell from a local function. But the exemptions matter more: whether a member
- * implements a framework contract depends on its class's heritage clause, and whether it carries
- * `@HostListener` depends on its decorators. A text-matching gate gets those wrong in both
- * directions, and a gate with false positives gets switched off.
+ * no regex can tell from a local function. The exemptions matter even more: whether a member
+ * implements or overrides a base contract depends on heritage clauses, whether it carries
+ * `@HostListener` depends on decorators, and whether a `.tsx` function is a React component
+ * depends on whether it renders JSX.
  *
- * Parsing is syntax-only — `createSourceFile` per file, no `Program`, no type checker. There is no
- * root tsconfig in MJ that could build a repo-wide `Program` (the two at the root are bare
- * `compilerOptions` bases with no `include`/`references`), and a `Program` per package tsconfig
- * across 300+ packages is far too slow for a PR gate. Everything this rule needs is syntactic, so a
- * full-repo pass over ~7,900 files runs in well under a minute (about 44s on a developer laptop),
- * against the many minutes a type-aware pass would take.
- *
- * ## What it deliberately does not check
- *
- * - **`protected` members.** MJ's own base classes declare PascalCase protected extension points —
- *   `BaseAction.InternalRunAction` (overridden 300+ times), `BaseEngine.AdditionalLoading`,
- *   `BaseResourceComponent.OnQueryParamsChanged`, `ProviderToUse`. That is the template-method
- *   pattern, it is load-bearing, and subclasses cannot deviate from the parent's casing. The
- *   documented "camelCase for private/protected" rule is simply wrong for the protected half.
- *
- * Constructor parameter properties and interface / type-literal members WERE on this list while the
- * rule was being rolled out. Both are checked now — `checkParameterProperties` and
- * `checkTypeMembers` — and both are covered by tests.
+ * Parsing is syntax-only and **streamed file-by-file** — Pass 1 collects class/interface heritage
+ * and exported-symbol indexes one file at a time (without retaining ASTs or parent pointers), and
+ * Pass 2 parses, checks, and immediately releases each `SourceFile`. Peak heap across ~9,200 files
+ * stays under ~400 MB instead of holding ~9,200 ASTs simultaneously (~3.9 GB) and OOMing under
+ * Node's default 4 GB heap.
  *
  * @module @memberjunction/standards
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import type * as TSApi from 'typescript';
 import type { CheckContext, CheckResult, Severity, StandardCheck, Violation } from '../types.js';
@@ -59,15 +48,10 @@ let typeScriptLoad: Promise<TypeScriptApi | null> | undefined;
  * Resolve `typescript`, or `null` if the host repo does not have it.
  *
  * A dynamic import under category 2 of the repo's dynamic-import rule — an **optional peer
- * dependency**, declared as such in this package's `package.json`. This package is installed into
- * client repos to run in their CI, and pinning a hard `typescript` version there is exactly the
- * dependency conflict the "no runtime dependencies" design note exists to avoid. Every repo that
- * has TypeScript source already has the compiler; one that does not has nothing for this check to
- * read, so a clean skip is the right answer rather than a failed install.
- *
- * Memoized, so a run parses the module once rather than per file.
+ * dependency**, declared as such in this package's `package.json`.
  */
 function loadTypeScript(): Promise<TypeScriptApi | null> {
+    // dynamic-import: optional peer dependency (typescript) loaded lazily so repos without tsc skip cleanly
     typeScriptLoad ??= import('typescript')
         .then((mod) => ((mod as { default?: TypeScriptApi }).default ?? mod) as TypeScriptApi)
         .catch(() => null);
@@ -83,24 +67,12 @@ const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts'] as const;
 /**
  * The parse mode for a file, by extension.
  *
- * A `.tsx` file parsed as plain TS does not fail — it silently misparses. `<Rect x={3} y={3} />`
- * becomes a chain of comparison and type-assertion expressions, and the attribute names surface as
- * declarations the check then reports: `exported const "y" is neither PascalCase nor
- * SCREAMING_SNAKE_CASE`, at a line holding no declaration at all. Every such finding is a false
- * positive, and no marker can silence one, because there is nothing there to mark.
+ * A `.tsx` file parsed as plain TS silently misparses JSX tags as comparisons/assertions.
  */
 function scriptKindFor(ts: TypeScriptApi, file: string): TSApi.ScriptKind {
     return file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
 }
 
-/**
- * Directories never descended into.
- *
- * `generated` and `.claude` are the two that actually matter here. Committed CodeGen output is
- * regenerated from a template, so a finding in it is unfixable in place — the fix belongs in the
- * generator — and `mj codegen` would revert any edit on its next run. `.claude/worktrees` holds
- * full duplicate checkouts of the repo, which would double every count.
- */
 const SKIP_DIRS = new Set([
     'node_modules',
     'dist',
@@ -114,6 +86,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 const ALLOW_MARKER = 'case-violation-ok-legacy-back-compat';
+const ALLOW_MARKER_WITH_REASON = /case-violation-ok-legacy-back-compat:\s*\S/;
 
 const DECLARATION_FILE = /\.d\.[mc]?ts$/;
 const TEST_FILE = /\.(test|spec)\.[mc]?tsx?$/;
@@ -130,11 +103,6 @@ export function IsPascalCase(name: string): boolean {
 
 /**
  * `MAX_ROWS`, `PREFS_KEY`, `URL` — a constant, not a misnamed member.
- *
- * Accepted wherever a capital would otherwise be a violation, because SCREAMING_SNAKE for constants
- * is universal and MJ uses it heavily: 419 private `static readonly` fields and 700+ exported
- * `const`s. A literal reading of "private members are camelCase" would flag every one of them, and
- * that alone would have made the rule unadoptable.
  */
 export function IsScreamingSnake(name: string): boolean {
     return (/^[A-Z][A-Z0-9_]*$/.test(name) && name.includes('_')) || /^[A-Z][A-Z0-9]{1,}$/.test(name);
@@ -142,10 +110,6 @@ export function IsScreamingSnake(name: string): boolean {
 
 /**
  * The PascalCase form of a name, for the "rename to …" half of a message.
- *
- * Splits on `_` and `-` so `output_config` suggests `OutputConfig` rather than `Output_config`,
- * which is what a naive first-character uppercase produces and which is not PascalCase at all — a
- * suggestion that is itself a violation teaches the reader the wrong rule.
  */
 export function SuggestPascalCase(name: string): string {
     const parts = name.replace(/^[^A-Za-z0-9]+/, '').split(/[_-]+/).filter(Boolean);
@@ -153,25 +117,33 @@ export function SuggestPascalCase(name: string): string {
     return parts.map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
 }
 
-/**
- * Is this name owned by a spec or framework that uses a `$` sigil?
- *
- * `$schema` is the JSON Schema keyword; `$`-prefixed members are conventional in several ecosystems.
- * The sigil is not a casing choice, and PascalCasing it would break the thing that reads it.
- */
+/** The camelCase form of a name, preserving any leading underscores. */
+function suggestCamelCase(name: string): string {
+    return name.replace(/^(_*)([A-Z])/, (_, u: string, c: string) => u + c.toLowerCase());
+}
+
+/** Is this name owned by a spec or framework that uses a `$` sigil? */
 function isSigilName(name: string): boolean {
     return name.startsWith('$');
 }
 
 /**
- * `destroy$`, `_internalState` — the shape a private member must have.
- *
- * The optional leading underscore is deliberate: `private _config` paired with `public get Config()`
- * is the documented backing-field idiom and appears ~1,960 times. Both it and the bare form are
- * correct; this check does not try to normalise between them.
+ * `destroy$`, `_internalState` — the shape an internal (`private` / `protected` / non-exported) symbol must have.
  */
 export function IsPrivateShaped(name: string): boolean {
     return /^_*[a-z$]/.test(name);
+}
+
+/**
+ * Check for `// case-violation-ok-legacy-back-compat: <reason>` on `lineNumber` or the line directly above it.
+ *
+ * Requires a non-empty `: <reason>` after the marker, matching `global-provider-ok: <reason>`.
+ */
+function hasLegacyMarkerNear(lines: string[], lineNumber: number): boolean {
+    if (!HasMarkerNear(lines, lineNumber, ALLOW_MARKER)) return false;
+    const own = lines[lineNumber - 1] ?? '';
+    const above = lineNumber >= 2 ? (lines[lineNumber - 2] ?? '') : '';
+    return ALLOW_MARKER_WITH_REASON.test(own) || ALLOW_MARKER_WITH_REASON.test(above);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -183,43 +155,21 @@ const ANGULAR_LIFECYCLE = /^ng[A-Z]/;
 
 /** Members a JS runtime, the DOM, or a framework invokes by an exact lowercase name. */
 const PLATFORM_CONTRACT = new Set([
-    // JS / JSON protocols
     'toJSON', 'toString', 'valueOf',
-    // Angular ControlValueAccessor + PipeTransform
     'writeValue', 'registerOnChange', 'registerOnTouched', 'setDisabledState', 'transform',
-    // Angular guards / interceptors
     'canActivate', 'intercept',
-    // Custom elements / Lit
     'connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'observedAttributes', 'render',
-    // Disposable
     'dispose',
-    // Node stream internals. Node calls these by exact name on the instance, so a `@deprecated`
-    // stub still works — but it makes the deprecated member the load-bearing one, which inverts
-    // what the tag means. `Transform`/`Flush`/`Read` are ordinary MJ names and stay checked; only
-    // the underscore protocol hooks are the contract.
     '_transform', '_flush', '_read', '_write', '_writev', '_final', '_destroy', '_construct',
 ]);
 
-/**
- * React calls these by exact name. The two statics are the dangerous ones: React reads them
- * into a local and calls them UNBOUND (`var f = fiber.type.getDerivedStateFromError; f(error)`),
- * so a `@deprecated` stub forwarding through `this` throws instead of delegating — and for
- * `getDerivedStateFromError` it throws while handling a child's error, unmounting the tree.
- *
- * These are exempt unconditionally rather than behind a `React.Component` heritage test, because
- * a boundary built against an injected React (`extends (React as any).Component`) has no typed
- * base class for the contract index to see.
- */
+/** React lifecycle methods and statics invoked by exact name. */
 const REACT_LIFECYCLE = new Set([
-    // Statics — invoked unbound, so a delegating stub cannot work at all
     'getDerivedStateFromError', 'getDerivedStateFromProps',
-    // Instance lifecycle
     'componentDidCatch', 'componentDidMount', 'componentDidUpdate', 'componentWillUnmount',
     'shouldComponentUpdate', 'getSnapshotBeforeUpdate',
-    // Legacy lifecycle, still honoured by React
     'componentWillMount', 'componentWillReceiveProps', 'componentWillUpdate',
     'UNSAFE_componentWillMount', 'UNSAFE_componentWillReceiveProps', 'UNSAFE_componentWillUpdate',
-    // Statics React reads off the class
     'defaultProps', 'displayName', 'contextType', 'contextTypes', 'propTypes',
 ]);
 
@@ -239,20 +189,65 @@ const EXEMPT_MEMBER_DECORATORS = new Set(['HostListener', 'HostBinding']);
 const MJ_SYSTEM_PREFIX = '__mj_';
 
 /**
+ * Legacy PascalCase `protected` extension points declared on MJ framework base classes that
+ * downstream repositories extend (where the base class lives in `node_modules/@memberjunction/*`
+ * rather than in the repo itself). Checked ONLY when the class has an `extends` clause.
+ */
+const MJ_PROTECTED_BASE_CONTRACTS = new Set([
+    'AdditionalLoading',
+    'AllowRefresh',
+    'AllowRefreshCheck',
+    'Authorize',
+    'Base',
+    'BuildSavePlan',
+    'CheckPermissionsOrSkipAll',
+    'DefaultLogCategory',
+    'DefaultModel',
+    'DefaultPromptName',
+    'DoCreateMeeting',
+    'DoDecide',
+    'DoDeleteMeeting',
+    'DoGetMeetingOwner',
+    'DoUpdateMeeting',
+    'Domain',
+    'EngineDefaultResultType',
+    'GetCurrentUser',
+    'GetDerivedStateCensus',
+    'GetEndpointURL',
+    'HandleIndividualBaseEntityEvent',
+    'HandleIndividualEvent',
+    'InternalExecute',
+    'InternalExecuteQueryFromSpec',
+    'InternalGetEntityRecordName',
+    'InternalGetEntityRecordNames',
+    'InternalRunAction',
+    'InternalRunQueries',
+    'InternalRunQuery',
+    'InternalRunView',
+    'InternalRunViews',
+    'InternalSaveRecord',
+    'Metadata',
+    'NotifyDataChange',
+    'Now',
+    'OnInitialize',
+    'OnOpen',
+    'OnQueryParamsChanged',
+    'ProviderName',
+    'ProviderToUse',
+    'Reconnect',
+    'ResolveConfig',
+    'SegmentCore',
+    'SendRequest',
+    'ServiceName',
+    'SetProvider',
+    'UpdateQueryParams',
+    'ValidateCredential',
+]);
+
+/**
  * Every line that carries the NAME of a `@deprecated` declaration.
  *
- * This is the exclusion that makes the cleanup possible. The fix for a violating public symbol is
- * to rename it and leave the old name behind as a deprecated stub delegating to the new one — so
- * the old name is *supposed* to keep its old casing, and flagging it would make the fix itself a
- * violation. MJ already writes exactly this shim (`SQLServerDataProvider.ts:424` is a literal
- * camelCase/PascalCase deprecated pair), so the tag is the natural marker.
- *
- * Collected per file up front rather than tested per finding, because the tag sits on a node the
- * finding does not carry — a `VariableStatement`'s JSDoc governs names declared one level below it.
- *
- * NOTE: `ts.getJSDocTags` reads `node.jsDoc`, which is only populated when the file was parsed with
- * `setParentNodes: true`. Parsing without it returns an empty tag list for every node — silently,
- * which would turn this whole exclusion into a no-op.
+ * NOTE: `ts.getJSDocTags` reads `node.jsDoc`, which requires `setParentNodes: true`.
  */
 function deprecatedNameLines(ts: TypeScriptApi, source: TSApi.SourceFile): Set<number> {
     const lines = new Set<number>();
@@ -266,7 +261,6 @@ function deprecatedNameLines(ts: TypeScriptApi, source: TSApi.SourceFile): Set<n
     const visit = (node: TSApi.Node): void => {
         if (isDeprecated(node)) {
             if (ts.isVariableStatement(node)) {
-                // The tag is on the statement; the names are on its declarations.
                 for (const declaration of node.declarationList.declarations) {
                     if (ts.isIdentifier(declaration.name)) lines.add(lineOf(source, declaration.name));
                 }
@@ -285,53 +279,34 @@ function deprecatedNameLines(ts: TypeScriptApi, source: TSApi.SourceFile): Set<n
 // Shapes used while walking
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** One finding, before it is given a file and a package. */
 interface Finding {
     Line: number;
     Message: string;
-    /**
-     * For a finding on the member of an exported type: the declaration that owns it.
-     *
-     * Present only when the owning type is a plain data shape — not one a class implements, and so
-     * with no runtime carrier that could hold both an old and a new name. `Run` uses it to decide
-     * whether this finding has a compatible fix at all; see the severity model there.
-     */
     DataShapeOwner?: string;
 }
 
-/** The syntactic facts about the class a member belongs to. */
 interface ClassContext {
-    /** Names in the `extends` clause, unqualified and stripped of type arguments. */
     Extends: string[];
-    /** Names in the `implements` clause. An implemented interface dictates member names too. */
     Implements: string[];
-    /** True when the class extends something whose name ends `Command` — an oclif command. */
     IsOclifCommand: boolean;
-    /** True when the class extends something whose name ends `Error`. */
     IsErrorSubclass: boolean;
 }
 
-/** Everything a file needs in order to be judged. */
 interface FileContext {
     Ts: TypeScriptApi;
     Source: TSApi.SourceFile;
-    /** Original text, split into lines — allow-markers live in comments, so this is not stripped. */
     Lines: string[];
-    /** Member names declared by classes that something in the repo extends. */
     Contract: ReadonlySet<string>;
-    /** Names of interfaces some class in the repo `implements`. */
     Implemented: ReadonlySet<string>;
-    /** Mutable tally of findings dropped because their declaration is `@deprecated`. */
     DeprecatedSuppressed: { Count: number };
     AllowedNames: ReadonlySet<string>;
     AllowedPrefixes: readonly string[];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Pass 1 — the inherited-contract index
+// Pass 1 — the inherited-contract index (streamed, zero AST retention)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Walk every class declaration/expression in a source file. */
 function forEachClass(ts: TypeScriptApi, source: TSApi.SourceFile, visit: (node: TSApi.ClassLikeDeclaration) => void): void {
     const walk = (node: TSApi.Node): void => {
         if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) visit(node);
@@ -345,7 +320,6 @@ function heritageName(type: TSApi.ExpressionWithTypeArguments, source: TSApi.Sou
     return type.expression.getText(source).replace(/<[\s\S]*$/, '').split('.').pop() ?? '';
 }
 
-/** The `extends` names of a class or interface, unqualified. */
 function extendsNames(
     ts: TypeScriptApi,
     node: TSApi.ClassLikeDeclaration | TSApi.InterfaceDeclaration,
@@ -359,7 +333,6 @@ function extendsNames(
     return names;
 }
 
-/** The `implements` names of a class, unqualified. */
 function implementsNames(ts: TypeScriptApi, node: TSApi.ClassLikeDeclaration, source: TSApi.SourceFile): string[] {
     const names: string[] = [];
     for (const clause of node.heritageClauses ?? []) {
@@ -369,48 +342,112 @@ function implementsNames(ts: TypeScriptApi, node: TSApi.ClassLikeDeclaration, so
     return names;
 }
 
+/** Record class/interface member names into `membersByType`, merging across same-named declarations. */
+function recordTypeMembers(
+    ts: TypeScriptApi,
+    membersByType: Map<string, Set<string>>,
+    typeName: string,
+    members: ReadonlyArray<{ name?: TSApi.Node }>,
+): void {
+    let set = membersByType.get(typeName);
+    if (!set) {
+        set = new Set<string>();
+        membersByType.set(typeName, set);
+    }
+    for (const member of members) {
+        if (member.name && ts.isIdentifier(member.name)) set.add(member.name.text);
+    }
+}
+
+/** Collect `.d.ts` files inside `@memberjunction/*` and `@mj-biz-apps/*` in `node_modules` for external base-class lookup. */
+function findExternalDeclarationFiles(repoRoot: string): string[] {
+    const out: string[] = [];
+    for (const scope of ['@memberjunction', '@mj-biz-apps']) {
+        const scopeDir = join(repoRoot, 'node_modules', scope);
+        if (!existsSync(scopeDir)) continue;
+        let pkgs: string[];
+        try {
+            pkgs = readdirSync(scopeDir);
+        } catch {
+            continue;
+        }
+        for (const pkg of pkgs) {
+            const distDir = join(scopeDir, pkg, 'dist');
+            if (!existsSync(distDir)) continue;
+            const walk = (dir: string): void => {
+                let entries;
+                try {
+                    entries = readdirSync(dir, { withFileTypes: true });
+                } catch {
+                    return;
+                }
+                for (const entry of entries) {
+                    const full = join(dir, entry.name);
+                    if (entry.isDirectory()) walk(full);
+                    else if (entry.isFile() && entry.name.endsWith('.d.ts')) out.push(full);
+                }
+            };
+            walk(distDir);
+        }
+    }
+    return out;
+}
+
 /**
- * Every member name declared by a class that something else in the repo `extends`.
- *
- * This is what stands in for a type checker. A subclass member that matches a name its base class
- * declares is honouring a contract, not choosing a name — and renaming it would break the override.
- * Roughly 1,580 members in MJ are in this position.
- *
- * `override` alone is not enough to detect them: only ~130 of those 1,580 carry the keyword, because
- * TypeScript does not require it unless `noImplicitOverride` is on. So the index is built by name,
- * which over-exempts slightly (a subclass coining a name that coincides with an unrelated base
- * class's member) in exchange for not producing ~1,450 unfixable findings. That trade is the right
- * way round: a gate that cries wolf gets disabled, and the marker is there for the rest.
+ * Stream every source file once (without parent nodes or AST retention) to build the inherited-contract index.
  */
-function buildIndexes(ts: TypeScriptApi, parsedFiles: ReadonlyArray<TSApi.SourceFile>): { Contract: Set<string>; Implemented: Set<string> } {
+function buildIndexes(
+    ts: TypeScriptApi,
+    repoRoot: string,
+    files: Iterable<string>,
+): { Contract: Set<string>; Implemented: Set<string> } {
     const inherited = new Set<string>();
     const implemented = new Set<string>();
-    const membersByType = new Map<string, string[]>();
+    const membersByType = new Map<string, Set<string>>();
 
-    const record = (name: string, members: ReadonlyArray<{ name?: TSApi.Node }>): void => {
-        const names: string[] = [];
-        for (const member of members) {
-            if (member.name && ts.isIdentifier(member.name)) names.push(member.name.text);
+    for (const file of files) {
+        let text: string;
+        try {
+            text = readFileSync(file, 'utf8');
+        } catch {
+            continue;
         }
-        membersByType.set(name, names);
-    };
-
-    for (const source of parsedFiles) {
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, scriptKindFor(ts, file));
         forEachClass(ts, source, (node) => {
-            // `implements` counts as well as `extends`: an interface a class implements dictates
-            // that class's member names just as firmly as a base class does.
             for (const name of extendsNames(ts, node, source)) inherited.add(name);
             for (const name of implementsNames(ts, node, source)) {
                 inherited.add(name);
                 implemented.add(name);
             }
-            if (node.name) record(node.name.text, node.members);
+            if (node.name) recordTypeMembers(ts, membersByType, node.name.text, node.members);
         });
-        // Interfaces are indexed too, so `interface B extends A` lets B inherit A's names.
         for (const statement of source.statements) {
             if (!ts.isInterfaceDeclaration(statement)) continue;
             for (const name of extendsNames(ts, statement, source)) inherited.add(name);
-            record(statement.name.text, statement.members);
+            recordTypeMembers(ts, membersByType, statement.name.text, statement.members);
+        }
+    }
+
+    // Resolve external base classes (e.g. BaseAction, BaseEngine, @mj-biz-apps/* bases) from installed .d.ts files
+    const unresolvedInherited = new Set([...inherited].filter((name) => !membersByType.has(name)));
+    if (unresolvedInherited.size > 0) {
+        for (const dtsFile of findExternalDeclarationFiles(repoRoot)) {
+            let text: string;
+            try {
+                text = readFileSync(dtsFile, 'utf8');
+            } catch {
+                continue;
+            }
+            const source = ts.createSourceFile(dtsFile, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+            forEachClass(ts, source, (node) => {
+                if (!node.name || !unresolvedInherited.has(node.name.text)) return;
+                recordTypeMembers(ts, membersByType, node.name.text, node.members);
+                for (const parent of extendsNames(ts, node, source)) inherited.add(parent);
+            });
+            for (const statement of source.statements) {
+                if (!ts.isInterfaceDeclaration(statement) || !unresolvedInherited.has(statement.name.text)) continue;
+                recordTypeMembers(ts, membersByType, statement.name.text, statement.members);
+            }
         }
     }
 
@@ -426,34 +463,24 @@ function buildIndexes(ts: TypeScriptApi, parsedFiles: ReadonlyArray<TSApi.Source
 // Pass 2 — the rules
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Modifier kinds on a node, or an empty list where modifiers are not possible. */
 function modifierKinds(ts: TypeScriptApi, node: TSApi.Node): TSApi.SyntaxKind[] {
     if (!ts.canHaveModifiers(node)) return [];
     return (ts.getModifiers(node) ?? []).map((m) => m.kind);
 }
 
-/** Decorator names on a node — `@Input()` and `@Input` both yield `Input`. */
 function decoratorNames(ts: TypeScriptApi, node: TSApi.Node, source: TSApi.SourceFile): string[] {
     if (!ts.canHaveDecorators(node)) return [];
     return (ts.getDecorators(node) ?? []).map((d) => d.expression.getText(source).replace(/[(<][\s\S]*$/, ''));
 }
 
-/** 1-based line of a node. */
 function lineOf(source: TSApi.SourceFile, node: TSApi.Node): number {
     return source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
 }
 
-/** Repo-level additions to the built-in allowlist. */
 function isRepoAllowed(name: string, context: FileContext): boolean {
     return context.AllowedNames.has(name) || context.AllowedPrefixes.some((p) => name.startsWith(p));
 }
 
-/**
- * Is this member's name dictated by something other than MJ style?
- *
- * Every branch here corresponds to a measured false-positive class in the MJ repo, not a
- * hypothetical one — the counts are in `guides/NAMING_CONVENTIONS_GUIDE.md`.
- */
 function isContractName(
     name: string,
     member: TSApi.ClassElement,
@@ -470,19 +497,15 @@ function isContractName(
     if (decoratorNames(ts, member, source).some((d) => EXEMPT_MEMBER_DECORATORS.has(d))) return true;
     if (isRepoAllowed(name, context)) return true;
 
-    // Honouring a base class's name. The `override` keyword is the explicit signal; the index
-    // catches the ~92% of real overrides that omit it.
     const kinds = modifierKinds(ts, member);
     if (kinds.includes(ts.SyntaxKind.OverrideKeyword)) return true;
     const hasHeritage = classContext.Extends.length > 0 || classContext.Implements.length > 0;
-    return hasHeritage && context.Contract.has(name);
+    if (hasHeritage && context.Contract.has(name)) return true;
+    return classContext.Extends.length > 0 && MJ_PROTECTED_BASE_CONTRACTS.has(name);
 }
 
-/** Members that carry a name we could judge. Constructors and index signatures do not. */
 function isNamedMember(ts: TypeScriptApi, member: TSApi.ClassElement): member is TSApi.ClassElement & { name: TSApi.Identifier } {
     if (ts.isConstructorDeclaration(member)) return false;
-    // A non-`Identifier` name is computed, a string literal, or `[Symbol.iterator]` — in every case
-    // the name is not a style choice, so there is nothing to enforce.
     return !!member.name && ts.isIdentifier(member.name);
 }
 
@@ -492,18 +515,18 @@ function checkMember(member: TSApi.ClassElement & { name: TSApi.Identifier }, cl
     const kinds = modifierKinds(ts, member);
     const name = member.name.text;
 
-    // `protected` is not checked at all — see the file header.
-    if (kinds.includes(ts.SyntaxKind.ProtectedKeyword)) return null;
+    if (kinds.includes(ts.SyntaxKind.ProtectedKeyword)) {
+        if (IsPrivateShaped(name) || IsScreamingSnake(name.replace(/^_+/, ''))) return null;
+        if (isContractName(name, member, classContext, context)) return null;
+        return `protected member "${name}" is PascalCase — protected members are camelCase; rename to "${suggestCamelCase(name)}"`;
+    }
 
     if (kinds.includes(ts.SyntaxKind.PrivateKeyword)) {
         if (IsPrivateShaped(name) || IsScreamingSnake(name.replace(/^_+/, ''))) return null;
         if (isRepoAllowed(name, context)) return null;
-        const suggestion = name.replace(/^(_*)([A-Z])/, (_, u: string, c: string) => u + c.toLowerCase());
-        return `private member "${name}" is PascalCase — private members are camelCase; rename to "${suggestion}"`;
+        return `private member "${name}" is PascalCase — private members are camelCase; rename to "${suggestCamelCase(name)}"`;
     }
 
-    // Everything else is public: TypeScript's default visibility is public, so a member with no
-    // access modifier is part of the class's API surface just as much as an explicit `public` one.
     if (IsPascalCase(name) || IsScreamingSnake(name) || isSigilName(name)) return null;
     if (isContractName(name, member, classContext, context)) return null;
     return `public member "${name}" is not PascalCase — rename to "${SuggestPascalCase(name)}"`;
@@ -524,7 +547,7 @@ function checkClass(node: TSApi.ClassLikeDeclaration, context: FileContext): Fin
     const record = (node2: TSApi.Node, message: string | null): void => {
         if (!message) return;
         const line = lineOf(context.Source, node2);
-        if (HasMarkerNear(context.Lines, line, ALLOW_MARKER)) return;
+        if (hasLegacyMarkerNear(context.Lines, line)) return;
         findings.push({ Line: line, Message: message });
     };
 
@@ -540,11 +563,7 @@ function checkClass(node: TSApi.ClassLikeDeclaration, context: FileContext): Fin
 }
 
 /**
- * Judge `constructor(public Foo: X, private bar: Y)`.
- *
- * A parameter property declares a class member, so it follows the member rule — a `public` one is
- * part of the class's API surface exactly as a field is. A parameter with no access modifier is an
- * ordinary parameter, not a member, and is left alone.
+ * Judge `constructor(public Foo: X, protected bar: Y, private baz: Z)`.
  */
 function checkParameterProperties(
     constructorNode: TSApi.ConstructorDeclaration,
@@ -561,11 +580,20 @@ function checkParameterProperties(
 
         let message: string | null = null;
         if (kinds.includes(ts.SyntaxKind.ProtectedKeyword)) {
-            message = null;
+            const hasHeritage = classContext.Extends.length > 0 || classContext.Implements.length > 0;
+            const exempt =
+                IsPrivateShaped(name) ||
+                IsScreamingSnake(name.replace(/^_+/, '')) ||
+                isRepoAllowed(name, context) ||
+                kinds.includes(ts.SyntaxKind.OverrideKeyword) ||
+                (hasHeritage && context.Contract.has(name)) ||
+                (classContext.Extends.length > 0 && MJ_PROTECTED_BASE_CONTRACTS.has(name));
+            if (!exempt) {
+                message = `protected parameter property "${name}" is PascalCase — protected members are camelCase; rename to "${suggestCamelCase(name)}"`;
+            }
         } else if (kinds.includes(ts.SyntaxKind.PrivateKeyword)) {
             if (!IsPrivateShaped(name) && !IsScreamingSnake(name.replace(/^_+/, '')) && !isRepoAllowed(name, context)) {
-                const suggestion = name.replace(/^(_*)([A-Z])/, (_, u: string, c: string) => u + c.toLowerCase());
-                message = `private parameter property "${name}" is PascalCase — private members are camelCase; rename to "${suggestion}"`;
+                message = `private parameter property "${name}" is PascalCase — private members are camelCase; rename to "${suggestCamelCase(name)}"`;
             }
         } else if (!IsPascalCase(name) && !IsScreamingSnake(name) && !isSigilName(name)) {
             const hasHeritage = classContext.Extends.length > 0 || classContext.Implements.length > 0;
@@ -576,7 +604,7 @@ function checkParameterProperties(
         }
         if (!message) continue;
         const line = lineOf(context.Source, parameter.name);
-        if (HasMarkerNear(context.Lines, line, ALLOW_MARKER)) continue;
+        if (hasLegacyMarkerNear(context.Lines, line)) continue;
         findings.push({ Line: line, Message: message });
     }
     return findings;
@@ -584,15 +612,6 @@ function checkParameterProperties(
 
 /**
  * Judge the members of an exported interface, type literal, or enum.
- *
- * An exported type's members ARE the package's API surface — a consumer writes
- * `params.maxTokens`, and the property name is as much a published contract as a class's public
- * field. So the same PascalCase rule applies. Only **exported** types are judged: an internal
- * `interface Options` nobody outside the module can name is an implementation detail, and the
- * public-API-surface principle the whole convention rests on does not reach it.
- *
- * `SCREAMING_SNAKE` is accepted for the same reason it is on a class — constants. Enum members are
- * overwhelmingly one or the other already.
  */
 function checkTypeMembers(
     members: ReadonlyArray<TSApi.TypeElement | TSApi.EnumMember>,
@@ -604,20 +623,15 @@ function checkTypeMembers(
     const ts = context.Ts;
     const findings: Finding[] = [];
     for (const member of members) {
-        // Index signatures, computed keys and string-literal keys carry no name we could judge.
         if (!member.name || !ts.isIdentifier(member.name)) continue;
         const name = member.name.text;
         if (IsPascalCase(name) || IsScreamingSnake(name) || isSigilName(name)) continue;
         if (name.startsWith(MJ_SYSTEM_PREFIX)) continue;
         if (PLATFORM_CONTRACT.has(name)) continue;
         if (isRepoAllowed(name, context)) continue;
-        // `interface B extends A` must keep A's names, exactly as a subclass must.
         if (hasHeritage && context.Contract.has(name)) continue;
         const line = lineOf(context.Source, member.name);
-        if (HasMarkerNear(context.Lines, line, ALLOW_MARKER)) continue;
-        // An interface a class implements HAS a runtime carrier: the class can hold both the old and
-        // the new name, so renaming the interface member is fixable without breaking anyone. A plain
-        // data shape has no such carrier, which is what `DataShapeOwner` marks.
+        if (hasLegacyMarkerNear(context.Lines, line)) continue;
         const isDataShape = !ownerName || !context.Implemented.has(ownerName);
         findings.push({
             Line: line,
@@ -628,7 +642,6 @@ function checkTypeMembers(
     return findings;
 }
 
-/** Every object-literal type reachable inside an exported type alias, including nested ones. */
 function collectTypeLiterals(ts: TypeScriptApi, node: TSApi.Node): TSApi.TypeLiteralNode[] {
     const found: TSApi.TypeLiteralNode[] = [];
     const walk = (current: TSApi.Node): void => {
@@ -639,16 +652,6 @@ function collectTypeLiterals(ts: TypeScriptApi, node: TSApi.Node): TSApi.TypeLit
     return found;
 }
 
-/**
- * Judge an `export { Foo, bar }` list.
- *
- * A named export list publishes a name under the module's API surface just as `export function`
- * does, so the same rule applies. This is a distinct AST node with no `export` modifier of its own,
- * which is why it needs its own branch rather than falling out of the modifier check.
- *
- * Re-exports (`export { x } from './y'`) are skipped: the name belongs to the module it came from
- * and is judged there, and a barrel file cannot fix it.
- */
 function checkExportList(statement: TSApi.ExportDeclaration, context: FileContext): Finding[] {
     const ts = context.Ts;
     if (statement.moduleSpecifier) return [];
@@ -658,7 +661,7 @@ function checkExportList(statement: TSApi.ExportDeclaration, context: FileContex
         const name = element.name.text;
         if (IsPascalCase(name) || IsScreamingSnake(name) || isSigilName(name) || isRepoAllowed(name, context)) continue;
         const line = lineOf(context.Source, element.name);
-        if (HasMarkerNear(context.Lines, line, ALLOW_MARKER)) continue;
+        if (hasLegacyMarkerNear(context.Lines, line)) continue;
         findings.push({
             Line: line,
             Message: `exported name "${name}" is not PascalCase — rename to "${SuggestPascalCase(name)}"`,
@@ -667,24 +670,81 @@ function checkExportList(statement: TSApi.ExportDeclaration, context: FileContex
     return findings;
 }
 
-/**
- * Judge one exported module-scope declaration.
- *
- * Exported *functions* are the rule this settles: MJ was split 1,388 PascalCase to 2,047 camelCase
- * with nothing written down either way, so the public-API-surface-is-PascalCase reading wins for
- * consistency with class members. A `const` holding an arrow function is a function by any useful
- * definition and follows the same rule; a `const` holding a value may be PascalCase or
- * SCREAMING_SNAKE, which is what 96% of them already are.
- */
+/** Collect local declaration names re-exported via `export { Foo }` or `export default Foo` in this file. */
+function collectReexportedLocalNames(ts: TypeScriptApi, source: TSApi.SourceFile): Set<string> {
+    const names = new Set<string>();
+    for (const statement of source.statements) {
+        if (ts.isExportDeclaration(statement) && !statement.moduleSpecifier && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
+            for (const element of statement.exportClause.elements) {
+                names.add((element.propertyName ?? element.name).text);
+            }
+        } else if (ts.isExportAssignment(statement) && ts.isIdentifier(statement.expression)) {
+            names.add(statement.expression.text);
+        }
+    }
+    return names;
+}
+
+/** True when `node` contains JSX syntax inside a `.tsx` file — React requires JSX component names to be PascalCase. */
+function isReactComponentInTsx(ts: TypeScriptApi, node: TSApi.Node, source: TSApi.SourceFile): boolean {
+    if (!source.fileName.endsWith('.tsx')) return false;
+    let found = false;
+    const walk = (current: TSApi.Node): void => {
+        if (found) return;
+        if (ts.isJsxElement(current) || ts.isJsxSelfClosingElement(current) || ts.isJsxFragment(current)) {
+            found = true;
+            return;
+        }
+        ts.forEachChild(current, walk);
+    };
+    ts.forEachChild(node, walk);
+    return found;
+}
+
+/** Judge one non-exported module-scope function declaration or function-valued variable binding. */
+function checkNonExportedStatement(
+    statement: TSApi.Statement,
+    reexportedLocalNames: ReadonlySet<string>,
+    context: FileContext,
+): Finding[] {
+    const ts = context.Ts;
+    if (modifierKinds(ts, statement).includes(ts.SyntaxKind.ExportKeyword)) return [];
+    const findings: Finding[] = [];
+    const checkFnName = (node: TSApi.Identifier, bodyNode: TSApi.Node): void => {
+        const name = node.text;
+        if (reexportedLocalNames.has(name) || isSigilName(name) || isRepoAllowed(name, context)) return;
+        if (IsPrivateShaped(name)) return;
+        if (isReactComponentInTsx(ts, bodyNode, context.Source)) return;
+        const line = lineOf(context.Source, node);
+        if (hasLegacyMarkerNear(context.Lines, line)) return;
+        findings.push({
+            Line: line,
+            Message: `non-exported function "${name}" is not camelCase — internal functions are camelCase; rename to "${suggestCamelCase(name)}"`,
+        });
+    };
+
+    if (ts.isFunctionDeclaration(statement) && statement.name) {
+        checkFnName(statement.name, statement);
+    } else if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+            if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+            const init = declaration.initializer;
+            if (!ts.isArrowFunction(init) && !ts.isFunctionExpression(init)) continue;
+            checkFnName(declaration.name, init);
+        }
+    }
+    return findings;
+}
+
+/** Judge one exported module-scope declaration. */
 function checkExportedStatement(statement: TSApi.Statement, context: FileContext): Finding[] {
     const ts = context.Ts;
-    // An `export { ... }` list has no export MODIFIER, so it is handled before the modifier gate.
     if (ts.isExportDeclaration(statement)) return checkExportList(statement, context);
     if (!modifierKinds(ts, statement).includes(ts.SyntaxKind.ExportKeyword)) return [];
     const findings: Finding[] = [];
     const flag = (node: TSApi.Node, message: string): void => {
         const line = lineOf(context.Source, node);
-        if (HasMarkerNear(context.Lines, line, ALLOW_MARKER)) return;
+        if (hasLegacyMarkerNear(context.Lines, line)) return;
         findings.push({ Line: line, Message: message });
     };
     const pascalize = SuggestPascalCase;
@@ -708,17 +768,24 @@ function checkExportedStatement(statement: TSApi.Statement, context: FileContext
         }
     }
 
-    if (ts.isInterfaceDeclaration(statement)) {
-        const hasHeritage = extendsNames(ts, statement, context.Source).length > 0;
-        findings.push(...checkTypeMembers(statement.members, 'interface', hasHeritage, context, statement.name.text));
-    }
-    if (ts.isTypeAliasDeclaration(statement)) {
-        for (const literal of collectTypeLiterals(ts, statement.type)) {
-            findings.push(...checkTypeMembers(literal.members, 'type', false, context, statement.name.text));
+    // A legacy marker on the line above `export interface` / `export type` / `export enum` grandfathers all of its members.
+    const typeHeaderExempt =
+        (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement)) &&
+        hasLegacyMarkerNear(context.Lines, lineOf(context.Source, statement));
+
+    if (!typeHeaderExempt) {
+        if (ts.isInterfaceDeclaration(statement)) {
+            const hasHeritage = extendsNames(ts, statement, context.Source).length > 0;
+            findings.push(...checkTypeMembers(statement.members, 'interface', hasHeritage, context, statement.name.text));
         }
-    }
-    if (ts.isEnumDeclaration(statement)) {
-        findings.push(...checkTypeMembers(statement.members, 'enum', false, context, statement.name.text));
+        if (ts.isTypeAliasDeclaration(statement)) {
+            for (const literal of collectTypeLiterals(ts, statement.type)) {
+                findings.push(...checkTypeMembers(literal.members, 'type', false, context, statement.name.text));
+            }
+        }
+        if (ts.isEnumDeclaration(statement)) {
+            findings.push(...checkTypeMembers(statement.members, 'enum', false, context, statement.name.text));
+        }
     }
 
     if (ts.isVariableStatement(statement)) {
@@ -745,30 +812,21 @@ function checkExportedStatement(statement: TSApi.Statement, context: FileContext
 /** Judge one file. */
 export function CheckSourceFile(context: FileContext): Finding[] {
     const findings: Finding[] = [];
+    const reexportedLocalNames = collectReexportedLocalNames(context.Ts, context.Source);
     forEachClass(context.Ts, context.Source, (node) => findings.push(...checkClass(node, context)));
-    for (const statement of context.Source.statements) findings.push(...checkExportedStatement(statement, context));
+    for (const statement of context.Source.statements) {
+        findings.push(...checkExportedStatement(statement, context));
+        findings.push(...checkNonExportedStatement(statement, reexportedLocalNames, context));
+    }
 
-    // A `@deprecated` declaration is a back-compat stub keeping an old name alive on purpose. Its
-    // casing is the whole point, so it is not a violation. Counted by the caller so the number of
-    // suppressions stays visible rather than becoming a quiet hiding place.
     const deprecated = deprecatedNameLines(context.Ts, context.Source);
     context.DeprecatedSuppressed.Count += findings.filter((f) => deprecated.has(f.Line)).length;
-    // A message that suggests renaming a name to itself is noise at best and teaches the wrong rule
-    // at worst. It means the name is one this check cannot express an opinion about, so drop it.
     return findings
         .filter((f) => !deprecated.has(f.Line))
         .filter((f) => !/rename to "([^"]+)"$/.test(f.Message) || !isNoOpSuggestion(f.Message))
         .sort((a, b) => a.Line - b.Line);
 }
 
-/**
- * Does a `rename to "X"` message suggest the name it is already complaining about?
- *
- * Read as two anchored halves rather than one pattern spanning the middle. A single
- * `"([^"]+)" is .*rename to "([^"]+)"$` puts an unbounded `.*` between two character classes and an
- * end anchor, which backtracks polynomially — the message is assembled from source identifiers, so
- * its length is not something this check controls.
- */
 function isNoOpSuggestion(message: string): boolean {
     const declared = /^[^"]*"([^"]+)" is /.exec(message);
     if (!declared) return false;
@@ -780,7 +838,6 @@ function isNoOpSuggestion(message: string): boolean {
 // What a package actually publishes
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Every string that looks like a module path inside an `exports` subtree. */
 function collectExportTargets(node: unknown, out: string[]): void {
     if (typeof node === 'string') {
         out.push(node);
@@ -795,17 +852,6 @@ function collectExportTargets(node: unknown, out: string[]): void {
     }
 }
 
-/**
- * The source files a package's published entry points are built from.
- *
- * `main`/`types` point into `dist`, which this check never reads — it works on source — so each
- * published path is mapped back to its `src` counterpart.
- *
- * **Every** entry counts, not just the root one. A package with an `exports` map publishes one
- * module per subpath, and a type reachable only from `"./forms"` is every bit as public as one
- * reachable from `"."` — consumers import it as `@scope/pkg/forms`. Reading only `types`/`main`
- * declares those types unpublished and therefore free to rename, which is exactly backwards.
- */
 function resolveEntrySources(packageDir: string): { Entries: string[]; Private: boolean } {
     let manifest: { main?: string; types?: string; typings?: string; private?: boolean; exports?: unknown };
     try {
@@ -840,7 +886,6 @@ function resolveEntrySources(packageDir: string): { Entries: string[]; Private: 
     return { Entries: entries, Private: isPrivate };
 }
 
-/** Resolve a relative module specifier to a source file on disk. */
 function resolveRelativeImport(fromFile: string, specifier: string): string | null {
     if (!specifier.startsWith('.')) return null;
     const base = resolve(dirname(fromFile), specifier).replace(/\.js$/, '');
@@ -852,22 +897,9 @@ function resolveRelativeImport(fromFile: string, specifier: string): string | nu
 
 /**
  * Every symbol name a package publishes, reached transitively from its entry points.
- *
- * This is what separates "exported from its file" from "exported from the package" — and the two
- * are very different for this rule. A type no consumer can name can be renamed outright; one the
- * package publishes cannot, because an interface has no runtime carrier to hold both names. Only
- * the second kind is a compatibility problem.
- *
- * Follows `export * from './x'` into the target file. A named re-export contributes both its
- * exported name and, when it is aliased, the source name the declaration actually carries.
- * A re-export from another *package* is not followed: that name belongs to the package it came
- * from and is judged there.
+ * Parses entry/barrel files on demand without retaining ASTs in memory.
  */
-function collectPublicSymbols(
-    ts: TypeScriptApi,
-    entryFiles: readonly string[],
-    sourceOf: (file: string) => TSApi.SourceFile | null,
-): Set<string> {
+function collectPublicSymbols(ts: TypeScriptApi, entryFiles: readonly string[]): Set<string> {
     const names = new Set<string>();
     const seen = new Set<string>();
     const queue = [...entryFiles];
@@ -875,8 +907,13 @@ function collectPublicSymbols(
         const file = queue.shift() as string;
         if (seen.has(file)) continue;
         seen.add(file);
-        const source = sourceOf(file);
-        if (!source) continue;
+        let text: string;
+        try {
+            text = readFileSync(file, 'utf8');
+        } catch {
+            continue;
+        }
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, scriptKindFor(ts, file));
         for (const statement of source.statements) {
             if (ts.isExportDeclaration(statement)) {
                 const specifier =
@@ -885,12 +922,6 @@ function collectPublicSymbols(
                         : null;
                 if (statement.exportClause && ts.isNamedExports(statement.exportClause)) {
                     for (const element of statement.exportClause.elements) {
-                        // Both halves of `export { Source as Alias }`. Consumers import the ALIAS,
-                        // so it is published — but a finding on a member carries the name of the
-                        // DECLARATION that owns it (`DataShapeOwner`), which is the source half.
-                        // Recording only the alias makes `severityFor` miss the match and return
-                        // `error`, and an `error` type member is what the rename pass selects —
-                        // so a published member would be renamed with no stub possible.
                         names.add(element.name.text);
                         if (element.propertyName) names.add(element.propertyName.text);
                     }
@@ -924,7 +955,6 @@ function stringArrayOption(options: CheckContext['Options'], key: string): strin
     return raw.filter((v): v is string => typeof v === 'string');
 }
 
-/** Normalise a repo-relative path for prefix comparison on any platform. */
 function toPosix(path: string): string {
     return path.split('\\').join('/');
 }
@@ -933,58 +963,25 @@ function toPosix(path: string): string {
 // The check
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** The registered naming-convention standard. */
 export const NamingConventionsCheck: StandardCheck = {
     Id: 'naming-conventions',
-    Title: 'Public class members and exported symbols are PascalCase; private members are camelCase',
+    Title: 'Public API surface is PascalCase; private/protected members and non-exported functions are camelCase',
     Since: '6.2.0',
     DefaultSeverity: 'warn',
     DocsUrl: 'https://github.com/MemberJunction/MJ/blob/next/guides/NAMING_CONVENTIONS_GUIDE.md',
     Description:
-        'MJ inverts the usual TypeScript convention: public class members and exported symbols are PascalCase, ' +
-        'private members are camelCase (a leading underscore is fine). Framework contracts — Angular lifecycle ' +
-        'hooks, oclif command members, base-class override points, SCREAMING_SNAKE constants — are exempt. ' +
-        'Severity follows whether a compatible fix exists: anything a @deprecated delegating stub can fix is an ' +
-        'error; members of an exported data shape are a warn, since an interface has no runtime carrier for a stub.',
+        'MJ inverts the usual TypeScript convention: public class members, exported types/members, and exported symbols are PascalCase; ' +
+        'private members, protected members, and non-exported functions are camelCase (a leading underscore is fine on private/protected). ' +
+        'Framework contracts — Angular lifecycle hooks, oclif command members, inherited base-class overrides, SCREAMING_SNAKE constants, ' +
+        'and TSX React components — are exempt. Legacy declarations can be grandfathered with // case-violation-ok-legacy-back-compat: <reason>.',
     DefaultRoots: ['packages'],
     DefaultOptions: {
-        /**
-         * Promote data-shape findings from `warn` to `error`.
-         *
-         * Off by default because those findings have **no compatible fix** — see the severity model
-         * in `Run`. Turning it on accepts a **breaking change** to this repo's published types:
-         * every external consumer naming one of those properties stops compiling, and no stub can
-         * carry the old name because an interface has no runtime carrier.
-         *
-         * It exists for a repository whose types are internal, or that is pre-1.0 and willing to
-         * take the break. A repo with published consumers should leave it off.
-         */
         enforceTypeMembers: false,
-        /** Include `*.test.ts` / `*.spec.ts` / `__tests__`. Off: tests mimic third-party APIs on purpose. */
         includeTests: false,
-        /** Exact member/export names this repo accepts regardless of shape. */
         allowedNames: [] as string[],
-        /** Name prefixes this repo accepts regardless of shape, e.g. `__mj_`. */
         allowedPrefixes: [] as string[],
     },
 
-    /**
-     * ## The severity model
-     *
-     * Severity is derived from **whether a finding can be fixed without breaking a consumer**, not
-     * from which package it is in. That is the only axis that makes a hard-failing gate honest here.
-     *
-     * Almost everything is fixable: a class member, an exported function, an exported const — all
-     * of them have a runtime object that can carry the new name *and* keep the old one as a
-     * `@deprecated` stub delegating to it. Those are `error`.
-     *
-     * The exception is a member of an **exported data shape** — an interface, type literal or enum
-     * that no class implements. An interface is erased at compile time, so there is no carrier and
-     * no stub: renaming the member simply breaks anyone who names it. Keeping both members does not
-     * help either, because making them optional to stay compatible is what destroys the type safety
-     * the interface existed for. Those are `warn` — visible, counted, but not something the build
-     * can demand — unless `enforceTypeMembers` says otherwise.
-     */
     async Run(context: CheckContext): Promise<CheckResult> {
         const ts = await loadTypeScript();
         if (!ts) {
@@ -1005,7 +1002,6 @@ export const NamingConventionsCheck: StandardCheck = {
             return TEST_FILE.test(file) || TEST_DIR.test(toPosix(file));
         };
 
-        // Collect every file first, so pass 1 can index base classes that live in other packages.
         const packages: Array<{ Dir: string; Rel: string; Files: string[]; Public: Set<string> | null; Private: boolean }> = [];
         for (const root of context.Roots) {
             for (const dir of FindPackageDirs(join(context.RepoRoot, root), { SkipDirs: SKIP_DIRS })) {
@@ -1018,8 +1014,6 @@ export const NamingConventionsCheck: StandardCheck = {
             }
         }
 
-        // A file can sit in more than one package's walk when packages nest, and parsing it twice
-        // would report it twice. The innermost package wins, which is the one that owns the file.
         const ownerByFile = new Map<string, string>();
         for (const pkg of packages) {
             for (const file of pkg.Files) {
@@ -1027,35 +1021,6 @@ export const NamingConventionsCheck: StandardCheck = {
                 if (!current || pkg.Rel.length > current.length) ownerByFile.set(file, pkg.Rel);
             }
         }
-
-        // `setParentNodes: true` is required, not incidental: `ts.getJSDocTags` reads `node.jsDoc`,
-        // which the parser only attaches when it is on. Without it the `@deprecated` exclusion
-        // silently matches nothing. Measured cost over ~7,500 files: 2.1s -> 2.5s.
-        const sources = new Map<string, TSApi.SourceFile>();
-        const parsed: Array<{ File: string; Source: TSApi.SourceFile; Lines: string[] }> = [];
-        for (const file of ownerByFile.keys()) {
-            let text: string;
-            try {
-                text = readFileSync(file, 'utf8');
-            } catch {
-                continue;
-            }
-            const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(ts, file));
-            sources.set(file, source);
-            parsed.push({ File: file, Source: source, Lines: text.split('\n') });
-        }
-
-        const sourceOf = (file: string): TSApi.SourceFile | null => {
-            const cached = sources.get(file);
-            if (cached) return cached;
-            try {
-                const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, scriptKindFor(ts, file));
-                sources.set(file, source);
-                return source;
-            } catch {
-                return null;
-            }
-        };
 
         let packagesWithoutEntry = 0;
         for (const pkg of packages) {
@@ -1065,38 +1030,42 @@ export const NamingConventionsCheck: StandardCheck = {
                 if (!Private) packagesWithoutEntry++;
                 continue;
             }
-            pkg.Public = collectPublicSymbols(ts, Entries, sourceOf);
+            pkg.Public = collectPublicSymbols(ts, Entries);
         }
         const packageByRel = new Map(packages.map((p) => [p.Rel, p]));
 
-        const { Contract, Implemented } = buildIndexes(ts, parsed.map((p) => p.Source));
+        // Pass 1: stream files to collect inherited contracts without retaining ASTs
+        const { Contract, Implemented } = buildIndexes(ts, context.RepoRoot, ownerByFile.keys());
         const deprecatedSuppressed = { Count: 0 };
 
-        /**
-         * A data-shape finding is only a compatibility problem when the owning type is actually
-         * published. When the package has no resolvable entry we cannot prove it is unpublished, so
-         * it is treated as published — the conservative direction, since the cost of being wrong is
-         * demanding a rename that does break someone.
-         */
         const severityFor = (finding: Finding, pkgRel: string | undefined): Exclude<Severity, 'off'> => {
             if (!finding.DataShapeOwner || enforceTypeMembers) return 'error';
             const pkg = pkgRel ? packageByRel.get(pkgRel) : undefined;
             if (!pkg) return 'warn';
-            // A private package is published to nobody. Nothing outside the repo can name its types,
-            // so there is no compatibility to preserve and the rename is free.
             if (pkg.Private) return 'error';
             if (pkg.Public === null) return 'warn';
             return pkg.Public.has(finding.DataShapeOwner) ? 'warn' : 'error';
         };
 
+        // Pass 2: stream files one by one so SourceFile ASTs and Lines arrays are immediately GC-eligible
         const violations: Violation[] = [];
-        for (const { File, Source, Lines } of parsed) {
-            const pkgRel = ownerByFile.get(File);
-            const rel = toPosix(relative(context.RepoRoot, File));
+        let fileCount = 0;
+        for (const [file, pkgRel] of ownerByFile.entries()) {
+            let text: string;
+            try {
+                text = readFileSync(file, 'utf8');
+            } catch {
+                continue;
+            }
+            fileCount++;
+            // `setParentNodes: true` is required so `ts.getJSDocTags` can read `node.jsDoc` for `@deprecated`
+            const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(ts, file));
+            const lines = text.split('\n');
+            const rel = toPosix(relative(context.RepoRoot, file));
             const findings = CheckSourceFile({
                 Ts: ts,
-                Source,
-                Lines,
+                Source: source,
+                Lines: lines,
                 Contract,
                 Implemented,
                 DeprecatedSuppressed: deprecatedSuppressed,
@@ -1114,16 +1083,10 @@ export const NamingConventionsCheck: StandardCheck = {
             }
         }
 
-        return { Violations: violations, Notes: buildNotes(violations, parsed.length, packages.length, packagesWithoutEntry, deprecatedSuppressed.Count) };
+        return { Violations: violations, Notes: buildNotes(violations, fileCount, packages.length, packagesWithoutEntry, deprecatedSuppressed.Count) };
     },
 };
 
-/**
- * The summary a reader actually needs when there are tens of thousands of findings.
- *
- * A per-package table, because the work is done package by package and a total tells you nothing
- * about where to start. Capped, because the tail is long and the point is orientation.
- */
 function buildNotes(
     violations: ReadonlyArray<Violation>,
     fileCount: number,
@@ -1135,10 +1098,14 @@ function buildNotes(
     const warnings = violations.length - errors.length;
     const notes = [
         `${fileCount} file(s) in ${packageCount} package(s) scanned — ${errors.length} failing, ${warnings} reported`,
-        `${warnings} are members of exported data shapes: an interface has no runtime carrier, so there is no ` +
-            'deprecated-stub form for them and no fix that keeps consumers compiling. Renaming them is a ' +
-            'breaking change; "enforceTypeMembers" opts into that and is off by default.',
     ];
+    if (warnings > 0) {
+        notes.push(
+            `${warnings} are members of exported data shapes: an interface has no runtime carrier, so there is no ` +
+                'deprecated-stub form for them and no fix that keeps consumers compiling. Renaming them is a ' +
+                'breaking change; "enforceTypeMembers" opts into that and is off by default.',
+        );
+    }
     if (deprecatedSuppressed > 0) {
         notes.push(`${deprecatedSuppressed} finding(s) suppressed by an @deprecated tag — back-compat stubs, working as intended.`);
     }
@@ -1163,20 +1130,8 @@ function buildNotes(
     return notes;
 }
 
-/** How many packages the summary table names before it stops. */
 const PACKAGE_TABLE_LIMIT = 15;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Adoption support
-// ─────────────────────────────────────────────────────────────────────────────
-
-/**
- * Packages that currently have zero violations.
- *
- * Progress tracking for a cleanup campaign: which packages are done. Answers it by running the
- * rules, never by writing to the repo and reverting — the same discipline as
- * `ProbeUndeclaredPackages` in `ui-layers`.
- */
 export async function FindCleanPackages(repoRoot: string, roots: string[]): Promise<string[]> {
     const summary = await NamingConventionsCheck.Run({ RepoRoot: repoRoot, Roots: roots, Options: {} });
     const dirty = new Set<string>();

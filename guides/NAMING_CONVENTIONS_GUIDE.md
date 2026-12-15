@@ -45,35 +45,27 @@ casing is part of the component's contract.
 | Public class members — explicit `public` **or no modifier at all** | `PascalCase` (or `SCREAMING_SNAKE` for constants) |
 | Public constructor parameter properties — `constructor(public Foo: X)` | `PascalCase` |
 | `private` class members and parameter properties | `camelCase`, optionally `_`-prefixed (or `SCREAMING_SNAKE` for constants) |
-| `protected` class members and parameter properties | **not enforced** — see below |
+| `protected` class members and parameter properties | `camelCase`, optionally `_`-prefixed (or `SCREAMING_SNAKE` for constants); overrides of grandfathered base hooks exempt |
 | `export function`, and `export const` holding an arrow/function expression | `PascalCase` |
 | `export class` / `interface` / `type` / `enum` | `PascalCase` |
 | `export const` holding a value, and `export let` / `var` | `PascalCase` or `SCREAMING_SNAKE` |
 | Names published through `export { Foo }` | `PascalCase` or `SCREAMING_SNAKE` |
 | **Members of an exported `interface`, `type` literal or `enum`** | `PascalCase` (or `SCREAMING_SNAKE`) |
 | Members of a **non-exported** interface or type | not enforced — an implementation detail |
+| Non-exported module-level functions (`function`, arrow/function `const`) | `camelCase` (React JSX components in `.tsx` exempt) |
 | Local variables, function parameters | `camelCase` (not machine-enforced) |
 
 **TypeScript's default visibility is public**, so `isLoading = false` with no modifier is just as
 much public API as `public isLoading = false`, and the rule applies to it identically. This is the
 single most common source of drift.
 
-### `protected` is deliberately not enforced
+### `protected` members and legacy base contracts
 
-MJ's own base classes declare **PascalCase protected extension points**, and subclasses cannot
-deviate from the parent's casing:
-
-| Extension point | Declared on | Overridden |
-|---|---|---|
-| `InternalRunAction` | `BaseAction` | ~300× |
-| `InternalExecute` | action/engine bases | ~34× |
-| `OnQueryParamsChanged` | `BaseResourceComponent` | ~17× |
-| `ProviderToUse` | `BaseEntity` / `BaseEngine` | ~13× |
-| `AdditionalLoading` | `BaseEngine` | ~9× |
-
-This is the template-method pattern and it is load-bearing. Enforcing `camelCase` on `protected`
-would demand a breaking rename across the Actions framework in exchange for nothing, so the rule
-covers `private` only — which has no inheritance contract to honour.
+All new `protected` class members and parameter properties must be `camelCase` (or `SCREAMING_SNAKE` for constants).
+MJ's older base classes declared **PascalCase protected extension points** (such as `BaseAction.InternalRunAction`,
+`BaseEngine.AdditionalLoading`, `BaseResourceComponent.OnQueryParamsChanged`, `ProviderToUse`). Those legacy
+base declarations carry `// case-violation-ok-legacy-back-compat: <reason>`, and every subclass override
+is automatically exempt via base-contract inheritance so subclasses never break.
 
 ### Exported types: their members are API surface
 
@@ -162,10 +154,11 @@ that is a minor.
 it: that policy governs **OpenApp schemas**, not this repository's TypeScript surface. Do not read
 it as permission to break MJ's own published types.
 
-`enforceTypeMembers: true` therefore exists for a *different repository* to adopt this standard on
-its own terms — one whose types are internal, or that is pre-1.0 and willing to take the break. **It
-should stay `false` here.** Turning it on in MJ converts ~4,100 unfixable findings into build
-failures that no one may act on.
+MJ and downstream `bizapps-*` repositories enable `enforceTypeMembers: true` in `.mj-standards.json`
+so all new exported interfaces, type literals, and enums must use PascalCase members. Pre-existing or
+wire-format interfaces that cannot be changed without breaking consumers are grandfathered cleanly
+with `// case-violation-ok-legacy-back-compat: <reason>` on the line above the declaration (or above
+an `export interface` / `export type` / `export enum` header to exempt its members as a unit).
 
 ### Fixing a finding
 
@@ -338,7 +331,7 @@ export class SlackPayload {
 }
 ```
 
-`// case-violation-ok-legacy-back-compat: <reason>` on the offending line, or the line **directly** above it. One line
+`// case-violation-ok-legacy-back-compat: <reason>` (non-empty reason required) on the offending line, the line **directly** above it, or on the line directly above an `export interface` / `export type` / `export enum` declaration to grandfather its members. One line
 only — a wider window lets a suppression drift away from the thing it excuses and outlive the reason
 for it. Always give a reason.
 
@@ -355,7 +348,7 @@ markers:
     "allowedNames": ["legacyThing"],
     "allowedPrefixes": ["wire_"],
     "includeTests": false,
-    "enforceTypeMembers": false
+    "enforceTypeMembers": true
   }
 }
 ```
