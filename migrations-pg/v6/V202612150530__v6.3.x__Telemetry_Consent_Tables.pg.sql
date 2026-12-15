@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612140230__v6.3.x__Telemetry_Consent_Tables.sql
+-- MemberJunction PostgreSQL Migration — V202612150530__v6.3.x__Telemetry_Consent_Tables.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -2065,7 +2065,7 @@ WHERE
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM __mj."EntityRelationship" WHERE "ID" = 'acd5d4ed-193f-4219-b76e-9d4043cf0eaf' OR ("EntityID" = 'E1238F34-2837-EF11-86D4-6045BDEE16E6' AND "RelatedEntityID" = '9AF66544-E4BC-426F-B4B9-41540C2E6E24' AND "RelatedEntityJoinField" = 'ConsentChangedByUserID')) THEN
-    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('acd5d4ed-193f-4219-b76e-9d4043cf0eaf', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '9AF66544-E4BC-426F-B4B9-41540C2E6E24', 'ConsentChangedByUserID', 'One To Many', TRUE, TRUE, 167, NOW(), NOW());
+    INSERT INTO __mj."EntityRelationship" ("ID", "EntityID", "RelatedEntityID", "RelatedEntityJoinField", "Type", "BundleInAPI", "DisplayInForm", "Sequence", "__mj_CreatedAt", "__mj_UpdatedAt") VALUES ('acd5d4ed-193f-4219-b76e-9d4043cf0eaf', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '9AF66544-E4BC-426F-B4B9-41540C2E6E24', 'ConsentChangedByUserID', 'One To Many', TRUE, TRUE, 171, NOW(), NOW());
   END IF;
 END $$;
 

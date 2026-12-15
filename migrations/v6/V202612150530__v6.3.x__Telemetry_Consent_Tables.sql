@@ -3443,7 +3443,7 @@ UPDATE [${flyway:defaultSchema}].[EntityField] SET ValueListType='List' WHERE ID
    )
    BEGIN
       INSERT INTO [${flyway:defaultSchema}].[EntityRelationship] ([ID], [EntityID], [RelatedEntityID], [RelatedEntityJoinField], [Type], [BundleInAPI], [DisplayInForm], [Sequence], [__mj_CreatedAt], [__mj_UpdatedAt])
-                    VALUES ('acd5d4ed-193f-4219-b76e-9d4043cf0eaf', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '9AF66544-E4BC-426F-B4B9-41540C2E6E24', 'ConsentChangedByUserID', 'One To Many', 1, 1, 167, GETUTCDATE(), GETUTCDATE())
+                    VALUES ('acd5d4ed-193f-4219-b76e-9d4043cf0eaf', 'E1238F34-2837-EF11-86D4-6045BDEE16E6', '9AF66544-E4BC-426F-B4B9-41540C2E6E24', 'ConsentChangedByUserID', 'One To Many', 1, 1, 171, GETUTCDATE(), GETUTCDATE())
    END;
 
 

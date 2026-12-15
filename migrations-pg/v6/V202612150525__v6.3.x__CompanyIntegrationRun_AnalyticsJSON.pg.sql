@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612140225__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql
+-- MemberJunction PostgreSQL Migration — V202612150525__v6.3.x__CompanyIntegrationRun_AnalyticsJSON.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
 -- (AST dialect), metadata DML inline, and CodeGen objects (views/sprocs/triggers/grants)
 -- baked natively from `mj codegen`. Applies standalone via `mj migrate` — no deploy codegen.
@@ -54,8 +54,7 @@ SELECT cir."ID",
      JOIN __mj."User" u ON cir."RunByUserID" = u."ID"
      JOIN __mj."Integration" i ON ci."IntegrationID" = i."ID";
 
-/* Set categories for 7 fields */
-/* UPDATE Entity Field Category Info MJ: Company Integration Runs.OwnerToken */
+/* Set categories for 7 fields */ /* UPDATE Entity Field Category Info MJ: Company Integration Runs.OwnerToken */
 UPDATE __mj."EntityField" SET "Category" = 'Schedule & Status', "GeneratedFormSection" = 'Category'
 WHERE
   "ID" = '1CFC0CAB-9501-4E75-8895-A1F70201DE2D';
