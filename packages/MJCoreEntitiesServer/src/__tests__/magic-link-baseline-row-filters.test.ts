@@ -21,11 +21,11 @@ const ROLE_LOOKUP = '@lookup:MJ: Roles.Name=Magic Link Baseline';
 const FILTER_LOOKUP_PREFIX = '@lookup:MJ: Row Level Security Filters.Name=';
 const OPERATIONS = ['Read', 'Create', 'Update', 'Delete'] as const;
 
-/** Permission record ID → entity it grants. */
-const GRANTS: Record<string, string> = {
-    '677F4E7E-9EB6-4335-A2D6-01D759AD79DD': 'MJ: Workspaces',
-    '68F43C79-53AF-43D5-9434-47CBE82C2276': 'MJ: Workspace Items',
-    'BFD5321D-B170-432F-945B-223A92EA35E2': 'MJ: User Favorites',
+/** Permission record ID → entity it grants and the row filter on each granted operation. */
+const GRANTS: Record<string, { entity: string; filter: string }> = {
+    '677F4E7E-9EB6-4335-A2D6-01D759AD79DD': { entity: 'MJ: Workspaces', filter: 'Magic Link: Own Rows by UserID' },
+    '68F43C79-53AF-43D5-9434-47CBE82C2276': { entity: 'MJ: Workspace Items', filter: 'Magic Link: Own Workspace Items' },
+    'BFD5321D-B170-432F-945B-223A92EA35E2': { entity: 'MJ: User Favorites', filter: 'Magic Link: Own Non-Anonymous Rows by UserID' },
 };
 
 type PermissionFields = Record<string, string | boolean | undefined>;
@@ -61,6 +61,11 @@ function migrations(root: string): Map<string, string> {
     return out;
 }
 
+/** The text of each block that starts with `marker`, ending before the closing checks. */
+function saveBlocks(text: string, marker: string): string[] {
+    return text.split(marker).slice(1).map((b) => b.split(/\n-- Check\b/)[0]);
+}
+
 /** `true` when a migration other than a line metadata sync contains the quoted filter name. */
 function seeds(all: Map<string, string>, name: string): boolean {
     const quoted = `'${name.replace(/'/g, "''")}'`;
@@ -68,13 +73,16 @@ function seeds(all: Map<string, string>, name: string): boolean {
 }
 
 describe('Magic Link Baseline grants on workspace entities', () => {
-    it.each(Object.entries(GRANTS))('sets a row filter on every granted operation of %s (%s)', (id, entity) => {
-        const grant = loadGrant(id);
-        expect(grant.RoleID).toBe(ROLE_LOOKUP);
-        expect(grant.EntityID).toBe(`@lookup:MJ: Entities.Name=${entity}`);
-        const unfiltered = OPERATIONS.filter((op) => grant[`Can${op}`] === true && !filterName(grant[`${op}RLSFilterID`]));
-        expect(unfiltered).toEqual([]);
-    });
+    it.each(Object.entries(GRANTS).map(([id, g]) => [id, g.entity, g.filter]))(
+        'sets the expected row filter on every granted operation of %s (%s: %s)',
+        (id, entity, filter) => {
+            const grant = loadGrant(id);
+            expect(grant.RoleID).toBe(ROLE_LOOKUP);
+            expect(grant.EntityID).toBe(`@lookup:MJ: Entities.Name=${entity}`);
+            const otherwiseFiltered = OPERATIONS.filter((op) => grant[`Can${op}`] === true && filterName(grant[`${op}RLSFilterID`]) !== filter);
+            expect(otherwiseFiltered).toEqual([]);
+        },
+    );
 
     it('names only filters that a SQL Server and a PostgreSQL migration seed', () => {
         const names = new Set<string>();
@@ -95,23 +103,21 @@ describe('Magic Link Baseline grants on workspace entities', () => {
         const all = migrations(root);
         const file = [...all.keys()].find((f) => f.startsWith(LINE_SYNC_FILE));
         expect(file, `${LINE_SYNC_FILE} in ${root}`).toBeDefined();
-        const blocks = all.get(file!)!.split('-- Save MJ: Entity Permissions').slice(1);
-        for (const id of Object.keys(GRANTS)) {
-            const grant = loadGrant(id);
+        const blocks = saveBlocks(all.get(file!)!, '-- Save MJ: Entity Permissions');
+        for (const [id, { filter: name }] of Object.entries(GRANTS)) {
             const block = blocks.find((b) => b.includes(`'${id}'`));
             expect(block, `update of ${id}`).toBeDefined();
             for (const op of OPERATIONS) {
                 expect(block).toMatch(new RegExp(`${op}RLSFilterID`));
             }
-            const name = filterName(grant.ReadRLSFilterID)!;
             const lookups = block!.split(`LOWER(${root === 'migrations' ? 'N' : ''}'${name}')`).length - 1;
             expect(lookups).toBe(OPERATIONS.length);
         }
     });
 
     it.each([
-        ['migrations', "[UserID] = ''{{UserID}}'' AND [UserID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''", "[WorkspaceID] IN (SELECT [w].[ID] FROM [${flyway:defaultSchema}].[Workspace] [w]"],
-        ['migrations-pg', `CAST("UserID" AS uuid) = ''{{UserID}}'' AND CAST("UserID" AS uuid) <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''`, 'CAST("WorkspaceID" AS uuid) IN (SELECT w."ID" FROM "__mj"."Workspace" w'],
+        ['migrations', "[UserID] = ''{{UserID}}'' AND [UserID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''", "[WorkspaceID] IN (SELECT [w].[ID] FROM [${flyway:defaultSchema}].[Workspace] [w] WHERE [w].[UserID] = ''{{UserID}}'' AND [w].[UserID] <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''"],
+        ['migrations-pg', `CAST("UserID" AS uuid) = ''{{UserID}}'' AND CAST("UserID" AS uuid) <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''`, `CAST("WorkspaceID" AS uuid) IN (SELECT w."ID" FROM "__mj"."Workspace" w WHERE w."UserID" = ''{{UserID}}'' AND w."UserID" <> ''273910DF-28F1-45C1-A8F8-6E9AD8E5F008''`],
     ])('seeds the expected filter text (%s)', (root, ownRows, ownItems) => {
         const seed = [...migrations(root).entries()].find(([file]) => file.startsWith(SEED_FILE));
         expect(seed, `${SEED_FILE} in ${root}`).toBeDefined();
@@ -129,7 +135,7 @@ describe('Magic Link Baseline grants on workspace entities', () => {
         const all = migrations(root);
         const file = [...all.keys()].find((f) => f.startsWith(LINE_SYNC_FILE));
         expect(file, `${LINE_SYNC_FILE} in ${root}`).toBeDefined();
-        const blocks = all.get(file!)!.split('-- Save MJ: Entities').slice(1);
+        const blocks = saveBlocks(all.get(file!)!, '-- Save MJ: Entities');
         for (const name of CACHING_OFF) {
             const block = blocks.find((b) => b.includes(`'${name}')`));
             expect(block, `update of ${name}`).toBeDefined();
