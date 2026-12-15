@@ -730,6 +730,47 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
         expect(queued[1].VisitorKeyHash).toBe(HashVisitorKey(callerCookie));
         expect(queued[2].VisitorKeyHash).toBeNull();
     });
+
+    it('rejects missing public keys and oversized Content-Length before parsing the request body', async () => {
+        const endpoint = makeEndpoint({
+            PublicKey: 'pk_live_small_limit',
+            Configuration: { MaxBodyBytes: 512, RateLimit: { WindowMs: 60_000, MaxRequests: 10 } },
+        });
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // Malformed JSON without a public key must be rejected by PublicEdgeGuard (404), NOT body parser (400).
+            const unkeyedBadJson = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                },
+                body: '{not-valid-json',
+            });
+            expect(unkeyedBadJson.status).toBe(404);
+            const unkeyedBody = (await unkeyedBadJson.json()) as { errorCode: string };
+            expect(unkeyedBody.errorCode).toBe('endpoint_not_found');
+
+            // Oversized malformed JSON for a 512-byte endpoint must be rejected with 413 before JSON parsing.
+            const oversizedBadJson = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: '{' + 'x'.repeat(1000),
+            });
+            expect(oversizedBadJson.status).toBe(413);
+            const oversizedBody = (await oversizedBadJson.json()) as { errorCode: string };
+            expect(oversizedBody.errorCode).toBe('payload_too_large');
+        });
+    });
 });
 
 describe('/engagement/forget failure semantics', () => {

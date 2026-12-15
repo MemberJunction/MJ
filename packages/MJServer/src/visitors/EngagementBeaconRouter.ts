@@ -506,6 +506,13 @@ export function CreatePublicEdgeGuardMiddleware(options: EngagementBeaconGuardOp
                 });
                 return;
             }
+
+            const effectiveMaxBodyBytes = resolveEffectiveMaxBodyBytes(result.Endpoint?.Configuration.MaxBodyBytes);
+            const bodyParsed = await runBeaconBodyParser(req, res, effectiveMaxBodyBytes);
+            if (!bodyParsed) {
+                return;
+            }
+
             if (isBeaconHoneypotTripped(req, result)) {
                 res.status(403).json({
                     success: false,
@@ -544,50 +551,96 @@ function readStringField(primary: unknown, fallback?: unknown): string | null {
     return null;
 }
 
-function parseBeaconBodyMiddleware(maxBodyBytes: number): RequestHandler {
-    const jsonParser = express.json({ limit: maxBodyBytes });
-    const textParser = express.text({ type: 'text/plain', limit: maxBodyBytes });
+function resolveEffectiveMaxBodyBytes(configuredMaxBodyBytes: number | undefined): number {
+    if (
+        typeof configuredMaxBodyBytes === 'number' &&
+        Number.isFinite(configuredMaxBodyBytes) &&
+        configuredMaxBodyBytes > 0
+    ) {
+        return Math.floor(configuredMaxBodyBytes);
+    }
+    return DEFAULT_BEACON_MAX_BODY_BYTES;
+}
 
-    return (req: Request, res: Response, next: NextFunction): void => {
-        const contentType = (req.headers['content-type'] ?? '').toLowerCase();
+function runBeaconBodyParser(req: Request, res: Response, maxBodyBytes: number): Promise<boolean> {
+    if (req.body !== undefined) {
+        return Promise.resolve(true);
+    }
+    const contentLengthRaw = ReadRequestHeader(req as PublicHttpRequestLike, 'content-length');
+    if (contentLengthRaw) {
+        const declaredBytes = Number(contentLengthRaw);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
+            res.status(413).json({
+                success: false,
+                errorCode: 'payload_too_large',
+                error: 'Beacon payload exceeds body limit.',
+            });
+            return Promise.resolve(false);
+        }
+    }
+
+    const contentType = (req.headers['content-type'] ?? '').toLowerCase();
+    return new Promise<boolean>((resolve) => {
         if (contentType.startsWith('text/plain')) {
+            const textParser = express.text({ type: 'text/plain', limit: maxBodyBytes });
             textParser(req, res, (err?: unknown) => {
                 if (err) {
-                    const status = typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413 ? 413 : 400;
+                    const status =
+                        typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413
+                            ? 413
+                            : 400;
                     res.status(status).json({
                         success: false,
                         errorCode: status === 413 ? 'payload_too_large' : 'invalid_body',
-                        error: status === 413 ? 'Beacon payload exceeds body limit.' : 'Failed reading beacon text payload.',
+                        error:
+                            status === 413
+                                ? 'Beacon payload exceeds body limit.'
+                                : 'Failed reading beacon text payload.',
                     });
+                    resolve(false);
                     return;
                 }
                 if (typeof req.body === 'string' && req.body.trim()) {
                     try {
                         req.body = JSON.parse(req.body);
                     } catch {
-                        res.status(400).json({ success: false, errorCode: 'invalid_json', error: 'Beacon payload must be valid JSON.' });
+                        res.status(400).json({
+                            success: false,
+                            errorCode: 'invalid_json',
+                            error: 'Beacon payload must be valid JSON.',
+                        });
+                        resolve(false);
                         return;
                     }
                 } else {
                     req.body = {};
                 }
-                next();
+                resolve(true);
             });
             return;
         }
+
+        const jsonParser = express.json({ limit: maxBodyBytes });
         jsonParser(req, res, (err?: unknown) => {
             if (err) {
-                const status = typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413 ? 413 : 400;
+                const status =
+                    typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413
+                        ? 413
+                        : 400;
                 res.status(status).json({
                     success: false,
                     errorCode: status === 413 ? 'payload_too_large' : 'invalid_json',
-                    error: status === 413 ? 'Beacon payload exceeds body limit.' : 'Beacon payload must be valid JSON.',
+                    error:
+                        status === 413
+                            ? 'Beacon payload exceeds body limit.'
+                            : 'Beacon payload must be valid JSON.',
                 });
+                resolve(false);
                 return;
             }
-            next();
+            resolve(true);
         });
-    };
+    });
 }
 
 function mapRawBeaconItemToInput(
@@ -676,9 +729,22 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
     const secureCookies = options.SecureCookies ?? true;
     const guardMiddleware = options.PublicEdgeGuard ?? CreatePublicEdgeGuardMiddleware(options);
 
-    // Parse body before PublicEdgeGuard so body.publicKey and honeypot fields can be inspected.
-    router.use(parseBeaconBodyMiddleware(DEFAULT_BEACON_MAX_BODY_BYTES));
+    // Evaluate PublicEdgeGuard BEFORE parsing the request body so missing/unknown keys,
+    // inactive endpoints, disallowed origins, oversized Content-Length headers, and rate-limited
+    // callers are rejected without reading or JSON-parsing untrusted payloads.
     router.use(guardMiddleware);
+    router.use(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+        if (req.body !== undefined) {
+            next();
+            return;
+        }
+        const edgeContext = GetPublicEdgeGuardContext(res);
+        const maxBodyBytes = resolveEffectiveMaxBodyBytes(edgeContext?.Endpoint.Configuration?.MaxBodyBytes);
+        const parsed = await runBeaconBodyParser(req, res, maxBodyBytes);
+        if (parsed) {
+            next();
+        }
+    });
 
     const handleBeaconIngest = (req: Request, res: Response): void => {
         const edgeContext = GetPublicEdgeGuardContext(res);
