@@ -396,6 +396,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.2.6
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.2.6
+        version: link:../../Credentials/Engine
       '@memberjunction/global':
         specifier: 6.2.6
         version: link:../../MJGlobal
