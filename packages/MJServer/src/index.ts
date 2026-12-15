@@ -60,7 +60,7 @@ import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
-import { LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, SetVerboseLogging } from '@memberjunction/core';
+import { LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, SetVerboseLogging, SetSystemUserLookup } from '@memberjunction/core';
 import { getSystemUser } from './auth/index.js';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { ActionEngineServer } from '@memberjunction/actions';
@@ -250,6 +250,9 @@ export const serve = async (resolverPaths: Array<string>, app: Application = cre
   SetVerboseLogging(startupLog.IsAtLeast('verbose'));
   // File storage access checks read permission rows as the MJ system user; without this source they deny all access.
   StorageAccessEvaluator.SetSystemUserSource(() => UserCache.Instance.GetSystemUser());
+  // Server code that cannot depend on a data provider (e.g. CredentialEngine's shared cache) finds the system user
+  // here. The SQL Server setup registers it too; this covers PostgreSQL hosts.
+  SetSystemUserLookup(() => UserCache.Instance.GetSystemUser());
   // Transient boot spinner (standard level + TTY only); cleared by PrintSummary.
   startupLog.StartBoot();
   const lap = (label: string, since: number) => startupLog.EndPhase(label, since);

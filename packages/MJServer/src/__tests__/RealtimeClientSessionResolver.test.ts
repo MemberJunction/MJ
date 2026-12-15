@@ -2971,7 +2971,7 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         expect(prepInput.UserID).toBe('anon-1');
     });
 
-    it('junction-links delegated artifacts under the SYSTEM user and stamps the hidden anchor with the SESSION owner', async () => {
+    it('junction-links delegated artifacts under the SYSTEM user and writes the hidden anchor as the caller', async () => {
         const session = makeSessionEntity({ UserID: 'anon-1' });
         const junctions: FakeSession[] = [];
         const anchors: FakeSession[] = [];
@@ -3003,6 +3003,9 @@ describe('RealtimeClientSessionResolver — scoped-anonymous elevation (issue #3
         // The junction write (an entity the anon role does NOT hold) runs as the SYSTEM user.
         expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Detail Artifacts', SYSTEM_USER);
         expect(junctions).toHaveLength(1);
+        // The hidden anchor `Conversation Detail` is written as the CALLER, never the System user.
+        expect(getEntityObjectSpy()).toHaveBeenCalledWith('MJ: Conversation Details', ANON_USER);
+        expect(getEntityObjectSpy()).not.toHaveBeenCalledWith('MJ: Conversation Details', SYSTEM_USER);
         // The hidden anchor is attributed to the SESSION owner, not the elevated principal.
         expect(anchors).toHaveLength(1);
         expect(anchors[0].UserID).toBe('anon-1');
