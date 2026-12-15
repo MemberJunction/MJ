@@ -120,8 +120,37 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
           ></mj-meeting-schedule-form>
         </div>
       }
+      @case ('replay') {
+        @if (ActiveMeeting; as replayMeeting) {
+          <div class="mj-mtg-resource-wrapper" data-testid="meetings-resource-replay">
+            <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnReplayClosed()">
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
+            </button>
+            <section class="mj-mtg-replay-surface">
+              <header class="mj-mtg-replay-header">
+                <h3 class="mj-mtg-replay-title">{{ replayMeeting.Title }}</h3>
+                <span class="mj-mtg-replay-badge">{{ replayMeeting.Status }}</span>
+              </header>
+              @if (replayMeeting.Description) {
+                <p class="mj-mtg-replay-desc">{{ replayMeeting.Description }}</p>
+              }
+              <div class="mj-mtg-replay-meta">
+                @if (replayMeeting.TranscriptID) {
+                  <span><i class="fa-solid fa-closed-captioning" aria-hidden="true"></i> Transcript available</span>
+                }
+                @if (replayMeeting.EndedAt) {
+                  <span><i class="fa-solid fa-clock" aria-hidden="true"></i> Ended {{ replayMeeting.EndedAt | date: 'medium' }}</span>
+                }
+              </div>
+            </section>
+          </div>
+        }
+      }
       @default {
         <div class="mj-mtg-resource-wrapper">
+          @if (JoinError) {
+            <mj-alert Variant="error" Title="Unable to join meeting" [Message]="JoinError" [Dismissible]="true" (Dismissed)="JoinError = null"></mj-alert>
+          }
           @if (EndError) {
             <mj-alert Variant="error" Title="The meeting did not end" [Message]="EndError" [Dismissible]="true"></mj-alert>
           }
@@ -162,6 +191,49 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
       .mj-mtg-back-btn:hover {
         background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
       }
+      .mj-mtg-replay-surface {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-3, 12px);
+        padding: var(--mj-space-4, 16px);
+        border-radius: 12px;
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
+        color: var(--mj-text-primary);
+      }
+      .mj-mtg-replay-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--mj-space-3, 12px);
+      }
+      .mj-mtg-replay-title {
+        margin: 0;
+        font-size: 1.125rem;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      .mj-mtg-replay-badge {
+        padding: 0.1875rem 0.625rem;
+        border-radius: 999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+        border: 1px solid var(--mj-status-info-border);
+      }
+      .mj-mtg-replay-desc {
+        margin: 0;
+        font-size: 0.875rem;
+        color: var(--mj-text-secondary);
+      }
+      .mj-mtg-replay-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--mj-space-3, 12px);
+        font-size: 0.8125rem;
+        color: var(--mj-text-secondary);
+      }
     `,
   ],
 })
@@ -170,7 +242,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   private activeSessionId: string | null = null;
   /** Optional Explorer subpath base URL forwarded to `<mj-livekit-agent-room>` for `/meet/:code` invite generation. */
   public ExplorerBaseUrl: string | null = null;
-  public Phase: 'list' | 'schedule' | 'lobby' | 'live' = 'list';
+  public Phase: 'list' | 'schedule' | 'lobby' | 'live' | 'replay' = 'list';
   public ActiveMeeting: MeetingInfo | null = null;
   public EditingMeeting: MeetingInfo | null = null;
   public LiveRoomName: string = '';
@@ -187,6 +259,8 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public InviteNotice: string | null = null;
   /** Error banner shown when creating a guest invitation link fails. */
   public InviteError: string | null = null;
+  /** Why the last join-by-code deep link failed, shown on the meetings list. */
+  public JoinError: string | null = null;
   /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
   public StartError: string | null = null;
   /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
@@ -303,12 +377,16 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   private async initialize(): Promise<void> {
-    const config = this.Data?.Configuration as { MeetingID?: string } | undefined;
+    const config = this.Data?.Configuration as { MeetingID?: string; JoinCode?: string; Phase?: string } | undefined;
     const qp = typeof this.GetQueryParams === 'function' ? this.GetQueryParams() : {};
-    const initialMeetingId = config?.MeetingID || this.Data?.ResourceRecordID || qp['meetingId'];
+    const requestedPhase = qp['phase']?.trim() || config?.Phase?.trim() || null;
+    const initialMeetingId = config?.MeetingID || this.Data?.ResourceRecordID || qp['meetingId']?.trim();
+    const initialJoinCode = config?.JoinCode?.trim() || qp['joinCode']?.trim() || null;
     if (initialMeetingId) {
-      await this.loadMeetingById(initialMeetingId);
-    } else if (qp['phase'] === 'schedule') {
+      await this.loadMeetingById(initialMeetingId, requestedPhase);
+    } else if (initialJoinCode) {
+      await this.loadMeetingByJoinCode(initialJoinCode, requestedPhase);
+    } else if (requestedPhase === 'schedule') {
       this.Phase = 'schedule';
     }
     this.publishAgentContext();
@@ -317,17 +395,26 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
     const meetingId = params['meetingId']?.trim();
+    const joinCode = params['joinCode']?.trim();
+    const requestedPhase = params['phase']?.trim() || null;
     if (meetingId) {
-      if (!UUIDsEqual(this.ActiveMeeting?.ID ?? '', meetingId)) {
-        void this.loadMeetingById(meetingId);
+      const sameMeeting = UUIDsEqual(this.ActiveMeeting?.ID ?? '', meetingId);
+      const wantsReplay = requestedPhase === 'replay';
+      if (!sameMeeting || (wantsReplay && this.Phase !== 'replay')) {
+        void this.loadMeetingById(meetingId, requestedPhase);
       }
       return;
     }
-    if (params['phase'] === 'schedule') {
+    if (joinCode) {
+      void this.loadMeetingByJoinCode(joinCode, requestedPhase);
+      return;
+    }
+    if (requestedPhase === 'schedule') {
       this.EditingMeeting = null;
+      this.JoinError = null;
       this.Phase = 'schedule';
       this.cdr.markForCheck();
-    } else if ('phase' in params || 'meetingId' in params) {
+    } else if ('phase' in params || 'meetingId' in params || 'joinCode' in params) {
       this.ActiveMeeting = null;
       this.EditingMeeting = null;
       this.Phase = 'list';
@@ -335,28 +422,83 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
-  private async loadMeetingById(meetingId: string): Promise<void> {
+  private async loadMeetingByJoinCode(joinCode: string, requestedPhase?: string | null): Promise<void> {
+    const normalized = joinCode.trim().toUpperCase().replace(/[\s-]+/g, '');
+    if (!normalized) {
+      return;
+    }
+    this.JoinError = null;
+    try {
+      const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
+      const preview = await client.ResolveGuestMeetingPreview({ joinCode: normalized });
+      if (!preview.Success || !preview.MeetingID) {
+        this.ActiveMeeting = null;
+        this.Phase = 'list';
+        this.JoinError = preview.ErrorMessage || `No active meeting found for join code '${normalized}'.`;
+        this.UpdateQueryParams?.({ joinCode: null, meetingId: null, phase: null });
+        this.cdr.markForCheck();
+        return;
+      }
+      const loaded = await this.loadMeetingById(preview.MeetingID, requestedPhase);
+      if (!loaded) {
+        this.ActiveMeeting = null;
+        this.Phase = 'list';
+        this.JoinError = `Meeting '${normalized}' is not accessible in the Meetings hub. Open /meet/${encodeURIComponent(normalized)} to join with the code.`;
+        this.UpdateQueryParams?.({ joinCode: null, meetingId: null, phase: null });
+        this.cdr.markForCheck();
+      }
+    } catch (err) {
+      this.ActiveMeeting = null;
+      this.Phase = 'list';
+      this.JoinError = err instanceof Error ? err.message : `Unable to resolve join code '${normalized}'.`;
+      this.cdr.markForCheck();
+    }
+  }
+
+  private async loadMeetingById(meetingId: string, requestedPhase?: string | null): Promise<boolean> {
     try {
       const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
       const meeting = await client.GetMeeting(meetingId);
-      if (meeting) {
-        if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
-          this.ActiveMeeting = null;
-          this.Phase = 'list';
-          this.UpdateQueryParams?.({ meetingId: null, phase: null });
-          this.cdr.markForCheck();
-          return;
-        }
+      if (!meeting) {
+        return false;
+      }
+      if (requestedPhase === 'replay') {
+        this.JoinError = null;
         this.GeneratedInviteUrl = null;
         this.InviteNotice = null;
         this.InviteError = null;
         this.ActiveMeeting = meeting;
-        this.Phase = 'lobby';
+        this.Phase = 'replay';
         this.cdr.markForCheck();
+        return true;
       }
+      if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
+        this.ActiveMeeting = null;
+        this.Phase = 'list';
+        this.UpdateQueryParams?.({ meetingId: null, phase: null });
+        this.cdr.markForCheck();
+        return true;
+      }
+      this.JoinError = null;
+      this.GeneratedInviteUrl = null;
+      this.InviteNotice = null;
+      this.InviteError = null;
+      this.ActiveMeeting = meeting;
+      this.Phase = 'lobby';
+      this.cdr.markForCheck();
+      return true;
     } catch (err) {
       console.warn('MeetingsResource: unable to resolve meeting deep-link', err);
+      return false;
     }
+  }
+
+  public OnReplayClosed(): void {
+    this.ActiveMeeting = null;
+    this.Phase = 'list';
+    this.UpdateQueryParams?.({ meetingId: null, phase: null, joinCode: null });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   public OnScheduleRequested(): void {

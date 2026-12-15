@@ -4740,6 +4740,9 @@ importers:
       '@memberjunction/ng-file-storage':
         specifier: 6.3.0-edge.4
         version: link:../Generic/file-storage
+      '@memberjunction/ng-mj-livekit-room':
+        specifier: 6.3.0-edge.4
+        version: link:../Generic/mj-livekit-room
       '@memberjunction/ng-shared':
         specifier: 6.3.0-edge.4
         version: link:../Explorer/shared
@@ -9260,12 +9263,18 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.4
         version: link:../../../GraphQLDataProvider
+      '@memberjunction/interactive-component-types':
+        specifier: 6.3.0-edge.4
+        version: link:../../../InteractiveComponents
       '@memberjunction/livekit-room-core':
         specifier: 6.3.0-edge.4
         version: link:../../../LiveKitRoomCore
       '@memberjunction/ng-base-types':
         specifier: 6.3.0-edge.4
         version: link:../base-types
+      '@memberjunction/ng-dashboard-viewer':
+        specifier: 6.3.0-edge.4
+        version: link:../dashboard-viewer
       '@memberjunction/ng-livekit-room':
         specifier: 6.3.0-edge.4
         version: link:../livekit-room

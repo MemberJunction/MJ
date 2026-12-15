@@ -68,5 +68,25 @@
       "lastModified": "2026-12-04T21:12:12.867Z",
       "checksum": "2599d96bef46cacc1656cf770f5c404ee9bff3c1b0c59ca4e4558953d8c16bb7"
     }
+  },
+  {
+    "fields": {
+      "Code": "MJMeet",
+      "Name": "MJ Meet",
+      "Description": "Native MemberJunction realtime audio/video meetings powered by LiveKit. Requires no external OAuth credentials or connected accounts; schedules directly into Core MJ: Meetings and retrieves transcripts and recordings from MJ: Transcripts and MJ Storage.",
+      "IconClass": "fa-solid fa-video",
+      "ConnectedAccountProvider": null,
+      "UserCredentialTypeID": null,
+      "OrgCredentialTypeID": null,
+      "ConfigSchema": "{\"type\":\"object\",\"properties\":{\"publicBaseUrl\":{\"type\":\"string\",\"default\":\"\"},\"defaultAccessPolicy\":{\"type\":\"string\",\"default\":\"AuthenticatedOnly\"},\"defaultWaitingRoomEnabled\":{\"type\":\"boolean\",\"default\":false},\"defaultRecordingPolicy\":{\"type\":\"string\",\"default\":\"Allowed\"},\"defaultAllowPhoneDialIn\":{\"type\":\"boolean\",\"default\":false}}}",
+      "DefaultConfiguration": "{\"publicBaseUrl\":\"\",\"defaultAccessPolicy\":\"AuthenticatedOnly\",\"defaultWaitingRoomEnabled\":false,\"defaultRecordingPolicy\":\"Allowed\",\"defaultAllowPhoneDialIn\":false}",
+      "TranscriptDriverClass": "MJMeetTranscriptSource",
+      "MeetingDriverClass": "MJMeetProvider",
+      "SupportsTranscriptReadyNotification": true,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "712FBDAC-8F21-4AE8-98D8-4A5510418037"
+    }
   }
 ]

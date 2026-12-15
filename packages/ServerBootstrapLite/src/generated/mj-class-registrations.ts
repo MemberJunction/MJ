@@ -1114,10 +1114,12 @@ import {
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
 
-// @memberjunction/meeting-providers (5 classes)
+// @memberjunction/meeting-providers (7 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -2774,6 +2776,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetVendorBillsAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -2899,12 +2903,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SubAgentStepHandler,
     SuccessStepHandler,
     TasksStepHandler,
-    TeamsChatSurface,
-    TextToolLibrary,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TeamsChatSurface,
+    TextToolLibrary,
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
@@ -3103,12 +3107,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
     MJUserConnectedAccountTypeEntityServer,
-    MJUserEntityServer,
-    MJUserRoleEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserEntityServer,
+    MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
     MJUserViewEntityServer,
@@ -3307,12 +3311,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
-    RunCanonDreamingCycleAction,
-    RunCanonHarnessRefinerAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunCanonDreamingCycleAction,
+    RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
@@ -3448,7 +3452,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1517;
+export const CLASS_REGISTRATIONS_COUNT = 1519;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

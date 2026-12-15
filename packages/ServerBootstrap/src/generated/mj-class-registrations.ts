@@ -1349,10 +1349,12 @@ import {
     RunAllActiveArchivesAction,
 } from '@memberjunction/archiving-action';
 
-// @memberjunction/meeting-providers (5 classes)
+// @memberjunction/meeting-providers (7 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3248,6 +3250,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunAllActiveArchivesAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3290,12 +3294,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AutotagWebsite,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
-    DecisionRubricEvaluator,
-    DecisionThenLLMRubricEvaluator,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DecisionRubricEvaluator,
+    DecisionThenLLMRubricEvaluator,
     DeterministicRubricEvaluator,
     EvaluateRecordAgainstRubricAction,
     GetRubricAction,
@@ -3494,12 +3498,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkSurfacePollScheduledJob,
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
-    FieldSuggestionCommentDriver,
-    GraphAcknowledgeMetricTriggerEventServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    FieldSuggestionCommentDriver,
+    GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
@@ -3698,12 +3702,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
-    PredictiveStudioTrainModelAction,
-    PredictiveStudioTrainModelServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioTrainModelAction,
+    PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
     IntegrationTestDriver,
@@ -3902,12 +3906,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
-    ReplyToInboundMessageAction,
-    ResolveAudienceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ReplyToInboundMessageAction,
+    ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
@@ -4039,7 +4043,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1712;
+export const CLASS_REGISTRATIONS_COUNT = 1714;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

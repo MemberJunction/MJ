@@ -113,4 +113,14 @@ that hosts this component as a tab — add a nav item with that driver class to 
 
 ## License
 
+## Reusable L2 Meeting Widgets & Dashboard Parts
+
+Strict L2 MJ-connected Angular widgets (`mjUILayer: "widgets"`, zero `@angular/router`, zero `@memberjunction/ng-shared`, data access exclusively via `ProviderToUse` / `GraphQLMeetingClient` / `RunView.FromMetadataProvider`):
+
+- **`<mj-meet-schedule-panel>`** (`MJMeetSchedulePanelComponent`): Wraps `<mj-meeting-scheduler-widget>`, persists Core `MJ: Meetings` (preserving optional `SourceEntityID` / `SourceRecordID` provenance), generates RFC-5545 `.ics` invites via `BuildMeetingIcs()`, supports `.ics` download and optional `InviteSender` delivery, and emits cancelable `BeforeSchedule` / `AfterSchedule`.
+- **`<mj-meet-embed-card>`** (`MJMeetEmbedCardComponent`): Wraps `<mj-meeting-card-widget>`, loads Core `MJ: Meetings` by `MeetingID` (or accepts preloaded `Meeting`), handles Copy Guest Link and `.ics` download, renders an unattached empty state emitting `AttachMeetingRequested`, and emits `JoinRequested` / `ReplayRequested`.
+- **`MeetQuickLaunchWidgetComponent`** (`@RegisterClass(BaseDashboardPart, 'MeetQuickLaunchWidget')`): Compiled Home/Dashboard/Tray widget providing 1-click **Meet Now**, **Join by Code**, and **Schedule Meeting** via `BaseDashboardPart.RequestOpenNavItem` and `PartEvent`.
+- **`MeetUpcomingMeetingsWidgetComponent`** (`@RegisterClass(BaseDashboardPart, 'MeetUpcomingMeetingsWidget')`): Compiled Home/Dashboard/Tray widget querying live and upcoming `MJ: Meetings` via `RunView` (`ResultType: 'simple'`) and rendering compact `<mj-meeting-card-widget>` cards.
+- **`LoadMeetDashboardWidgets()`**: Tree-shaking retention helper for both `BaseDashboardPart` widgets.
+
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.

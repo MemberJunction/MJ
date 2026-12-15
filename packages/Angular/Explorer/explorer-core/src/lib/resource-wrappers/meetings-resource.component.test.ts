@@ -5,6 +5,7 @@ import { ResourceData } from '@memberjunction/core-entities';
 const mockGetMeeting = vi.fn();
 const mockStartMeeting = vi.fn();
 const mockCreateMeetingGuestInvite = vi.fn();
+const mockResolveGuestMeetingPreview = vi.fn();
 const mockUpdateQueryParams = vi.fn();
 const mockMarkForCheck = vi.fn();
 
@@ -44,6 +45,7 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
       GetMeeting = mockGetMeeting;
       StartMeeting = mockStartMeeting;
       CreateMeetingGuestInvite = mockCreateMeetingGuestInvite;
+      ResolveGuestMeetingPreview = mockResolveGuestMeetingPreview;
     },
   };
 });
@@ -419,5 +421,50 @@ describe('MeetingsResource', () => {
       expect(staleResource.Phase).toBe('list');
       expect(mockUpdateQueryParams).toHaveBeenCalledWith({ meetingId: null, phase: null });
     }
+  });
+
+  it('handles joinCode and phase=replay query params for dashboard widget navigation (P1-6)', async () => {
+    // 1. joinCode resolves via ResolveGuestMeetingPreview -> GetMeeting -> lobby
+    mockResolveGuestMeetingPreview.mockResolvedValueOnce({
+      Success: true,
+      MeetingID: sampleMeeting.ID,
+      JoinCode: 'ABCD234567',
+    });
+    mockGetMeeting.mockResolvedValueOnce(sampleMeeting);
+
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ joinCode: 'abcd-234567' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(mockResolveGuestMeetingPreview).toHaveBeenCalledWith({ joinCode: 'ABCD234567' });
+    expect(mockGetMeeting).toHaveBeenCalledWith(sampleMeeting.ID);
+    expect(resource.Phase).toBe('lobby');
+    expect(resource.ActiveMeeting).toEqual(sampleMeeting);
+
+    // 2. Unknown joinCode surfaces JoinError on list
+    mockResolveGuestMeetingPreview.mockResolvedValueOnce({
+      Success: false,
+      ErrorMessage: 'Meeting not found for code.',
+    });
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ joinCode: 'INVALID999' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.Phase).toBe('list');
+    expect(resource.JoinError).toBe('Meeting not found for code.');
+
+    // 3. phase=replay opens an Ended meeting in replay phase instead of bouncing to list
+    const endedMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-replay-42', Status: 'Ended', TranscriptID: 'tr-1' };
+    mockGetMeeting.mockResolvedValueOnce(endedMeeting);
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ meetingId: 'mtg-replay-42', phase: 'replay' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.Phase).toBe('replay');
+    expect(resource.ActiveMeeting).toEqual(endedMeeting);
+
+    resource.OnReplayClosed();
+    expect(resource.Phase).toBe('list');
+    expect(resource.ActiveMeeting).toBeNull();
   });
 });
