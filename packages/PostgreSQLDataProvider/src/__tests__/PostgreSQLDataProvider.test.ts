@@ -765,3 +765,68 @@ describe('PostgreSQLDataProvider', () => {
         });
     });
 });
+
+describe('PostgreSQLDataProvider dependency SQL record keys', () => {
+    type DepHooks = {
+        BuildHardLinkDependencySQL(deps: Array<{ EntityName: string; RelatedEntityName: string; FieldName: string }>, key: CompositeKey): string;
+        BuildSoftLinkDependencySQL(entityName: string, key: CompositeKey): string;
+    };
+
+    const UUID_VALUE = '38CB433E-F36B-1410-8DA0-00021F8B792E';
+    const NOTES_ID = '22222222-2222-2222-2222-222222222222';
+    const softLinkField = { Name: 'RecordID', EntityIDFieldName: 'EntityID' };
+
+    /** A metadata entity with only the members the dependency builders read. */
+    function depEntity(name: string, key: { Name: string; NeedsQuotes: boolean; IsUniqueIdentifier: boolean }, fields: Array<{ Name: string; EntityIDFieldName?: string }>) {
+        return { Name: name, ID: NOTES_ID, SchemaName: '__mj', BaseView: 'vw' + name, PrimaryKeys: [key], FirstPrimaryKey: key, Fields: fields };
+    }
+
+    function depProviderFor(entities: unknown[]): DepHooks {
+        const depProvider = Object.create(PostgreSQLDataProvider.prototype) as DepHooks;
+        Object.defineProperty(depProvider, 'Entities', { get: () => entities, configurable: true });
+        return depProvider;
+    }
+
+    const uuidKey = { Name: 'ID', NeedsQuotes: true, IsUniqueIdentifier: true };
+    const textKey = { Name: 'Code', NeedsQuotes: true, IsUniqueIdentifier: false };
+    const numericKey = { Name: 'ID', NeedsQuotes: false, IsUniqueIdentifier: false };
+    const parts = depEntity('Parts', textKey, [{ Name: 'WidgetID' }]);
+
+    function hardSql(target: ReturnType<typeof depEntity>, value: unknown): string {
+        return depProviderFor([target, parts]).BuildHardLinkDependencySQL(
+            [{ EntityName: target.Name, RelatedEntityName: 'Parts', FieldName: 'WidgetID' }],
+            CompositeKey.FromKeyValuePair(target.FirstPrimaryKey.Name, value),
+        );
+    }
+
+    it('writes a UUID key in the foreign-key query', () => {
+        expect(hardSql(depEntity('Widgets', uuidKey, []), UUID_VALUE)).toContain(`WHERE "WidgetID" = '${UUID_VALUE}'`);
+    });
+
+    it('refuses a value that is not a UUID for a UUID key in the foreign-key query', () => {
+        expect(() => hardSql(depEntity('Widgets', uuidKey, []), "O'Brien")).toThrow('Invalid UUID value provided for key field ID on entity Widgets');
+    });
+
+    it('escapes a quote in a text key in the foreign-key query', () => {
+        expect(hardSql(depEntity('Widgets', textKey, []), "O'Brien")).toContain(`WHERE "WidgetID" = 'O''Brien'`);
+    });
+
+    it('refuses a non-numeric value for a numeric key in the foreign-key query', () => {
+        expect(() => hardSql(depEntity('Widgets', numericKey, []), '12abc')).toThrow('Invalid non-numeric value provided for numeric key field ID on entity Widgets');
+    });
+
+    it('writes the soft-link record key as an escaped string, whatever the holder key type', () => {
+        for (const holderKey of [uuidKey, numericKey]) {
+            const sql = depProviderFor([depEntity('Notes', holderKey, [softLinkField])]).BuildSoftLinkDependencySQL(
+                'People',
+                CompositeKey.FromKeyValuePair('ID', "O'Brien"),
+            );
+            expect(sql.endsWith(`AND "RecordID" = 'O''Brien'`)).toBe(true);
+        }
+    });
+
+    it('writes a numeric soft-link record key as a quoted string, since the column is text', () => {
+        const sql = depProviderFor([depEntity('Notes', uuidKey, [softLinkField])]).BuildSoftLinkDependencySQL('Counters', CompositeKey.FromKeyValuePair('ID', 42));
+        expect(sql.endsWith(`AND "RecordID" = '42'`)).toBe(true);
+    });
+});
