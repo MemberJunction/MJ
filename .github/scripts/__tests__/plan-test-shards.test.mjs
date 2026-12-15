@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import {
     extractTestPackages,
+    extractTestGraph,
     extractTestPackageCommands,
     planShards,
     SPLIT_SERIAL_COST_FACTOR,
@@ -166,7 +167,7 @@ describe('planShards — balance', () => {
 
     // Balance against the REAL table and the real package count, so a future weight-table
     // edit that wrecks the distribution is caught here rather than in a 40-minute CI run.
-    it('balances the real 307-package scope within 25% of the mean', () => {
+    it('balances the committed package scope within 25% of the mean', () => {
         const table = loadWeights(WEIGHTS_PATH);
         const names = Object.keys(table.packages);
         expect(names.length).toBeGreaterThan(250);
@@ -174,6 +175,89 @@ describe('planShards — balance', () => {
         const mean = shards.reduce((n, s) => n + s.weight, 0) / shards.length;
         const max = Math.max(...shards.map((s) => s.weight));
         expect(max).toBeLessThanOrEqual(mean * 1.25);
+    });
+});
+
+describe('split build prerequisites', () => {
+    const task = (name, dependencies) => ({ package: name, task: 'test', command: 'vitest run', dependencies });
+    for (const broadShards of [undefined, 16]) {
+        const mode = broadShards ? 'broad' : 'scoped';
+        it(`preserves direct build edges on every ${mode} split without repeating the owner`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('@mj/ui', ['@mj/ui#build', 'shared#build', '@mj/agents#build', 'shared#build']),
+                task('isolated', ['isolated#build']),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, packages: { '@mj/ui': 870, isolated: 750 }, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(plan).toHaveLength(4);
+            for (const shard of plan) {
+                if (shard.splitPackages.startsWith('@mj/ui:')) {
+                    expect(shard.splitBuildPackages).toBe('@mj/agents,shared');
+                } else {
+                    expect(shard.splitBuildPackages).toBeUndefined();
+                }
+            }
+        });
+
+        it(`keeps unsupported or missing dependencies in the ${mode} whole-package run`, () => {
+            const graph = extractTestGraph({ tasks: [
+                task('custom', ['custom#build', 'tools#prepare']),
+                task('root', ['//#build']),
+                task('missing', undefined),
+            ] });
+            const plan = planShards([...graph.commands.keys()], 8, {
+                ...graph, defaultSeconds: 900, splitThresholdSeconds: 540, broadShards,
+            });
+            expect(allPackages(plan).sort()).toEqual(['custom', 'missing', 'root']);
+            expect(plan.every((s) => !s.splitPackages && !s.splitBuildPackages)).toBe(true);
+        });
+    }
+});
+
+describe('planShards — cold full suite', () => {
+    const packages = {
+        compound: 1100, missingCommand: 1000, agents: 919, dashboards: 870, server: 605,
+        ...Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`small${i}`, 90])),
+    };
+    const names = Object.keys(packages);
+    const options = {
+        packages, broadShards: 16, splitThresholdSeconds: 540,
+        commands: new Map([
+            ['compound', 'vitest run && tsc'],
+            ['agents', 'vitest run'],
+            ['dashboards', 'vitest run'],
+            ['server', 'vitest run'],
+        ]),
+    };
+
+    it('isolates every half, reserves concurrent capacity and covers every remaining package exactly once', () => {
+        const plan = planShards(names, 8, options);
+        expect(plan).toHaveLength(16);
+        expect(planShards([...names].reverse(), 8, options)).toEqual(plan);
+        const splits = plan.filter((s) => s.splitPackages);
+        expect(splits.map((s) => s.splitPackages)).toEqual(['agents:1/2', 'agents:2/2', 'dashboards:1/2', 'dashboards:2/2']);
+        expect(splits.every((s) => s.packages === '')).toBe(true);
+        expect(allPackages(plan).sort()).toEqual(names.filter((n) => !['agents', 'dashboards'].includes(n)).sort());
+        for (const [index, shard] of plan.entries()) {
+            expect(shard).toMatchObject({ index: index + 1, total: plan.length });
+            expect(shard.packages || shard.splitPackages).toBeTruthy();
+            expect(shard.packages.split(',').filter((name) => packages[name] > 540).length).toBeLessThanOrEqual(1);
+        }
+    });
+
+    it('never splits without a verified command or a positive threshold', () => {
+        for (const override of [{ commands: undefined }, { splitThresholdSeconds: 0 }]) {
+            const plan = planShards(names, 8, { ...options, ...override });
+            expect(plan).toHaveLength(16);
+            expect(allPackages(plan).sort()).toEqual([...names].sort());
+        }
+    });
+
+    it('rejects invalid broad runner budgets', () => {
+        for (const broadShards of [7, 8.5, NaN]) {
+            expect(() => planShards(names, 8, { ...options, broadShards })).toThrow('--broad-shards');
+        }
     });
 });
 
@@ -255,26 +339,28 @@ describe('planShards — intra-package Vitest splitting', () => {
         const allNames = Object.keys(table.packages);
         const allCmds = new Map(allNames.map((p) => [p, 'vitest run']));
 
-        // Full-suite scope: every package sits below the mean shard weight, so they stay unsplit
-        // inside the concurrent block and every heavy Angular DOM suite lands on its own shard.
+        const workflow = readFileSync(join(SCRIPTS_DIR, '..', 'workflows', 'test.yml'), 'utf8');
+        const threshold = workflow.match(/plan-test-shards\.mjs\s+[^\n]*--split-above=(\d+)/);
+        expect(threshold).not.toBeNull();
+        const splitThresholdSeconds = Number(threshold[1]);
+        const options = { ...table, splitThresholdSeconds, commands: allCmds };
+
         for (const shardCount of [6, 8]) {
-            const full = planShards(allNames, shardCount, {
-                ...table,
-                splitThresholdSeconds: 240,
-                commands: allCmds,
-            });
+            const full = planShards(allNames, shardCount, options);
             expect(full.every((s) => s.splitPackages === undefined)).toBe(true);
         }
 
-        // Small scoped PR touching ng-conversations: well above both 240s and the scoped mean
-        // shard weight, so it splits into 1/2 and 2/2 across idle shards.
-        const scoped = planShards(['@memberjunction/ng-conversations', '@memberjunction/ng-shared'], 8, {
-            ...table,
-            splitThresholdSeconds: 240,
-            commands: allCmds,
-        });
-        const splits = scoped.flatMap((s) => (s.splitPackages ? s.splitPackages.split(',') : [])).sort();
-        expect(splits).toEqual(['@memberjunction/ng-conversations:1/2', '@memberjunction/ng-conversations:2/2']);
+        // Exercise the checked-in workflow and timing table together. A single slow package
+        // should split across idle runners without also running the whole package via Turbo.
+        for (const name of ['@memberjunction/ng-conversations', '@memberjunction/server']) {
+            const scoped = planShards([name, '@memberjunction/ng-shared'], 8, options);
+            const splitShards = scoped.filter((s) => s.splitPackages);
+            const expectedCount = Math.ceil((table.packages[name] + 3) / splitThresholdSeconds);
+            expect(expectedCount).toBeGreaterThanOrEqual(2);
+            const expectedSplits = Array.from({ length: expectedCount }, (_, i) => `${name}:${i + 1}/${expectedCount}`);
+            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual(expectedSplits);
+            expect(allPackages(scoped)).toEqual(['@memberjunction/ng-shared']);
+        }
     });
 
     it('deals heavy whole suites out evenly instead of stacking them where weight alone would put them', () => {
@@ -442,6 +528,14 @@ describe('CLI end to end (real turbo graph)', () => {
         expect(weights).toHaveLength(6);
         // Balanced within 10% — the real check that the weight table is doing its job.
         expect(Math.max(...weights)).toBeLessThanOrEqual(Math.min(...weights) * 1.1);
+    });
+
+    it('uses the broad runner budget for a cold full run and isolates split parts', () => {
+        const out = runCli(['--shards=8', '--broad-shards=16', '--split-above=540', '--turbo-args=']);
+        expect(out).toContain('→ 16 shard(s)');
+        const splitLines = out.split('\n').filter((line) => line.includes('split sub-shard'));
+        expect(splitLines).toHaveLength(4);
+        for (const line of splitLines) expect(line).toContain(': 0 package(s) + 1 split sub-shard(s)');
     });
 
     // The FILTERED path — the one the space-form bug broke, and the one a root/global PR

@@ -1,0 +1,35 @@
+[
+  {
+    "_comments": [
+      "The UI role does not read the telemetry config. The consent page reads it through the Telemetry.GetConsent operation, which reads as the system user"
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Telemetry Configs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow"
+    },
+    "fields": {
+      "CanRead": false
+    }
+  },
+  {
+    "_comments": [
+      "The UI role does not read the telemetry queue. It holds the packages waiting to be sent; the consent page shows only counts, read as the system user"
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Telemetry Outbound Queues&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow"
+    },
+    "fields": {
+      "CanRead": false
+    }
+  },
+  {
+    "_comments": [
+      "The UI role does not read the telemetry audit log"
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Telemetry Audit Logs&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow"
+    },
+    "fields": {
+      "CanRead": false
+    }
+  }
+]

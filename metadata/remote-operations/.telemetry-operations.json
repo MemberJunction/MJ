@@ -1,0 +1,48 @@
+[
+  {
+    "fields": {
+      "Name": "Get Telemetry Consent",
+      "OperationKey": "Telemetry.GetConsent",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Telemetry",
+      "Description": "Returns the telemetry consent tier of this install, the install ID, the receiver address, whether MJ Central manages the tier, whether this server runs scheduled jobs, and the outbound queue counts. Implemented by TelemetryGetConsentServerOperation in @memberjunction/health.",
+      "InputTypeName": "TelemetryGetConsentInput",
+      "InputTypeDefinition": "@file:types/telemetry.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "TelemetryConsentOutput",
+      "OutputTypeDefinition": "@file:types/telemetry.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "telemetry:manage",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "85651F3E-506E-4B5F-978F-2A69B69B2F48"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Set Telemetry Consent",
+      "OperationKey": "Telemetry.SetConsent",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Telemetry",
+      "Description": "Sets the telemetry consent tier of this install and returns the new consent state. Fails when MJ Central manages the tier. Implemented by TelemetrySetConsentServerOperation in @memberjunction/health.",
+      "InputTypeName": "TelemetrySetConsentInput",
+      "InputTypeDefinition": "@file:types/telemetry.types.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "TelemetryConsentOutput",
+      "OutputTypeDefinition": "@file:types/telemetry.types.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiredScope": "telemetry:manage",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "918856AA-4F6C-4CE9-B49B-2D5F04E35DF5"
+    }
+  }
+]

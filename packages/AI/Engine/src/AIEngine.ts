@@ -41,7 +41,8 @@ import {
     StackedAdditionalInstruction,
     AgentStorageAccountResolution,
     AgentStorageAccountSource,
-    UserRunnableAgentSummary
+    UserRunnableAgentSummary,
+    type ResolvedVendorPreferenceConfig
 } from "@memberjunction/ai-engine-base";
 export type { AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
 import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@memberjunction/ai-vectors-memory";
@@ -610,6 +611,13 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      */
     public GetConfigurationParamsWithInheritance(configurationId: string): MJAIConfigurationParamEntity[] {
         return this.Base.GetConfigurationParamsWithInheritance(configurationId);
+    }
+    /**
+     * Resolves the effective ranked vendor preference configuration for `configurationId`
+     * across its inheritance chain. Delegates to {@link AIEngineBase.GetVendorPreferenceConfig}.
+     */
+    public GetVendorPreferenceConfig(configurationId?: string): ResolvedVendorPreferenceConfig | null {
+        return this.Base.GetVendorPreferenceConfig(configurationId);
     }
     public GetAgentSteps(agentId: string, status?: string): MJAIAgentStepEntity[] {
         return this.Base.GetAgentSteps(agentId, status);
