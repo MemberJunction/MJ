@@ -913,7 +913,8 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(ssCalls[0].Sql).toContain('[Properties] = NULL');
         expect(ssCalls[0].Sql).toContain('[SessionID] = NULL');
         expect(ssCalls[0].Sql).toContain('[ClickID] = NULL');
-        expect(ssCalls[0].Sql).toContain("CHARINDEX('?', [PageURL])");
+        expect(ssCalls[0].Sql).toContain('CHARINDEX(CHAR(63), [PageURL])');
+        expect(ssCalls[0].Sql).not.toContain('?');
         expect(ssCalls[0].Sql).toContain('WHERE [VisitorID] IN (@p0)');
         expect(ssCalls[0].Sql).toContain('SELECT @@ROWCOUNT AS [UpdatedCount]');
         expect(ssCalls[0].Params).toEqual([visitor.Visitor.ID]);
@@ -948,7 +949,8 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(pgCalls[0].Sql).toContain('"Properties" = NULL');
         expect(pgCalls[0].Sql).toContain('"SessionID" = NULL');
         expect(pgCalls[0].Sql).toContain('"ClickID" = NULL');
-        expect(pgCalls[0].Sql).toContain(`POSITION('?' IN "PageURL")`);
+        expect(pgCalls[0].Sql).toContain('POSITION(CHR(63) IN "PageURL")');
+        expect(pgCalls[0].Sql).not.toContain('?');
         expect(pgCalls[0].Sql).toContain('WHERE "VisitorID" IN ($1)');
         expect(pgCalls[0].Sql).toContain('SELECT COUNT(*)::int AS "UpdatedCount" FROM updated');
         expect(pgCalls[0].Params).toEqual([visitor.Visitor.ID]);

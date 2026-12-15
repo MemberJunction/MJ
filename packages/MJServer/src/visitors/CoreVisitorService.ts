@@ -508,6 +508,7 @@ function buildAnonymizeEngagementEventsSQL(
         provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
 
     if (isPg) {
+        // Use CHR(63) instead of literal '?' so providers that rewrite '?' positional placeholders never corrupt the SQL.
         return (
             `WITH updated AS (` +
             `UPDATE ${tableRef} ` +
@@ -516,14 +517,15 @@ function buildAnonymizeEngagementEventsSQL(
             `${propertiesCol} = NULL, ` +
             `${sessionCol} = NULL, ` +
             `${clickCol} = NULL, ` +
-            `${pageUrlCol} = CASE WHEN POSITION('?' IN ${pageUrlCol}) > 0 ` +
-            `THEN LEFT(${pageUrlCol}, POSITION('?' IN ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+            `${pageUrlCol} = CASE WHEN POSITION(CHR(63) IN ${pageUrlCol}) > 0 ` +
+            `THEN LEFT(${pageUrlCol}, POSITION(CHR(63) IN ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
             `WHERE ${visitorIdCol} IN (${placeholders}) ` +
             `RETURNING 1) ` +
             `SELECT COUNT(*)::int AS ${updatedCountCol} FROM updated`
         );
     }
 
+    // Use CHAR(63) instead of literal '?' because SQLServerDataProvider rewrites bare '?' tokens into @pN placeholders.
     return (
         `UPDATE ${tableRef} ` +
         `SET ${principalEntityCol} = NULL, ` +
@@ -531,8 +533,8 @@ function buildAnonymizeEngagementEventsSQL(
         `${propertiesCol} = NULL, ` +
         `${sessionCol} = NULL, ` +
         `${clickCol} = NULL, ` +
-        `${pageUrlCol} = CASE WHEN CHARINDEX('?', ${pageUrlCol}) > 0 ` +
-        `THEN LEFT(${pageUrlCol}, CHARINDEX('?', ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+        `${pageUrlCol} = CASE WHEN CHARINDEX(CHAR(63), ${pageUrlCol}) > 0 ` +
+        `THEN LEFT(${pageUrlCol}, CHARINDEX(CHAR(63), ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
         `WHERE ${visitorIdCol} IN (${placeholders}); ` +
         `SELECT @@ROWCOUNT AS ${updatedCountCol};`
     );
