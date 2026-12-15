@@ -2077,14 +2077,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRemoteOperationEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
-    MJSearchScopeEntityServer,
-    MJTagEntityServer,
-    MJTagScopeEntityServer,
-    MJTemplateContentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJSearchScopeEntityServer,
+    MJTagEntityServer,
+    MJTagScopeEntityServer,
+    MJTemplateContentEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,

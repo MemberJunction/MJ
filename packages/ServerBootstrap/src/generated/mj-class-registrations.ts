@@ -2530,14 +2530,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RevertInteractiveFormAction,
     RevokeListInvitationAction,
     RunAdhocQueryAction,
-    RunClusterAnalysisAction,
-    RunRecordProcessAction,
-    RunStoredQueryAction,
-    ScheduledGeocodingAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    RunClusterAnalysisAction,
+    RunRecordProcessAction,
+    RunStoredQueryAction,
+    ScheduledGeocodingAction,
     ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
