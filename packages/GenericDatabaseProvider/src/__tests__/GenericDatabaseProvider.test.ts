@@ -46,6 +46,7 @@ import {
     LocalCacheManager,
     SQLMaxLength,
     QueryResultEnricherBase,
+    RunView,
 } from '@memberjunction/core';
 import type { PostCommitToken, QueryExecutionSpec, RunQueryParams, RunViewParams } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
@@ -53,6 +54,7 @@ import type { MJEntityAIActionEntity, MJQueryCategoryEntity, MJQueryEntityExtend
 import { QueryEngine } from '@memberjunction/core-entities';
 import { EntityActionDispatchGuard, EntityActionEngineServer } from '@memberjunction/actions';
 import { AIEngine } from '@memberjunction/aiengine';
+import { SimpleVectorServiceProvider } from '@memberjunction/ai-vectors-memory';
 import { TransactionFrameTracker } from '../TransactionFrameTracker';
 import { SystemUserID } from '../systemUser';
 import type { ExecuteSQLBatchOptions } from '../GenericDatabaseProvider';
@@ -245,6 +247,83 @@ describe('GenericDatabaseProvider', () => {
 
     beforeEach(() => {
         provider = new TestGenericProvider();
+    });
+
+    describe('semantic search for specialist discovery', () => {
+        const model = { ID: 'aaaabbbb-2222-4333-8444-111111111111' } as AIEngine['Models'][number];
+        const doc = 'aaaabbbb-2222-4333-8444-222222222222';
+        const vector = { vector: [1, 0] } as NonNullable<Awaited<ReturnType<AIEngine['EmbedText']>>>;
+
+        class SearchProvider extends TestGenericProvider {
+            public Search(modelID = model.ID) {
+                return this.searchEntitiesSemanticPass(doc, 'invoice', 1, modelID, mockUser);
+            }
+        }
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(AIEngine.Instance, 'Models', 'get').mockReturnValue([model]);
+            vi.spyOn(Metadata.prototype, 'EntityByName').mockReturnValue(undefined);
+        });
+
+        afterEach(() => {
+            SimpleVectorServiceProvider.InvalidateIndex(doc);
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        });
+
+        it.each([[890, 87], [656, 121], [20, 100]])('overlaps a %i ms embedding and a %i ms index load, then ranks once', async (embedMS, loadMS) => {
+            const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+            const embed = vi.spyOn(AIEngine.Instance, 'EmbedText').mockImplementation(async () => {
+                await wait(embedMS);
+                return vector;
+            });
+            const read = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async () => {
+                await wait(loadMS);
+                return {
+                    Success: true, RowCount: 2, TotalRowCount: 2, ExecutionTime: loadMS, ErrorMessage: '',
+                    Results: [
+                        { ID: 'doc-other', RecordID: 'other', VectorJSON: '[0,1]' },
+                        { ID: 'doc-billing', RecordID: 'billing', VectorJSON: '[1,0]' },
+                    ],
+                };
+            });
+            const rank = vi.spyOn(SimpleVectorServiceProvider.prototype, 'QueryIndex');
+            const pending = new SearchProvider().Search();
+            await vi.advanceTimersByTimeAsync(Math.max(embedMS, loadMS) - 1);
+            expect(read).toHaveBeenCalledWith(expect.objectContaining({ EntityName: 'MJ: Entity Record Documents' }), mockUser);
+            expect(embed).toHaveBeenCalledWith(model, 'invoice', undefined, { inputType: 'query' });
+            expect(rank).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+            expect(rank).toHaveBeenCalledTimes(1);
+            expect(await pending).toEqual([{ ID: 'billing', Score: 1, Metadata: { entityRecordDocumentId: 'doc-billing' } }]);
+            expect(read).toHaveBeenCalledTimes(1);
+            expect(embed).toHaveBeenCalledTimes(1);
+        });
+
+        it('does no work when the declared index model is missing', async () => {
+            const embed = vi.spyOn(AIEngine.Instance, 'EmbedText');
+            const prepare = vi.spyOn(SimpleVectorServiceProvider.prototype, 'PrepareIndex');
+            expect(await new SearchProvider().Search('missing')).toEqual([]);
+            expect(embed).not.toHaveBeenCalled();
+            expect(prepare).not.toHaveBeenCalled();
+        });
+
+        it('retains lexical fallback on either failure, including a later rejection of the other operation', async () => {
+            const embed = vi.spyOn(AIEngine.Instance, 'EmbedText');
+            const prepare = vi.spyOn(SimpleVectorServiceProvider.prototype, 'PrepareIndex');
+            const rank = vi.spyOn(SimpleVectorServiceProvider.prototype, 'QueryIndex');
+            const db = new SearchProvider();
+            embed.mockResolvedValueOnce(vector);
+            prepare.mockResolvedValueOnce(false);
+            expect(await db.Search()).toEqual([]);
+            embed.mockRejectedValueOnce(new Error('embedding unavailable'));
+            prepare.mockImplementationOnce(() => new Promise((_, reject) => setTimeout(() => reject(new Error('read failed')), 1)));
+            expect(await db.Search()).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(rank).not.toHaveBeenCalled();
+        });
     });
 
     describe('Config with a storage provider', () => {
@@ -1120,6 +1199,72 @@ describe('GenericDatabaseProvider', () => {
 
             it('returns null for an empty string', () => {
                 expect(RLS().TryExtractSimpleFilterColumns('')).toBeNull();
+            });
+        });
+
+        describe('synthetic row parameter declarations', () => {
+            class ProjectionProvider extends TestGenericProvider {
+                constructor(private readonly projectionDialect: SQLServerDialect | PostgreSQLDialect) { super(); }
+                protected override getDialect() { return this.projectionDialect; }
+                public override CheckCreateRLS(entity: BaseEntity, user: UserInfo) {
+                    return super.CheckCreateRLS(entity, user);
+                }
+                public override CheckUpdateRLSPostImage(entity: BaseEntity, user: UserInfo) {
+                    return super.CheckUpdateRLSPostImage(entity, user);
+                }
+            }
+
+            function makeRow(message: string | null): BaseEntity {
+                return MakeRLSEntity({
+                    rlsClause: "Owner = 'me'",
+                    fields: [
+                        { Name: 'Owner', Type: 'nvarchar', Length: 100, Value: 'me', Dirty: true },
+                        { Name: 'Message', Type: 'nvarchar', Length: -1, Value: message },
+                        { Name: 'LegacyText', Type: 'varchar', Length: -1, Value: 'abc' },
+                    ],
+                }).entity;
+            }
+
+            it('keeps the same SQL Server declaration across message lengths and create/update outcomes', async () => {
+                const db = new ProjectionProvider(new SQLServerDialect());
+                const messages = ['', "🦊 你好 '?", 'x'.repeat(4000), 'y'.repeat(4001), '🦊'.repeat(8000)];
+                for (const message of messages) {
+                    const row = makeRow(message);
+                    db.executeSQLResults.push([{ pass: 1 }], [{ pass: 0 }]);
+                    expect(await db.CheckCreateRLS(row, mockUser)).toBe(true);
+                    expect(await db.CheckUpdateRLSPostImage(row, mockUser)).toBe(false);
+                    for (const call of db.executeSQLCalls.slice(-2)) {
+                        expect(call.sql).toContain('CAST(@p1 AS NVARCHAR(MAX)) AS "Message"');
+                        expect(call.params).toStrictEqual([
+                            new NamedQueryParameter('p0', 'me'),
+                            new TypedQueryParameter('p1', 'NVARCHAR(MAX)', message),
+                            new NamedQueryParameter('p2', 'abc'),
+                        ]);
+                    }
+                }
+                expect(new Set(db.executeSQLCalls.map(call => call.sql)).size).toBe(1);
+            });
+
+            it('projects a typed NULL without allocating a parameter', async () => {
+                const db = new ProjectionProvider(new SQLServerDialect());
+                db.executeSQLResults = [[{ pass: 0 }]];
+                expect(await db.CheckCreateRLS(makeRow(null), mockUser)).toBe(false);
+                expect(db.executeSQLCalls[0].sql).toContain('CAST(NULL AS NVARCHAR(MAX)) AS "Message"');
+                expect(db.executeSQLCalls[0].params).toStrictEqual([
+                    new NamedQueryParameter('p0', 'me'), new NamedQueryParameter('p1', 'abc'),
+                ]);
+            });
+
+            it('keeps PostgreSQL positional parameters and the dialect-mapped TEXT cast', async () => {
+                const db = new ProjectionProvider(new PostgreSQLDialect());
+                db.executeSQLResults = [[{ pass: 1 }]];
+                expect(await db.CheckCreateRLS(makeRow('🦊'), mockUser)).toBe(true);
+                expect(db.executeSQLCalls[0].sql).toContain('CAST($2 AS TEXT) AS "Message"');
+                expect(db.executeSQLCalls[0].params).toStrictEqual([
+                    new NamedQueryParameter('$1', 'me'),
+                    new NamedQueryParameter('$2', '🦊'),
+                    new NamedQueryParameter('$3', 'abc'),
+                ]);
             });
         });
 

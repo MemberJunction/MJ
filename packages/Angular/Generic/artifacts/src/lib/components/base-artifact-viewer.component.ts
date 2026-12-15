@@ -225,6 +225,9 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
    */
   @Input() readonly: boolean = true;
 
+  /** A saved revision cannot join the live collaboration room shared by the artifact. */
+  @Input() IsHistoricalVersion = false;
+
   /**
    * Optional: Additional CSS classes to apply
    */

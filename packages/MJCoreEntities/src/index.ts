@@ -105,6 +105,7 @@ import { LoadArtifactPermissionDelegates } from './custom/ArtifactPermissionDele
 import { LoadDocumentLiveBlocks } from './custom/DocumentLiveBlockEngine';
 import { LoadSpreadsheetEngine } from './custom/SpreadsheetEngine';
 import { LoadGraphEdgeProviders } from './graph';
+import { LoadBrandKitThemeSync } from './engines/BrandKitEngine';
 LoadPermissionProviders();
 LoadPermissionEntityExtensions();
 LoadAuthorizationCheckOperation();
@@ -112,3 +113,4 @@ LoadArtifactPermissionDelegates();
 LoadDocumentLiveBlocks();
 LoadSpreadsheetEngine();
 LoadGraphEdgeProviders();
+LoadBrandKitThemeSync();

@@ -739,6 +739,38 @@ describe('ResolveMemberPnpmBlocks', () => {
     expect(result.Conflicts).toEqual([]);
   });
 
+  it('re-roots a member-relative file: or link: override onto the parent and leaves every other value alone', () => {
+    const result = ResolveMemberPnpmBlocks([
+      repo('MJ', {
+        RootPackageJson: {
+          pnpm: {
+            overrides: {
+              xlsx: 'file:vendor/xlsx-0.20.3.tgz',
+              dotted: 'file:./vendor/dotted.tgz',
+              linked: 'link:packages/Linked',
+              absolute: 'file:/opt/vendor/absolute.tgz',
+              windows: 'file:C:/vendor/windows.tgz',
+              home: 'file:~/vendor/home.tgz',
+              aliased: 'npm:tar-fs@^3.0.4',
+              pinned: '26.1.0',
+            },
+          },
+        },
+      }),
+    ]);
+    expect(result.Overrides).toEqual({
+      absolute: 'file:/opt/vendor/absolute.tgz',
+      aliased: 'npm:tar-fs@^3.0.4',
+      dotted: 'file:MJ/vendor/dotted.tgz',
+      home: 'file:~/vendor/home.tgz',
+      linked: 'link:MJ/packages/Linked',
+      pinned: '26.1.0',
+      windows: 'file:C:/vendor/windows.tgz',
+      xlsx: 'file:MJ/vendor/xlsx-0.20.3.tgz',
+    });
+    expect(result.Conflicts).toEqual([]);
+  });
+
   it('resolves override conflicts highest-comparable-wins and reports them', () => {
     const result = ResolveMemberPnpmBlocks([
       repo('a', { RootPackageJson: { pnpm: { overrides: { react: '19.1.0' } } } }),

@@ -50,6 +50,16 @@ describe('ParseImports', () => {
         const [r] = ParseImports(`import * as path from 'node:path';`);
         expect(r.Names).toEqual([]);
     });
+
+    it('parses imports cleanly after large non-re-export declarations without backtracking', () => {
+        const exportsBlock = Array.from({ length: 400 }, (_, i) => `export interface Item${i} { Value${i}: string; }`).join('\n');
+        const source = `${exportsBlock}\nimport { Router } from '@angular/router';`;
+        const start = performance.now();
+        const records = ParseImports(source);
+        const elapsedMs = performance.now() - start;
+        expect(records).toEqual([{ Specifier: '@angular/router', Names: ['Router'], Line: 401 }]);
+        expect(elapsedMs).toBeLessThan(100);
+    });
 });
 
 describe('IsAllowed — the reviewed-exception marker', () => {

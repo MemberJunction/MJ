@@ -14037,6 +14037,12 @@ export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitAssetEntity_IBrandKitAssetConfiguration
+        * * Description: JSON (IBrandKitAssetConfiguration): focal point, alt text, color-scheme affinity, responsive variants, and extensible asset settings.`),
     BrandKit: z.string().nullable().describe(`
         * * Field Name: BrandKit
         * * Display Name: Brand Kit
@@ -14049,6 +14055,90 @@ export const MJBrandKitAssetSchema = /* @__PURE__ */ deferredEntitySchema(() => 
 });
 
 export type MJBrandKitAssetEntityType = z.infer<typeof MJBrandKitAssetSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Brand Kit Versions
+ */
+export const MJBrandKitVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    BrandKitID: z.string().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: The brand kit this version belongs to.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Description: Monotonically increasing version number within the brand kit, starting at 1.`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Published'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Published
+    *   * Superseded
+        * * Description: Draft (editable), Published (current immutable release), Superseded (replaced by a newer published version), or Archived.`),
+    Configuration: z.any().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitVersionEntity_IBrandKitConfiguration
+        * * Description: JSON (IBrandKitConfiguration): Style, TTSVoice, EditorialVoice (copywriting tone distinct from TTS Voice), GenerationPolicy, NeverInvent, CanonConceptRefs, and WebTokens.`),
+    AssetSnapshot: z.any().nullable().describe(`
+        * * Field Name: AssetSnapshot
+        * * Display Name: Asset Snapshot
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJBrandKitVersionEntity_IBrandKitAssetSnapshotItem>
+        * * Description: Frozen JSON snapshot of BrandKitAsset entries (IDs, FileIDs, AssetTypes, and public URLs) captured at publish time.`),
+    ChangeSummary: z.string().nullable().describe(`
+        * * Field Name: ChangeSummary
+        * * Display Name: Change Summary
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Human-readable notes describing what changed in this version.`),
+    PublishedAt: z.date().nullable().describe(`
+        * * Field Name: PublishedAt
+        * * Display Name: Published At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this version was published and locked against mutation.`),
+    PublishedByUserID: z.string().nullable().describe(`
+        * * Field Name: PublishedByUserID
+        * * Display Name: Published By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who published this version.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+    PublishedByUser: z.string().nullable().describe(`
+        * * Field Name: PublishedByUser
+        * * Display Name: Published By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJBrandKitVersionEntityType = z.infer<typeof MJBrandKitVersionSchema>;
 
 /**
  * zod schema definition for the entity MJ: Brand Kits
@@ -14126,14 +14216,123 @@ export const MJBrandKitSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional parent Brand owning this brand kit. Preserves CompanyID for backward compatibility.`),
+    CurrentPublishedVersionID: z.string().nullable().describe(`
+        * * Field Name: CurrentPublishedVersionID
+        * * Display Name: Current Published Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kit Versions (vwBrandKitVersions.ID)
+        * * Description: Pointer to the current published BrandKitVersion resolved by follow-latest surfaces.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandKitEntity_IBrandKitExtraConfiguration
+        * * Description: JSON (IBrandKitExtraConfiguration): editorial voice, Canon concept references, web tokens, and extensible kit settings alongside legacy Style/Voice/GenerationPolicy/NeverInvent.`),
     Company: z.string().nullable().describe(`
         * * Field Name: Company
         * * Display Name: Company
         * * SQL Data Type: nvarchar(50)`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
   });
 });
 
 export type MJBrandKitEntityType = z.infer<typeof MJBrandKitSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Brands
+ */
+export const MJBrandSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the brand.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(120)
+        * * Description: URL-safe unique identifier for the brand.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Overview of the brand, its positioning, and intended audience.`),
+    ParentBrandID: z.string().nullable().describe(`
+        * * Field Name: ParentBrandID
+        * * Display Name: Parent Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional parent brand in a hierarchy (for example an organization owning an annual conference or chapter brand).`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the backing record (for example MJ: Companies or an organization entity). Paired with RecordID.`),
+    RecordID: z.string().nullable().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the backing record in the entity named by EntityID.`),
+    WebsiteURL: z.string().nullable().describe(`
+        * * Field Name: WebsiteURL
+        * * Display Name: Website URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Primary public website URL for the brand.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJBrandEntity_IBrandConfiguration
+        * * Description: JSON (IBrandConfiguration): brand-level metadata, social handles, legal/disclosure defaults, and extensible settings.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Inactive')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Inactive
+        * * Description: Lifecycle status of the brand: Active, Inactive, or Archived.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ParentBrand: z.string().nullable().describe(`
+        * * Field Name: ParentBrand
+        * * Display Name: Parent Brand
+        * * SQL Data Type: nvarchar(200)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJBrandEntityType = z.infer<typeof MJBrandSchema>;
 
 /**
  * zod schema definition for the entity MJ: Calendar Event Links
@@ -15637,10 +15836,56 @@ export const MJCommunicationEndpointSchema = /* @__PURE__ */ deferredEntitySchem
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EndpointKind: z.union([z.literal('Agent'), z.literal('Human'), z.literal('Shared'), z.literal('Unknown')]).describe(`
+        * * Field Name: EndpointKind
+        * * Display Name: Endpoint Kind
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Human
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent
+    *   * Human
+    *   * Shared
+    *   * Unknown
+        * * Description: Whether this endpoint reaches a Human, an AI Agent, a Shared inbox, or Unknown.`),
+    AgentProtocol: z.union([z.literal('A2A'), z.literal('Email'), z.literal('MCP'), z.literal('Other'), z.literal('SMS'), z.literal('Webhook')]).nullable().describe(`
+        * * Field Name: AgentProtocol
+        * * Display Name: Agent Protocol
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * A2A
+    *   * Email
+    *   * MCP
+    *   * Other
+    *   * SMS
+    *   * Webhook
+        * * Description: Protocol spoken by an Agent endpoint: Email, SMS, A2A, MCP, Webhook, or Other.`),
+    OwnerPrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalEntityID
+        * * Display Name: Owner Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the human or organization principal represented by an Agent endpoint (used to inherit owner opt-outs and bounces). Paired with OwnerPrincipalRecordID.`),
+    OwnerPrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalRecordID
+        * * Display Name: Owner Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the owning principal record in OwnerPrincipalEntityID.`),
+    AgentMetadataJSON: z.any().nullable().describe(`
+        * * Field Name: AgentMetadataJSON
+        * * Display Name: Agent Metadata JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata
+        * * Description: JSON agent capability metadata (agent card URL, supported schemas, authentication hints).`),
     BaseMessageType: z.string().nullable().describe(`
         * * Field Name: BaseMessageType
         * * Display Name: Base Message Type
         * * SQL Data Type: nvarchar(100)`),
+    OwnerPrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: OwnerPrincipalEntity
+        * * Display Name: Owner Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
   });
 });
 
@@ -16850,6 +17095,12 @@ export const MJCommunicationSenderSchema = /* @__PURE__ */ deferredEntitySchema(
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit supplying visual tokens, logos, and editorial voice for this sender's TemplateContext.`),
     CommunicationSenderType: z.string().nullable().describe(`
         * * Field Name: CommunicationSenderType
         * * Display Name: Communication Sender Type
@@ -16870,6 +17121,10 @@ export const MJCommunicationSenderSchema = /* @__PURE__ */ deferredEntitySchema(
         * * Field Name: Credential
         * * Display Name: Credential
         * * SQL Data Type: nvarchar(200)`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
   });
 });
 
@@ -17071,6 +17326,113 @@ export const MJCommunicationSubscriptionSchema = /* @__PURE__ */ deferredEntityS
 });
 
 export type MJCommunicationSubscriptionEntityType = z.infer<typeof MJCommunicationSubscriptionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Communication Suppression Lists
+ */
+export const MJCommunicationSuppressionListSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique display name of the managed suppression list.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Purpose and scope notes for this suppression list.`),
+    ListID: z.string().describe(`
+        * * Field Name: ListID
+        * * Display Name: List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Source MJ: Lists record whose members are synchronized into CommunicationSuppression rows.`),
+    Reason: z.union([z.literal('Admin Block'), z.literal('Policy')]).describe(`
+        * * Field Name: Reason
+        * * Display Name: Reason
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Admin Block
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admin Block
+    *   * Policy
+        * * Description: Suppression reason applied to synced rows: Admin Block or Policy.`),
+    CommunicationSenderID: z.string().nullable().describe(`
+        * * Field Name: CommunicationSenderID
+        * * Display Name: Communication Sender ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Senders (vwCommunicationSenders.ID)
+        * * Description: Optional sender scope for synced suppressions. NULL applies across all senders.`),
+    CommunicationPreferenceID: z.string().nullable().describe(`
+        * * Field Name: CommunicationPreferenceID
+        * * Display Name: Communication Preference ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Preferences (vwCommunicationPreferences.ID)
+        * * Description: Optional preference scope for synced suppressions. NULL applies across all preferences.`),
+    BaseMessageTypeID: z.string().nullable().describe(`
+        * * Field Name: BaseMessageTypeID
+        * * Display Name: Base Message Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Base Message Types (vwCommunicationBaseMessageTypes.ID)
+        * * Description: Optional channel scope (Email, SMS, etc.) for synced suppressions. NULL applies across all channels.`),
+    AutoSync: z.boolean().describe(`
+        * * Field Name: AutoSync
+        * * Display Name: Auto Sync
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: When 1, background sync keeps CommunicationSuppression rows aligned with ListDetail additions and removals.`),
+    LastSyncedAt: z.date().nullable().describe(`
+        * * Field Name: LastSyncedAt
+        * * Display Name: Last Synced At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the most recent completed list synchronization.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Paused
+        * * Description: Active, Paused, or Disabled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    List: z.string().nullable().describe(`
+        * * Field Name: List
+        * * Display Name: List
+        * * SQL Data Type: nvarchar(100)`),
+    CommunicationSender: z.string().nullable().describe(`
+        * * Field Name: CommunicationSender
+        * * Display Name: Communication Sender
+        * * SQL Data Type: nvarchar(200)`),
+    CommunicationPreference: z.string().nullable().describe(`
+        * * Field Name: CommunicationPreference
+        * * Display Name: Communication Preference
+        * * SQL Data Type: nvarchar(200)`),
+    BaseMessageType: z.string().nullable().describe(`
+        * * Field Name: BaseMessageType
+        * * Display Name: Base Message Type
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJCommunicationSuppressionListEntityType = z.infer<typeof MJCommunicationSuppressionListSchema>;
 
 /**
  * zod schema definition for the entity MJ: Communication Suppression Policies
@@ -17275,6 +17637,12 @@ export const MJCommunicationSuppressionSchema = /* @__PURE__ */ deferredEntitySc
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CommunicationSuppressionListID: z.string().nullable().describe(`
+        * * Field Name: CommunicationSuppressionListID
+        * * Display Name: Communication Suppression List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Communication Suppression Lists (vwCommunicationSuppressionLists.ID)
+        * * Description: When set, identifies the managed CommunicationSuppressionList that created this suppression row so list removals revoke only rows owned by that list.`),
     Entity: z.string().nullable().describe(`
         * * Field Name: Entity
         * * Display Name: Entity
@@ -17307,6 +17675,10 @@ export const MJCommunicationSuppressionSchema = /* @__PURE__ */ deferredEntitySc
         * * Field Name: CreatedByUser
         * * Display Name: Created By User
         * * SQL Data Type: nvarchar(100)`),
+    CommunicationSuppressionList: z.string().nullable().describe(`
+        * * Field Name: CommunicationSuppressionList
+        * * Display Name: Communication Suppression List
+        * * SQL Data Type: nvarchar(200)`),
   });
 });
 
@@ -24724,6 +25096,191 @@ export const MJEncryptionKeySchema = /* @__PURE__ */ deferredEntitySchema(() => 
 });
 
 export type MJEncryptionKeyEntityType = z.infer<typeof MJEncryptionKeySchema>;
+
+/**
+ * zod schema definition for the entity MJ: Engagement Events
+ */
+export const MJEngagementEventSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    VisitorID: z.string().nullable().describe(`
+        * * Field Name: VisitorID
+        * * Display Name: Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Anonymous or resolved visitor associated with this event.`),
+    PrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntityID
+        * * Display Name: Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the known principal when resolved at ingestion or backfill time. Paired with PrincipalRecordID.`),
+    PrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: PrincipalRecordID
+        * * Display Name: Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the known principal record in PrincipalEntityID.`),
+    EventType: z.union([z.literal('Checkout Complete'), z.literal('Checkout Start'), z.literal('Custom'), z.literal('Form Start'), z.literal('Form Submit'), z.literal('Form View'), z.literal('Page CTA'), z.literal('Page View'), z.literal('Split Test Expose'), z.literal('Split Test Goal'), z.literal('Tour Complete'), z.literal('Tour Step'), z.literal('Video Play'), z.literal('Widget Open')]).describe(`
+        * * Field Name: EventType
+        * * Display Name: Event Type
+        * * SQL Data Type: nvarchar(60)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout Complete
+    *   * Checkout Start
+    *   * Custom
+    *   * Form Start
+    *   * Form Submit
+    *   * Form View
+    *   * Page CTA
+    *   * Page View
+    *   * Split Test Expose
+    *   * Split Test Goal
+    *   * Tour Complete
+    *   * Tour Step
+    *   * Video Play
+    *   * Widget Open
+        * * Description: Canonical behavioral event type (Page View, Form Submit, Checkout Complete, Split Test Expose, Split Test Goal, Custom, etc.).`),
+    Channel: z.union([z.literal('Ad'), z.literal('Agent'), z.literal('Email'), z.literal('Other'), z.literal('Product'), z.literal('SMS'), z.literal('Social'), z.literal('Video'), z.literal('Web')]).describe(`
+        * * Field Name: Channel
+        * * Display Name: Channel
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Ad
+    *   * Agent
+    *   * Email
+    *   * Other
+    *   * Product
+    *   * SMS
+    *   * Social
+    *   * Video
+    *   * Web
+        * * Description: Channel where the event occurred: Web, Email, SMS, Social, Video, Ad, Product, Agent, or Other.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the source object (for example MJ: Pages, a form, a product, or a campaign). Paired with SourceRecordID.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the source object in SourceEntityID.`),
+    SplitTestID: z.string().nullable().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Optional SplitTest associated with this event.`),
+    SplitTestVariantID: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Optional SplitTestVariant active when this event occurred.`),
+    CampaignCode: z.string().nullable().describe(`
+        * * Field Name: CampaignCode
+        * * Display Name: Campaign Code
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Optional campaign attribution code.`),
+    UTMSource: z.string().nullable().describe(`
+        * * Field Name: UTMSource
+        * * Display Name: UTM Source
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Captured utm_source parameter.`),
+    UTMMedium: z.string().nullable().describe(`
+        * * Field Name: UTMMedium
+        * * Display Name: UTM Medium
+        * * SQL Data Type: nvarchar(150)
+        * * Description: Captured utm_medium parameter.`),
+    UTMCampaign: z.string().nullable().describe(`
+        * * Field Name: UTMCampaign
+        * * Display Name: UTM Campaign
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_campaign parameter.`),
+    UTMTerm: z.string().nullable().describe(`
+        * * Field Name: UTMTerm
+        * * Display Name: UTM Term
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_term parameter.`),
+    UTMContent: z.string().nullable().describe(`
+        * * Field Name: UTMContent
+        * * Display Name: UTM Content
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Captured utm_content parameter.`),
+    ClickID: z.string().nullable().describe(`
+        * * Field Name: ClickID
+        * * Display Name: Click ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Captured advertising click identifier (gclid, gbraid, wbraid, fbclid, msclkid, li_fat_id).`),
+    ReferrerHost: z.string().nullable().describe(`
+        * * Field Name: ReferrerHost
+        * * Display Name: Referrer Host
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Hostname of the HTTP referrer.`),
+    PageURL: z.string().nullable().describe(`
+        * * Field Name: PageURL
+        * * Display Name: Page URL
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Sanitized page URL where the event occurred.`),
+    SessionID: z.string().nullable().describe(`
+        * * Field Name: SessionID
+        * * Display Name: Session ID
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Client session identifier grouping events within a single browsing session.`),
+    IsMachineEvent: z.boolean().describe(`
+        * * Field Name: IsMachineEvent
+        * * Display Name: Is Machine Event
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, indicates a suspected bot, crawler, or mail-scanner hit excluded from split-test stats and bandit updates.`),
+    Properties: z.string().nullable().describe(`
+        * * Field Name: Properties
+        * * Display Name: Properties
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Arbitrary JSON event payload (CTA label, video progress, numeric value, custom properties).`),
+    OccurredAt: z.date().describe(`
+        * * Field Name: OccurredAt
+        * * Display Name: Occurred At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the event occurred (leading key of the clustered index).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    PrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntity
+        * * Display Name: Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJEngagementEventEntityType = z.infer<typeof MJEngagementEventSchema>;
 
 /**
  * zod schema definition for the entity MJ: Entities
@@ -32487,10 +33044,25 @@ export const MJGraphSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, permits concepts approved by policy or AI reviewer to publish to readers who cannot see underlying sources; off by default.`),
+    ScopeEntityID: z.string().nullable().describe(`
+        * * Field Name: ScopeEntityID
+        * * Display Name: Scope Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity scoping this semantic graph (for example MJ: Brands or MJ: Companies). NULL means organization-wide.`),
+    ScopeRecordID: z.string().nullable().describe(`
+        * * Field Name: ScopeRecordID
+        * * Display Name: Scope Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the scoping record in ScopeEntityID. NULL means organization-wide.`),
     GraphType: z.string().nullable().describe(`
         * * Field Name: GraphType
         * * Display Name: Graph Type
         * * SQL Data Type: nvarchar(100)`),
+    ScopeEntity: z.string().nullable().describe(`
+        * * Field Name: ScopeEntity
+        * * Display Name: Scope Entity
+        * * SQL Data Type: nvarchar(255)`),
   });
 });
 
@@ -37531,6 +38103,11 @@ export const MJMagicLinkInviteSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    RedirectPathTemplate: z.string().nullable().describe(`
+        * * Field Name: RedirectPathTemplate
+        * * Display Name: Redirect Path Template
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional relative redirect path template applied after redemption (for example /embed/{resourceType}/{resourceId}). Validated against origin and path allowlists.`),
     Application: z.string().nullable().describe(`
         * * Field Name: Application
         * * Display Name: Application
@@ -39955,6 +40532,337 @@ export const MJOutputFormatTypeSchema = /* @__PURE__ */ deferredEntitySchema(() 
 export type MJOutputFormatTypeEntityType = z.infer<typeof MJOutputFormatTypeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Page Domains
+ */
+export const MJPageDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Hostname: z.string().describe(`
+        * * Field Name: Hostname
+        * * Display Name: Hostname
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Lowercase fully qualified domain name (for example events.example.org). Unique across the instance.`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional Brand that owns this custom domain.`),
+    VerificationToken: z.string().nullable().describe(`
+        * * Field Name: VerificationToken
+        * * Display Name: Verification Token
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Opaque TXT/CNAME verification token used to prove DNS control.`),
+    Status: z.union([z.literal('Active'), z.literal('Disabled'), z.literal('Pending'), z.literal('Verified')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    *   * Pending
+    *   * Verified
+        * * Description: Domain provisioning state: Pending, Verified, Active, or Disabled.`),
+    SSLMode: z.union([z.literal('Platform Managed'), z.literal('Reverse Proxy')]).describe(`
+        * * Field Name: SSLMode
+        * * Display Name: SSL Mode
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Reverse Proxy
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Platform Managed
+    *   * Reverse Proxy
+        * * Description: How TLS certificates are terminated: Platform Managed (for example Cloudflare for SaaS) or Reverse Proxy (self-hosted).`),
+    DefaultPageID: z.string().nullable().describe(`
+        * * Field Name: DefaultPageID
+        * * Display Name: Default Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Optional Page served at the root path (/) of this custom domain.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageDomainEntity_IPageDomainConfiguration
+        * * Description: JSON (IPageDomainConfiguration): custom response headers, CDN/TLS provider metadata, redirects, and extensible domain settings.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
+    DefaultPage: z.string().nullable().describe(`
+        * * Field Name: DefaultPage
+        * * Display Name: Default Page
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJPageDomainEntityType = z.infer<typeof MJPageDomainSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Page Versions
+ */
+export const MJPageVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PageID: z.string().describe(`
+        * * Field Name: PageID
+        * * Display Name: Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Parent Page record.`),
+    VersionNumber: z.number().describe(`
+        * * Field Name: VersionNumber
+        * * Display Name: Version Number
+        * * SQL Data Type: int
+        * * Description: Monotonically increasing version number within the page, starting at 1.`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Published'), z.literal('Superseded')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Published
+    *   * Superseded
+        * * Description: Draft, Published, Superseded, or Archived.`),
+    PinnedBrandKitVersionID: z.string().nullable().describe(`
+        * * Field Name: PinnedBrandKitVersionID
+        * * Display Name: Pinned Brand Kit Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kit Versions (vwBrandKitVersions.ID)
+        * * Description: Pinned BrandKitVersion locked at publish time so subsequent brand kit edits do not alter published pages.`),
+    Title: z.string().nullable().describe(`
+        * * Field Name: Title
+        * * Display Name: Title
+        * * SQL Data Type: nvarchar(300)
+        * * Description: HTML document title and OpenGraph og:title.`),
+    MetaDescription: z.string().nullable().describe(`
+        * * Field Name: MetaDescription
+        * * Display Name: Meta Description
+        * * SQL Data Type: nvarchar(500)
+        * * Description: HTML meta description and OpenGraph og:description.`),
+    OGImageFileID: z.string().nullable().describe(`
+        * * Field Name: OGImageFileID
+        * * Display Name: OG Image File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional MJ: Files reference rendered as the OpenGraph social preview image (og:image).`),
+    SpecJSON: z.any().describe(`
+        * * Field Name: SpecJSON
+        * * Display Name: Spec JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageVersionEntity_IPageSpec
+        * * Description: JSON (IPageSpec): component-AST specification validated against the extensible block registry, including optional per-variant overrides for Split Tests.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageVersionEntity_IPageVersionConfiguration
+        * * Description: JSON (IPageVersionConfiguration): cache TTL, custom CSP/island hints, structured data overrides, and extensible version settings.`),
+    PublishedAt: z.date().nullable().describe(`
+        * * Field Name: PublishedAt
+        * * Display Name: Published At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this page version was published.`),
+    PublishedByUserID: z.string().nullable().describe(`
+        * * Field Name: PublishedByUserID
+        * * Display Name: Published By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who published this page version.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Page: z.string().nullable().describe(`
+        * * Field Name: Page
+        * * Display Name: Page
+        * * SQL Data Type: nvarchar(200)`),
+    OGImageFile: z.string().nullable().describe(`
+        * * Field Name: OGImageFile
+        * * Display Name: OG Image File
+        * * SQL Data Type: nvarchar(500)`),
+    PublishedByUser: z.string().nullable().describe(`
+        * * Field Name: PublishedByUser
+        * * Display Name: Published By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJPageVersionEntityType = z.infer<typeof MJPageVersionSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Pages
+ */
+export const MJPageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Internal display name of the page.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(128)
+        * * Description: URL path slug, unique within PageDomainID (or globally across default-domain pages when PageDomainID is NULL).`),
+    PageDomainID: z.string().nullable().describe(`
+        * * Field Name: PageDomainID
+        * * Display Name: Page Domain ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Page Domains (vwPageDomains.ID)
+        * * Description: Optional custom domain hosting this page. NULL serves under the instance default host.`),
+    ParentPageID: z.string().nullable().describe(`
+        * * Field Name: ParentPageID
+        * * Display Name: Parent Page ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Pages (vwPages.ID)
+        * * Description: Optional parent page enabling multi-page microsites and hierarchical navigation without requiring a schema rewrite.`),
+    PageKind: z.union([z.literal('Content'), z.literal('Conversion'), z.literal('Custom'), z.literal('Event'), z.literal('Landing'), z.literal('Microsite')]).describe(`
+        * * Field Name: PageKind
+        * * Display Name: Page Kind
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Conversion
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Content
+    *   * Conversion
+    *   * Custom
+    *   * Event
+    *   * Landing
+    *   * Microsite
+        * * Description: Page category: Conversion, Microsite, Landing, Event, Content, or Custom.`),
+    BrandID: z.string().nullable().describe(`
+        * * Field Name: BrandID
+        * * Display Name: Brand ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brands (vwBrands.ID)
+        * * Description: Optional Brand owning this page.`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit supplying styling tokens for draft previews (published versions pin PinnedBrandKitVersionID).`),
+    Status: z.union([z.literal('Archived'), z.literal('Draft'), z.literal('Paused'), z.literal('Published')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Archived
+    *   * Draft
+    *   * Paused
+    *   * Published
+        * * Description: Lifecycle status: Draft, Published, Paused, or Archived.`),
+    CurrentPublishedVersionID: z.string().nullable().describe(`
+        * * Field Name: CurrentPublishedVersionID
+        * * Display Name: Current Published Version ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Page Versions (vwPageVersions.ID)
+        * * Description: Pointer to the live published PageVersion served to public visitors.`),
+    SplitTestID: z.string().nullable().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Optional active SplitTest evaluated server-side before rendering this page.`),
+    PageGoal: z.union([z.literal('CTA Click'), z.literal('Checkout Complete'), z.literal('Custom'), z.literal('Form Submit')]).describe(`
+        * * Field Name: PageGoal
+        * * Display Name: Page Goal
+        * * SQL Data Type: nvarchar(40)
+        * * Default Value: Form Submit
+    * * Value List Type: List
+    * * Possible Values 
+    *   * CTA Click
+    *   * Checkout Complete
+    *   * Custom
+    *   * Form Submit
+        * * Description: Primary conversion objective: Form Submit, Checkout Complete, CTA Click, or Custom.`),
+    RobotsPolicy: z.union([z.literal('Index, Follow'), z.literal('Index, Nofollow'), z.literal('Noindex, Follow'), z.literal('Noindex, Nofollow')]).describe(`
+        * * Field Name: RobotsPolicy
+        * * Display Name: Robots Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Index, Follow
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Index, Follow
+    *   * Index, Nofollow
+    *   * Noindex, Follow
+    *   * Noindex, Nofollow
+        * * Description: Search-engine indexing directive emitted as meta robots: Index, Follow; Noindex, Nofollow; Index, Nofollow; or Noindex, Follow.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPageEntity_IPageConfiguration
+        * * Description: JSON (IPageConfiguration): tracking/beacon settings, consent mode, cookie allowlist, navigation chrome, and extensible page options.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ParentPage: z.string().nullable().describe(`
+        * * Field Name: ParentPage
+        * * Display Name: Parent Page
+        * * SQL Data Type: nvarchar(200)`),
+    Brand: z.string().nullable().describe(`
+        * * Field Name: Brand
+        * * Display Name: Brand
+        * * SQL Data Type: nvarchar(200)`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJPageEntityType = z.infer<typeof MJPageSchema>;
+
+/**
  * zod schema definition for the entity MJ: Permission Domains
  */
 export const MJPermissionDomainSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -40635,6 +41543,123 @@ export const MJProjectSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 });
 
 export type MJProjectEntityType = z.infer<typeof MJProjectSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Public Endpoints
+ */
+export const MJPublicEndpointSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    PublicKey: z.string().describe(`
+        * * Field Name: PublicKey
+        * * Display Name: Public Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique publishable key (for example pk_live_<id>) used by public clients to resolve endpoint policy without exposing internal record IDs.`),
+    Slug: z.string().nullable().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(128)
+        * * Description: Optional human-friendly URL slug, unique per ResourceType when non-null.`),
+    ResourceType: z.union([z.literal('Checkout'), z.literal('Form'), z.literal('Interview'), z.literal('Other'), z.literal('Page'), z.literal('Widget')]).describe(`
+        * * Field Name: ResourceType
+        * * Display Name: Resource Type
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout
+    *   * Form
+    *   * Interview
+    *   * Other
+    *   * Page
+    *   * Widget
+        * * Description: Kind of public surface: Form, Checkout, Page, Widget, Interview, or Other.`),
+    ResourceTypeDetails: z.string().nullable().describe(`
+        * * Field Name: ResourceTypeDetails
+        * * Display Name: Resource Type Details
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Clarifying label when ResourceType is Other.`),
+    ResourceEntityID: z.string().describe(`
+        * * Field Name: ResourceEntityID
+        * * Display Name: Resource Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the backing resource record exposed by this endpoint.`),
+    ResourceRecordID: z.string().describe(`
+        * * Field Name: ResourceRecordID
+        * * Display Name: Resource Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the backing resource record in ResourceEntityID.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Paused')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Paused
+        * * Description: Active endpoints accept traffic; Paused temporarily refuse requests; Archived are retired.`),
+    AllowAnyOrigin: z.boolean().describe(`
+        * * Field Name: AllowAnyOrigin
+        * * Display Name: Allow Any Origin
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 0 (default, fail-closed), cross-origin requests must match AllowedOrigins; when 1, arbitrary cross-origin requests are explicitly permitted.`),
+    AllowedOrigins: z.string().nullable().describe(`
+        * * Field Name: AllowedOrigins
+        * * Display Name: Allowed Origins
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of allowed cross-origin HTTP origins for CORS validation.`),
+    AllowedFrameDomains: z.string().nullable().describe(`
+        * * Field Name: AllowedFrameDomains
+        * * Display Name: Allowed Frame Domains
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of authorized parent framing domains emitted in the Content-Security-Policy frame-ancestors directive.`),
+    RequireTurnstile: z.boolean().describe(`
+        * * Field Name: RequireTurnstile
+        * * Display Name: Require Turnstile
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, write requests to this public endpoint require a valid Cloudflare Turnstile verification token.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJPublicEndpointEntity_IPublicEndpointConfiguration
+        * * Description: JSON (IPublicEndpointConfiguration): rate-limit rules, cookie-capture allowlist, honeypot settings, max body bytes, and extensible edge policy options.`),
+    CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: CreatedByUserID
+        * * Display Name: Created By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who created this public endpoint registration.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    ResourceEntity: z.string().nullable().describe(`
+        * * Field Name: ResourceEntity
+        * * Display Name: Resource Entity
+        * * SQL Data Type: nvarchar(255)`),
+    CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: CreatedByUser
+        * * Display Name: Created By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJPublicEndpointEntityType = z.infer<typeof MJPublicEndpointSchema>;
 
 /**
  * zod schema definition for the entity MJ: Public Links
@@ -47422,6 +48447,693 @@ export const MJSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 export type MJSkillEntityType = z.infer<typeof MJSkillSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Split Test Assignments
+ */
+export const MJSplitTestAssignmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Split test this assignment belongs to.`),
+    SplitTestVariantID: z.string().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Variant assigned to the subject.`),
+    SplitTestGroupID: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroupID
+        * * Display Name: Split Test Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
+        * * Description: Denormalized SplitTestGroupID from the parent test for O(1) cross-channel carryover lookups.`),
+    SubjectKind: z.union([z.literal('Principal'), z.literal('User'), z.literal('Visitor')]).describe(`
+        * * Field Name: SubjectKind
+        * * Display Name: Subject Kind
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Principal
+    *   * User
+    *   * Visitor
+        * * Description: Kind of assigned subject: Principal, User, or Visitor.`),
+    EntityID: z.string().nullable().describe(`
+        * * Field Name: EntityID
+        * * Display Name: Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the assigned principal or user record. Paired with RecordID.`),
+    RecordID: z.string().nullable().describe(`
+        * * Field Name: RecordID
+        * * Display Name: Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the assigned principal or user record in EntityID.`),
+    VisitorID: z.string().nullable().describe(`
+        * * Field Name: VisitorID
+        * * Display Name: Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Assigned anonymous visitor when SubjectKind is Visitor (or preserved after promotion).`),
+    SubjectKey: z.string().describe(`
+        * * Field Name: SubjectKey
+        * * Display Name: Subject Key
+        * * SQL Data Type: nvarchar(512)
+        * * Description: Canonical deduplication key unique per SplitTestID (for example p:<entityId>:<recordId> or v:<visitorId>).`),
+    AssignmentSource: z.union([z.literal('Audience Partition'), z.literal('Bandit'), z.literal('Group Carryover'), z.literal('Hash')]).describe(`
+        * * Field Name: AssignmentSource
+        * * Display Name: Assignment Source
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Audience Partition
+    *   * Bandit
+    *   * Group Carryover
+    *   * Hash
+        * * Description: How the assignment was decided: Audience Partition, Hash, Bandit, or Group Carryover.`),
+    PromotedFromVisitorID: z.string().nullable().describe(`
+        * * Field Name: PromotedFromVisitorID
+        * * Display Name: Promoted From Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Original Visitor ID when an anonymous assignment was carried over to a resolved principal.`),
+    AssignedAt: z.date().describe(`
+        * * Field Name: AssignedAt
+        * * Display Name: Assigned At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the subject was assigned to the variant.`),
+    FirstExposedAt: z.date().nullable().describe(`
+        * * Field Name: FirstExposedAt
+        * * Display Name: First Exposed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the subject's first confirmed exposure to the assigned variant.`),
+    LastExposedAt: z.date().nullable().describe(`
+        * * Field Name: LastExposedAt
+        * * Display Name: Last Exposed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp of the subject's most recent exposure to the assigned variant.`),
+    ExposureCount: z.number().describe(`
+        * * Field Name: ExposureCount
+        * * Display Name: Exposure Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total confirmed exposure count for this subject and variant.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestGroup: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroup
+        * * Display Name: Split Test Group
+        * * SQL Data Type: nvarchar(200)`),
+    Entity: z.string().nullable().describe(`
+        * * Field Name: Entity
+        * * Display Name: Entity
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJSplitTestAssignmentEntityType = z.infer<typeof MJSplitTestAssignmentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Goals
+ */
+export const MJSplitTestGoalSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique goal name within the split test.`),
+    GoalRole: z.union([z.literal('Guardrail'), z.literal('Primary'), z.literal('Secondary')]).describe(`
+        * * Field Name: GoalRole
+        * * Display Name: Goal Role
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Primary
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Guardrail
+    *   * Primary
+    *   * Secondary
+        * * Description: Role in decisioning: Primary, Guardrail, or Secondary.`),
+    GoalKind: z.union([z.literal('Comms Activity'), z.literal('Engagement Event'), z.literal('Entity Condition'), z.literal('Manual')]).describe(`
+        * * Field Name: GoalKind
+        * * Display Name: Goal Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Comms Activity
+    *   * Engagement Event
+    *   * Entity Condition
+    *   * Manual
+        * * Description: Signal source: Engagement Event, Comms Activity, Entity Condition, or Manual.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestGoalEntity_ISplitTestGoalConfiguration
+        * * Description: JSON (ISplitTestGoalConfiguration): event/activity/entity match rules, numeric value extraction, and extensible goal settings.`),
+    Direction: z.union([z.literal('Maximize'), z.literal('Minimize')]).describe(`
+        * * Field Name: Direction
+        * * Display Name: Direction
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Maximize
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Maximize
+    *   * Minimize
+        * * Description: Optimization direction: Maximize (for example conversion rate) or Minimize (for example unsubscribe or bounce rate).`),
+    GuardrailKillThreshold: z.number().nullable().describe(`
+        * * Field Name: GuardrailKillThreshold
+        * * Display Name: Guardrail Kill Threshold
+        * * SQL Data Type: decimal(9, 4)
+        * * Description: Threshold on a Guardrail goal that automatically triggers the test kill-switch when breached.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestGoalEntityType = z.infer<typeof MJSplitTestGoalSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Groups
+ */
+export const MJSplitTestGroupSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the split test group.`),
+    CohesionKey: z.string().describe(`
+        * * Field Name: CohesionKey
+        * * Display Name: Cohesion Key
+        * * SQL Data Type: nvarchar(100)
+        * * Description: Unique short key carried in HMAC-signed cross-channel carryover tokens (?mj_stg=).`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Description of the coordinated multi-channel experiment.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestGroupEntity_ISplitTestGroupConfiguration
+        * * Description: JSON (ISplitTestGroupConfiguration): carryover token TTL, fallback policies, and extensible group settings.`),
+    Status: z.union([z.literal('Active'), z.literal('Archived'), z.literal('Completed')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Completed
+        * * Description: Lifecycle status: Active, Completed, or Archived.`),
+    CreatedByUserID: z.string().nullable().describe(`
+        * * Field Name: CreatedByUserID
+        * * Display Name: Created By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who created this split test group.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    CreatedByUser: z.string().nullable().describe(`
+        * * Field Name: CreatedByUser
+        * * Display Name: Created By User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSplitTestGroupEntityType = z.infer<typeof MJSplitTestGroupSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Snapshots
+ */
+export const MJSplitTestSnapshotSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    SplitTestVariantID: z.string().describe(`
+        * * Field Name: SplitTestVariantID
+        * * Display Name: Split Test Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Variant measured in this snapshot.`),
+    SplitTestGoalID: z.string().describe(`
+        * * Field Name: SplitTestGoalID
+        * * Display Name: Split Test Goal ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Goals (vwSplitTestGoals.ID)
+        * * Description: Goal measured in this snapshot.`),
+    AssignedCount: z.number().describe(`
+        * * Field Name: AssignedCount
+        * * Display Name: Assigned Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total unique subjects assigned to the variant as of SnapshotAt.`),
+    ExposedCount: z.number().describe(`
+        * * Field Name: ExposedCount
+        * * Display Name: Exposed Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total non-machine exposed subjects in the variant as of SnapshotAt.`),
+    ConversionsCount: z.number().describe(`
+        * * Field Name: ConversionsCount
+        * * Display Name: Conversions Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Total attributed conversions for the goal within the attribution window.`),
+    ValueSum: z.number().describe(`
+        * * Field Name: ValueSum
+        * * Display Name: Value Sum
+        * * SQL Data Type: decimal(18, 4)
+        * * Default Value: 0
+        * * Description: Sum of numeric conversion values (for example revenue) when the goal carries a value.`),
+    ConversionRate: z.number().describe(`
+        * * Field Name: ConversionRate
+        * * Display Name: Conversion Rate
+        * * SQL Data Type: decimal(9, 6)
+        * * Default Value: 0
+        * * Description: ConversionsCount divided by ExposedCount (0 when ExposedCount is 0).`),
+    BayesianProbBeatBest: z.number().nullable().describe(`
+        * * Field Name: BayesianProbBeatBest
+        * * Display Name: Bayesian Prob Beat Best
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Bayesian posterior probability that this variant beats all competing variants.`),
+    FrequentistPValue: z.number().nullable().describe(`
+        * * Field Name: FrequentistPValue
+        * * Display Name: Frequentist P Value
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Frequentist two-tailed p-value comparing this variant against the control arm.`),
+    CredibleIntervalLow: z.number().nullable().describe(`
+        * * Field Name: CredibleIntervalLow
+        * * Display Name: Credible Interval Low
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Lower bound of the Bayesian credible interval for conversion rate.`),
+    CredibleIntervalHigh: z.number().nullable().describe(`
+        * * Field Name: CredibleIntervalHigh
+        * * Display Name: Credible Interval High
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Upper bound of the Bayesian credible interval for conversion rate.`),
+    SnapshotAt: z.date().describe(`
+        * * Field Name: SnapshotAt
+        * * Display Name: Snapshot At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when this statistical snapshot was computed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestVariant: z.string().nullable().describe(`
+        * * Field Name: SplitTestVariant
+        * * Display Name: Split Test Variant
+        * * SQL Data Type: nvarchar(200)`),
+    SplitTestGoal: z.string().nullable().describe(`
+        * * Field Name: SplitTestGoal
+        * * Display Name: Split Test Goal
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestSnapshotEntityType = z.infer<typeof MJSplitTestSnapshotSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Test Variants
+ */
+export const MJSplitTestVariantSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    SplitTestID: z.string().describe(`
+        * * Field Name: SplitTestID
+        * * Display Name: Split Test ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+        * * Description: Parent split test.`),
+    VariantKey: z.string().describe(`
+        * * Field Name: VariantKey
+        * * Display Name: Variant Key
+        * * SQL Data Type: nvarchar(64)
+        * * Description: Short key unique within the split test (for example control, roi-angle, holdout) and matched across tests in the same SplitTestGroup.`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the variant.`),
+    IsControl: z.boolean().describe(`
+        * * Field Name: IsControl
+        * * Display Name: Is Control
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, marks this variant as the baseline control arm.`),
+    IsHoldout: z.boolean().describe(`
+        * * Field Name: IsHoldout
+        * * Display Name: Is Holdout
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, marks this variant as an unexposed holdout arm (mutually exclusive with IsControl).`),
+    TrafficWeight: z.number().describe(`
+        * * Field Name: TrafficWeight
+        * * Display Name: Traffic Weight
+        * * SQL Data Type: decimal(7, 4)
+        * * Default Value: 0
+        * * Description: Relative or percentage traffic weight assigned to this variant (updated dynamically by bandit snapshots when enabled).`),
+    FixedCount: z.number().nullable().describe(`
+        * * Field Name: FixedCount
+        * * Display Name: Fixed Count
+        * * SQL Data Type: int
+        * * Description: Fixed member quota when the parent split test uses Fixed Count allocation.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestVariantEntity_ISplitTestVariantConfiguration
+        * * Description: JSON (ISplitTestVariantConfiguration): surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps) and extensible variant settings.`),
+    TargetListID: z.string().nullable().describe(`
+        * * Field Name: TargetListID
+        * * Display Name: Target List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Materialized MJ: Lists record containing members assigned to this variant during audience partitioning.`),
+    PredictedScore: z.number().nullable().describe(`
+        * * Field Name: PredictedScore
+        * * Display Name: Predicted Score
+        * * SQL Data Type: decimal(9, 6)
+        * * Description: Optional pre-traffic performance forecast supplied by Predictive Studio.`),
+    AlphaPrior: z.number().nullable().describe(`
+        * * Field Name: AlphaPrior
+        * * Display Name: Alpha Prior
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional Beta-distribution alpha prior for informed Bayesian/Thompson Sampling inference.`),
+    BetaPrior: z.number().nullable().describe(`
+        * * Field Name: BetaPrior
+        * * Display Name: Beta Prior
+        * * SQL Data Type: decimal(12, 4)
+        * * Description: Optional Beta-distribution beta prior for informed Bayesian/Thompson Sampling inference.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTest: z.string().nullable().describe(`
+        * * Field Name: SplitTest
+        * * Display Name: Split Test
+        * * SQL Data Type: nvarchar(200)`),
+    TargetList: z.string().nullable().describe(`
+        * * Field Name: TargetList
+        * * Display Name: Target List
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJSplitTestVariantEntityType = z.infer<typeof MJSplitTestVariantSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Split Tests
+ */
+export const MJSplitTestSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    Name: z.string().describe(`
+        * * Field Name: Name
+        * * Display Name: Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Display name of the split test.`),
+    Slug: z.string().describe(`
+        * * Field Name: Slug
+        * * Display Name: Slug
+        * * SQL Data Type: nvarchar(120)
+        * * Description: Unique URL-safe key used by runtime SDKs and surface adapters to resolve variants.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Hypothesis, scope, and notes for the split test.`),
+    SplitTestGroupID: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroupID
+        * * Display Name: Split Test Group ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Groups (vwSplitTestGroups.ID)
+        * * Description: Optional parent SplitTestGroup coordinating consistent variant keys across channels.`),
+    TargetKind: z.union([z.literal('Agent'), z.literal('Checkout'), z.literal('Custom'), z.literal('Email'), z.literal('Page'), z.literal('Prompt'), z.literal('Tour')]).describe(`
+        * * Field Name: TargetKind
+        * * Display Name: Target Kind
+        * * SQL Data Type: nvarchar(30)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Agent
+    *   * Checkout
+    *   * Custom
+    *   * Email
+    *   * Page
+    *   * Prompt
+    *   * Tour
+        * * Description: Surface type under test: Page, Email, Prompt, Agent, Tour, Checkout, or Custom.`),
+    OwnerEntityID: z.string().nullable().describe(`
+        * * Field Name: OwnerEntityID
+        * * Display Name: Owner Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional entity of the owning parent record (for example a marketing program or campaign). Paired with OwnerRecordID.`),
+    OwnerRecordID: z.string().nullable().describe(`
+        * * Field Name: OwnerRecordID
+        * * Display Name: Owner Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the owning parent record in OwnerEntityID.`),
+    AudienceSourceJSON: z.any().nullable().describe(`
+        * * Field Name: AudienceSourceJSON
+        * * Display Name: Audience Source JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestEntity_ISplitTestAudienceSource
+        * * Description: JSON AudienceSource specification (List, View, or ad-hoc) for pre-partitioned audience tests. NULL for open anonymous traffic.`),
+    PartitionStrategy: z.union([z.literal('Random'), z.literal('Stratified'), z.literal('Thompson Sampling'), z.literal('Upper Confidence Bound')]).describe(`
+        * * Field Name: PartitionStrategy
+        * * Display Name: Partition Strategy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Random
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Random
+    *   * Stratified
+    *   * Thompson Sampling
+    *   * Upper Confidence Bound
+        * * Description: Assignment algorithm: Random, Stratified, Thompson Sampling, or Upper Confidence Bound.`),
+    StratifyByFields: z.string().nullable().describe(`
+        * * Field Name: StratifyByFields
+        * * Display Name: Stratify By Fields
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON array of field names used to balance strata when PartitionStrategy is Stratified.`),
+    AllocationMode: z.union([z.literal('Fixed Count'), z.literal('Percentage')]).describe(`
+        * * Field Name: AllocationMode
+        * * Display Name: Allocation Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Percentage
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Fixed Count
+    *   * Percentage
+        * * Description: Whether variant allocations are expressed as Percentage weights or Fixed Count quotas.`),
+    HoldoutPct: z.number().describe(`
+        * * Field Name: HoldoutPct
+        * * Display Name: Holdout Pct
+        * * SQL Data Type: decimal(5, 2)
+        * * Default Value: 0
+        * * Description: Percentage of audience reserved for an unexposed holdout group (0 to 100).`),
+    HoldoutCount: z.number().nullable().describe(`
+        * * Field Name: HoldoutCount
+        * * Display Name: Holdout Count
+        * * SQL Data Type: int
+        * * Description: Fixed number of records reserved for holdout when AllocationMode is Fixed Count.`),
+    HoldoutListID: z.string().nullable().describe(`
+        * * Field Name: HoldoutListID
+        * * Display Name: Holdout List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Materialized MJ: Lists record containing the partitioned holdout members for downstream send exclusion.`),
+    AttributionWindowHours: z.number().describe(`
+        * * Field Name: AttributionWindowHours
+        * * Display Name: Attribution Window Hours
+        * * SQL Data Type: int
+        * * Default Value: 168
+        * * Description: Hours after exposure during which goal conversions attribute to this split test. Defaults to 168 (7 days).`),
+    MinSampleSizePerVariant: z.number().describe(`
+        * * Field Name: MinSampleSizePerVariant
+        * * Display Name: Min Sample Size Per Variant
+        * * SQL Data Type: int
+        * * Default Value: 100
+        * * Description: Minimum exposed sample size per variant required before declaring winners or shifting bandit weights.`),
+    ConfidenceThreshold: z.number().describe(`
+        * * Field Name: ConfidenceThreshold
+        * * Display Name: Confidence Threshold
+        * * SQL Data Type: decimal(5, 4)
+        * * Default Value: 0.9500
+        * * Description: Statistical confidence threshold required to declare a winner (for example 0.9500).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJSplitTestEntity_ISplitTestConfiguration
+        * * Description: JSON (ISplitTestConfiguration): bandit tuning parameters, burn-in rules, predictive model hooks, and extensible test settings.`),
+    Status: z.union([z.literal('Completed'), z.literal('Draft'), z.literal('Killed'), z.literal('Paused'), z.literal('Promoted'), z.literal('Running'), z.literal('Scheduled')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Draft
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Completed
+    *   * Draft
+    *   * Killed
+    *   * Paused
+    *   * Promoted
+    *   * Running
+    *   * Scheduled
+        * * Description: Lifecycle status: Draft, Scheduled, Running, Paused, Killed, Completed, or Promoted.`),
+    WinnerVariantID: z.string().nullable().describe(`
+        * * Field Name: WinnerVariantID
+        * * Display Name: Winner Variant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+        * * Description: Winning variant selected upon completion or promotion.`),
+    KillReason: z.string().nullable().describe(`
+        * * Field Name: KillReason
+        * * Display Name: Kill Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Explanation recorded when a guardrail or operator kills the split test.`),
+    StartedAt: z.date().nullable().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the split test began accepting traffic or assignments.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the split test ended, was killed, or was promoted.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    SplitTestGroup: z.string().nullable().describe(`
+        * * Field Name: SplitTestGroup
+        * * Display Name: Split Test Group
+        * * SQL Data Type: nvarchar(200)`),
+    OwnerEntity: z.string().nullable().describe(`
+        * * Field Name: OwnerEntity
+        * * Display Name: Owner Entity
+        * * SQL Data Type: nvarchar(255)`),
+    HoldoutList: z.string().nullable().describe(`
+        * * Field Name: HoldoutList
+        * * Display Name: Holdout List
+        * * SQL Data Type: nvarchar(100)`),
+    WinnerVariant: z.string().nullable().describe(`
+        * * Field Name: WinnerVariant
+        * * Display Name: Winner Variant
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJSplitTestEntityType = z.infer<typeof MJSplitTestSchema>;
+
+/**
  * zod schema definition for the entity MJ: State Provinces
  */
 export const MJStateProvinceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -49902,6 +51614,16 @@ export const MJThemeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Login Screen Draft
         * * SQL Data Type: nvarchar(MAX)
         * * Description: The sign-in page design being edited in Login Studio, as JSON in the same shape as LoginScreen. Never served publicly; publishing copies it to LoginScreen. NULL means no draft.`),
+    BrandKitID: z.string().nullable().describe(`
+        * * Field Name: BrandKitID
+        * * Display Name: Brand Kit ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Brand Kits (vwBrandKits.ID)
+        * * Description: Optional Brand Kit from which this Theme's palette, typography, and logo marks can be imported or synced.`),
+    BrandKit: z.string().nullable().describe(`
+        * * Field Name: BrandKit
+        * * Display Name: Brand Kit
+        * * SQL Data Type: nvarchar(255)`),
   });
 });
 
@@ -52977,6 +54699,151 @@ export const MJViewTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
 export type MJViewTypeEntityType = z.infer<typeof MJViewTypeSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Visitors
+ */
+export const MJVisitorSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    VisitorKeyHash: z.string().describe(`
+        * * Field Name: VisitorKeyHash
+        * * Display Name: Visitor Key Hash
+        * * SQL Data Type: nvarchar(64)
+        * * Description: SHA-256 hex digest of the opaque client-side mj_vid visitor cookie token. Raw secrets are never stored in the database.`),
+    MergedIntoVisitorID: z.string().nullable().describe(`
+        * * Field Name: MergedIntoVisitorID
+        * * Display Name: Merged Into Visitor ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Visitors (vwVisitors.ID)
+        * * Description: Canonical Visitor ID this record was merged into when consolidating multiple anonymous sessions or devices.`),
+    PrincipalEntityID: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntityID
+        * * Display Name: Principal Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the resolved known principal (for example MJ: Users or a CRM person entity). Paired with PrincipalRecordID.`),
+    PrincipalRecordID: z.string().nullable().describe(`
+        * * Field Name: PrincipalRecordID
+        * * Display Name: Principal Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the resolved known principal record in PrincipalEntityID.`),
+    IdentityConfidence: z.union([z.literal('Anonymous'), z.literal('Enrichment Inferred'), z.literal('Self Asserted'), z.literal('Verified')]).describe(`
+        * * Field Name: IdentityConfidence
+        * * Display Name: Identity Confidence
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Anonymous
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Anonymous
+    *   * Enrichment Inferred
+    *   * Self Asserted
+    *   * Verified
+        * * Description: Strength of identity binding: Anonymous, Enrichment Inferred, Self Asserted, or Verified.`),
+    ResolutionSource: z.union([z.literal('Checkout'), z.literal('Enrichment Webhook'), z.literal('Form Submit'), z.literal('Login'), z.literal('Magic Link'), z.literal('Other'), z.literal('Widget Upgrade')]).nullable().describe(`
+        * * Field Name: ResolutionSource
+        * * Display Name: Resolution Source
+        * * SQL Data Type: nvarchar(40)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Checkout
+    *   * Enrichment Webhook
+    *   * Form Submit
+    *   * Login
+    *   * Magic Link
+    *   * Other
+    *   * Widget Upgrade
+        * * Description: Mechanism that linked this visitor to a principal or enrichment profile: Form Submit, Magic Link, Login, Widget Upgrade, Checkout, Enrichment Webhook, or Other.`),
+    ResolvedAt: z.date().nullable().describe(`
+        * * Field Name: ResolvedAt
+        * * Display Name: Resolved At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when this visitor was first linked to a known principal.`),
+    EnrichmentProfile: z.any().nullable().describe(`
+        * * Field Name: EnrichmentProfile
+        * * Display Name: Enrichment Profile
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorEnrichmentProfile
+        * * Description: JSON (IVisitorEnrichmentProfile): third-party inferred profile kept isolated from CRM principal tables until explicitly verified or promoted.`),
+    TrackingConsentState: z.union([z.literal('Denied'), z.literal('Granted'), z.literal('Unknown')]).describe(`
+        * * Field Name: TrackingConsentState
+        * * Display Name: Tracking Consent State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Unknown
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Denied
+    *   * Granted
+    *   * Unknown
+        * * Description: Visitor tracking consent state: Unknown, Granted, or Denied.`),
+    JurisdictionID: z.string().nullable().describe(`
+        * * Field Name: JurisdictionID
+        * * Display Name: Jurisdiction ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Jurisdictions (vwJurisdictions.ID)
+        * * Description: Detected legal jurisdiction governing tracking consent and enrichment rules.`),
+    FirstTouchAttribution: z.any().nullable().describe(`
+        * * Field Name: FirstTouchAttribution
+        * * Display Name: First Touch Attribution
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorAttributionSnapshot
+        * * Description: Cached JSON snapshot of first-touch UTMs, click IDs, referrer host, and landing URL.`),
+    LastTouchAttribution: z.any().nullable().describe(`
+        * * Field Name: LastTouchAttribution
+        * * Display Name: Last Touch Attribution
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorAttributionSnapshot
+        * * Description: Cached JSON snapshot of most recent touch UTMs, click IDs, referrer host, and landing URL.`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJVisitorEntity_IVisitorConfiguration
+        * * Description: JSON (IVisitorConfiguration): consent preferences, device/locale hints, custom visitor traits, and extensible metadata.`),
+    FirstSeenAt: z.date().describe(`
+        * * Field Name: FirstSeenAt
+        * * Display Name: First Seen At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp of the visitor's earliest recorded interaction.`),
+    LastSeenAt: z.date().describe(`
+        * * Field Name: LastSeenAt
+        * * Display Name: Last Seen At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp of the visitor's most recent recorded interaction.`),
+    IsErased: z.boolean().describe(`
+        * * Field Name: IsErased
+        * * Display Name: Is Erased
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, this visitor has been erased under a right-to-be-forgotten request and PII/enrichment fields have been cleared.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    PrincipalEntity: z.string().nullable().describe(`
+        * * Field Name: PrincipalEntity
+        * * Display Name: Principal Entity
+        * * SQL Data Type: nvarchar(255)`),
+    Jurisdiction: z.string().nullable().describe(`
+        * * Field Name: Jurisdiction
+        * * Display Name: Jurisdiction
+        * * SQL Data Type: nvarchar(200)`),
+  });
+});
+
+export type MJVisitorEntityType = z.infer<typeof MJVisitorSchema>;
+
+/**
  * zod schema definition for the entity MJ: Web Search Providers
  */
 export const MJWebSearchProviderSchema = /* @__PURE__ */ deferredEntitySchema(() => {
@@ -53908,6 +55775,156 @@ export const MJWorkSurfaceTypeSchema = /* @__PURE__ */ deferredEntitySchema(() =
 });
 
 export type MJWorkSurfaceTypeEntityType = z.infer<typeof MJWorkSurfaceTypeSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Workflow Enrollments
+ */
+export const MJWorkflowEnrollmentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    AgentID: z.string().describe(`
+        * * Field Name: AgentID
+        * * Display Name: Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: Flow AI Agent defining the workflow.`),
+    RootTaskID: z.string().nullable().describe(`
+        * * Field Name: RootTaskID
+        * * Display Name: Root Task ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Tasks (vwTasks.ID)
+        * * Description: Root Task graph instance executing this subject's workflow run. NULL while queued prior to task creation.`),
+    SubjectEntityID: z.string().describe(`
+        * * Field Name: SubjectEntityID
+        * * Display Name: Subject Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Entity of the enrolled subject record. Paired with SubjectRecordID.`),
+    SubjectRecordID: z.string().describe(`
+        * * Field Name: SubjectRecordID
+        * * Display Name: Subject Record ID
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Primary key of the enrolled subject record in SubjectEntityID.`),
+    EnrollmentSource: z.union([z.literal('API'), z.literal('Event'), z.literal('List'), z.literal('Manual'), z.literal('View')]).describe(`
+        * * Field Name: EnrollmentSource
+        * * Display Name: Enrollment Source
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Manual
+    * * Value List Type: List
+    * * Possible Values 
+    *   * API
+    *   * Event
+    *   * List
+    *   * Manual
+    *   * View
+        * * Description: How the subject entered the workflow: List, View, Event, Manual, or API.`),
+    SourceListID: z.string().nullable().describe(`
+        * * Field Name: SourceListID
+        * * Display Name: Source List ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Lists (vwLists.ID)
+        * * Description: Source MJ: Lists record when EnrollmentSource is List.`),
+    Status: z.union([z.literal('Active'), z.literal('Cancelled'), z.literal('Completed'), z.literal('Exited Goal'), z.literal('Exited Suppressed'), z.literal('Failed'), z.literal('Waiting')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Cancelled
+    *   * Completed
+    *   * Exited Goal
+    *   * Exited Suppressed
+    *   * Failed
+    *   * Waiting
+        * * Description: Enrollment lifecycle state: Active, Waiting, Completed, Exited Goal, Exited Suppressed, Failed, or Cancelled.`),
+    CurrentTaskID: z.string().nullable().describe(`
+        * * Field Name: CurrentTaskID
+        * * Display Name: Current Task ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Tasks (vwTasks.ID)
+        * * Description: Active or waiting child Task row inside the materialized TaskGraph currently executing for this enrollment.`),
+    CurrentStepID: z.string().nullable().describe(`
+        * * Field Name: CurrentStepID
+        * * Display Name: Current Step ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agent Steps (vwAIAgentSteps.ID)
+        * * Description: Currently executing or waiting workflow step.`),
+    CurrentStepName: z.string().nullable().describe(`
+        * * Field Name: CurrentStepName
+        * * Display Name: Current Step Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Denormalized name of the current step for fast funnel reporting without joining AIAgentStep.`),
+    ReenrollmentKey: z.string().describe(`
+        * * Field Name: ReenrollmentKey
+        * * Display Name: Reenrollment Key
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Deduplication token enforcing Once, Cooldown-window, or Multiple re-enrollment semantics within (AgentID, SubjectEntityID, SubjectRecordID).`),
+    Configuration: z.any().nullable().describe(`
+        * * Field Name: Configuration
+        * * Display Name: Configuration
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: MJWorkflowEnrollmentEntity_IWorkflowEnrollmentConfiguration
+        * * Description: JSON (IWorkflowEnrollmentConfiguration): enrollment input overrides, goal-exit rules, re-enrollment metadata, and extensible run settings.`),
+    EnrolledAt: z.date().describe(`
+        * * Field Name: EnrolledAt
+        * * Display Name: Enrolled At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp when the subject was enrolled.`),
+    CompletedAt: z.date().nullable().describe(`
+        * * Field Name: CompletedAt
+        * * Display Name: Completed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the enrollment reached a terminal status.`),
+    ExitReason: z.string().nullable().describe(`
+        * * Field Name: ExitReason
+        * * Display Name: Exit Reason
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Reason recorded when the enrollment exited early, failed, or was cancelled.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Agent: z.string().nullable().describe(`
+        * * Field Name: Agent
+        * * Display Name: Agent
+        * * SQL Data Type: nvarchar(255)`),
+    RootTask: z.string().nullable().describe(`
+        * * Field Name: RootTask
+        * * Display Name: Root Task
+        * * SQL Data Type: nvarchar(255)`),
+    SubjectEntity: z.string().nullable().describe(`
+        * * Field Name: SubjectEntity
+        * * Display Name: Subject Entity
+        * * SQL Data Type: nvarchar(255)`),
+    SourceList: z.string().nullable().describe(`
+        * * Field Name: SourceList
+        * * Display Name: Source List
+        * * SQL Data Type: nvarchar(100)`),
+    CurrentTask: z.string().nullable().describe(`
+        * * Field Name: CurrentTask
+        * * Display Name: Current Task
+        * * SQL Data Type: nvarchar(255)`),
+    CurrentStep: z.string().nullable().describe(`
+        * * Field Name: CurrentStep
+        * * Display Name: Current Step
+        * * SQL Data Type: nvarchar(255)`),
+  });
+});
+
+export type MJWorkflowEnrollmentEntityType = z.infer<typeof MJWorkflowEnrollmentSchema>;
 
 /**
  * zod schema definition for the entity MJ: Workspace Items
