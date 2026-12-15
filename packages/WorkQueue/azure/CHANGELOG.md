@@ -1,5 +1,11 @@
 # @memberjunction/work-queue-azure
 
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- @memberjunction/work-queue-core@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes
