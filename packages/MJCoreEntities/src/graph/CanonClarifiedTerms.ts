@@ -25,6 +25,8 @@
 export const MAX_CLARIFIED_POLICY_HINT_LENGTH = 500;
 /** Maximum character length retained for a clarified surface `Term` (bounds untrusted user text echoed in `AppliedClarifiedTerms`). */
 export const MAX_CLARIFIED_TERM_LENGTH = 200;
+/** Maximum entries retained per conversation map in {@link SetClarifiedTerm} (bounds serialized conversation state; oldest `ClarifiedAt` entry is evicted on overflow). */
+export const MAX_CLARIFIED_TERMS_ENTRIES = 50;
 /** Maximum question/clause length scanned by {@link FindClarifiedTermsInText} (matches `CanonQuestionTerms` 2,000-char bound). */
 const MAX_CLARIFIED_TEXT_SCAN_LENGTH = 2_000;
 /** Lowest printable ASCII character code (`0x20` space); control chars below this are normalized to spaces. */
@@ -259,6 +261,17 @@ export function SetClarifiedTerm(
             typeof entry.ClarifiedByUserID === 'string' && entry.ClarifiedByUserID.trim() ? entry.ClarifiedByUserID.trim() : null,
     };
     defineOwnEntry(next, key, normalized);
+    const keys = Object.keys(next);
+    if (keys.length > MAX_CLARIFIED_TERMS_ENTRIES) {
+        // Evict oldest entries by ClarifiedAt (preserving the newly set key) so conversation state stays bounded.
+        const evictable = keys
+            .filter((k) => k !== key)
+            .sort((a, b) => (next[a].ClarifiedAt || '').localeCompare(next[b].ClarifiedAt || '') || a.localeCompare(b));
+        const toRemove = keys.length - MAX_CLARIFIED_TERMS_ENTRIES;
+        for (let i = 0; i < toRemove && i < evictable.length; i++) {
+            delete next[evictable[i]];
+        }
+    }
     return next;
 }
 

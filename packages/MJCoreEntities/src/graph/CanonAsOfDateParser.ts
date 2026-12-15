@@ -156,9 +156,12 @@ const MONTH_NAME_TO_NUMBER: Readonly<Record<string, number>> = {
 };
 
 const YEAR_PREFIX_WORDS = new Set([
-    'in', 'for', 'during', 'since', 'from', 'until', 'through', 'thru', 'by', 'before', 'after',
+    'in', 'en', 'for', 'during', 'from', 'until', 'through', 'thru', 'by',
     'effective', 'cy', 'year', 'of',
 ]);
+
+/** Open-ended / post-cutoff prepositions whose trailing year must fail safe to `default` (not clamp to that year). */
+const OPEN_ENDED_YEAR_PREFIXES = new Set(['since', 'after']);
 
 const YEAR_TWO_WORD_PREFIXES = new Set([
     'as of', 'starting in', 'effective in', 'calendar year', 'beginning in', 'ending in',
@@ -172,9 +175,12 @@ const YEAR_FOLLOW_DOMAIN_WORDS = new Set([
 ]);
 
 const YEAR_FALSE_POSITIVE_PREFIXES = new Set([
-    'astm', 'iso', 'ansi', 'ieee', 'din', 'en', 'section', 'sec', 'rule', 'article', 'art',
+    'astm', 'iso', 'ansi', 'ieee', 'din', 'section', 'sec', 'rule', 'article', 'art',
     'clause', 'item', 'error', 'err', 'code', 'id', 'port', 'no', 'num', 'number', 'ts', 'd', 'sku',
 ]);
+
+/** Case-sensitive standard prefixes (e.g. European standard `EN 2024`, preserving French/Spanish lowercase `en 2024`). */
+const CASE_SENSITIVE_FALSE_POSITIVE_PREFIXES = new Set(['EN']);
 
 const YEAR_FALSE_POSITIVE_FOLLOWERS = new Set([
     'members', 'member', 'records', 'record', 'users', 'user', 'items', 'item', 'rows', 'row',
@@ -354,6 +360,14 @@ function isFalsePositiveYearPrefix(text: string, matchIndex: number): boolean {
         return true;
     }
     const prefixSlice = text.slice(Math.max(0, matchIndex - 24), matchIndex);
+    const rawTrimmed = prefixSlice.trimEnd();
+    if (rawTrimmed) {
+        const rawTokens = rawTrimmed.split(/[^A-Za-z0-9#$]+/).filter((t) => t.length > 0);
+        const rawPrev1 = rawTokens[rawTokens.length - 1] ?? '';
+        if (CASE_SENSITIVE_FALSE_POSITIVE_PREFIXES.has(rawPrev1)) {
+            return true;
+        }
+    }
     const prevTokens = tokenizePrecedingWords(prefixSlice);
     const prev1 = prevTokens[prevTokens.length - 1] ?? '';
     return YEAR_FALSE_POSITIVE_PREFIXES.has(prev1);
@@ -459,7 +473,7 @@ function collectRangeMatches(text: string, fyStartMonth: number, blockedSpans: B
         }
     }
 
-    // 5. Short 2-digit year span: "2024-25", "2024–25" (excludes ISO YYYY-MM-DD via negative lookahead for -DD)
+    // 5. Short consecutive 2-digit year span: "2024-25", "2024–25" (suffix > 12 avoids ISO YYYY-MM collision like "2010-12" / "2005-06")
     const shortYrRangeRe = new RegExp(`\\b(${YEAR_PATTERN_PART})(?:-|–|—)(\\d{2})\\b(?!-\\d{2}\\b)`, 'g');
     while ((m = shortYrRangeRe.exec(text)) !== null) {
         const startIdx = m.index;
@@ -471,7 +485,7 @@ function collectRangeMatches(text: string, fyStartMonth: number, blockedSpans: B
         const suffix = Number(m[2]);
         const century = Math.floor(y1 / 100) * 100;
         const y2 = century + suffix <= y1 ? century + 100 + suffix : century + suffix;
-        if (y1 >= MIN_POLICY_YEAR && y2 <= MAX_POLICY_YEAR && y2 > y1 && y2 - y1 <= 10) {
+        if (suffix > MONTHS_PER_YEAR && y1 >= MIN_POLICY_YEAR && y2 <= MAX_POLICY_YEAR && y2 === y1 + 1) {
             const b1 = calendarYearBounds(y1);
             const b2 = calendarYearBounds(y2);
             if (b1 && b2) {
@@ -628,6 +642,23 @@ function collectMonthQuarterFyMatches(text: string, now: Date, fyStartMonth: num
     const matches: RawPeriodMatch[] = [];
     let m: RegExpExecArray | null;
 
+    // ISO Year-Month: "2025-06", "2010-12" (excludes YYYY-MM-DD and SKU/UUID/standard-code tokens)
+    const isoMonthRe = new RegExp(`\\b(${YEAR_PATTERN_PART})-(0[1-9]|1[0-2])\\b(?!-\\d{2}\\b)`, 'g');
+    while ((m = isoMonthRe.exec(text)) !== null) {
+        const startIdx = m.index;
+        const endIdx = m.index + m[0].length;
+        if (isEmbeddedInCodeToken(text, startIdx, endIdx) || isFalsePositiveYearPrefix(text, startIdx)) {
+            continue;
+        }
+        const b = monthBounds(Number(m[1]), Number(m[2]));
+        if (b) {
+            matches.push({
+                StartIndex: startIdx, EndIndex: endIdx, Priority: 4,
+                Periods: [{ MatchedText: m[0], Granularity: 'month', PeriodStart: b.Start, PeriodEnd: b.End }],
+            });
+        }
+    }
+
     // Month + Year: "March 2025", "Oct. 2024", "Jan 2027"
     const monthYrRe = new RegExp(`\\b(${MONTH_PATTERN_PART})\\.? (${YEAR_PATTERN_PART})\\b`, 'gi');
     while ((m = monthYrRe.exec(text)) !== null) {
@@ -712,11 +743,25 @@ function collectMonthQuarterFyMatches(text: string, now: Date, fyStartMonth: num
         }
     }
 
-    const relQRe = /\b(last|prior|previous|this|current|next) (?:fiscal )?quarter\b/gi;
-    while ((m = relQRe.exec(text)) !== null) {
+    // Relative fiscal quarter uses fyStartMonth; unqualified relative quarter uses calendar quarters (matching Q3 2025 vs Q3 FY25).
+    const relFiscalQRe = /\b(last|prior|previous|this|current|next) fiscal quarter\b/gi;
+    while ((m = relFiscalQRe.exec(text)) !== null) {
         const dir = m[1].toLowerCase();
         const offset = dir === 'next' ? 1 : dir === 'this' || dir === 'current' ? 0 : -1;
         const b = relativeQuarterBounds(now, offset, fyStartMonth);
+        if (b) {
+            matches.push({
+                StartIndex: m.index, EndIndex: m.index + m[0].length, Priority: 5,
+                Periods: [{ MatchedText: m[0], Granularity: 'quarter', PeriodStart: b.Start, PeriodEnd: b.End }],
+            });
+        }
+    }
+
+    const relCalQRe = /\b(last|prior|previous|this|current|next) quarter\b/gi;
+    while ((m = relCalQRe.exec(text)) !== null) {
+        const dir = m[1].toLowerCase();
+        const offset = dir === 'next' ? 1 : dir === 'this' || dir === 'current' ? 0 : -1;
+        const b = relativeQuarterBounds(now, offset, 1);
         if (b) {
             matches.push({
                 StartIndex: m.index, EndIndex: m.index + m[0].length, Priority: 6,
@@ -764,6 +809,23 @@ function collectGuardedYearMatches(text: string, now: Date, blockedSpans: readon
     const acceptedYearEndIndices: number[] = [];
     let m: RegExpExecArray | null;
 
+    // Pre-cutoff phrases ("before 2024", "prior to 2024") anchor to the end of the preceding year (2023-12-31).
+    const beforeYearRe = new RegExp(`\\b(?:before|prior to) (${YEAR_PATTERN_PART})\\b`, 'gi');
+    while ((m = beforeYearRe.exec(text)) !== null) {
+        const yearStart = m.index + m[0].length - m[1].length;
+        const yearEnd = m.index + m[0].length;
+        const targetYear = Number(m[1]) - 1;
+        if (targetYear < MIN_POLICY_YEAR || targetYear > MAX_POLICY_YEAR) continue;
+        if (overlapsAnySpan(yearStart, yearEnd, blockedSpans) || isEmbeddedInCodeToken(text, yearStart, yearEnd)) continue;
+        const b = calendarYearBounds(targetYear);
+        if (b) {
+            matches.push({
+                StartIndex: m.index, EndIndex: yearEnd, Priority: 6,
+                Periods: [{ MatchedText: m[0], Granularity: 'year', PeriodStart: b.Start, PeriodEnd: b.End }],
+            });
+        }
+    }
+
     // Context-guarded 4-digit calendar year (with continuation propagation for lists/comparisons like "for 2024, 2025, and 2026" or "Compare 2024 dues vs 2025")
     const yrRe = new RegExp(`\\b(${YEAR_PATTERN_PART})\\b`, 'g');
     while ((m = yrRe.exec(text)) !== null) {
@@ -781,7 +843,8 @@ function collectGuardedYearMatches(text: string, now: Date, blockedSpans: readon
         const prev2 = prevTokens.length === 2 ? `${prevTokens[0]} ${prevTokens[1]}` : '';
         const next1 = firstFollowingWord(suffixSlice);
 
-        if (YEAR_FALSE_POSITIVE_FOLLOWERS.has(next1)) continue;
+        // Open-ended post-cutoff prefixes ("since 2024", "after 2024") fail safe to default even before domain nouns.
+        if (OPEN_ENDED_YEAR_PREFIXES.has(prev1) || YEAR_FALSE_POSITIVE_FOLLOWERS.has(next1)) continue;
 
         const hasPriorAcceptedYearNearby = acceptedYearEndIndices.some(
             (prevEnd) => startIdx - prevEnd > 0 && startIdx - prevEnd <= YEAR_LIST_LOOKBACK_CHARS,

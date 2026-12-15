@@ -6,6 +6,7 @@ import {
     LookupClarifiedTerm,
     MAX_CLARIFIED_POLICY_HINT_LENGTH,
     MAX_CLARIFIED_TERM_LENGTH,
+    MAX_CLARIFIED_TERMS_ENTRIES,
     NormalizeClarifiedTermKey,
     SanitizeClarifiedPolicyHint,
     SanitizeClarifiedTerm,
@@ -166,6 +167,24 @@ describe('CanonClarifiedTerms', () => {
             expect(sanitizedHint!.length).toBe(MAX_CLARIFIED_POLICY_HINT_LENGTH - 1);
             // encodeURIComponent throws URIError on any lone/split UTF-16 surrogate
             expect(() => encodeURIComponent(sanitizedHint!)).not.toThrow();
+        });
+
+        it('bounds map size at MAX_CLARIFIED_TERMS_ENTRIES by evicting the oldest ClarifiedAt entries', () => {
+            let map: CanonClarifiedTermsMap = {};
+            for (let i = 0; i < MAX_CLARIFIED_TERMS_ENTRIES + 5; i++) {
+                const sec = String(i).padStart(2, '0');
+                map = SetClarifiedTerm(map, makeEntry({
+                    Term: `Term ${i}`,
+                    ConceptID: `11111111-1111-1111-1111-${String(i).padStart(12, '0')}`,
+                    ClarifiedAt: `2026-12-14T12:00:${sec}.000Z`,
+                }));
+            }
+            expect(Object.keys(map)).toHaveLength(MAX_CLARIFIED_TERMS_ENTRIES);
+            // Oldest 5 entries (0..4) evicted; newest entry preserved
+            expect(LookupClarifiedTerm(map, 'Term 0')).toBeUndefined();
+            expect(LookupClarifiedTerm(map, 'Term 4')).toBeUndefined();
+            expect(LookupClarifiedTerm(map, 'Term 5')).toBeDefined();
+            expect(LookupClarifiedTerm(map, `Term ${MAX_CLARIFIED_TERMS_ENTRIES + 4}`)).toBeDefined();
         });
     });
 });

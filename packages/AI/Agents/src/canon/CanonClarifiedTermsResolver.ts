@@ -19,7 +19,6 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
     CanonGraphEngine,
-    ContainsTermAtWordBoundary,
     FindClarifiedTermsInText,
     FormatGraphNodeKey,
     GraphEngine,
@@ -362,9 +361,16 @@ export function FindSettlingClarifiedCandidate(
     return undefined;
 }
 
+/** True when `normalizedCandidate` is an exact name/synonym or parenthetical disambiguation sibling of `surfaceKey` (never arbitrary compound concepts like `"Pipe Renewal Rules"`). */
+function isDisambiguationSiblingText(normalizedCandidate: string, surfaceKey: string): boolean {
+    return normalizedCandidate === surfaceKey || normalizedCandidate.startsWith(`${surfaceKey} (`);
+}
+
 /**
- * True when a semantic match represents a competing meaning of a clarified surface term
- * (different `ConceptID`, yet its label/name/synonyms contain the clarified surface term at word boundaries).
+ * True when a semantic match represents a competing disambiguation sibling of a clarified surface term
+ * (different `ConceptID`, and its label, name, or an individual synonym equals `surfaceKey` or begins
+ * with `${surfaceKey} (`). Distinct compound concepts (e.g., `"Pipe Renewal Rules"`, `"Member Dues"`)
+ * return `false` so they are never suppressed.
  */
 function isCompetingMeaningForClarified(
     match: ConceptMatch,
@@ -377,14 +383,18 @@ function isCompetingMeaningForClarified(
     const cached = GraphEngine.Instance.ConceptsByID.Get(match.Node.RecordID);
     const labelNorm = NormalizeClarifiedTermKey(match.Node.Label);
     const nameNorm = cached ? NormalizeClarifiedTermKey(cached.Name) : '';
-    const synonymsNorm = cached?.Synonyms ? NormalizeClarifiedTermKey(cached.Synonyms) : '';
+    const synonymList = cached?.Synonyms
+        ? cached.Synonyms.split(/[,;\n]+/)
+              .map((s) => NormalizeClarifiedTermKey(s))
+              .filter((s) => s.length > 0)
+        : [];
     for (const v of clarifiedList) {
         const surfaceKey = NormalizeClarifiedTermKey(v.Entry.Term);
         if (!surfaceKey) continue;
         if (
-            ContainsTermAtWordBoundary(labelNorm, surfaceKey) ||
-            (nameNorm && ContainsTermAtWordBoundary(nameNorm, surfaceKey)) ||
-            (synonymsNorm && ContainsTermAtWordBoundary(synonymsNorm, surfaceKey))
+            isDisambiguationSiblingText(labelNorm, surfaceKey) ||
+            (nameNorm && isDisambiguationSiblingText(nameNorm, surfaceKey)) ||
+            synonymList.some((syn) => isDisambiguationSiblingText(syn, surfaceKey))
         ) {
             return true;
         }
@@ -532,9 +542,13 @@ export async function ResolveSemanticTermsWithClarifications(
                 clauseClarified.length > 0 && isCompetingMeaningForClarified(res.Matches[0], clauseClarified, clauseClarifiedIds);
 
             if (filteredMatches.length === 0 && clauseClarified.length > 0) {
-                const built = BuildClarifiedConceptResolution(term, clauseClarified[0]);
-                termResolutions.push(built.Resolution);
-                resolvedTerms.push(built.ResolvedTerm);
+                for (let cIdx = 0; cIdx < clauseClarified.length; cIdx++) {
+                    const verified = clauseClarified[cIdx];
+                    const resolvedLabel = clauseClarified.length === 1 ? term : (SanitizeClarifiedTerm(verified.Entry.Term) ?? verified.View.Label);
+                    const built = BuildClarifiedConceptResolution(resolvedLabel, verified);
+                    if (cIdx === 0) termResolutions.push(built.Resolution);
+                    resolvedTerms.push(built.ResolvedTerm);
+                }
             } else {
                 const top = filteredMatches[0];
                 const topIsClarified = clauseClarifiedById.Get(top.Node.RecordID);
@@ -546,7 +560,10 @@ export async function ResolveSemanticTermsWithClarifications(
                     termResolutions.push(res);
                     resolvedTerms.push(toResolvedTermFromMatch(term, top, input.UsableGraphsById));
                     if (topWasCompeting && clauseClarified.length > 0) {
-                        resolvedTerms.push(BuildClarifiedConceptResolution(clauseClarified[0].Entry.Term, clauseClarified[0]).ResolvedTerm);
+                        for (const verified of clauseClarified) {
+                            const resolvedLabel = SanitizeClarifiedTerm(verified.Entry.Term) ?? verified.View.Label;
+                            resolvedTerms.push(BuildClarifiedConceptResolution(resolvedLabel, verified).ResolvedTerm);
+                        }
                     }
                 }
                 for (const match of filteredMatches) {
@@ -598,16 +615,19 @@ export async function ResolveSemanticTermsWithClarifications(
                 if (!settled || !UUIDsEqual(verified.Concept.ID, settled.Concept.ID)) addClarifiedConcept(verified);
             }
         } else if (clauseClarified.length > 0) {
-            const isExactClause = NormalizeClarifiedTermKey(term) === NormalizeClarifiedTermKey(clauseClarified[0].Entry.Term);
-            const built = BuildClarifiedConceptResolution(
-                clauseClarified[0].Entry.Term,
-                clauseClarified[0],
-                isExactClause ? CLARIFIED_CONCEPT_SCORE : PARTIAL_CLAUSE_CLARIFIED_COVERAGE_SCORE,
-            );
-            // If semantic search itself failed closed (D64), preserve NoMatch in termResolutions rather than inflating coverage.
-            termResolutions.push(res.UnavailableReason ? res : built.Resolution);
-            resolvedTerms.push(built.ResolvedTerm);
-            for (const verified of clauseClarified) addClarifiedConcept(verified);
+            const isExactClause =
+                clauseClarified.length === 1 &&
+                NormalizeClarifiedTermKey(term) === NormalizeClarifiedTermKey(clauseClarified[0].Entry.Term);
+            const clauseCoverage = isExactClause ? CLARIFIED_CONCEPT_SCORE : PARTIAL_CLAUSE_CLARIFIED_COVERAGE_SCORE;
+            for (let cIdx = 0; cIdx < clauseClarified.length; cIdx++) {
+                const verified = clauseClarified[cIdx];
+                const resolvedLabel = SanitizeClarifiedTerm(verified.Entry.Term) ?? verified.View.Label;
+                const built = BuildClarifiedConceptResolution(resolvedLabel, verified, clauseCoverage);
+                // If semantic search itself failed closed (D64), preserve NoMatch in termResolutions rather than inflating coverage.
+                if (cIdx === 0) termResolutions.push(res.UnavailableReason ? res : built.Resolution);
+                resolvedTerms.push(built.ResolvedTerm);
+                addClarifiedConcept(verified);
+            }
         } else {
             // D44: term matched nothing visible (including hidden-only hits!) -> report as unknown.
             unknownEntries.push({ Term: term, ResolutionIndex: termResolutions.length });

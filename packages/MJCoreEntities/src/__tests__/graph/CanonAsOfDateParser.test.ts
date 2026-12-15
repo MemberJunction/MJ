@@ -267,5 +267,68 @@ describe('CanonAsOfDateParser', () => {
             expect(lastFq.PeriodStart?.toISOString().slice(0, 10)).toBe('2026-07-01');
             expect(lastFq.PeriodEnd?.toISOString().slice(0, 10)).toBe('2026-09-30');
         });
+
+        it('PR review fixes: before/prior-to/since/after years, multilingual en vs EN, YYYY-MM vs short year spans, and calendar vs fiscal relative quarters', () => {
+            // "before YYYY" / "prior to YYYY" -> end of preceding year (YYYY - 1)-12-31
+            const beforeYr = ParseCanonAsOfDate('What were membership dues before 2024?', { Now: NOW });
+            expect(beforeYr.Source).toBe('explicit');
+            expect(beforeYr.AsOfDate).toBe('2023-12-31');
+            expect(beforeYr.IsHistorical).toBe(true);
+
+            const priorToYr = ParseCanonAsOfDate('Rules prior to 2024 dues', { Now: NOW });
+            expect(priorToYr.Source).toBe('explicit');
+            expect(priorToYr.AsOfDate).toBe('2023-12-31');
+
+            // "since YYYY" / "after YYYY" -> fail safe to default (never drop 2025/2026 concepts)
+            for (const q of [
+                'What changed in our policy since 2024?',
+                'What policies apply after 2024?',
+                'Changes since 2024 policy',
+                'Rules after 2024 dues',
+            ]) {
+                const res = ParseCanonAsOfDate(q, { Now: NOW });
+                expect(res.Source, `Expected default for "${q}"`).toBe('default');
+                expect(res.AllPeriods, `Expected empty AllPeriods for "${q}"`).toEqual([]);
+            }
+
+            // Multilingual lowercase "en" (FR/ES) parses, while uppercase standard "EN 2024" stays rejected
+            const fr = ParseCanonAsOfDate('Quelles etaient les cotisations en 2024?', { Now: NOW });
+            expect(fr.Source).toBe('explicit');
+            expect(fr.AsOfDate).toBe('2024-12-31');
+
+            const es = ParseCanonAsOfDate('Cuales eran las cuotas en 2024?', { Now: NOW });
+            expect(es.Source).toBe('explicit');
+            expect(es.AsOfDate).toBe('2024-12-31');
+
+            const euStd = ParseCanonAsOfDate('Does this meet EN 2024 requirements?', { Now: NOW });
+            expect(euStd.Source).toBe('default');
+            expect(euStd.AllPeriods).toEqual([]);
+
+            // ISO YYYY-MM parses as month (never collides with 2-year span), while 2024-25 stays a 2-year span
+            const ym2025 = ParseCanonAsOfDate('Policy effective in 2025-06?', { Now: NOW });
+            expect(ym2025.Source).toBe('explicit');
+            expect(ym2025.Granularity).toBe('month');
+            expect(ym2025.AsOfDate).toBe('2025-06-30');
+
+            const ym2010 = ParseCanonAsOfDate('Audit for 2010-12', { Now: NOW });
+            expect(ym2010.Source).toBe('explicit');
+            expect(ym2010.Granularity).toBe('month');
+            expect(ym2010.AsOfDate).toBe('2010-12-31');
+
+            const ym2005 = ParseCanonAsOfDate('Report 2005-06', { Now: NOW });
+            expect(ym2005.Source).toBe('explicit');
+            expect(ym2005.Granularity).toBe('month');
+            expect(ym2005.AsOfDate).toBe('2005-06-30');
+
+            // Relative quarter consistency: with FiscalYearStartMonth = 2 (Feb start), on Dec 14 2026:
+            // calendar last quarter = Jul-Sep 2026; fiscal last quarter (Q3 FY27) = Aug-Oct 2026
+            const calQ = ParseCanonAsOfDate('Show last quarter retention', { Now: NOW, FiscalYearStartMonth: 2 });
+            expect(calQ.PeriodStart?.toISOString().slice(0, 10)).toBe('2026-07-01');
+            expect(calQ.PeriodEnd?.toISOString().slice(0, 10)).toBe('2026-09-30');
+
+            const fisQ = ParseCanonAsOfDate('Show last fiscal quarter retention', { Now: NOW, FiscalYearStartMonth: 2 });
+            expect(fisQ.PeriodStart?.toISOString().slice(0, 10)).toBe('2026-08-01');
+            expect(fisQ.PeriodEnd?.toISOString().slice(0, 10)).toBe('2026-10-31');
+        });
     });
 });

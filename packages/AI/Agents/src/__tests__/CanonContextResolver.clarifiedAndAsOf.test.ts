@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { ExecuteAgentParams, MJAIAgentEntityExtended, MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import {
     ApplicationSettingEngine,
     CanonGraphEngine,
     FormatGraphNodeKey,
     GraphEngine,
+    SearchEngineBase,
     SetClarifiedTerm,
     type GraphNodeView,
     type MJAIAgentContextItemEntity,
@@ -13,6 +16,8 @@ import {
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { AgentRunSetupHelper } from '../helpers/setup/AgentRunSetupHelper';
+import { CreateMockAgentRunContext } from './helpers/mock-agent-run-context';
 import {
     BuildSkipCanonContextPayload,
     CANON_CONTEXT_SETTING_KEYS,
@@ -38,6 +43,7 @@ const HIDDEN_CONCEPT_ID = 'aaaa0007-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const DENIED_GRAPH_CONCEPT_ID = 'aaaa0008-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const DUES_2024_ID = 'aaaa0009-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 const DUES_2026_ID = 'aaaa0010-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+const PIPE_RENEWAL_RULES_ID = 'aaaa0011-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
 function makeUser(id: string, name: string): UserInfo {
     return {
@@ -175,6 +181,11 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
                 Description: '$300 annual dues.',
                 EffectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
                 EffectiveTo: null,
+            }),
+            makeConcept({
+                ID: PIPE_RENEWAL_RULES_ID,
+                Name: 'Pipe Renewal Rules',
+                Description: 'Annual pipe inspection renewal requirements.',
             }),
         ];
 
@@ -914,6 +925,141 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
                 mockProvider,
             );
             expect(payload.ResolutionStatus).toBe('ACCESS_DENIED');
+        });
+
+        it('PR review P1 #2: preserves distinct compound concepts like "Pipe Renewal Rules" while still suppressing disambiguation siblings like "Pipe (Data Pipeline)"', async () => {
+            const pipeRenewal = conceptsById.Get(PIPE_RENEWAL_RULES_ID)!;
+            const pipeData = conceptsById.Get(PIPE_DATA_ID)!;
+            const clarified = SetClarifiedTerm(undefined, {
+                Term: 'Pipe',
+                ConceptID: PIPE_PLUMBING_ID,
+                GraphID: GRAPH_USABLE_ID,
+                ClarifiedAt: '2026-12-14T12:00:00.000Z',
+            });
+
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockResolvedValueOnce({
+                Status: 'Matched',
+                Matches: [
+                    { Node: makeNodeView(pipeRenewal), Score: 0.93, Kind: 'Semantic', GraphID: GRAPH_USABLE_ID, GraphName: 'Association Canon', Status: 'Approved' },
+                    { Node: makeNodeView(pipeData), Score: 0.85, Kind: 'Semantic', GraphID: GRAPH_USABLE_ID, GraphName: 'Association Canon', Status: 'Approved' },
+                ],
+                Candidates: [],
+                CoverageScore: 0.93,
+            });
+
+            const resolver = new CanonContextResolver();
+            const res = await resolver.Resolve({
+                Question: 'What are the Pipe Renewal Rules?',
+                ClarifiedTerms: clarified,
+                EmitGapAlerts: false,
+                ContextUser: caller,
+                Provider: mockProvider,
+            });
+
+            const ids = res.Concepts.map((c) => c.ConceptID);
+            expect(ids).toContain(PIPE_RENEWAL_RULES_ID);
+            expect(ids).toContain(PIPE_PLUMBING_ID);
+            expect(ids).not.toContain(PIPE_DATA_ID);
+            expect(res.Answerability.ResolvedTerms.map((t) => t.ConceptID)).toContain(PIPE_RENEWAL_RULES_ID);
+        });
+
+        it('PR review P2/P3: records all matched clarified terms in ResolvedTerms when a single clause contains 2+ clarified terms', async () => {
+            let clarified = SetClarifiedTerm(undefined, {
+                Term: 'Pipe',
+                ConceptID: PIPE_PLUMBING_ID,
+                GraphID: GRAPH_USABLE_ID,
+                ClarifiedAt: '2026-12-14T12:00:00.000Z',
+            });
+            clarified = SetClarifiedTerm(clarified, {
+                Term: 'Active Member',
+                ConceptID: ACTIVE_MEMBER_A_ID,
+                GraphID: GRAPH_USABLE_ID,
+                ClarifiedAt: '2026-12-14T12:00:01.000Z',
+            });
+
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockResolvedValueOnce({
+                Status: 'NoMatch', Matches: [], Candidates: [],
+            });
+
+            const resolver = new CanonContextResolver();
+            const res = await resolver.Resolve({
+                Question: 'Check Active Member access for Pipe specs',
+                ClarifiedTerms: clarified,
+                EmitGapAlerts: false,
+                ContextUser: caller,
+                Provider: mockProvider,
+            });
+
+            const resolvedIds = res.Answerability.ResolvedTerms.map((t) => t.ConceptID);
+            expect(resolvedIds).toContain(ACTIVE_MEMBER_A_ID);
+            expect(resolvedIds).toContain(PIPE_PLUMBING_ID);
+        });
+
+        it('PR review P1 #1: AgentRunSetupHelper forwards canonContextOptions clarifiedTerms/stickyClarifiedTerms/autoParseAsOfDate/asOfDateParseOptions to CanonContextResolver', async () => {
+            vi.spyOn(AIAgentPermissionHelper, 'HasPermission').mockResolvedValue(true);
+            vi.spyOn(SearchEngineBase.Instance, 'HasActiveAgentScopes').mockResolvedValue(false);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'Config').mockResolvedValue(true);
+            vi.spyOn(ApplicationSettingEngine.Instance, 'GetSetting').mockImplementation((key) =>
+                key === CANON_CONTEXT_SETTING_KEYS.Enabled ? 'true' : undefined,
+            );
+
+            const clarified = SetClarifiedTerm(undefined, {
+                Term: 'Pipe',
+                ConceptID: PIPE_PLUMBING_ID,
+                GraphID: GRAPH_USABLE_ID,
+                PolicyHint: 'residential only',
+                ClarifiedAt: '2026-12-14T12:00:00.000Z',
+            });
+            const now = new Date('2026-12-14T12:00:00.000Z');
+            const resolveSpy = vi.spyOn(CanonContextResolver.prototype, 'Resolve');
+
+            const setup = new AgentRunSetupHelper();
+            const runCtx = CreateMockAgentRunContext({
+                ActiveProvider: mockProvider,
+                Hooks: {
+                    ExecuteAgentInternal: vi.fn(async () => ({
+                        finalStep: { step: 'Success' as const, terminate: true, message: 'done' },
+                        stepCount: 1,
+                    })),
+                    FinalizeAgentRun: vi.fn(async () => ({
+                        success: true,
+                        agentRun: { ID: AGENT_RUN_ID, Status: 'Completed' } as unknown as MJAIAgentRunEntityExtended,
+                    })),
+                },
+            });
+
+            const params: ExecuteAgentParams = {
+                agent: { ID: '77777777-7777-7777-7777-777777777771', Name: 'KoalaAgent', Status: 'Active' } as unknown as MJAIAgentEntityExtended,
+                conversationMessages: [{ role: 'user', content: 'What is Pipe?' }],
+                contextUser: caller,
+                provider: mockProvider,
+                canonContextOptions: {
+                    clarifiedTerms: clarified,
+                    stickyClarifiedTerms: true,
+                    autoParseAsOfDate: true,
+                    asOfDateParseOptions: { Now: now, FiscalYearStartMonth: 7 },
+                    emitGapAlerts: false,
+                },
+            };
+
+            await setup.ExecuteRun(runCtx, params);
+
+            expect(resolveSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    ClarifiedTerms: clarified,
+                    StickyClarifiedTerms: true,
+                    AutoParseAsOfDate: true,
+                    AsOfDateParseOptions: { Now: now, FiscalYearStartMonth: 7 },
+                }),
+            );
+            expect(runCtx.CanonContext?.AppliedClarifiedTerms?.[0]).toEqual({
+                Term: 'Pipe',
+                ConceptID: PIPE_PLUMBING_ID,
+                GraphID: GRAPH_USABLE_ID,
+                ConceptName: 'Pipe (Plumbing Standard)',
+                PolicyHint: 'residential only',
+            });
+            expect(runCtx.CanonContext?.ParsedAsOfDate?.Source).toBe('default');
         });
     });
 });
