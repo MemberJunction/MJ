@@ -22,9 +22,8 @@ export const OVERRIDE_SCOPE_AUTHORIZATION = 'Clone Records: Override Scope';
 export const BATCH_AUTHORIZATION = 'Clone Records: Batch';
 
 /**
- * Entities whose clone needs an Owner whatever the stored clone configuration says. The shipped
- * configuration sets `RequiredUserType: 'Owner'` on both; this keeps that true on a database whose
- * `Configuration` was not updated.
+ * Actions and Applications always require an Owner to clone. The shipped clone configuration
+ * also sets `RequiredUserType: 'Owner'` on both.
  */
 const OWNER_ONLY_CLONE_ENTITIES = new Set(['mj: actions', 'mj: applications']);
 

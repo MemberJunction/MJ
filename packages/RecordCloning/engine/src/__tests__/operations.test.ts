@@ -179,7 +179,7 @@ describe('RecordCloneOperationsHandler', () => {
             expect(desc.Reason).toContain('permission to create');
         });
 
-        it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to clone %s even when its configuration names no user type', async (name) => {
+        it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to clone %s', async (name) => {
             const ownerUser = { ...mockUser, Type: 'Owner' } as UserInfo;
             const userDesc = await handler.Describe({ EntityName: name }, { ...mockUser, Type: 'User' } as UserInfo);
             expect(userDesc.CanClone).toBe(false);

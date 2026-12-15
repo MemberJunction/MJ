@@ -592,7 +592,7 @@ describe('ClonePlanner', () => {
         expect(ownerPlan.Blocked).toBe(false);
     });
 
-    it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to plan a clone of %s even when its configuration names no user type', async (name) => {
+    it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to plan a clone of %s', async (name) => {
         const root: EntityInfo = { ...parentEntity, Name: name, CloneConfig: { Enabled: true } } as EntityInfo;
         const provider: IMetadataProvider = {
             Authorizations: GrantedCloneAuthorizations(),
