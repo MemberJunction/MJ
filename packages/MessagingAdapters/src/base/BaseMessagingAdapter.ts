@@ -158,7 +158,7 @@ export abstract class BaseMessagingAdapter {
      *
      * Entries are evicted after 24 hours to prevent unbounded growth on long-running servers.
      */
-    private threadConversationMap = new Map<string, { conversationId: string; timestamp: number; lastAgentId?: string }>();
+    private threadConversationMap = new Map<string, { conversationId: string; timestamp: number; lastAgentId?: string; ownerUserId?: string }>();
 
     /** Max age for thread→conversation mappings (24 hours). */
     private static readonly THREAD_MAP_TTL_MS = 24 * 60 * 60 * 1000;
@@ -1102,11 +1102,10 @@ export abstract class BaseMessagingAdapter {
         conversationMessages: ChatMessage[],
         multiAgentNote: string | null
     ): Promise<void> {
-        // Look up the MJ Conversation for this thread. HandleMessage serializes same-thread turns,
-        // so by the time a follow-up message gets here the earlier turn has finished and stored
-        // the id below; RunAgentInConversation creates the conversation when there is none yet.
+        // Reuse this user's MJ Conversation for the thread when it belongs to the resolved agent;
+        // otherwise RunAgentInConversation starts a new one. HandleMessage serializes same-thread turns.
         const threadKey = this.getThreadKey(message);
-        const existingConversationId = this.getThreadConversationId(threadKey);
+        const existingConversationId = this.getOwnedThreadConversationId(threadKey, contextUser.ID, agent.ID);
 
         let agentResult: ConversationAgentResult;
         try {
@@ -1123,7 +1122,7 @@ export abstract class BaseMessagingAdapter {
 
         // Store the conversation ID for future messages in this thread
         if (conversationId) {
-            this.setThreadConversationId(threadKey, conversationId, agent.ID);
+            this.setThreadConversationId(threadKey, contextUser.ID, conversationId, agent.ID);
         }
 
         // First-class Handoff step: follow the handoff chain via AgentRunner.FollowHandoffs
@@ -1261,7 +1260,7 @@ export abstract class BaseMessagingAdapter {
 
             const lastHop = outcomes[outcomes.length - 1];
             if (conversationId && lastHop?.targetAgent?.ID) {
-                this.setThreadConversationId(threadKey, conversationId, lastHop.targetAgent.ID);
+                this.setThreadConversationId(threadKey, contextUser.ID, conversationId, lastHop.targetAgent.ID);
             }
             if (outcomes.length === 0) {
                 // Hop 0 target was refused before OnHopStart ran; deliver the source result.
@@ -1663,7 +1662,7 @@ export abstract class BaseMessagingAdapter {
             );
             const resolvedTargetConvoId = targetAgentResult.conversationId ?? conversationId;
             if (resolvedTargetConvoId && targetAgent.ID) {
-                this.setThreadConversationId(this.getThreadKey(message), resolvedTargetConvoId, targetAgent.ID);
+                this.setThreadConversationId(this.getThreadKey(message), contextUser.ID, resolvedTargetConvoId, targetAgent.ID);
             }
 
             // Check if the target agent also delegates
@@ -2053,16 +2052,55 @@ export abstract class BaseMessagingAdapter {
         return this.getThreadConversationId(threadKey) ? this.threadConversationMap.get(threadKey)?.lastAgentId : undefined;
     }
 
+    /** Map key for one user's MJ Conversation in a platform thread. */
+    private getUserThreadKey(threadKey: string, userId: string): string {
+        return `${threadKey}::user:${NormalizeUUID(userId)}`;
+    }
+
     /**
-     * Store a conversation ID (and the agent that answered) in the thread map with TTL and max-size eviction.
+     * The caller's MJ Conversation for this thread, when the caller owns it and the agent that
+     * answered last in it is `agentId`.
      */
-    private setThreadConversationId(threadKey: string, conversationId: string, lastAgentId?: string): void {
-        const prev = this.threadConversationMap.get(threadKey);
-        this.threadConversationMap.set(threadKey, {
-            conversationId,
-            timestamp: Date.now(),
-            lastAgentId: lastAgentId ?? prev?.lastAgentId,
-        });
+    private getOwnedThreadConversationId(threadKey: string, userId: string, agentId: string): string | undefined {
+        const userKey = this.getUserThreadKey(threadKey, userId);
+        if (!this.getThreadConversationId(userKey)) {
+            return undefined;
+        }
+        const entry = this.threadConversationMap.get(userKey);
+        return this.isEntryOwnedByUser(entry, userId, agentId) ? entry.conversationId : undefined;
+    }
+
+    /** True when `entry` belongs to `userId` and, if both are known, its last agent is `agentId`. */
+    private isEntryOwnedByUser(
+        entry: { conversationId: string; lastAgentId?: string; ownerUserId?: string } | undefined,
+        userId?: string,
+        agentId?: string
+    ): entry is { conversationId: string; lastAgentId?: string; ownerUserId?: string } {
+        if (!entry || !entry.ownerUserId || !userId || !UUIDsEqual(entry.ownerUserId, userId)) {
+            return false;
+        }
+        if (agentId && entry.lastAgentId && !UUIDsEqual(entry.lastAgentId, agentId)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Store a turn's conversation ID and answering agent, under the thread (the agent that answered
+     * last, for any replier) and under the thread and user (that user's conversation), with TTL and
+     * max-size eviction.
+     */
+    private setThreadConversationId(threadKey: string, userId: string, conversationId: string, lastAgentId?: string): void {
+        const now = Date.now();
+        for (const key of [threadKey, this.getUserThreadKey(threadKey, userId)]) {
+            const prev = this.threadConversationMap.get(key);
+            this.threadConversationMap.set(key, {
+                conversationId,
+                timestamp: now,
+                lastAgentId: lastAgentId ?? prev?.lastAgentId,
+                ownerUserId: userId,
+            });
+        }
         this.evictExpiredThreadEntries();
     }
 

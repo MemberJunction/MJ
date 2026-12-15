@@ -2456,6 +2456,114 @@ describe('BaseMessagingAdapter', () => {
             expect(secondThreadOutputs[0]).not.toContain('Finance Agent');
         });
 
+        it('gives each user in a shared thread their own MJ conversation', async () => {
+            seedCatalog(
+                [{ ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }],
+                []
+            );
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const passedConversationIds: Array<string | undefined> = [];
+            let created = 0;
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (_params: unknown, options: { conversationId?: string }) => {
+                    passedConversationIds.push(options.conversationId);
+                    created += options.conversationId ? 0 : 1;
+                    return {
+                        agentResult: { success: true, payload: {}, agentRun: { Message: 'ok', Steps: [] } },
+                        conversationId: options.conversationId ?? `convo-${created}`,
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const sharedAdapter = new TestAdapter(defaultSettings);
+            await sharedAdapter.Initialize();
+            sharedAdapter.MockThreadHistory = [];
+            const turn = (sender: UserInfo, messageId: string, threadId: string | null) => sharedAdapter.HandleMessage(createMessage({
+                MessageID: messageId,
+                ChannelID: 'C1',
+                ThreadID: threadId,
+                IsBotMention: threadId === null,
+                SenderID: `${sender.Name}-platform-id`,
+                SenderEmail: sender.Email,
+                Text: 'hello',
+                MentionedAgentNames: [],
+            }));
+
+            await turn(bob, 't-shared', null);
+            await turn(alice, 't-shared-2', 't-shared');
+            await turn(bob, 't-shared-3', 't-shared');
+            await turn(alice, 't-shared-4', 't-shared');
+
+            // Bob's turns continue convo-1; Alice's start and then continue convo-2.
+            expect(passedConversationIds).toEqual([undefined, undefined, 'convo-1', 'convo-2']);
+        });
+
+        it('checks a thread reply against the agent a delegation handed the thread to', async () => {
+            seedCatalog(
+                [
+                    { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                    { ID: 'router-id', Name: 'Router Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                    { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                ],
+                [{ AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false }]
+            );
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const executedAgents: string[] = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { agent: { Name: string } }) => {
+                    executedAgents.push(params.agent.Name);
+                    const payload = params.agent.Name === 'Router Agent' ? { invokeAgent: 'Finance Agent' } : {};
+                    return {
+                        agentResult: { success: true, payload, agentRun: { Message: `Reply from ${params.agent.Name}`, Steps: [] } },
+                        conversationId: 'convo-delegated',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const delegatingAdapter = new TestAdapter(defaultSettings);
+            await delegatingAdapter.Initialize();
+            delegatingAdapter.MockThreadHistory = [];
+
+            // Bob (admin) asks Router Agent, which delegates to Finance Agent.
+            await delegatingAdapter.HandleMessage(createMessage({
+                MessageID: 't-delegated',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'bob-platform-id',
+                SenderEmail: bob.Email,
+                Text: '@Router Agent pull Q4 numbers',
+                MentionedAgentNames: ['Router Agent'],
+            }));
+            expect(executedAgents).toEqual(['Router Agent', 'Finance Agent']);
+
+            // Alice (cannot view or run Finance Agent) replies in that thread without a mention.
+            delegatingAdapter.FinalMessages = [];
+            delegatingAdapter.FinalUpdates = [];
+            await delegatingAdapter.HandleMessage(createMessage({
+                MessageID: 't-delegated-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-delegated',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'show me too',
+                MentionedAgentNames: [],
+            }));
+
+            expect(executedAgents).toEqual(['Router Agent', 'Finance Agent']);
+            expect(delegatingAdapter.FinalMessages).toHaveLength(1);
+            expect(delegatingAdapter.FinalMessages[0].PlainText).toContain("don't have permission");
+            expect(delegatingAdapter.FinalMessages[0].PlainText).not.toContain('Finance Agent');
+        });
+
         it('refuses when user lacks CanRun on the default agent itself', async () => {
             const catalog = [
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
