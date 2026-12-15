@@ -5,6 +5,7 @@
 "@memberjunction/livekit-room-core": minor
 "@memberjunction/ng-livekit-room": minor
 "@memberjunction/ng-mj-livekit-room": minor
+"@memberjunction/ng-explorer-core": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
 "@memberjunction/ng-bootstrap": minor

@@ -400,10 +400,13 @@ export class MJMeetingCardWidgetComponent {
       return this.IcsContentOverride;
     }
     const defaultDurationMs = 30 * 60 * 1000; // 30-minute fallback when only start time is available
-    const startsAt = this.IcsStartsAt ? new Date(this.IcsStartsAt) : new Date();
-    const endsAt = this.IcsEndsAt
-      ? new Date(this.IcsEndsAt)
-      : new Date(startsAt.getTime() + defaultDurationMs);
+    const parsedStart = this.IcsStartsAt ? new Date(this.IcsStartsAt) : null;
+    const startsAt = parsedStart && Number.isFinite(parsedStart.getTime()) ? parsedStart : new Date();
+    const parsedEnd = this.IcsEndsAt ? new Date(this.IcsEndsAt) : null;
+    const endsAt =
+      parsedEnd && Number.isFinite(parsedEnd.getTime()) && parsedEnd.getTime() > startsAt.getTime()
+        ? parsedEnd
+        : new Date(startsAt.getTime() + defaultDurationMs);
 
     return BuildMeetingIcs({
       Uid: `${vm.MeetingID}@mj-meet`,

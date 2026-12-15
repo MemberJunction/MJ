@@ -45,16 +45,23 @@ describe('L1 Meeting Widgets (@memberjunction/ng-livekit-room)', () => {
     f.componentInstance.AfterSchedule.subscribe((e) => afterEvents.push(e));
     f.componentInstance.AfterDownloadIcs.subscribe((e) => icsEvents.push(e));
 
+    // Default AccessPolicy is AuthenticatedOnly (P1-1)
+    expect(f.componentInstance.Draft.AccessPolicy).toBe('AuthenticatedOnly');
+
     // Toggle AccessPolicy to Passcode and confirm passcode field renders
     f.componentInstance.Draft.AccessPolicy = 'Passcode';
     f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
     await settle(f);
     expect(f.nativeElement.querySelector('[data-testid="scheduler-passcode-input"]')).not.toBeNull();
 
-    // Populate valid draft
+    // Populate valid draft and verify timezone picker converts wall-clock time to UTC (P1-5)
     f.componentInstance.Draft.Title = 'Architecture Sync';
     f.componentInstance.Draft.Passcode = '8421';
-    f.componentInstance.Draft.TimeZone = 'UTC';
+    f.componentInstance.OnTimeZoneChanged('America/Chicago');
+    f.componentInstance.OnStartAtLocalChanged('2026-12-15T10:00');
+    expect(f.componentInstance.Draft.StartAt).toBe('2026-12-15T16:00:00.000Z');
+    f.componentInstance.OnTimeZoneChanged('Europe/London');
+    expect(f.componentInstance.Draft.StartAt).toBe('2026-12-15T10:00:00.000Z');
     f.componentInstance.Draft.WaitingRoomEnabled = true;
     f.componentInstance.SelectDuration(45);
     f.componentInstance.NewInviteeEmail = 'alice@mj.dev';
@@ -65,17 +72,20 @@ describe('L1 Meeting Widgets (@memberjunction/ng-livekit-room)', () => {
     expect(beforeEvents).toEqual(['Architecture Sync']);
     expect(afterEvents).toHaveLength(0);
 
-    // Second submit succeeds
+    // Second submit succeeds with Europe/London 10:00 -> 10:00Z
     shouldCancel = false;
     f.componentInstance.SubmitSchedule();
     expect(afterEvents).toHaveLength(1);
+    expect(afterEvents[0].ResolvedStartUtc.toISOString()).toBe('2026-12-15T10:00:00.000Z');
+    expect(afterEvents[0].ResolvedEndUtc.toISOString()).toBe('2026-12-15T10:45:00.000Z');
     expect(afterEvents[0].Draft.DurationMinutes).toBe(45);
     expect(afterEvents[0].Draft.Invitees).toHaveLength(1);
 
-    // Download .ics emits valid RFC-5545 output
+    // Download .ics emits valid RFC-5545 output with converted UTC DTSTART
     f.componentInstance.DownloadIcs();
     expect(icsEvents).toHaveLength(1);
     expect(icsEvents[0].IcsContent).toContain('BEGIN:VCALENDAR\r\n');
+    expect(icsEvents[0].IcsContent).toContain('DTSTART:20261215T100000Z\r\n');
     expect(icsEvents[0].IcsContent).toContain('SUMMARY:Architecture Sync\r\n');
     expect(icsEvents[0].FileName).toBe('architecture-sync.ics');
   });

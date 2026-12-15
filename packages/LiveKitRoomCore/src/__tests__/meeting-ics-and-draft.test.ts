@@ -6,6 +6,7 @@ import {
   CreateDefaultMeetingScheduleDraft,
   EscapeIcsText,
   FoldIcsLine,
+  FormatDateTimeInTimeZone,
   FormatDialInDisplay,
   FormatDialInTelUri,
   FormatIcsUtcTimestamp,
@@ -13,6 +14,7 @@ import {
   FormatMeetingJoinUrl,
   ICS_MAX_LINE_OCTETS,
   IsValidIanaTimeZone,
+  LocalDateTimeInTimeZoneToUtc,
   ResolveMeetingEmbedCardViewModel,
   ValidateMeetingScheduleDraft,
   type MeetingEmbedCardInput,
@@ -43,6 +45,7 @@ describe('MeetingScheduleDraft & Validation (L0)', () => {
     expect(slot.toISOString()).toBe('2026-12-15T14:30:00.000Z');
 
     const draft = CreateDefaultMeetingScheduleDraft(now, 'America/New_York');
+    expect(draft.AccessPolicy).toBe('AuthenticatedOnly');
     draft.Title = 'Architecture Sync';
     draft.Invitees = [{ Email: 'alice@example.com', DisplayName: 'Alice' }];
 
@@ -106,6 +109,62 @@ describe('MeetingScheduleDraft & Validation (L0)', () => {
     expect(text).toContain('https://app.mj.dev/meet/ABCD234567');
     expect(text).toContain('tel:+15552345678,,654321#');
     expect(text).toContain('Passcode: 90210');
+  });
+
+  it('converts wall-clock times accurately across timezones and DST boundaries (P1-5)', () => {
+    // Winter (standard time): 10:00 in Chicago (UTC-6) = 16:00Z; London (UTC+0) = 10:00Z; UTC = 10:00Z
+    expect(LocalDateTimeInTimeZoneToUtc('2026-12-15T10:00', 'America/Chicago')?.toISOString()).toBe(
+      '2026-12-15T16:00:00.000Z',
+    );
+    expect(LocalDateTimeInTimeZoneToUtc('2026-12-15T10:00', 'Europe/London')?.toISOString()).toBe(
+      '2026-12-15T10:00:00.000Z',
+    );
+    expect(LocalDateTimeInTimeZoneToUtc('2026-12-15T10:00', 'UTC')?.toISOString()).toBe(
+      '2026-12-15T10:00:00.000Z',
+    );
+
+    // Summer (DST): 10:00 in Chicago (CDT, UTC-5) = 15:00Z; London (BST, UTC+1) = 09:00Z
+    expect(LocalDateTimeInTimeZoneToUtc('2026-07-15T10:00', 'America/Chicago')?.toISOString()).toBe(
+      '2026-07-15T15:00:00.000Z',
+    );
+    expect(LocalDateTimeInTimeZoneToUtc('2026-07-15T10:00', 'Europe/London')?.toISOString()).toBe(
+      '2026-07-15T09:00:00.000Z',
+    );
+
+    // Half-hour offset: Asia/Kolkata (UTC+5:30)
+    expect(LocalDateTimeInTimeZoneToUtc('2026-12-15T10:00', 'Asia/Kolkata')?.toISOString()).toBe(
+      '2026-12-15T04:30:00.000Z',
+    );
+
+    // DST spring-forward day in America/Chicago (2026-03-08 switches CST -6 -> CDT -5 at 02:00 local)
+    expect(LocalDateTimeInTimeZoneToUtc('2026-03-08T03:30', 'America/Chicago')?.toISOString()).toBe(
+      '2026-03-08T08:30:00.000Z',
+    );
+
+    // Round-trip formatting in a specific IANA zone
+    expect(FormatDateTimeInTimeZone(new Date('2026-12-15T16:00:00.000Z'), 'America/Chicago')).toBe(
+      '2026-12-15T10:00',
+    );
+    expect(FormatDateTimeInTimeZone(new Date('2026-12-15T16:00:00.000Z'), 'Europe/London')).toBe(
+      '2026-12-15T16:00',
+    );
+
+    // ValidateMeetingScheduleDraft applies Draft.TimeZone to wall-clock StartAt strings
+    const chicagoDraft = CreateDefaultMeetingScheduleDraft(new Date('2026-12-15T00:00:00.000Z'), 'America/Chicago');
+    chicagoDraft.Title = 'Chicago Morning Standup';
+    chicagoDraft.StartAt = '2026-12-15T10:00';
+    chicagoDraft.EndAt = null;
+    chicagoDraft.DurationMinutes = 30;
+    const chicagoResult = ValidateMeetingScheduleDraft(chicagoDraft);
+    expect(chicagoResult.Valid).toBe(true);
+    expect(chicagoResult.ResolvedStartUtc?.toISOString()).toBe('2026-12-15T16:00:00.000Z');
+    expect(chicagoResult.ResolvedEndUtc?.toISOString()).toBe('2026-12-15T16:30:00.000Z');
+
+    const londonDraft = { ...chicagoDraft, TimeZone: 'Europe/London' };
+    const londonResult = ValidateMeetingScheduleDraft(londonDraft);
+    expect(londonResult.Valid).toBe(true);
+    expect(londonResult.ResolvedStartUtc?.toISOString()).toBe('2026-12-15T10:00:00.000Z');
+    expect(londonResult.ResolvedEndUtc?.toISOString()).toBe('2026-12-15T10:30:00.000Z');
   });
 });
 
@@ -179,12 +238,38 @@ describe('RFC-5545 BuildMeetingIcs (L0)', () => {
       Title: 'Cancelled Sync',
       StartsAt: '2026-12-20T15:00:00.000Z',
       EndsAt: '2026-12-20T15:30:00.000Z',
+      Organizer: { Email: 'host@mj.dev', DisplayName: 'Host User' },
       Method: 'CANCEL',
       Sequence: 2,
     });
     expect(cancelIcs).toContain('METHOD:CANCEL\r\n');
+    expect(cancelIcs).toContain('ORGANIZER;CN="Host User":mailto:host@mj.dev\r\n');
     expect(cancelIcs).toContain('STATUS:CANCELLED\r\n');
     expect(cancelIcs).toContain('SEQUENCE:2\r\n');
+  });
+
+  it('sanitizes PRODID against CRLF injection, guards NaN Sequence, TEXT-escapes UID, and omits METHOD when ORGANIZER is absent (P2)', () => {
+    const ics = BuildMeetingIcs({
+      Uid: 'mtg,1;2\\3@mj-meet',
+      Title: 'Security Hardening Check',
+      StartsAt: '2026-12-20T15:00:00.000Z',
+      EndsAt: '2026-12-20T15:30:00.000Z',
+      ProdId: '-//MJ//Test//EN\r\nX-INJECTED:EVIL',
+      Sequence: Number.NaN,
+      Method: 'REQUEST',
+    });
+
+    const unfolded = ics.replace(/\r\n /g, '');
+    // CRLF stripped so X-INJECTED cannot start a new property line
+    expect(unfolded).not.toContain('\r\nX-INJECTED:');
+    expect(unfolded).toContain('PRODID:-//MJ//Test//ENX-INJECTED:EVIL\r\n');
+    // NaN sequence clamped to 0
+    expect(unfolded).toContain('SEQUENCE:0\r\n');
+    expect(unfolded).not.toContain('SEQUENCE:NaN');
+    // UID TEXT-escaped
+    expect(unfolded).toContain('UID:mtg\\,1\\;2\\\\3@mj-meet\r\n');
+    // RFC-5546: METHOD omitted when no ORGANIZER is provided
+    expect(unfolded).not.toContain('METHOD:');
   });
 });
 
@@ -276,5 +361,25 @@ describe('ResolveMeetingEmbedCardViewModel (L0)', () => {
     expect(cancelled.CanJoin).toBe(false);
     expect(cancelled.CanCopyGuestLink).toBe(false);
     expect(cancelled.CanDownloadIcs).toBe(false);
+  });
+
+  it('treats past-end Scheduled meetings as Ended (or RecordingReady) with CanJoin false (P1-7)', () => {
+    const pastNoRecording = ResolveMeetingEmbedCardViewModel(
+      baseInput,
+      new Date('2026-12-15T18:00:00.000Z'), // 2 hours after ScheduledEndAt (16:00Z)
+    );
+    expect(pastNoRecording.State).toBe('Ended');
+    expect(pastNoRecording.StatusBadgeLabel).toBe('Ended');
+    expect(pastNoRecording.CanJoin).toBe(false);
+    expect(pastNoRecording.CanOpenReplay).toBe(false);
+    expect(pastNoRecording.CountdownLabel).toBeNull();
+
+    const pastWithRecording = ResolveMeetingEmbedCardViewModel(
+      { ...baseInput, HasRecording: true },
+      new Date('2026-12-15T18:00:00.000Z'),
+    );
+    expect(pastWithRecording.State).toBe('RecordingReady');
+    expect(pastWithRecording.CanJoin).toBe(false);
+    expect(pastWithRecording.CanOpenReplay).toBe(true);
   });
 });

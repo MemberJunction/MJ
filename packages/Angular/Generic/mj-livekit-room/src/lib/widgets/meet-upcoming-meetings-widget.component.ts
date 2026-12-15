@@ -9,7 +9,7 @@ import {
 } from '@angular/core';
 import { RunView } from '@memberjunction/core';
 import type { MJMeetingEntity } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import {
   ResolveMeetingEmbedCardViewModel,
@@ -289,10 +289,14 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const maxRows = Math.max(1, Math.floor(this.MaxMeetings || DEFAULT_MAX_UPCOMING_MEETINGS));
+      const now = new Date();
+      const nowIso = EscapeSQLString(now.toISOString());
+      const extraFilter =
+        `(Status = 'Live' OR (Status = 'Scheduled' AND (ScheduledEndAt >= '${nowIso}' OR (ScheduledEndAt IS NULL AND ScheduledStartAt >= '${nowIso}'))))`;
       const result = await rv.RunView<UpcomingMeetingSummaryRow>(
         {
           EntityName: 'MJ: Meetings',
-          ExtraFilter: "Status IN ('Live', 'Scheduled')",
+          ExtraFilter: extraFilter,
           OrderBy: 'ScheduledStartAt ASC, __mj_CreatedAt DESC',
           Fields: [
             'ID',
@@ -322,7 +326,6 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
         return;
       }
 
-      const now = new Date();
       this.UpcomingCards = (result.Results ?? []).map((row) => ({
         Row: row,
         ViewModel: ResolveMeetingEmbedCardViewModel(
@@ -373,7 +376,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
     this.ReplayRequested.emit(new MeetReplayRequestedEventArgs(event.MeetingID));
     this.RequestOpenNavItem('Meetings', 'Meet', {
       meetingId: event.MeetingID,
-      view: 'replay',
+      phase: 'replay',
     });
   }
 
@@ -383,6 +386,6 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
 
   public OnScheduleClicked(): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('upcoming-meetings'));
-    this.RequestOpenNavItem('Meetings', 'Meet', { action: 'schedule' });
+    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
   }
 }

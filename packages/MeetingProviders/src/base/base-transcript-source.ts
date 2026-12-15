@@ -375,7 +375,8 @@ export abstract class BaseTranscriptSource {
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo,
-        pinnedInstance: PinnedMeetingInstance | null
+        pinnedInstance: PinnedMeetingInstance | null,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptSourceReference | null>;
 
     /**
@@ -384,7 +385,8 @@ export abstract class BaseTranscriptSource {
     protected abstract FetchTranscript(
         reference: TranscriptSourceReference,
         credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptFetchPayload>;
 
     /**
@@ -667,7 +669,13 @@ export abstract class BaseTranscriptSource {
         const remainingAttempts = Math.max(1, retryConfig.MaxAttempts - Math.max(0, attempts - 1));
         for (let pollAttempt = 1; pollAttempt <= remainingAttempts; pollAttempt++) {
             attempts = this.RequiresProviderCredentials ? Math.max(attempts, pollAttempt) : pollAttempt;
-            reference = await this.FindTranscript(request, credential, contextUser, pinnedInstance);
+            reference = await this.FindTranscript(
+                request,
+                credential,
+                contextUser,
+                pinnedInstance,
+                options.MetadataProvider
+            );
             if (reference) {
                 break;
             }
@@ -772,7 +780,12 @@ export abstract class BaseTranscriptSource {
         }
 
         // Download and normalize transcript
-        const fetched = await this.FetchTranscript(reference, credential, contextUser);
+        const fetched = await this.FetchTranscript(
+            reference,
+            credential,
+            contextUser,
+            options.MetadataProvider
+        );
         const durationMs = fetched.DurationMs ?? reference.DurationMs ?? fetched.Parsed.DurationMs;
         const metadata: MJTranscriptEntity_ITranscriptMetadata = {
             sourceProvider: this.ProviderDisplayName,

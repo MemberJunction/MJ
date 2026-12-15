@@ -166,8 +166,8 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
 
   public OnSchedule(_event: AfterQuickScheduleEventArgs): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('quick-launch'));
-    this.EmitPartEvent('ScheduleRequested', { action: 'schedule' });
-    this.RequestOpenNavItem('Meetings', 'Meet', { action: 'schedule' });
+    this.EmitPartEvent('ScheduleRequested', { phase: 'schedule' });
+    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
   }
 
   private resolveMeetingClient(): GraphQLMeetingClient {

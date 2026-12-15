@@ -269,6 +269,8 @@ export {
   IsValidIanaTimeZone,
   ComputeNextMeetingSlot,
   ComputeMeetingEndDate,
+  LocalDateTimeInTimeZoneToUtc,
+  FormatDateTimeInTimeZone,
   FormatDateTimeLocalValue,
   CreateDefaultMeetingScheduleDraft,
   FormatMeetingJoinUrl,

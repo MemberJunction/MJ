@@ -121,6 +121,55 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     expect(f.nativeElement.querySelector('[data-testid="meet-schedule-confirmation"]')).not.toBeNull();
   });
 
+  it('<mj-meet-schedule-panel> strips Passcode when policy is not Passcode, clamps external Host role, and still emits AfterSchedule when InviteSender throws (P2)', async () => {
+    const createdMeeting = makeMeetingInfo({ AccessPolicy: 'AuthenticatedOnly' });
+    const createSpy = vi.fn().mockResolvedValue({ Success: true, Meeting: createdMeeting });
+    const fakeClient = { CreateMeeting: createSpy } as unknown as GraphQLMeetingClient;
+    const afterEvents: AfterMeetSchedulePersistEventArgs[] = [];
+
+    const f = renderComponentFixture(MJMeetSchedulePanelComponent, {
+      inputs: {
+        MeetingClientOverride: fakeClient,
+        InviteSender: async () => {
+          throw new Error('SMTP gateway temporarily unavailable');
+        },
+      },
+    });
+    await settle(f);
+    f.componentInstance.AfterSchedule.subscribe((e) => afterEvents.push(e));
+
+    const start = new Date('2026-12-20T15:00:00.000Z');
+    const end = new Date('2026-12-20T15:30:00.000Z');
+    await f.componentInstance.OnL1ScheduleSubmitted(
+      new AfterScheduleMeetingEventArgs(
+        {
+          Title: 'Hardened Schedule',
+          StartAt: start.toISOString(),
+          DurationMinutes: 30,
+          TimeZone: 'UTC',
+          AccessPolicy: 'AuthenticatedOnly',
+          Passcode: 'leftover-secret',
+          WaitingRoomEnabled: false,
+          RecordingPolicy: 'Allowed',
+          Invitees: [{ Email: 'ext@example.com', DisplayName: 'External', Role: 'Host' }],
+        },
+        start,
+        end,
+      ),
+    );
+    await settle(f);
+
+    const submittedInput = createSpy.mock.calls[0][0] as {
+      Passcode?: string;
+      Participants?: Array<{ ExternalEmail?: string; Role?: string }>;
+    };
+    expect(submittedInput.Passcode).toBeUndefined();
+    expect(submittedInput.Participants?.[0]?.Role).toBe('Attendee');
+    expect(afterEvents).toHaveLength(1);
+    expect(afterEvents[0].InviteSent).toBe(false);
+    expect(f.componentInstance.InviteStatusMessage).toContain('SMTP gateway temporarily unavailable');
+  });
+
   it('<mj-meet-embed-card> handles unattached state and loads/renders attached meeting with JoinRequested intent', async () => {
     const attachEvents: MeetAttachRequestedEventArgs[] = [];
     const joinEvents: MeetJoinRequestedEventArgs[] = [];
@@ -160,6 +209,53 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     expect(joinEvents[0].JoinUrl).toBe('https://app.mj.dev/meet/ABCD234567');
   });
 
+  it('<mj-meet-embed-card> avoids double load on initial mount and discards stale responses on rapid MeetingID change (P2)', async () => {
+    let resolveFirst!: (m: MeetingInfo) => void;
+    let resolveSecond!: (m: MeetingInfo) => void;
+    const meetingSpy = vi.fn((id: string) => {
+      if (id === 'mtg-first') {
+        return new Promise<MeetingInfo>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise<MeetingInfo>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const fakeClient = { Meeting: meetingSpy } as unknown as GraphQLMeetingClient;
+
+    const f = renderComponentFixture(MJMeetEmbedCardComponent, {
+      inputs: {
+        MeetingID: 'mtg-first',
+        MeetingClientOverride: fakeClient,
+      },
+    });
+    f.detectChanges();
+    await Promise.resolve();
+    // Only ONE load on initial mount (ngOnChanges before ngOnInit must not double-load)
+    expect(meetingSpy).toHaveBeenCalledTimes(1);
+    expect(meetingSpy).toHaveBeenCalledWith('mtg-first');
+
+    // Rapidly switch to mtg-second before mtg-first finishes
+    f.componentInstance.MeetingID = 'mtg-second';
+    f.componentInstance.ngOnChanges({
+      MeetingID: { currentValue: 'mtg-second', previousValue: 'mtg-first', firstChange: false, isFirstChange: () => false },
+    });
+    expect(meetingSpy).toHaveBeenCalledTimes(2);
+
+    // Second resolves first, then stale first resolves later
+    resolveSecond(makeMeetingInfo({ ID: 'mtg-second', Title: 'Second Meeting' }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.componentInstance.ActiveMeeting?.ID).toBe('mtg-second');
+
+    resolveFirst(makeMeetingInfo({ ID: 'mtg-first', Title: 'Stale First Meeting' }));
+    await settle(f);
+    // Stale first response must NOT overwrite the newer second meeting
+    expect(f.componentInstance.ActiveMeeting?.ID).toBe('mtg-second');
+    expect(f.componentInstance.ResolvedViewModel?.Title).toBe('Second Meeting');
+  });
+
   it('MeetQuickLaunchWidget registers under BaseDashboardPart and launches instant meetings via GraphQLMeetingClient', async () => {
     LoadMeetDashboardWidgets();
     const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
@@ -177,6 +273,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
 
     const f = renderComponentFixture(MeetQuickLaunchWidgetComponent, {
       inputs: {
+        Panel: { id: 'panel-quick-launch' } as never,
         MeetingClientOverride: fakeClient,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -184,7 +281,11 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     await settle(f);
 
     const joined: MeetJoinRequestedEventArgs[] = [];
+    const navEvents: Array<{ request?: { queryParams?: Record<string, string> } }> = [];
     f.componentInstance.JoinRequested.subscribe((e) => joined.push(e));
+    f.componentInstance.NavigationRequested.subscribe((e) =>
+      navEvents.push(e as unknown as { request?: { queryParams?: Record<string, string> } }),
+    );
 
     (f.nativeElement.querySelector('[data-testid="quick-meet-now-btn"]') as HTMLButtonElement).click();
     await settle(f);
@@ -193,6 +294,11 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     expect(joined).toHaveLength(1);
     expect(joined[0].MeetingID).toBe('mtg-instant-1');
     expect(joined[0].JoinCode).toBe('INST123456');
+
+    // Schedule button sends phase: 'schedule' matching MeetingsResource (P1-6)
+    (f.nativeElement.querySelector('[data-testid="quick-meet-schedule-btn"]') as HTMLButtonElement).click();
+    const scheduleNav = navEvents.at(-1);
+    expect(scheduleNav?.request?.queryParams).toEqual({ phase: 'schedule' });
   });
 
   it('MeetUpcomingMeetingsWidget registers under BaseDashboardPart and loads upcoming MJ: Meetings via RunView ResultType simple', async () => {
@@ -233,6 +339,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     const fakeProvider = { CurrentUser: { ID: 'u-1', Email: 'u@mj.dev' } } as unknown as IMetadataProvider;
     const f = renderComponentFixture(MeetUpcomingMeetingsWidgetComponent, {
       inputs: {
+        Panel: { id: 'panel-upcoming' } as never,
         Provider: fakeProvider,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -246,8 +353,25 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
       }),
       fakeProvider.CurrentUser,
     );
+    // P1-7: ExtraFilter bounds Scheduled rows to active/future end/start times
+    const calledFilter = (runViewSpy.mock.calls[0][0] as { ExtraFilter: string }).ExtraFilter;
+    expect(calledFilter).toContain("Status = 'Live'");
+    expect(calledFilter).toContain("Status = 'Scheduled'");
+    expect(calledFilter).toContain('ScheduledEndAt >=');
+    expect(calledFilter).toContain('ScheduledEndAt IS NULL AND ScheduledStartAt >=');
+
     expect(f.componentInstance.UpcomingCards).toHaveLength(1);
     expect(f.nativeElement.textContent).toContain('Sprint Planning');
+
+    // P1-6: Schedule and Replay navigation send phase: 'schedule' and phase: 'replay'
+    const navEvents: Array<{ request?: { queryParams?: Record<string, string> } }> = [];
+    f.componentInstance.NavigationRequested.subscribe((e) =>
+      navEvents.push(e as unknown as { request?: { queryParams?: Record<string, string> } }),
+    );
+    f.componentInstance.OnScheduleClicked();
+    expect(navEvents.at(-1)?.request?.queryParams).toEqual({ phase: 'schedule' });
+    f.componentInstance.OnReplayClicked({ MeetingID: 'mtg-up-1' } as never);
+    expect(navEvents.at(-1)?.request?.queryParams).toEqual({ meetingId: 'mtg-up-1', phase: 'replay' });
   });
 
   it('enforces semantic --mj-* tokens, zero .mj-btn overrides, and L2 layer purity across all L2 widget files', () => {

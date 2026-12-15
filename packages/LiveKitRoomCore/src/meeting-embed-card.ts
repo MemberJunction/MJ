@@ -165,7 +165,10 @@ function resolveCardState(
     return 'Ended';
   }
 
-  // Scheduled
+  // Scheduled — treat past-end unstarted meetings as Ended (or RecordingReady if replay artifacts exist)
+  if (endDate && now.getTime() > endDate.getTime()) {
+    return hasReplayArtifact ? 'RecordingReady' : 'Ended';
+  }
   if (startDate) {
     const minutesUntilStart = (startDate.getTime() - now.getTime()) / MS_PER_MINUTE;
     const isBeforeEnd = !endDate || now.getTime() <= endDate.getTime();

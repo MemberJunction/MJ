@@ -53,6 +53,7 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
     expect(mjMeetRow?.fields['MeetingDriverClass']).toBe('MJMeetProvider');
     expect(mjMeetRow?.fields['TranscriptDriverClass']).toBe('MJMeetTranscriptSource');
     expect(mjMeetRow?.fields['ConnectedAccountProvider']).toBeNull();
+    expect(String(mjMeetRow?.fields['DefaultConfiguration'])).toContain('"defaultAccessPolicy":"AuthenticatedOnly"');
 
     // Verify ClassFactory drivers match metadata keys and require zero external credentials
     const meetingDriver = ResolveMeetingProviderDriver(String(mjMeetRow?.fields['MeetingDriverClass']));
@@ -102,9 +103,25 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
     expect(MeetingProviderEngine.Instance.ProviderRequiresCredentials(providerEntity)).toBe(false);
 
     const meetingStore = new Map<string, Record<string, unknown>>();
+    const participantRows: Array<Record<string, unknown>> = [];
     const transcriptId = '99999999-9999-4999-8999-999999999999';
+    const activePhoneId = '66666666-6666-4666-8666-666666666666';
     const fakeMd = {
+      EntityByName: (name: string) =>
+        name === 'MJ: Meetings' ? { ID: 'eeeeeeee-0000-4000-8000-000000000001', Name: 'MJ: Meetings' } : undefined,
       GetEntityObject: async <T>(entityName: string): Promise<T> => {
+        if (entityName === 'MJ: Meeting Participants') {
+          const participant: Record<string, unknown> = {
+            ID: `part-${participantRows.length + 1}`,
+            LatestResult: { CompleteMessage: '' },
+            NewRecord() {},
+            async Save() {
+              participantRows.push({ ...participant });
+              return true;
+            },
+          };
+          return participant as unknown as T;
+        }
         if (entityName !== 'MJ: Meetings') {
           throw new Error(`Unexpected entity '${entityName}'`);
         }
@@ -122,6 +139,10 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
             meetingStore.set(String(record['ID']).toLowerCase(), { ...record });
             return true;
           },
+          async Delete() {
+            meetingStore.delete(String(record['ID']).toLowerCase());
+            return true;
+          },
         };
         return record as unknown as T;
       },
@@ -129,7 +150,16 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
 
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
       RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: Phone Numbers') {
+          return {
+            Success: true,
+            Results: [{ ID: activePhoneId, Number: '+15558675309' }],
+          } as RunViewResult;
+        }
         if (params.EntityName === 'MJ: Meetings') {
+          if (params.ExtraFilter?.includes('DialInCode =')) {
+            return { Success: true, Results: [] } as RunViewResult;
+          }
           const codeMatch = params.ExtraFilter?.match(/JoinCode = '([^']+)'/);
           if (codeMatch) {
             const rows = [...meetingStore.values()].filter((r) => r['JoinCode'] === codeMatch[1]);
@@ -189,8 +219,7 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
         SourceEntityID: '77777777-7777-4777-8777-777777777777',
         SourceRecordID: 'TASK-7041',
         AllowPhoneDialIn: true,
-        DialInPhoneNumber: '+1 (555) 867-5309',
-        DialInCode: '314159',
+        Attendees: [{ Email: 'guest@partner.example', FullName: 'Partner Guest' }],
       },
       hostUser,
       { CredentialResolver: fakeCredResolver, MetadataProvider: fakeMd },
@@ -202,11 +231,16 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
 
     const stored = meetingStore.get(scheduled.ProviderMeetingID.toLowerCase()) as unknown as MJMeetingEntity;
     expect(stored.SourceRecordID).toBe('TASK-7041');
+    expect(stored.AccessPolicy).toBe('AuthenticatedOnly');
+    expect(stored.DialInPhoneNumberID).toBe(activePhoneId);
+    expect(stored.DialInCode).toMatch(/^\d{6}$/);
+    expect(participantRows).toHaveLength(2);
     const joinCode = stored.JoinCode!;
+    const generatedPin = stored.DialInCode!;
 
     // 2. Build RFC-5545 .ics calendar invite & invite text with one-tap tel: dial-in
-    const telUri = FormatDialInTelUri('+1 (555) 867-5309', '314159');
-    expect(telUri).toBe('tel:+15558675309,,314159#');
+    const telUri = FormatDialInTelUri('+1 (555) 867-5309', generatedPin);
+    expect(telUri).toBe(`tel:+15558675309,,${generatedPin}#`);
 
     const ics = BuildMeetingIcs({
       Uid: `${scheduled.ProviderMeetingID}@mj-meet`,
@@ -215,7 +249,7 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
       EndsAt: endsAt,
       JoinUrl: scheduled.JoinURL,
       DialInPhoneNumber: '+1 (555) 867-5309',
-      DialInCode: '314159',
+      DialInCode: generatedPin,
       Organizer: { Email: hostUser.Email, DisplayName: hostUser.Name },
       Attendees: [{ Email: 'guest@partner.example', DisplayName: 'Partner Guest' }],
     });
@@ -230,9 +264,9 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
       JoinUrl: scheduled.JoinURL,
       JoinCode: joinCode,
       DialInPhoneNumber: '+1 (555) 867-5309',
-      DialInCode: '314159',
+      DialInCode: generatedPin,
     });
-    expect(inviteText).toContain('tel:+15558675309,,314159#');
+    expect(inviteText).toContain(`tel:+15558675309,,${generatedPin}#`);
 
     // 3. Simulate completed meeting with TranscriptID -> resolve Embed Card & TranscriptSource
     (meetingStore.get(scheduled.ProviderMeetingID.toLowerCase()) as Record<string, unknown>)['TranscriptID'] =
@@ -245,11 +279,11 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
       JoinCode: joinCode,
       TranscriptID: transcriptId,
       DialInPhoneNumber: '+1 (555) 867-5309',
-      DialInCode: '314159',
+      DialInCode: generatedPin,
     });
     expect(cardVm.State).toBe('RecordingReady');
     expect(cardVm.CanOpenReplay).toBe(true);
-    expect(cardVm.DialInTelUri).toBe('tel:+15558675309,,314159#');
+    expect(cardVm.DialInTelUri).toBe(`tel:+15558675309,,${generatedPin}#`);
 
     const fakePersistence: ITranscriptPersistenceStore = {
       FindExistingByExternalKey: vi.fn().mockResolvedValue(null),

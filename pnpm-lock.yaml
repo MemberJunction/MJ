@@ -14873,9 +14873,6 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.4
         version: link:../MJGlobal
-      '@memberjunction/livekit-room-core':
-        specifier: 6.3.0-edge.4
-        version: link:../LiveKitRoomCore
       '@memberjunction/storage':
         specifier: 6.3.0-edge.4
         version: link:../MJStorage
@@ -16574,9 +16571,6 @@ importers:
       '@memberjunction/ai-provider-bundle':
         specifier: 6.3.0-edge.4
         version: link:../AI/Providers/Bundle
-      '@memberjunction/ai-realtime-client':
-        specifier: 6.3.0-edge.4
-        version: link:../AI/RealtimeClient
       '@memberjunction/ai-recommendations-rex':
         specifier: 6.3.0-edge.4
         version: link:../AI/Providers/Recommendations-Rex
@@ -16995,9 +16989,6 @@ importers:
       '@memberjunction/ai-provider-bundle':
         specifier: 6.3.0-edge.4
         version: link:../AI/Providers/Bundle
-      '@memberjunction/ai-realtime-client':
-        specifier: 6.3.0-edge.4
-        version: link:../AI/RealtimeClient
       '@memberjunction/ai-recommendations-rex':
         specifier: 6.3.0-edge.4
         version: link:../AI/Providers/Recommendations-Rex

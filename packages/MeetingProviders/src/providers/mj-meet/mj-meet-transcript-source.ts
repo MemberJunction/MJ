@@ -9,6 +9,7 @@ import {
     TRANSCRIPT_ENTITY_NAME,
     type MJFileEntity,
     type MJMeetingEntity,
+    type MJMeetingProviderEntity,
     type MJTranscriptEntity,
     type MJTranscriptSegmentEntity,
 } from '@memberjunction/core-entities';
@@ -16,10 +17,13 @@ import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { FileStorageEngine } from '@memberjunction/storage';
 import {
     BaseTranscriptSource,
+    TranscriptAuthorizationError,
     type MeetingParticipantInfo,
+    type PersistedTranscriptResult,
     type PinnedMeetingInstance,
     type TranscriptFetchPayload,
     type TranscriptMeetingRequest,
+    type TranscriptRetrievalOptions,
     type TranscriptSourceReference,
 } from '../../base/base-transcript-source.js';
 import type { ResolvedMeetingCredential } from '../../base/meeting-provider-credentials.js';
@@ -35,6 +39,7 @@ import {
     type ParsedTranscriptSegment,
     type ParsedTranscriptTurn,
 } from '../../base/transcript-parsing.js';
+import { DefaultTranscriptPersistenceStore } from '../../base/transcript-persistence-store.js';
 import { CORE_MEETING_ENTITY_NAME } from './mj-meet-provider.js';
 
 const TRANSCRIPT_SEGMENT_ENTITY_NAME = 'MJ: Transcript Segments' as const;
@@ -51,7 +56,15 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 
 type CoreMeetingTranscriptSummary = Pick<
     MJMeetingEntity,
-    'ID' | 'Title' | 'JoinCode' | 'TranscriptID' | 'CaptionsFileID' | 'ConversationID' | 'StartedAt' | 'EndedAt'
+    | 'ID'
+    | 'Title'
+    | 'Status'
+    | 'JoinCode'
+    | 'TranscriptID'
+    | 'CaptionsFileID'
+    | 'ConversationID'
+    | 'StartedAt'
+    | 'EndedAt'
 >;
 
 type CoreTranscriptSummary = Pick<
@@ -69,7 +82,9 @@ type CoreTranscriptSegmentRow = Pick<
  *
  * Requires no external OAuth credentials (`RequiresProviderCredentials === false`). Reads Core
  * `MJ: Meetings`, `MJ: Transcripts`, `MJ: Transcript Segments`, and MJ Storage recording/caption
- * files strictly under the requesting `contextUser`'s permissions.
+ * files strictly under the requesting `contextUser`'s permissions. Only returns finalized
+ * `Status === 'Ready'` transcripts with a populated `ActiveTranscriptionRunID` (returning the
+ * native transcript ID directly so partial streaming transcripts are never cached permanently).
  */
 @RegisterClass(BaseTranscriptSource, 'MJMeetTranscriptSource')
 export class MJMeetTranscriptSource extends BaseTranscriptSource {
@@ -96,6 +111,77 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         return 'LiveKit';
     }
 
+    /**
+     * Returns a finalized native `MJ: Transcripts` row directly when `Status === 'Ready'` and
+     * `ActiveTranscriptionRunID` is populated (avoiding duplicate copies and stale partial caches).
+     * Falls back to `BaseTranscriptSource.RetrieveAndPersist` when only a captions sidecar file
+     * exists on a completed meeting without a native transcript.
+     */
+    public override async RetrieveAndPersist(
+        request: TranscriptMeetingRequest,
+        provider: MJMeetingProviderEntity | null,
+        contextUser: UserInfo,
+        options: TranscriptRetrievalOptions = {}
+    ): Promise<PersistedTranscriptResult> {
+        if (!contextUser || !contextUser.ID?.trim()) {
+            throw new TranscriptAuthorizationError(
+                'Authenticated contextUser is required to retrieve transcripts.'
+            );
+        }
+
+        const md = this.resolveMetadataProvider(options.MetadataProvider);
+        const requestedHostEntityId = request.HostEntityID?.trim() || null;
+        const requestedHostRecordId = request.HostRecordID?.trim() || null;
+        if (requestedHostEntityId || requestedHostRecordId) {
+            const store = options.PersistenceStore ?? new DefaultTranscriptPersistenceStore(md);
+            if (store.VerifyHostRecordReadAccess) {
+                await store.VerifyHostRecordReadAccess(
+                    requestedHostEntityId,
+                    requestedHostRecordId,
+                    contextUser
+                );
+            }
+        }
+
+        const meeting = await this.resolveCoreMeeting(request, contextUser, md);
+        if (meeting) {
+            const readyTranscript = await this.resolveReadyTranscriptForMeeting(meeting, contextUser, md);
+            if (readyTranscript && readyTranscript.ActiveTranscriptionRunID) {
+                const parsed = await this.loadTranscriptSegments(
+                    readyTranscript.ID,
+                    readyTranscript.ActiveTranscriptionRunID,
+                    contextUser,
+                    md
+                );
+                if (parsed) {
+                    const key = buildNativeTranscriptDedupeKey(
+                        meeting.ID,
+                        readyTranscript.ID,
+                        readyTranscript.ActiveTranscriptionRunID
+                    );
+                    return {
+                        Status: 'Ready',
+                        TranscriptID: readyTranscript.ID,
+                        TranscriptionRunID: readyTranscript.ActiveTranscriptionRunID,
+                        MeetingProviderID: MEETING_PROVIDER_IDS.MJ_MEET,
+                        ExternalTranscriptKey: key,
+                        CredentialMode: 'LocalFile',
+                        Deduplicated: true,
+                        SegmentCount: parsed.Segments.length,
+                        WordCount: parsed.WordCount,
+                        DurationMs: parsed.DurationMs ?? readyTranscript.DurationMs ?? null,
+                        Speakers: parsed.Speakers,
+                        PlainText: parsed.PlainText,
+                        Attempts: 1,
+                        Message: `Returned native MJ Meet transcript '${readyTranscript.ID}' (run '${readyTranscript.ActiveTranscriptionRunID}').`,
+                    };
+                }
+            }
+        }
+
+        return super.RetrieveAndPersist(request, provider, contextUser, options);
+    }
+
     protected override async FetchMeetingParticipants(
         _request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential,
@@ -111,20 +197,25 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo,
-        _pinnedInstance: PinnedMeetingInstance | null
+        _pinnedInstance: PinnedMeetingInstance | null,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptSourceReference | null> {
-        const md = this.metadataProvider ?? Metadata.Provider;
+        const md = this.resolveMetadataProvider(metadataProvider);
         const meeting = await this.resolveCoreMeeting(request, contextUser, md);
         if (!meeting) {
             return null;
         }
 
-        const transcript = await this.resolveTranscriptForMeeting(meeting, contextUser, md);
-        if (transcript) {
+        const transcript = await this.resolveReadyTranscriptForMeeting(meeting, contextUser, md);
+        if (transcript && transcript.ActiveTranscriptionRunID) {
             return {
                 SourceKey: this.SourceKey,
                 MeetingProviderID: MEETING_PROVIDER_IDS.MJ_MEET,
-                ExternalTranscriptKey: `mj-meet:${meeting.ID}:transcript:${transcript.ID}`,
+                ExternalTranscriptKey: buildNativeTranscriptDedupeKey(
+                    meeting.ID,
+                    transcript.ID,
+                    transcript.ActiveTranscriptionRunID
+                ),
                 ExternalMeetingID: meeting.ID,
                 Title: transcript.Title || meeting.Title || request.Title || null,
                 Format: 'json',
@@ -134,10 +225,16 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
                 ProviderMetadata: {
                     meetingId: meeting.ID,
                     transcriptId: transcript.ID,
-                    activeRunId: transcript.ActiveTranscriptionRunID ?? null,
+                    activeRunId: transcript.ActiveTranscriptionRunID,
                     captionsFileId: meeting.CaptionsFileID ?? null,
                 },
             };
+        }
+
+        // Do not fall back to partial WebVTT captions if a native transcript is still in-flight or failed,
+        // or while the meeting is still Live.
+        if (meeting.TranscriptID || meeting.Status === 'Live') {
+            return null;
         }
 
         if (meeting.CaptionsFileID) {
@@ -164,9 +261,10 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
     protected override async FetchTranscript(
         reference: TranscriptSourceReference,
         _credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptFetchPayload> {
-        const md = this.metadataProvider ?? Metadata.Provider;
+        const md = this.resolveMetadataProvider(metadataProvider);
         const transcriptId =
             typeof reference.ProviderMetadata?.transcriptId === 'string'
                 ? reference.ProviderMetadata.transcriptId
@@ -180,7 +278,7 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
                 ? reference.ProviderMetadata.captionsFileId
                 : null;
 
-        if (transcriptId) {
+        if (transcriptId && activeRunId) {
             const parsedFromSegments = await this.loadTranscriptSegments(
                 transcriptId,
                 activeRunId,
@@ -227,9 +325,10 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo,
-        _pinnedInstance?: PinnedMeetingInstance | null
+        _pinnedInstance?: PinnedMeetingInstance | null,
+        metadataProvider?: IMetadataProvider
     ): Promise<MeetingRecordingDescriptor[]> {
-        const md = this.metadataProvider ?? Metadata.Provider;
+        const md = this.resolveMetadataProvider(metadataProvider);
         const meeting = await this.resolveCoreMeeting(request, contextUser, md);
         if (!meeting) {
             return [];
@@ -257,9 +356,10 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         descriptor: MeetingRecordingDescriptor,
         _credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo,
-        maxBytes: number = DEFAULT_MAX_RECORDING_FILE_SIZE_BYTES
+        maxBytes: number = DEFAULT_MAX_RECORDING_FILE_SIZE_BYTES,
+        metadataProvider?: IMetadataProvider
     ): Promise<DownloadedRecordingContent> {
-        const md = this.metadataProvider ?? Metadata.Provider;
+        const md = this.resolveMetadataProvider(metadataProvider);
         const fileId =
             typeof descriptor.ProviderMetadata?.mjFileId === 'string'
                 ? descriptor.ProviderMetadata.mjFileId
@@ -302,6 +402,10 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         };
     }
 
+    private resolveMetadataProvider(override?: IMetadataProvider): IMetadataProvider {
+        return override ?? this.metadataProvider ?? Metadata.Provider;
+    }
+
     private async resolveCoreMeeting(
         request: TranscriptMeetingRequest,
         contextUser: UserInfo,
@@ -331,6 +435,7 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
                 Fields: [
                     'ID',
                     'Title',
+                    'Status',
                     'JoinCode',
                     'TranscriptID',
                     'CaptionsFileID',
@@ -349,20 +454,33 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         return res.Results[0];
     }
 
-    private async resolveTranscriptForMeeting(
+    private async resolveReadyTranscriptForMeeting(
         meeting: CoreMeetingTranscriptSummary,
         contextUser: UserInfo,
         md: IMetadataProvider
     ): Promise<CoreTranscriptSummary | null> {
         const rv = RunView.FromMetadataProvider(md);
-        const filter = meeting.TranscriptID
-            ? `ID = '${EscapeSQLString(meeting.TranscriptID)}'`
-            : `HostRecordID = '${EscapeSQLString(meeting.ID)}'`;
+        const readyClause = "Status = 'Ready' AND ActiveTranscriptionRunID IS NOT NULL";
+        let filter: string;
+
+        if (meeting.TranscriptID) {
+            filter = `ID = '${EscapeSQLString(meeting.TranscriptID)}' AND ${readyClause}`;
+        } else {
+            const meetingsEntity =
+                typeof md?.EntityByName === 'function'
+                    ? md.EntityByName(CORE_MEETING_ENTITY_NAME)
+                    : undefined;
+            const hostEntityClause = meetingsEntity?.ID
+                ? `HostEntityID = '${EscapeSQLString(meetingsEntity.ID)}' AND `
+                : '';
+            filter = `${hostEntityClause}HostRecordID = '${EscapeSQLString(meeting.ID)}' AND ${readyClause}`;
+        }
 
         const res = await rv.RunView<CoreTranscriptSummary>(
             {
                 EntityName: TRANSCRIPT_ENTITY_NAME,
                 ExtraFilter: filter,
+                OrderBy: '__mj_CreatedAt DESC',
                 Fields: ['ID', 'Title', 'LanguageCode', 'DurationMs', 'Status', 'ActiveTranscriptionRunID'],
                 MaxRows: 1,
                 ResultType: 'simple',
@@ -372,7 +490,12 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
         if (!res.Success || res.Results.length === 0) {
             return null;
         }
-        return res.Results[0];
+
+        const candidate = res.Results[0];
+        if (candidate.Status !== 'Ready' || !candidate.ActiveTranscriptionRunID?.trim()) {
+            return null;
+        }
+        return candidate;
     }
 
     private async loadTranscriptSegments(
@@ -542,6 +665,14 @@ export class MJMeetTranscriptSource extends BaseTranscriptSource {
             },
         };
     }
+}
+
+function buildNativeTranscriptDedupeKey(
+    meetingId: string,
+    transcriptId: string,
+    activeRunId: string
+): string {
+    return `mj-meet:${meetingId}:transcript:${transcriptId}:run:${activeRunId}`;
 }
 
 function extractJoinCodeFromUrl(joinUrl: string | null | undefined): string | null {

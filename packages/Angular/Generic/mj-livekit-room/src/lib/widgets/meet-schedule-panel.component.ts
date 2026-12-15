@@ -193,8 +193,14 @@ export class MJMeetSchedulePanelComponent extends BaseAngularComponent {
       const participants: MeetingParticipantInput[] = event.Draft.Invitees.map((inv) => ({
         ExternalEmail: inv.Email,
         ExternalName: inv.DisplayName ?? undefined,
-        Role: inv.Role ?? 'Attendee',
+        // External invitees cannot claim the Host role; clamp to Attendee.
+        Role: inv.Role === 'Host' ? 'Attendee' : (inv.Role ?? 'Attendee'),
       }));
+
+      const passcode =
+        event.Draft.AccessPolicy === 'Passcode'
+          ? event.Draft.Passcode?.trim() || undefined
+          : undefined;
 
       const createInput: CreateMeetingInput = {
         Title: event.Draft.Title.trim(),
@@ -203,7 +209,7 @@ export class MJMeetSchedulePanelComponent extends BaseAngularComponent {
         ScheduledEndAt: event.ResolvedEndUtc,
         AccessPolicy: event.Draft.AccessPolicy,
         WaitingRoomEnabled: event.Draft.WaitingRoomEnabled,
-        Passcode: event.Draft.Passcode?.trim() || undefined,
+        Passcode: passcode,
         RecordingPolicy: event.Draft.RecordingPolicy,
         ChatPolicy: event.Draft.ChatPolicy,
         ScreenSharePolicy: event.Draft.ScreenSharePolicy,
@@ -223,6 +229,9 @@ export class MJMeetSchedulePanelComponent extends BaseAngularComponent {
       const joinUrl = created.JoinCode
         ? FormatMeetingJoinUrl(created.JoinCode, this.PublicBaseUrl)
         : null;
+      const organizerEmail = this.ProviderToUse?.CurrentUser?.Email?.trim() || null;
+      const organizerName =
+        this.ProviderToUse?.CurrentUser?.Name?.trim() || created.HostUserName?.trim() || null;
       const icsContent = BuildMeetingIcs({
         Uid: `${created.ID}@mj-meet`,
         Title: created.Title,
@@ -232,10 +241,10 @@ export class MJMeetSchedulePanelComponent extends BaseAngularComponent {
         JoinUrl: joinUrl,
         DialInPhoneNumber: created.DialInPhoneNumber ?? event.Draft.DialInPhoneNumber ?? null,
         DialInCode: created.DialInCode ?? event.Draft.DialInCode ?? null,
-        PasscodeHint:
-          event.Draft.AccessPolicy === 'Passcode'
-            ? event.Draft.Passcode?.trim() || null
-            : null,
+        PasscodeHint: passcode ?? null,
+        Organizer: organizerEmail
+          ? { Email: organizerEmail, DisplayName: organizerName }
+          : null,
         Attendees: event.Draft.Invitees.map((inv) => ({
           Email: inv.Email,
           DisplayName: inv.DisplayName ?? null,
@@ -255,16 +264,22 @@ export class MJMeetSchedulePanelComponent extends BaseAngularComponent {
 
       let inviteSent = false;
       if (this.SendCalendarInvites && this.InviteSender && event.Draft.Invitees.length > 0) {
-        const delivery = await this.InviteSender({
-          Meeting: created,
-          IcsContent: icsContent,
-          FileName: fileName,
-          Recipients: event.Draft.Invitees,
-        });
-        inviteSent = delivery.Success;
-        this.InviteStatusMessage = delivery.Success
-          ? `Calendar invite sent to ${event.Draft.Invitees.length} recipient(s).`
-          : delivery.ErrorMessage || 'Meeting saved, but calendar invite email delivery failed.';
+        try {
+          const delivery = await this.InviteSender({
+            Meeting: created,
+            IcsContent: icsContent,
+            FileName: fileName,
+            Recipients: event.Draft.Invitees,
+          });
+          inviteSent = delivery.Success;
+          this.InviteStatusMessage = delivery.Success
+            ? `Calendar invite sent to ${event.Draft.Invitees.length} recipient(s).`
+            : delivery.ErrorMessage || 'Meeting saved, but calendar invite email delivery failed.';
+        } catch (inviteErr) {
+          inviteSent = false;
+          const inviteMsg = inviteErr instanceof Error ? inviteErr.message : String(inviteErr);
+          this.InviteStatusMessage = `Meeting saved, but calendar invite delivery failed: ${inviteMsg}`;
+        }
       }
 
       this.AfterSchedule.emit(

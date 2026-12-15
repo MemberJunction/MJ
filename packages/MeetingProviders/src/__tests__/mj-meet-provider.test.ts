@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     RunView,
@@ -10,6 +13,7 @@ import {
     MEETING_PROVIDER_IDS,
     type MJFileEntity,
     type MJMeetingEntity,
+    type MJMeetingParticipantEntity,
     type MJMeetingProviderEntity,
 } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
@@ -31,6 +35,8 @@ import {
     type ITranscriptPersistenceStore,
 } from '../index.js';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+
 function makeUser(id: string, email: string, type: string = 'User'): UserInfo {
     return { ID: id, Email: email, Name: email, Type: type } as UserInfo;
 }
@@ -49,7 +55,7 @@ function makeMJMeetProviderEntity(
         TranscriptDriverClass: 'MJMeetTranscriptSource',
         DefaultConfiguration: JSON.stringify({
             publicBaseUrl: 'https://app.mj.dev',
-            defaultAccessPolicy: 'Open',
+            defaultAccessPolicy: 'AuthenticatedOnly',
             defaultWaitingRoomEnabled: false,
             defaultRecordingPolicy: 'Allowed',
         }),
@@ -84,9 +90,29 @@ interface FakeMeetingRecord {
     EndedAt: Date | null;
 }
 
-function createFakeMetadataProvider(store: Map<string, FakeMeetingRecord>): IMetadataProvider {
+interface FakeParticipantRecord {
+    ID: string;
+    MeetingID: string;
+    UserID: string | null;
+    ExternalEmail: string | null;
+    ExternalName: string | null;
+    Role: MJMeetingParticipantEntity['Role'];
+    InviteStatus: MJMeetingParticipantEntity['InviteStatus'];
+}
+
+interface FakeProviderOptions {
+    failHostParticipantSave?: boolean;
+    meetingsEntityId?: string;
+}
+
+function createFakeMetadataProvider(
+    store: Map<string, FakeMeetingRecord>,
+    participants: FakeParticipantRecord[] = [],
+    options: FakeProviderOptions = {}
+): IMetadataProvider {
     let nextSeq = 1;
-    const buildEntityProxy = (backing?: FakeMeetingRecord): MJMeetingEntity => {
+    let nextParticipantSeq = 1;
+    const buildMeetingProxy = (backing?: FakeMeetingRecord): MJMeetingEntity => {
         const state: FakeMeetingRecord = backing ?? {
             ID: `00000000-0000-4000-8000-${String(nextSeq++).padStart(12, '0')}`,
             Title: '',
@@ -97,7 +123,7 @@ function createFakeMetadataProvider(store: Map<string, FakeMeetingRecord>): IMet
             ScheduledStartAt: null,
             ScheduledEndAt: null,
             JoinCode: null,
-            AccessPolicy: 'Open',
+            AccessPolicy: 'AuthenticatedOnly',
             WaitingRoomEnabled: false,
             RecordingPolicy: 'Allowed',
             AllowPhoneDialIn: false,
@@ -153,14 +179,60 @@ function createFakeMetadataProvider(store: Map<string, FakeMeetingRecord>): IMet
                 store.set(snapshot.ID.toLowerCase(), snapshot);
                 return true;
             },
+            async Delete() {
+                store.delete(entity.ID.toLowerCase());
+                return true;
+            },
         };
         return entity as unknown as MJMeetingEntity;
     };
 
+    const buildParticipantProxy = (): MJMeetingParticipantEntity => {
+        const entity = {
+            ID: `10000000-0000-4000-8000-${String(nextParticipantSeq++).padStart(12, '0')}`,
+            MeetingID: '',
+            UserID: null as string | null,
+            ExternalEmail: null as string | null,
+            ExternalName: null as string | null,
+            Role: 'Attendee' as MJMeetingParticipantEntity['Role'],
+            InviteStatus: 'Invited' as MJMeetingParticipantEntity['InviteStatus'],
+            LatestResult: { CompleteMessage: '' },
+            NewRecord() {
+                // initialized above
+            },
+            async Save() {
+                if (options.failHostParticipantSave && entity.Role === 'Host') {
+                    entity.LatestResult = { CompleteMessage: 'Simulated host participant save error' };
+                    return false;
+                }
+                participants.push({
+                    ID: entity.ID,
+                    MeetingID: entity.MeetingID,
+                    UserID: entity.UserID,
+                    ExternalEmail: entity.ExternalEmail,
+                    ExternalName: entity.ExternalName,
+                    Role: entity.Role,
+                    InviteStatus: entity.InviteStatus,
+                });
+                return true;
+            },
+        };
+        return entity as unknown as MJMeetingParticipantEntity;
+    };
+
     return {
+        EntityByName: (name: string) => {
+            if (name === 'MJ: Meetings' && options.meetingsEntityId) {
+                return { ID: options.meetingsEntityId, Name: 'MJ: Meetings' };
+            }
+            return undefined;
+        },
         GetEntityObject: async <T>(entityName: string): Promise<T> => {
             if (entityName === 'MJ: Meetings') {
-                return buildEntityProxy() as unknown as T;
+                return buildMeetingProxy() as unknown as T;
+            }
+            if (entityName === 'MJ: Meeting Participants') {
+                return buildParticipantProxy() as unknown as T;
             }
             if (entityName === 'MJ: Files') {
                 const fileEntity = {
@@ -183,7 +255,9 @@ function createFakeMetadataProvider(store: Map<string, FakeMeetingRecord>): IMet
 describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () => {
     const hostUser = makeUser('11111111-1111-4111-8111-111111111111', 'host@mj.dev');
     const otherUser = makeUser('22222222-2222-4222-8222-222222222222', 'other@mj.dev');
+    const internalAttendeeUser = makeUser('55555555-5555-4555-8555-555555555555', 'teammate@mj.dev');
     const providerEntity = makeMJMeetProviderEntity();
+    const activePhoneId = '44444444-4444-4444-8444-444444444444';
 
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -192,6 +266,28 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
 
     afterEach(() => {
         vi.restoreAllMocks();
+    });
+
+    it('enforces layering: MeetingProviders has no livekit-room-core dependency and ServerBootstrap manifests exclude ai-realtime-client (P1-8)', () => {
+        const pkgJson = JSON.parse(
+            fs.readFileSync(path.join(REPO_ROOT, 'packages/MeetingProviders/package.json'), 'utf-8')
+        ) as { dependencies?: Record<string, string> };
+        expect(pkgJson.dependencies?.['@memberjunction/livekit-room-core']).toBeUndefined();
+
+        const serverManifest = fs.readFileSync(
+            path.join(REPO_ROOT, 'packages/ServerBootstrap/src/generated/mj-class-registrations.ts'),
+            'utf-8'
+        );
+        const liteManifest = fs.readFileSync(
+            path.join(REPO_ROOT, 'packages/ServerBootstrapLite/src/generated/mj-class-registrations.ts'),
+            'utf-8'
+        );
+        expect(serverManifest).not.toContain('@memberjunction/ai-realtime-client');
+        expect(liteManifest).not.toContain('@memberjunction/ai-realtime-client');
+        expect(serverManifest).toContain('MJMeetProvider');
+        expect(serverManifest).toContain('MJMeetTranscriptSource');
+        expect(liteManifest).toContain('MJMeetProvider');
+        expect(liteManifest).toContain('MJMeetTranscriptSource');
     });
 
     it('resolves MJMeetProvider and MJMeetTranscriptSource via ClassFactory and reports RequiresProviderCredentials accurately', () => {
@@ -264,17 +360,110 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
         ).toBe(false);
     });
 
-    it('creates, retrieves, updates, and cancels Core MJ: Meetings with provenance, JoinCode, and tel:+1...,,PIN# dial-in', async () => {
+    it('defaults AccessPolicy to AuthenticatedOnly and rejects Passcode policy without hashed passcode (P1-1)', async () => {
         const store = new Map<string, FakeMeetingRecord>();
-        const fakeMd = createFakeMetadataProvider(store);
+        const participants: FakeParticipantRecord[] = [];
+        const fakeMd = createFakeMetadataProvider(store, participants);
 
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
-                const match = params.ExtraFilter?.match(/JoinCode = '([^']+)'/);
-                if (match) {
-                    const code = match[1];
-                    const found = [...store.values()].filter((m) => m.JoinCode === code);
-                    return { Success: true, Results: found } as RunViewResult;
+            RunView: vi.fn(async () => ({ Success: true, Results: [] } as RunViewResult)),
+        } as unknown as RunView);
+
+        const driver = new MJMeetProvider();
+        const startsAt = new Date('2026-12-20T16:00:00.000Z');
+        const endsAt = new Date('2026-12-20T16:45:00.000Z');
+
+        // Default when provider DefaultConfiguration omits defaultAccessPolicy
+        const bareProvider = makeMJMeetProviderEntity({ DefaultConfiguration: '{}' });
+        const created = await driver.CreateMeeting(
+            bareProvider,
+            {
+                Title: 'Secure Default Meeting',
+                StartsAt: startsAt,
+                EndsAt: endsAt,
+            },
+            hostUser,
+            { MetadataProvider: fakeMd }
+        );
+        const persisted = store.get(created.ProviderMeetingID.toLowerCase());
+        expect(persisted?.AccessPolicy).toBe('AuthenticatedOnly');
+        expect(persisted?.AllowPhoneDialIn).toBe(false);
+        expect(persisted?.DialInPhoneNumberID).toBeNull();
+        expect(persisted?.DialInCode).toBeNull();
+
+        // Passcode on CreateMeeting MUST be rejected
+        await expect(
+            driver.CreateMeeting(
+                providerEntity,
+                {
+                    Title: 'Invalid Passcode Meeting',
+                    StartsAt: startsAt,
+                    EndsAt: endsAt,
+                    AccessPolicy: 'Passcode',
+                },
+                hostUser,
+                { MetadataProvider: fakeMd }
+            )
+        ).rejects.toMatchObject({
+            name: 'MeetingProviderOperationError',
+            Code: 'INVALID_INPUT',
+        });
+
+        // Passcode on UpdateMeeting MUST also be rejected
+        await expect(
+            driver.UpdateMeeting(
+                providerEntity,
+                created.ProviderMeetingID,
+                {
+                    Title: 'Escalated to Passcode',
+                    StartsAt: startsAt,
+                    EndsAt: endsAt,
+                    AccessPolicy: 'Passcode',
+                },
+                hostUser,
+                { MetadataProvider: fakeMd }
+            )
+        ).rejects.toMatchObject({
+            name: 'MeetingProviderOperationError',
+            Code: 'INVALID_INPUT',
+        });
+    });
+
+    it('ignores caller DialInCode, allocates server-generated unique PIN, writes Host + Attendee participants, and supports update/cancel (P1-2, P1-3)', async () => {
+        const store = new Map<string, FakeMeetingRecord>();
+        const participants: FakeParticipantRecord[] = [];
+        const fakeMd = createFakeMetadataProvider(store, participants);
+        let dialInPinProbes = 0;
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Phone Numbers') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: activePhoneId, Number: '+15552345678' }],
+                    } as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Users') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: internalAttendeeUser.ID, Email: internalAttendeeUser.Email }],
+                    } as RunViewResult;
+                }
+                if (params.EntityName === 'MJ: Meetings') {
+                    if (params.ExtraFilter?.includes('DialInCode =')) {
+                        dialInPinProbes++;
+                        // Simulate one PIN collision on first probe, clean on second
+                        if (dialInPinProbes === 1) {
+                            return { Success: true, Results: [{ ID: 'existing-active-meeting' }] } as RunViewResult;
+                        }
+                        return { Success: true, Results: [] } as RunViewResult;
+                    }
+                    const match = params.ExtraFilter?.match(/JoinCode = '([^']+)'/);
+                    if (match) {
+                        const code = match[1];
+                        const found = [...store.values()].filter((m) => m.JoinCode === code);
+                        return { Success: true, Results: found } as RunViewResult;
+                    }
                 }
                 return { Success: true, Results: [] } as RunViewResult;
             }),
@@ -298,13 +487,18 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
                 TimeZone: 'America/New_York',
                 SourceEntityID: '33333333-3333-4333-8333-333333333333',
                 SourceRecordID: 'DEAL-9001',
-                AccessPolicy: 'Passcode',
+                AccessPolicy: 'InvitedOnly',
                 WaitingRoomEnabled: true,
                 RecordingPolicy: 'Automatic',
                 AllowPhoneDialIn: true,
-                DialInPhoneNumberID: '44444444-4444-4444-8444-444444444444',
-                DialInPhoneNumber: '+1 (555) 234-5678',
-                DialInCode: '654321',
+                // Caller tries to supply a hijack PIN — MUST be ignored
+                DialInCode: '000000',
+                Attendees: [
+                    { Email: hostUser.Email, FullName: 'Duplicate Host' },
+                    { Email: internalAttendeeUser.Email, FullName: 'Teammate' },
+                    { Email: 'guest@partner.example', FullName: 'External Partner' },
+                    { Email: 'GUEST@partner.example', FullName: 'Duplicate External' },
+                ],
             },
             hostUser,
             { CredentialResolver: fakeResolver, MetadataProvider: fakeMd }
@@ -314,7 +508,6 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
         expect(created.CredentialMode).toBe('Native');
         expect(created.MeetingProviderID).toBe(MEETING_PROVIDER_IDS.MJ_MEET);
         expect(created.JoinURL).toMatch(/^https:\/\/app\.mj\.dev\/meet\/[A-Z0-9]{10}$/);
-        expect(created.DialInDetails).toContain('tel:+15552345678,,654321#');
 
         const persisted = store.get(created.ProviderMeetingID.toLowerCase());
         expect(persisted).toBeDefined();
@@ -322,6 +515,36 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
         expect(persisted?.SourceEntityID).toBe('33333333-3333-4333-8333-333333333333');
         expect(persisted?.SourceRecordID).toBe('DEAL-9001');
         expect(persisted?.WaitingRoomEnabled).toBe(true);
+        expect(persisted?.AccessPolicy).toBe('InvitedOnly');
+        expect(persisted?.AllowPhoneDialIn).toBe(true);
+        expect(persisted?.DialInPhoneNumberID).toBe(activePhoneId);
+        expect(persisted?.DialInCode).toMatch(/^\d{6}$/);
+        expect(persisted?.DialInCode).not.toBe('000000');
+        expect(dialInPinProbes).toBe(2);
+        expect(created.DialInDetails).toContain(`tel:+15552345678,,${persisted!.DialInCode}#`);
+
+        // Verify Host + internal Attendee + external Guest participant rows were written
+        expect(participants).toHaveLength(3);
+        expect(participants[0]).toMatchObject({
+            MeetingID: created.ProviderMeetingID,
+            UserID: hostUser.ID,
+            Role: 'Host',
+            InviteStatus: 'Accepted',
+        });
+        expect(participants[1]).toMatchObject({
+            MeetingID: created.ProviderMeetingID,
+            UserID: internalAttendeeUser.ID,
+            Role: 'Attendee',
+            InviteStatus: 'Invited',
+        });
+        expect(participants[2]).toMatchObject({
+            MeetingID: created.ProviderMeetingID,
+            UserID: null,
+            ExternalEmail: 'guest@partner.example',
+            ExternalName: 'External Partner',
+            Role: 'Attendee',
+            InviteStatus: 'Invited',
+        });
 
         // Populate DialInPhoneNumber view field as SQL view would
         if (persisted) {
@@ -333,10 +556,10 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
             MetadataProvider: fakeMd,
         });
         expect(fetched?.Title).toBe('Deal Review Call');
-        expect(fetched?.DialInTelUri).toBe('tel:+15552345678,,654321#');
+        expect(fetched?.DialInTelUri).toBe(`tel:+15552345678,,${persisted!.DialInCode}#`);
         expect(fetched?.SourceRecordID).toBe('DEAL-9001');
 
-        // Update by host succeeds
+        // Update disabling phone dial-in MUST clear both DialInPhoneNumberID and DialInCode
         await driver.UpdateMeeting(
             providerEntity,
             created.ProviderMeetingID,
@@ -344,13 +567,17 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
                 Title: 'Deal Review Call (Updated)',
                 StartsAt: new Date('2026-12-20T17:00:00.000Z'),
                 EndsAt: new Date('2026-12-20T17:30:00.000Z'),
+                AllowPhoneDialIn: false,
+                DialInCode: '999999',
             },
             hostUser,
             { CredentialResolver: fakeResolver, MetadataProvider: fakeMd }
         );
-        expect(store.get(created.ProviderMeetingID.toLowerCase())?.Title).toBe(
-            'Deal Review Call (Updated)'
-        );
+        const updated = store.get(created.ProviderMeetingID.toLowerCase());
+        expect(updated?.Title).toBe('Deal Review Call (Updated)');
+        expect(updated?.AllowPhoneDialIn).toBe(false);
+        expect(updated?.DialInPhoneNumberID).toBeNull();
+        expect(updated?.DialInCode).toBeNull();
 
         // Update by non-host non-Owner fails closed
         await expect(
@@ -374,6 +601,56 @@ describe('MJMeetProvider & BaseMeetingProvider.RequiresProviderCredentials', () 
         });
         expect(store.get(created.ProviderMeetingID.toLowerCase())?.Status).toBe('Cancelled');
     });
+
+    it('fails closed when AllowPhoneDialIn is true with no active phone number and rolls back meeting if host participant save fails (P1-2, P1-3)', async () => {
+        const store = new Map<string, FakeMeetingRecord>();
+        const fakeMd = createFakeMetadataProvider(store, [], { failHostParticipantSave: true });
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async () => ({ Success: true, Results: [] } as RunViewResult)),
+        } as unknown as RunView);
+
+        const driver = new MJMeetProvider();
+        const startsAt = new Date('2026-12-20T16:00:00.000Z');
+        const endsAt = new Date('2026-12-20T16:45:00.000Z');
+
+        // AllowPhoneDialIn=true with 0 active phone numbers -> NOT_CONFIGURED before saving meeting
+        await expect(
+            driver.CreateMeeting(
+                providerEntity,
+                {
+                    Title: 'No Phone Line Meeting',
+                    StartsAt: startsAt,
+                    EndsAt: endsAt,
+                    AllowPhoneDialIn: true,
+                },
+                hostUser,
+                { MetadataProvider: fakeMd }
+            )
+        ).rejects.toMatchObject({
+            name: 'MeetingProviderOperationError',
+            Code: 'NOT_CONFIGURED',
+        });
+        expect(store.size).toBe(0);
+
+        // Host participant save failure rolls back (deletes) the newly created meeting
+        await expect(
+            driver.CreateMeeting(
+                providerEntity,
+                {
+                    Title: 'Rollback Test Meeting',
+                    StartsAt: startsAt,
+                    EndsAt: endsAt,
+                },
+                hostUser,
+                { MetadataProvider: fakeMd }
+            )
+        ).rejects.toMatchObject({
+            name: 'MeetingProviderOperationError',
+            Code: 'PROVIDER_ERROR',
+        });
+        expect(store.size).toBe(0);
+    });
 });
 
 describe('MJMeetTranscriptSource', () => {
@@ -384,14 +661,89 @@ describe('MJMeetTranscriptSource', () => {
         vi.restoreAllMocks();
     });
 
-    it('retrieves Core MJ: Transcripts and MJ: Transcript Segments without OAuth lookup and resolves MJ Storage recording URLs', async () => {
+    it('returns NotReady and never caches partial Streaming/Processing/Failed transcripts (P1-4)', async () => {
         const meetingId = 'aaaaaaaa-1111-4111-8111-111111111111';
         const transcriptId = 'bbbbbbbb-2222-4222-8222-222222222222';
         const store = new Map<string, FakeMeetingRecord>();
         const fakeMd = createFakeMetadataProvider(store);
 
+        for (const nonReadyStatus of ['Streaming', 'Processing', 'Pending', 'Failed'] as const) {
+            vi.restoreAllMocks();
+            vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+                RunView: vi.fn(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Meetings') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: meetingId,
+                                    Title: 'Live Call In Progress',
+                                    Status: nonReadyStatus === 'Streaming' ? 'Live' : 'Ended',
+                                    JoinCode: 'LIVE234567',
+                                    TranscriptID: transcriptId,
+                                    CaptionsFileID: 'FILE-CAPTIONS-1',
+                                    ConversationID: null,
+                                    StartedAt: new Date('2026-12-15T15:00:00.000Z'),
+                                    EndedAt: null,
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    if (params.EntityName === 'MJ: Transcripts') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: transcriptId,
+                                    Title: 'Partial Transcript',
+                                    LanguageCode: 'en-US',
+                                    DurationMs: 5000,
+                                    Status: nonReadyStatus,
+                                    ActiveTranscriptionRunID: nonReadyStatus === 'Pending' ? null : 'RUN-PARTIAL',
+                                },
+                            ],
+                        } as RunViewResult;
+                    }
+                    return { Success: true, Results: [] } as RunViewResult;
+                }),
+            } as unknown as RunView);
+
+            const persistSpy = vi.fn();
+            const fakePersistence: ITranscriptPersistenceStore = {
+                FindExistingByExternalKey: vi.fn().mockResolvedValue(null),
+                PersistTranscript: persistSpy,
+            };
+
+            // Zero-arg constructor (ClassFactory path) must respect options.MetadataProvider
+            const source = new MJMeetTranscriptSource();
+            const result = await source.RetrieveAndPersist(
+                { JoinUrl: 'https://app.mj.dev/meet/LIVE234567', MeetingProviderID: MEETING_PROVIDER_IDS.MJ_MEET },
+                providerEntity,
+                hostUser,
+                {
+                    PersistenceStore: fakePersistence,
+                    MetadataProvider: fakeMd,
+                    Retry: { MaxAttempts: 1, InitialDelayMs: 0 },
+                }
+            );
+
+            expect(result.Status).toBe('NotReady');
+            expect(result.TranscriptID).toBeNull();
+            expect(persistSpy).not.toHaveBeenCalled();
+        }
+    });
+
+    it('returns finalized Ready native transcript directly with run-scoped key and filters fallback lookup by HostEntityID + OrderBy (P1-4)', async () => {
+        const meetingId = 'aaaaaaaa-1111-4111-8111-111111111111';
+        const transcriptId = 'bbbbbbbb-2222-4222-8222-222222222222';
+        const meetingsEntityId = 'eeeeeeee-0000-4000-8000-000000000001';
+        const store = new Map<string, FakeMeetingRecord>();
+        const fakeMd = createFakeMetadataProvider(store, [], { meetingsEntityId });
+
+        const runViewCalls: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string }> = [];
         vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-            RunView: vi.fn(async (params: { EntityName: string }) => {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; OrderBy?: string }) => {
+                runViewCalls.push(params);
                 if (params.EntityName === 'MJ: Meetings') {
                     return {
                         Success: true,
@@ -399,8 +751,9 @@ describe('MJMeetTranscriptSource', () => {
                             {
                                 ID: meetingId,
                                 Title: 'Weekly Engineering Sync',
+                                Status: 'Ended',
                                 JoinCode: 'ABCD234567',
-                                TranscriptID: transcriptId,
+                                TranscriptID: null, // Exercises fallback HostEntityID + HostRecordID + OrderBy lookup
                                 CaptionsFileID: 'FILE-CAPTIONS-1',
                                 ConversationID: null,
                                 StartedAt: new Date('2026-12-15T15:00:00.000Z'),
@@ -419,7 +772,7 @@ describe('MJMeetTranscriptSource', () => {
                                 LanguageCode: 'en-US',
                                 DurationMs: 42000,
                                 Status: 'Ready',
-                                ActiveTranscriptionRunID: 'RUN-1',
+                                ActiveTranscriptionRunID: 'RUN-2',
                             },
                         ],
                     } as RunViewResult;
@@ -455,20 +808,14 @@ describe('MJMeetTranscriptSource', () => {
         const fakeCredResolver: IMeetingCredentialResolver = {
             ResolveForProvider: resolveCredSpy,
         };
+        const persistSpy = vi.fn();
         const fakePersistence: ITranscriptPersistenceStore = {
             FindExistingByExternalKey: vi.fn().mockResolvedValue(null),
-            PersistTranscript: vi.fn(async (input) => ({
-                TranscriptID: transcriptId,
-                TranscriptionRunID: 'RUN-PERSIST-1',
-                SegmentCount: input.Parsed.Segments.length,
-                WordCount: input.Parsed.WordCount,
-                DurationMs: input.Parsed.DurationMs,
-                Speakers: input.Parsed.Speakers,
-                PlainText: input.Parsed.PlainText,
-            })),
+            PersistTranscript: persistSpy,
         };
 
-        const source = new MJMeetTranscriptSource(fakeMd);
+        // Zero-arg constructor exercises options.MetadataProvider threading
+        const source = new MJMeetTranscriptSource();
         const result = await source.RetrieveAndPersist(
             {
                 JoinUrl: 'https://app.mj.dev/meet/ABCD234567',
@@ -485,11 +832,25 @@ describe('MJMeetTranscriptSource', () => {
         );
 
         expect(resolveCredSpy).not.toHaveBeenCalled();
+        expect(persistSpy).not.toHaveBeenCalled();
         expect(result.Status).toBe('Ready');
+        expect(result.TranscriptID).toBe(transcriptId);
+        expect(result.TranscriptionRunID).toBe('RUN-2');
+        expect(result.ExternalTranscriptKey).toBe(
+            `mj-meet:${meetingId}:transcript:${transcriptId}:run:RUN-2`
+        );
         expect(result.SegmentCount).toBe(2);
         expect(result.Speakers).toEqual(['Alice', 'Bob']);
         expect(result.PlainText).toContain('Alice: Welcome to the weekly engineering sync.');
         expect(result.PlainText).toContain('Bob: All Slice 8 widgets are passing cleanly.');
+
+        // Verify fallback MJ: Transcripts lookup filtered by HostEntityID, Status = 'Ready', ActiveTranscriptionRunID, and deterministic OrderBy
+        const transcriptQuery = runViewCalls.find((c) => c.EntityName === 'MJ: Transcripts');
+        expect(transcriptQuery?.ExtraFilter).toContain(`HostEntityID = '${meetingsEntityId}'`);
+        expect(transcriptQuery?.ExtraFilter).toContain(`HostRecordID = '${meetingId}'`);
+        expect(transcriptQuery?.ExtraFilter).toContain("Status = 'Ready'");
+        expect(transcriptQuery?.ExtraFilter).toContain('ActiveTranscriptionRunID IS NOT NULL');
+        expect(transcriptQuery?.OrderBy).toBe('__mj_CreatedAt DESC');
 
         // Verify FetchRecordingCatalog resolves MJ Storage URLs strictly under contextUser
         vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue();
@@ -504,13 +865,14 @@ describe('MJMeetTranscriptSource', () => {
         const catalog = await source.FetchRecordingCatalog(
             { ExternalMeetingID: meetingId },
             null,
-            hostUser
+            hostUser,
+            null,
+            fakeMd
         );
         expect(catalog).toHaveLength(1);
         expect(catalog[0].DownloadUrl).toBe('https://storage.mj.dev/signed/captions.vtt');
         expect(catalog[0].MediaKind).toBe('transcript');
 
-        // Confirm MJFileEntity type import stays used cleanly
         const sampleFileCheck: Pick<MJFileEntity, 'ID'> = { ID: catalog[0].ProviderRecordingID };
         expect(sampleFileCheck.ID).toBe('FILE-CAPTIONS-1');
     });

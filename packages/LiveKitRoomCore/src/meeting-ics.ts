@@ -163,25 +163,33 @@ export function BuildMeetingIcs(input: MeetingIcsInput): string {
 
   const method: MeetingIcsMethod = input.Method ?? 'REQUEST';
   const status: MeetingIcsStatus = input.Status ?? (method === 'CANCEL' ? 'CANCELLED' : 'CONFIRMED');
-  const sequence = Math.max(0, Math.floor(input.Sequence ?? 0));
+  const rawSeq = input.Sequence;
+  const sequence =
+    typeof rawSeq === 'number' && Number.isFinite(rawSeq) ? Math.max(0, Math.floor(rawSeq)) : 0;
   const dtStamp = input.DtStamp ? FormatIcsUtcTimestamp(input.DtStamp) : FormatIcsUtcTimestamp(new Date());
-  const prodId = (input.ProdId ?? '').trim() || DEFAULT_ICS_PROD_ID;
+  const prodId = sanitizeHeaderToken(input.ProdId ?? '') || DEFAULT_ICS_PROD_ID;
   const location = (input.Location ?? input.JoinUrl ?? '').trim();
   const description = composeIcsDescription(input);
+  const hasOrganizer = Boolean(input.Organizer?.Email?.trim());
 
   const rawLines: string[] = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     `PRODID:${prodId}`,
     'CALSCALE:GREGORIAN',
-    `METHOD:${method}`,
+  ];
+  // RFC-5546 §3.2.2 / §3.2.5: iTIP METHOD:REQUEST and METHOD:CANCEL require ORGANIZER.
+  if (hasOrganizer) {
+    rawLines.push(`METHOD:${method}`);
+  }
+  rawLines.push(
     'BEGIN:VEVENT',
-    `UID:${sanitizeHeaderToken(uid)}`,
+    `UID:${EscapeIcsText(sanitizeHeaderToken(uid))}`,
     `DTSTAMP:${dtStamp}`,
     `DTSTART:${FormatIcsUtcTimestamp(startsAt)}`,
     `DTEND:${FormatIcsUtcTimestamp(endsAt)}`,
     `SUMMARY:${EscapeIcsText(title)}`,
-  ];
+  );
 
   if (description) {
     rawLines.push(`DESCRIPTION:${EscapeIcsText(description)}`);
@@ -257,5 +265,5 @@ function sanitizeParamValue(value: string | null | undefined): string {
 }
 
 function sanitizeHeaderToken(value: string): string {
-  return value.replace(/[\r\n]/g, '').trim();
+  return value.replace(/[\r\n\u0000-\u001F\u007F]/g, '').trim();
 }

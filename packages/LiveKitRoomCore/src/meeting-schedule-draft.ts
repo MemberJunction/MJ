@@ -122,6 +122,11 @@ export const COMMON_MEETING_TIMEZONES: readonly string[] = [
 ];
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** Matches ISO-8601 wall-clock date/time strings without a trailing timezone designator. */
+const WALL_CLOCK_DATE_TIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/;
+/** Detects an explicit timezone offset suffix (`Z`, `z`, `+HH:MM`, `-HH:MM`, `+HHMM`, `-HHMM`). */
+const EXPLICIT_TZ_SUFFIX_PATTERN = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * Checks whether `timeZone` is a valid IANA timezone identifier supported by `Intl.DateTimeFormat`.
@@ -160,6 +165,88 @@ export function ComputeMeetingEndDate(startAt: Date, durationMinutes: number): D
 }
 
 /**
+ * Converts a wall-clock date/time string (`YYYY-MM-DDTHH:mm[:ss[.SSS]]`) interpreted in the given
+ * IANA `timeZone` into its exact UTC `Date`, using pure `Intl.DateTimeFormat` offset math with
+ * two-pass DST transition refinement (zero external dependencies).
+ *
+ * If `localDateTimeStr` already carries an explicit timezone designator (`Z` or `±HH:MM`), it is
+ * parsed directly as that anchored UTC instant. Returns `null` for invalid dates or timezones.
+ */
+export function LocalDateTimeInTimeZoneToUtc(
+  localDateTimeStr: string | null | undefined,
+  timeZone: string | null | undefined,
+): Date | null {
+  const raw = (localDateTimeStr ?? '').trim();
+  if (!raw) {
+    return null;
+  }
+  if (EXPLICIT_TZ_SUFFIX_PATTERN.test(raw)) {
+    const anchored = new Date(raw);
+    return Number.isFinite(anchored.getTime()) ? anchored : null;
+  }
+
+  const tz = (timeZone ?? '').trim();
+  if (!IsValidIanaTimeZone(tz)) {
+    return null;
+  }
+
+  const match = raw.match(WALL_CLOCK_DATE_TIME_PATTERN);
+  if (!match) {
+    const fallback = new Date(raw);
+    return Number.isFinite(fallback.getTime()) ? fallback : null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  const millisecond = match[7] ? Number(match[7].padEnd(3, '0')) : 0;
+
+  if (!isValidCalendarComponents(year, month, day, hour, minute, second)) {
+    return null;
+  }
+
+  const targetWallMs = Date.UTC(year, month - 1, day, hour, minute, second, millisecond);
+  const pass1Offset = computeTimeZoneOffsetMs(targetWallMs, tz);
+  if (pass1Offset === null) {
+    return null;
+  }
+  const candidate1 = targetWallMs - pass1Offset;
+  const pass2Offset = computeTimeZoneOffsetMs(candidate1, tz);
+  const finalUtcMs = targetWallMs - (pass2Offset ?? pass1Offset);
+  return new Date(finalUtcMs);
+}
+
+/**
+ * Formats an instant `Date` into `YYYY-MM-DDTHH:mm` in the specified IANA `timeZone`
+ * for `<input type="datetime-local">`. Falls back to local formatting when `timeZone` is invalid.
+ */
+export function FormatDateTimeInTimeZone(
+  date: Date,
+  timeZone: string | null | undefined,
+): string {
+  if (!Number.isFinite(date.getTime())) {
+    return '';
+  }
+  const tz = (timeZone ?? '').trim();
+  if (!IsValidIanaTimeZone(tz)) {
+    return FormatDateTimeLocalValue(date, false);
+  }
+  const parts = extractZonedParts(date, tz);
+  if (!parts) {
+    return FormatDateTimeLocalValue(date, false);
+  }
+  const year = String(parts.year).padStart(4, '0');
+  const month = String(parts.month).padStart(2, '0');
+  const day = String(parts.day).padStart(2, '0');
+  const hour = String(parts.hour).padStart(2, '0');
+  const minute = String(parts.minute).padStart(2, '0');
+  return `${year}-${month}-${day}T${hour}:${minute}`;
+}
+
+/**
  * Formats a `Date` into `YYYY-MM-DDTHH:mm` suitable for `<input type="datetime-local">` using UTC
  * when `useUtc` is true or local time otherwise.
  */
@@ -191,7 +278,7 @@ export function CreateDefaultMeetingScheduleDraft(
     DurationMinutes: DEFAULT_MEETING_DURATION_MINUTES,
     EndAt: ComputeMeetingEndDate(slot, DEFAULT_MEETING_DURATION_MINUTES).toISOString(),
     TimeZone: detectedZone,
-    AccessPolicy: 'Open',
+    AccessPolicy: 'AuthenticatedOnly',
     Passcode: '',
     WaitingRoomEnabled: false,
     RecordingPolicy: 'Allowed',
@@ -295,12 +382,109 @@ function detectRuntimeTimeZone(): string {
   }
 }
 
-function parseDateInput(value: Date | string | null | undefined): Date | null {
+function parseDateInput(
+  value: Date | string | null | undefined,
+  timeZone?: string | null,
+): Date | null {
   if (!value) {
     return null;
   }
-  const parsed = value instanceof Date ? value : new Date(value);
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value : null;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (!EXPLICIT_TZ_SUFFIX_PATTERN.test(trimmed) && timeZone && IsValidIanaTimeZone(timeZone)) {
+    return LocalDateTimeInTimeZoneToUtc(trimmed, timeZone);
+  }
+  const parsed = new Date(trimmed);
   return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
+function isValidCalendarComponents(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+    return false;
+  }
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year &&
+    check.getUTCMonth() === month - 1 &&
+    check.getUTCDate() === day
+  );
+}
+
+function extractZonedParts(
+  date: Date,
+  timeZone: string,
+): { year: number; month: number; day: number; hour: number; minute: number; second: number } | null {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    const partMap = new Map<string, string>();
+    for (const part of formatter.formatToParts(date)) {
+      if (part.type !== 'literal') {
+        partMap.set(part.type, part.value);
+      }
+    }
+    const year = Number(partMap.get('year'));
+    const month = Number(partMap.get('month'));
+    const day = Number(partMap.get('day'));
+    const rawHour = Number(partMap.get('hour'));
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(partMap.get('minute'));
+    const second = Number(partMap.get('second'));
+    if (
+      !Number.isFinite(year) ||
+      !Number.isFinite(month) ||
+      !Number.isFinite(day) ||
+      !Number.isFinite(hour) ||
+      !Number.isFinite(minute) ||
+      !Number.isFinite(second)
+    ) {
+      return null;
+    }
+    return { year, month, day, hour, minute, second };
+  } catch {
+    return null;
+  }
+}
+
+function computeTimeZoneOffsetMs(utcMs: number, timeZone: string): number | null {
+  const probe = new Date(utcMs);
+  const parts = extractZonedParts(probe, timeZone);
+  if (!parts) {
+    return null;
+  }
+  const zonedAsUtcMs = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+    probe.getUTCMilliseconds(),
+  );
+  return zonedAsUtcMs - utcMs;
 }
 
 function validateTitle(title: string | undefined, errors: MeetingScheduleValidationError[]): void {
@@ -328,7 +512,7 @@ function validateScheduleWindow(
   draft: MeetingScheduleDraft,
   errors: MeetingScheduleValidationError[],
 ): { startDate: Date | null; endDate: Date | null } {
-  const startDate = parseDateInput(draft.StartAt);
+  const startDate = parseDateInput(draft.StartAt, draft.TimeZone);
   if (!startDate) {
     errors.push({ Field: 'StartAt', Message: 'A valid start date and time is required.' });
     return { startDate: null, endDate: null };
@@ -336,7 +520,7 @@ function validateScheduleWindow(
 
   let endDate: Date | null = null;
   if (draft.EndAt && draft.EndAt.trim().length > 0) {
-    endDate = parseDateInput(draft.EndAt);
+    endDate = parseDateInput(draft.EndAt, draft.TimeZone);
     if (!endDate) {
       errors.push({ Field: 'EndAt', Message: 'End time must be a valid date and time.' });
       return { startDate, endDate: null };

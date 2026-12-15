@@ -194,12 +194,18 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
   public FeedbackMessage: string | null = null;
 
   private readonly cdr = inject(ChangeDetectorRef);
+  private hasInitialized = false;
+  private loadRequestSeq = 0;
 
   ngOnInit(): void {
+    this.hasInitialized = true;
     void this.syncFromInputs();
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (!this.hasInitialized) {
+      return;
+    }
     if (changes['Meeting'] || changes['MeetingID'] || changes['PublicBaseUrl']) {
       void this.syncFromInputs();
     }
@@ -208,9 +214,11 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
   public async LoadMeeting(): Promise<void> {
     const id = this.MeetingID?.trim();
     if (!id) {
+      this.loadRequestSeq++;
       this.setMeeting(null);
       return;
     }
+    const requestId = ++this.loadRequestSeq;
     this.Loading = true;
     this.ErrorMessage = null;
     this.cdr.markForCheck();
@@ -218,6 +226,9 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
     try {
       const client = this.resolveMeetingClient();
       const loaded = await client.Meeting(id);
+      if (requestId !== this.loadRequestSeq) {
+        return;
+      }
       if (!loaded) {
         this.ErrorMessage = 'Meeting could not be found or is no longer accessible.';
         this.setMeeting(null);
@@ -225,11 +236,16 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
       }
       this.setMeeting(loaded);
     } catch (error) {
+      if (requestId !== this.loadRequestSeq) {
+        return;
+      }
       this.ErrorMessage = error instanceof Error ? error.message : String(error);
       this.setMeeting(null);
     } finally {
-      this.Loading = false;
-      this.cdr.markForCheck();
+      if (requestId === this.loadRequestSeq) {
+        this.Loading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -269,6 +285,7 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
 
   private async syncFromInputs(): Promise<void> {
     if (this.Meeting) {
+      this.loadRequestSeq++;
       this.ErrorMessage = null;
       this.Loading = false;
       this.setMeeting(this.Meeting);
@@ -278,6 +295,7 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
       await this.LoadMeeting();
       return;
     }
+    this.loadRequestSeq++;
     this.setMeeting(null);
   }
 

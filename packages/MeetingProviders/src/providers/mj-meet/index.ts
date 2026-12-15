@@ -3,6 +3,7 @@ import { MJMeetTranscriptSource } from './mj-meet-transcript-source.js';
 
 export * from './mj-meet-provider.js';
 export * from './mj-meet-transcript-source.js';
+export * from './mj-meet-url-helpers.js';
 
 /**
  * Tree-shaking retention helper ensuring {@link MJMeetProvider} and

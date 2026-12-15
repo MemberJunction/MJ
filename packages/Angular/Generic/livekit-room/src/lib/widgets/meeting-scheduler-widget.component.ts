@@ -14,7 +14,8 @@ import {
   BuildMeetingIcs,
   COMMON_MEETING_TIMEZONES,
   CreateDefaultMeetingScheduleDraft,
-  FormatDateTimeLocalValue,
+  FormatDateTimeInTimeZone,
+  LocalDateTimeInTimeZoneToUtc,
   MEETING_DURATION_PRESET_MINUTES,
   ValidateMeetingScheduleDraft,
   type MeetingScheduleAccessPolicy,
@@ -102,7 +103,8 @@ import {
               name="TimeZone"
               class="mj-msw__input"
               data-testid="scheduler-timezone-select"
-              [(ngModel)]="Draft.TimeZone">
+              [(ngModel)]="Draft.TimeZone"
+              (ngModelChange)="OnTimeZoneChanged($event)">
               @for (tz of EffectiveTimeZones; track tz) {
                 <option [value]="tz">{{ tz }}</option>
               }
@@ -482,13 +484,24 @@ export class MJMeetingSchedulerWidgetComponent implements OnInit, OnChanges {
 
   public OnStartAtLocalChanged(localValue: string): void {
     this.StartAtLocal = localValue;
-    const parsed = new Date(localValue);
-    if (Number.isFinite(parsed.getTime())) {
+    const parsed = LocalDateTimeInTimeZoneToUtc(localValue, this.Draft.TimeZone);
+    if (parsed) {
       this.Draft.StartAt = parsed.toISOString();
       this.Draft.EndAt = null;
     } else {
       this.Draft.StartAt = localValue;
       this.Draft.EndAt = null;
+    }
+  }
+
+  public OnTimeZoneChanged(timeZone: string): void {
+    this.Draft.TimeZone = timeZone;
+    if (this.StartAtLocal) {
+      const parsed = LocalDateTimeInTimeZoneToUtc(this.StartAtLocal, timeZone);
+      if (parsed) {
+        this.Draft.StartAt = parsed.toISOString();
+        this.Draft.EndAt = null;
+      }
     }
   }
 
@@ -598,10 +611,13 @@ export class MJMeetingSchedulerWidgetComponent implements OnInit, OnChanges {
       Invitees: [...(this.InitialDraft?.Invitees ?? defaults.Invitees)],
     };
     this.Draft = merged;
-    const parsedStart = new Date(merged.StartAt);
-    this.StartAtLocal = Number.isFinite(parsedStart.getTime())
-      ? FormatDateTimeLocalValue(parsedStart)
-      : merged.StartAt;
+    const parsedStart = LocalDateTimeInTimeZoneToUtc(merged.StartAt, merged.TimeZone);
+    if (parsedStart) {
+      this.Draft.StartAt = parsedStart.toISOString();
+      this.StartAtLocal = FormatDateTimeInTimeZone(parsedStart, merged.TimeZone);
+    } else {
+      this.StartAtLocal = merged.StartAt;
+    }
     this.ValidationErrors = [];
   }
 
