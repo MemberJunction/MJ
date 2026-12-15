@@ -76,3 +76,4 @@ export {
   OpenHtmlInSandboxedWindow,
   PrintHtmlInSandboxedIframe,
 } from './lib/utils/html-sandbox.util';
+export * from './lib/utils/component-run-consent.util';
