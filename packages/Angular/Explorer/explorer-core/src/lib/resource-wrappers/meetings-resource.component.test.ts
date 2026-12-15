@@ -1,4 +1,7 @@
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import { ResourceData } from '@memberjunction/core-entities';
 
@@ -15,6 +18,11 @@ const mockOpenEntityRecord = vi.fn();
 const mockEntityByName = vi.fn();
 const mockRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
 const mockGetEntityObject = vi.fn();
+const mockLoadMeetAgentCatalog = vi.fn().mockResolvedValue({ CoAgentID: null, Targets: [] });
+
+vi.mock('@memberjunction/ng-mj-livekit-room', () => ({
+  LoadMeetAgentCatalog: (...args: [object]) => mockLoadMeetAgentCatalog(...args),
+}));
 
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
@@ -410,7 +418,8 @@ describe('MeetingsResource', () => {
     await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
     expect(mockCreateMeetingGuestInvite).toHaveBeenCalledWith({ MeetingID: sampleMeeting.ID });
     expect(resource.GeneratedInviteUrl).toBe('https://meet.example.com/invite/abc');
-    expect(resource.InviteNotice).toContain('https://meet.example.com/invite/abc');
+    // The toast states the outcome; it never prints the raw link (which carries a long redemption token).
+    expect(resource.InviteNotice).toMatch(/^Invitation link (copied to clipboard|ready)$/);
     expect(resource.InviteError).toBeNull();
 
     // Switching back to a meeting list/join resets any stale invite link
@@ -713,6 +722,174 @@ describe('MeetingsResource', () => {
       const dedupSave = await SaveCoreMeetingToBizApps(resource.ProviderToUse as never, coreWithDeal);
       expect(dedupSave).toEqual({ Success: true, BizAppsMeetingID: 'existing-biz-row-55' });
       expect(mockGetEntityObject).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('MJ Meet live-test fixes (PR #7041)', () => {
+    const CATALOG = {
+      CoAgentID: 'co-agent-1',
+      Targets: [
+        { ID: 'agent-sage', Name: 'Sage', Description: 'General assistant' },
+        { ID: 'agent-coach', Name: 'Writing Coach', Description: null },
+      ],
+    };
+    const instantMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-instant', Title: "Amith Nagarajan's Instant Meeting", RoomName: 'mj-mtg-7df4bd1f', Status: 'Live' };
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    });
+
+    describe('Bug 1: starting a meeting with an agent sends an AgentID', () => {
+      it('loads the agent catalog on Meet Home: call targets for the picker and the Realtime co-agent', async () => {
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        await resource.LoadMeetHomeData();
+        expect(mockLoadMeetAgentCatalog).toHaveBeenCalledWith(resource.ProviderToUse);
+        expect(resource.AvailableAgents.map((a) => a.Name)).toEqual(['Sage', 'Writing Coach']);
+        expect(resource.RealtimeCoAgentID).toBe('co-agent-1');
+      });
+
+      it('starts the agent room with the co-agent as AgentID and the chosen agent as the target', async () => {
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        await resource.LoadMeetHomeData();
+        resource.OnAgentSelected('agent-sage');
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+
+        await resource.StartInstantMeetWithOptionalAgent();
+
+        expect(mockCreateInstantMeeting).toHaveBeenCalledWith({ Title: 'Meet with Sage' });
+        expect(resource.Phase).toBe('live');
+        expect(resource.LiveRoomMode).toBe('agent');
+        expect(resource.LiveAgentID).toBe('co-agent-1');
+        expect(resource.SelectedAgentID).toBe('agent-sage');
+        expect(resource.SelectedAgentName).toBe('Sage');
+      });
+
+      it('loads the co-agent before going live when Meet Home had not loaded it yet', async () => {
+        resource.AvailableAgents = CATALOG.Targets;
+        resource.SelectedAgentID = 'agent-coach';
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+
+        await resource.StartInstantMeetWithOptionalAgent();
+
+        expect(mockLoadMeetAgentCatalog).toHaveBeenCalledTimes(1);
+        expect(resource.LiveAgentID).toBe('co-agent-1');
+        expect(resource.LiveRoomMode).toBe('agent');
+      });
+
+      it('still sends an AgentID (the chosen agent) when no Realtime co-agent is configured', async () => {
+        resource.AvailableAgents = CATALOG.Targets;
+        resource.SelectedAgentID = 'agent-coach';
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce({ CoAgentID: null, Targets: CATALOG.Targets });
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+
+        await resource.StartInstantMeetWithOptionalAgent();
+
+        expect(resource.LiveAgentID).toBe('agent-coach');
+      });
+
+      it('starts a people-only meeting in join mode, keeping the co-agent ready for agents added mid-call', async () => {
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        await resource.LoadMeetHomeData();
+        mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: instantMeeting, RoomName: instantMeeting.RoomName });
+
+        await resource.StartInstantMeetWithOptionalAgent();
+
+        expect(mockCreateInstantMeeting).toHaveBeenCalledWith({ Title: 'Instant Meeting' });
+        expect(resource.LiveRoomMode).toBe('join');
+        expect(resource.SelectedAgentID).toBeNull();
+        expect(resource.SelectedAgentName).toBeNull();
+        expect(resource.LiveAgentID).toBe('co-agent-1');
+        // No extra catalog load for a people-only start.
+        expect(mockLoadMeetAgentCatalog).toHaveBeenCalledTimes(1);
+      });
+
+      it('drops a chosen agent that is no longer offered after a refresh', async () => {
+        resource.SelectedAgentID = 'agent-gone';
+        mockLoadMeetAgentCatalog.mockResolvedValueOnce(CATALOG);
+        await resource.LoadMeetHomeData();
+        expect(resource.SelectedAgentID).toBeNull();
+      });
+    });
+
+    describe('Bug 5: the invitation link toast', () => {
+      const LONG_URL = `https://meet.example.com/meet/redeem?token=mj_ml_${'x'.repeat(300)}`;
+      const createInvite = async () => {
+        resource.ActiveMeeting = instantMeeting;
+        mockCreateMeetingGuestInvite.mockResolvedValueOnce({ Success: true, InviteID: 'inv-1', RedemptionUrl: LONG_URL });
+        await resource.OnInvitePeopleRequested(instantMeeting.RoomName);
+      };
+
+      it('copies the new link to the clipboard and says so, without printing the token', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        await createInvite();
+        expect(writeText).toHaveBeenCalledWith(LONG_URL);
+        expect(resource.InviteNotice).toBe('Invitation link copied to clipboard');
+        expect(resource.InviteNotice).not.toContain('token');
+        expect(resource.GeneratedInviteUrl).toBe(LONG_URL);
+      });
+
+      it('says the link is ready when the browser blocks the clipboard', async () => {
+        vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockRejectedValue(new Error('NotAllowedError')) } });
+        await createInvite();
+        expect(resource.InviteNotice).toBe('Invitation link ready');
+      });
+
+      it('re-copies the link from the toast and flashes "Copied!" briefly', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        await createInvite();
+        vi.useFakeTimers();
+        await resource.CopyInviteLink();
+        expect(writeText).toHaveBeenCalledTimes(2);
+        expect(resource.InviteLinkCopied).toBe(true);
+        vi.advanceTimersByTime(2000);
+        expect(resource.InviteLinkCopied).toBe(false);
+      });
+
+      it('dismisses the toast but keeps the link for the room', async () => {
+        vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } });
+        await createInvite();
+        await resource.CopyInviteLink();
+        resource.DismissInviteNotice();
+        expect(resource.InviteNotice).toBeNull();
+        expect(resource.InviteLinkCopied).toBe(false);
+        expect(resource.GeneratedInviteUrl).toBe(LONG_URL);
+      });
+    });
+
+    describe('template contract (the decorator is mocked here, so the bindings are read from the source)', () => {
+      const source = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'meetings-resource.component.ts'), 'utf8');
+      const liveRoomTag = source.slice(source.indexOf('<mj-livekit-agent-room'), source.indexOf('></mj-livekit-agent-room>'));
+
+      it('Bug 1/2: binds AgentID, the target, the agents to add, and turns agent management on in every live room', () => {
+        expect(liveRoomTag).toContain('[AgentID]="LiveAgentID"');
+        expect(liveRoomTag).toContain('[TargetAgentID]="SelectedAgentID"');
+        expect(liveRoomTag).toContain('[AgentName]="SelectedAgentName"');
+        expect(liveRoomTag).toContain('[AvailableAgents]="AvailableAgents"');
+        expect(liveRoomTag).toContain('[EnableAgentManagement]="true"');
+      });
+
+      it('Bug 3: Meet Home uses the searchable agent picker, not a native select', () => {
+        expect(source).toContain('<mj-meet-agent-picker');
+        expect(source).toMatch(/<mj-meet-agent-picker[^>]*data-testid="meet-home-agent-select"/);
+        expect(source).toContain('(SelectedAgentIDChange)="OnAgentSelected($event)"');
+        expect(source).not.toMatch(/<select[\s>]/);
+      });
+
+      it('Bug 5: the invitation toast floats over the room with Copy Link and dismiss, and never shows the URL', () => {
+        expect(source).toContain('data-testid="meet-invite-copy-btn"');
+        expect(source).toContain('(click)="CopyInviteLink()"');
+        expect(source).toContain('(click)="DismissInviteNotice()"');
+        expect(source).not.toContain('[Message]="InviteNotice"');
+        expect(source).toMatch(/\.mj-mtg-toast-stack \{\s*position: absolute;/);
+      });
+
+      it("Bug 6: the room header gets the meeting's title", () => {
+        expect(liveRoomTag).toContain('[Title]="ActiveMeeting?.Title || null"');
+      });
     });
   });
 });

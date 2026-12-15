@@ -86,6 +86,8 @@ import {
   type RecordingPolicyMode,
 } from './meetings/recording-policy.service';
 import { LiveKitMeetingControlsComponent } from './meetings/livekit-meeting-controls';
+import { LoadMeetAgentCatalog, type MeetAgentCatalog, type MeetAgentOption } from './meetings/meet-agent-catalog';
+import { MJMeetAgentPickerComponent } from './meetings/meet-agent-picker.component';
 import {
   MJWaitingRoomLobbyComponent,
   WAITING_ROOM_POLL_INTERVAL_MS,
@@ -129,6 +131,10 @@ export const LIVEKIT_PREVIEW_SELF_VIEW_HIDDEN_PREF_KEY = 'mj.livekit.preview.sel
  * the preview room (`'preview'`): your camera and microphone with simulated people, and no server.
  */
 export type MJLiveKitConnectionMode = 'agent' | 'join' | 'preview';
+
+/** Why no agent can be brought into a room: the server needs a Realtime co-agent to voice it. */
+const NO_CO_AGENT_MESSAGE =
+  'No active Realtime agent is configured, so no AI agent can join the room. Create a Realtime-type AI Agent (e.g. "Realtime Co-Agent") and try again.';
 
 /**
  * What the room is given in preview mode, where nothing is minted: the room connects once both are set, and the preview
@@ -199,6 +205,7 @@ export interface AgentInRoom {
     RecordingConsentModalComponent,
     LiveKitMeetingControlsComponent,
     MJWaitingRoomLobbyComponent,
+    MJMeetAgentPickerComponent,
   ],
   providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useFactory: roomControllerFactory }],
   template: `
@@ -561,11 +568,14 @@ export interface AgentInRoom {
         </div>
       }
 
-      @if (Mode === 'agent' && EnableAgentManagement && resolvedRoomName) {
-        <div class="mj-lk-agents">
+      @if (ShowAgentManagement) {
+        <div class="mj-lk-agents" data-testid="mj-agents-control">
           @if (showAgentsPanel) {
-            <div class="mj-lk-agents__panel">
+            <div class="mj-lk-agents__panel" data-testid="mj-agents-panel">
               <div class="mj-lk-agents__head">In this room</div>
+              @if (!agentsInRoom.length) {
+                <div class="mj-lk-agents__empty" data-testid="mj-agents-empty">No AI agents in this room yet.</div>
+              }
               @for (a of agentsInRoom; track a.SessionBridgeID) {
                 <div class="mj-lk-agents__row">
                   <span class="mj-lk-agents__name"><i class="fa-solid fa-robot"></i> {{ a.Name }}</span>
@@ -581,15 +591,31 @@ export interface AgentInRoom {
                 </div>
               }
               @if (availableToAdd.length) {
-                <div class="mj-lk-agents__add">
-                  <select class="mj-input mj-lk-agents__select" (change)="onAddTargetChange($event)">
-                    <option value="">Add an agent…</option>
-                    @for (a of availableToAdd; track a.ID) {
-                      <option [value]="a.ID" [selected]="UUIDsEqual(a.ID, addTargetId)">{{ a.Name }}</option>
-                    }
-                  </select>
-                  <button type="button" class="mj-lk-agents__addbtn" [disabled]="!addTargetId || addingAgent" (click)="AddAgent()">
-                    <i class="fa-solid" [class.fa-plus]="!addingAgent" [class.fa-spinner]="addingAgent" [class.fa-spin]="addingAgent"></i>
+                <div class="mj-lk-agents__add" data-testid="mj-agents-add">
+                  <div class="mj-lk-agents__head">Add an agent</div>
+                  <mj-meet-agent-picker
+                    data-testid="mj-agents-add-picker"
+                    [Agents]="availableToAdd"
+                    [SelectedAgentID]="addTargetId"
+                    [AllowNone]="false"
+                    [Inline]="true"
+                    Placeholder="Search AI agents to add…"
+                    AriaLabel="Add an AI agent to this room"
+                    [Disabled]="addingAgent"
+                    (SelectedAgentIDChange)="OnAddTargetSelected($event)"
+                  ></mj-meet-agent-picker>
+                  <button
+                    type="button"
+                    mjButton
+                    Variant="primary"
+                    Size="sm"
+                    [FullWidth]="true"
+                    data-testid="mj-agents-add-btn"
+                    [disabled]="!addTargetId || addingAgent"
+                    (click)="AddAgent()"
+                  >
+                    <i class="fa-solid" [class.fa-plus]="!addingAgent" [class.fa-spinner]="addingAgent" [class.fa-spin]="addingAgent" aria-hidden="true"></i>
+                    <span>{{ addingAgent ? 'Adding…' : 'Add to meeting' }}</span>
                   </button>
                 </div>
                 @if (CanPickModelVoice && AvailableModels.length) {
@@ -634,8 +660,16 @@ export interface AgentInRoom {
             </div>
           }
           <div class="mj-lk-agents__pills">
-            <button type="button" class="mj-lk-agents__toggle" (click)="showAgentsPanel = !showAgentsPanel">
-              <i class="fa-solid fa-robot"></i> Agents ({{ agentsInRoom.length }})
+            <button
+              type="button"
+              class="mj-lk-agents__toggle"
+              data-testid="mj-agents-toggle"
+              [class.mj-lk-agents__toggle--active]="showAgentsPanel"
+              [attr.aria-expanded]="showAgentsPanel"
+              title="Add or remove AI agents in this meeting"
+              (click)="ToggleAgentsPanel()"
+            >
+              <i class="fa-solid fa-robot" aria-hidden="true"></i> AI Agents ({{ agentsInRoom.length }})
             </button>
           </div>
         </div>
@@ -644,7 +678,7 @@ export interface AgentInRoom {
       @if (EnableInvite && resolvedRoomName) {
         <div
           class="mj-lk-invite-bar"
-          [class.mj-lk-invite-bar--offset]="Mode === 'agent' && EnableAgentManagement"
+          [class.mj-lk-invite-bar--offset]="ShowAgentManagement"
           data-testid="mj-invite-pills">
           <button
             type="button"
@@ -897,8 +931,19 @@ export interface AgentInRoom {
         background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
         box-shadow: var(--mj-shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.18));
       }
+      .mj-lk-agents__toggle--active {
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
+      }
+      .mj-lk-agents__empty {
+        padding: 4px 0 2px;
+        font-size: 0.75rem;
+        color: var(--mj-text-muted);
+      }
       .mj-lk-agents__panel {
-        width: 260px;
+        width: 300px;
+        max-height: calc(100vh - 220px);
+        overflow-y: auto;
         padding: 10px;
         border: 1px solid var(--mj-border-default);
         border-radius: 10px;
@@ -948,6 +993,7 @@ export interface AgentInRoom {
       }
       .mj-lk-agents__add {
         display: flex;
+        flex-direction: column;
         gap: 6px;
         margin-top: 8px;
         padding-top: 8px;
@@ -965,19 +1011,6 @@ export interface AgentInRoom {
       }
       .mj-lk-agents__select--sm {
         font-size: 0.75rem;
-      }
-      .mj-lk-agents__addbtn {
-        flex: none;
-        width: 32px;
-        border: none;
-        border-radius: 6px;
-        cursor: pointer;
-        color: var(--mj-brand-on-primary);
-        background: var(--mj-brand-primary);
-      }
-      .mj-lk-agents__addbtn:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
       }
       .mj-lk-agents__error {
         margin-top: 6px;
@@ -1353,8 +1386,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   /** Resolve the connection automatically on init. */
   @Input() public AutoStart = true;
 
-  // ── In-room agent management (agent mode) ─────────────────────────────────────────
-  /** Show the in-room "Agents" panel to add/remove agents (agent mode only). */
+  // ── In-room agent management ─────────────────────────────────────────────────────
+  /**
+   * Show the in-room "AI Agents" panel to add/remove agents. Offered in every live room (`'agent'` and `'join'` modes —
+   * a meeting the user joined can bring agents in mid-call), never in the `'preview'` room, which has no server.
+   */
   @Input() public EnableAgentManagement = true;
   /** Show the "Invite" pill that copies a join link to this room. */
   @Input() public EnableInvite = true;
@@ -1370,8 +1406,11 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
    * the meeting's host or a co-host end it.
    */
   @Input() public MeetingID: string | null = null;
-  /** Target agents the user can ADD in-room (id + name). The host (e.g. the Explorer resource) supplies these. */
-  @Input() public AvailableAgents: { ID: string; Name: string }[] = [];
+  /**
+   * Target agents the user can ADD in-room. The host (e.g. the Explorer resource) normally supplies these; when it supplies
+   * none, the room loads the active agents itself the first time the panel opens.
+   */
+  @Input() public AvailableAgents: MeetAgentOption[] = [];
 
   /** Per-session Realtime MODEL override for the INITIAL agent (from the host's pre-join picker). */
   @Input() public RealtimeModelID: string | null = null;
@@ -1521,19 +1560,48 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   private readonly destroyRef = inject(DestroyRef);
   private turnPoller: TurnStatePoller | null = null;
+  /** The provider's agent catalog, loaded on demand (the Realtime co-agent, and targets when the host gave none). */
+  private agentCatalog: MeetAgentCatalog | null = null;
+  private agentCatalogLoad: Promise<MeetAgentCatalog> | null = null;
 
   /** The inner Generic room — used to trigger the local disconnect when ending/leaving the meeting. */
   @ViewChild(LiveKitRoomComponent) private roomComponent?: LiveKitRoomComponent;
 
   /** Available agents not already in the room (by target id) — the "Add" picker options. */
-  public get AvailableToAdd(): { ID: string; Name: string }[] {
+  public get AvailableToAdd(): MeetAgentOption[] {
     const present = new Set(this.AgentsInRoom.map((a) => (a.TargetAgentID ?? '').toLowerCase()));
-    return this.AvailableAgents.filter((a) => !present.has(a.ID.toLowerCase()));
+    return this.addableAgents.filter((a) => !present.has(a.ID.toLowerCase()));
   }
 
   /** @deprecated Use {@link AvailableToAdd}. */
-  public get availableToAdd(): { ID: string; Name: string }[] {
+  public get availableToAdd(): MeetAgentOption[] {
     return this.AvailableToAdd;
+  }
+
+  /** Whether the in-room "AI Agents" control shows: any live room (agent or joined meeting) with a resolved name. */
+  public get ShowAgentManagement(): boolean {
+    return this.Mode !== 'preview' && this.EnableAgentManagement && !!this.ResolvedRoomName;
+  }
+
+  /** The agents the add picker offers: the host's list, else the ones the room loaded itself. */
+  private get addableAgents(): MeetAgentOption[] {
+    return this.AvailableAgents.length ? this.AvailableAgents : (this.agentCatalog?.Targets ?? []);
+  }
+
+  /** Opens or closes the "AI Agents" panel; the first open loads the agent catalog when the host supplied no agents. */
+  public ToggleAgentsPanel(): void {
+    this.ShowAgentsPanel = !this.ShowAgentsPanel;
+    if (this.ShowAgentsPanel && !this.AvailableAgents.length && !this.agentCatalog) {
+      void this.ensureAgentCatalog().then(() => this.cdr.markForCheck());
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Records the agent chosen in the in-room add picker. */
+  public OnAddTargetSelected(agentID: string | null): void {
+    this.AddTargetId = agentID;
+    this.AddError = null;
+    this.cdr.markForCheck();
   }
 
   /** Voices for the model chosen in the add-agent picker (empty when no model picked or it has none). */
@@ -2602,8 +2670,13 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
 
   /** Starts the agent room session and applies the returned client token. */
   private async startAgentSession(client: GraphQLLiveKitClient): Promise<void> {
+    const coAgentID = await this.resolveCoAgentID();
+    if (!coAgentID) {
+      this.fail(NO_CO_AGENT_MESSAGE);
+      return;
+    }
     const result = await client.StartAgentRoomSession({
-      AgentID: this.AgentID ?? undefined,
+      AgentID: coAgentID,
       AgentName: this.AgentName ?? undefined,
       TargetAgentID: this.TargetAgentID ?? undefined,
       RealtimeModelID: this.RealtimeModelID ?? undefined,
@@ -2630,7 +2703,31 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     this.syncTurnPolling();
   }
 
-  /** Picker selection handler for the in-room "Add an agent" control (native select; no FormsModule dep). */
+  /**
+   * The agent that joins the room as the voice (`AgentID` on `StartAgentRoomSession`, which the server requires): the host's
+   * {@link AgentID} when it gave one, else the provider's active Realtime co-agent.
+   */
+  private async resolveCoAgentID(): Promise<string | null> {
+    if (this.AgentID) {
+      return this.AgentID;
+    }
+    return (await this.ensureAgentCatalog()).CoAgentID;
+  }
+
+  /** Loads the agent catalog once per component (concurrent callers share the one load). */
+  private ensureAgentCatalog(): Promise<MeetAgentCatalog> {
+    if (this.agentCatalog) {
+      return Promise.resolve(this.agentCatalog);
+    }
+    this.agentCatalogLoad ??= LoadMeetAgentCatalog(this.ProviderToUse).then((catalog) => {
+      this.agentCatalog = catalog;
+      this.agentCatalogLoad = null;
+      return catalog;
+    });
+    return this.agentCatalogLoad;
+  }
+
+  /** Picker selection handler for the legacy native-select "Add an agent" control. */
   public OnAddTargetChange(event: Event): void {
     this.AddTargetId = (event.target as HTMLSelectElement).value || null;
     this.AddError = null;
@@ -2649,14 +2746,19 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     if (!this.AddTargetId || !this.ResolvedRoomName || this.AddingAgent) {
       return;
     }
-    const target = this.AvailableAgents.find((a) => UUIDsEqual(a.ID, this.AddTargetId));
+    const target = this.addableAgents.find((a) => UUIDsEqual(a.ID, this.AddTargetId));
     this.AddingAgent = true;
     this.AddError = null;
     this.cdr.markForCheck();
     try {
+      const coAgentID = await this.resolveCoAgentID();
+      if (!coAgentID) {
+        this.AddError = NO_CO_AGENT_MESSAGE;
+        return;
+      }
       const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const result = await client.StartAgentRoomSession({
-        AgentID: this.AgentID ?? undefined,
+        AgentID: coAgentID,
         AgentName: target?.Name ?? undefined,
         TargetAgentID: this.AddTargetId,
         RealtimeModelID: this.AddModelId ?? undefined,

@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
-import { CompositeKey, LogError, RunView } from '@memberjunction/core';
+import { CompositeKey, LogError } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -19,6 +19,7 @@ import type {
   MeetReplayRequestedEventArgs,
   MeetingReplayWhiteboardItem,
 } from '@memberjunction/ng-mj-livekit-room';
+import { LoadMeetAgentCatalog } from '@memberjunction/ng-mj-livekit-room';
 import {
   BIZAPPS_MEETINGS_ENTITY_NAME,
   BuildBusinessRecordCompositeKey,
@@ -45,7 +46,12 @@ export type MeetHomeFilterTab = 'all' | 'upcoming' | 'past';
 export interface MeetHomeAgentOption {
   ID: string;
   Name: string;
+  /** Short description shown under the name in the picker. */
+  Description?: string | null;
 }
+
+/** How long the invitation toast's "Copied!" confirmation shows before reverting to "Copy Link" (UX flash, ms). */
+const INVITE_COPIED_FLASH_MS = 2000;
 
 /**
  * Tree-shaking retention helper guaranteeing `MeetingsResource` keeps its `@RegisterClass`
@@ -70,18 +76,51 @@ export function LoadMeetingsResource(): void {
     @switch (Phase) {
       @case ('live') {
         <div class="mj-mtg-live-container">
-          @if (InviteNotice) {
-            <mj-alert Variant="success" Title="Invitation link ready" [Message]="InviteNotice" [Dismissible]="true" (Dismissed)="InviteNotice = null"></mj-alert>
-          }
-          @if (InviteError) {
-            <mj-alert Variant="error" Title="Unable to create invitation link" [Message]="InviteError" [Dismissible]="true" (Dismissed)="InviteError = null"></mj-alert>
+          @if (InviteNotice || InviteError) {
+            <div class="mj-mtg-toast-stack" aria-live="polite">
+              @if (InviteNotice) {
+                <div class="mj-mtg-toast" role="status" data-testid="meet-invite-toast">
+                  <i class="fa-solid fa-circle-check mj-mtg-toast__icon" aria-hidden="true"></i>
+                  <span class="mj-mtg-toast__text" data-testid="meet-invite-toast-text">{{ InviteNotice }}</span>
+                  <button
+                    mjButton
+                    type="button"
+                    Variant="outline"
+                    Size="sm"
+                    data-testid="meet-invite-copy-btn"
+                    [disabled]="!GeneratedInviteUrl"
+                    (click)="CopyInviteLink()">
+                    <i class="fa-solid" [class.fa-copy]="!InviteLinkCopied" [class.fa-check]="InviteLinkCopied" aria-hidden="true"></i>
+                    <span>{{ InviteLinkCopied ? 'Copied!' : 'Copy Link' }}</span>
+                  </button>
+                  <button
+                    mjButton
+                    type="button"
+                    Variant="icon"
+                    Size="sm"
+                    AriaLabel="Dismiss invitation notice"
+                    data-testid="meet-invite-dismiss-btn"
+                    (click)="DismissInviteNotice()">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                </div>
+              }
+              @if (InviteError) {
+                <mj-alert class="mj-mtg-toast-alert" Variant="error" Size="sm" Title="Unable to create invitation link" [Message]="InviteError" [Dismissible]="true" (Dismissed)="InviteError = null"></mj-alert>
+              }
+            </div>
           }
           <mj-livekit-agent-room
             #liveMeetingRoom
             class="mj-mtg-room"
             [Mode]="LiveRoomMode"
             [RoomName]="LiveRoomName"
+            [Title]="ActiveMeeting?.Title || null"
+            [AgentID]="LiveAgentID"
             [TargetAgentID]="SelectedAgentID"
+            [AgentName]="SelectedAgentName"
+            [AvailableAgents]="AvailableAgents"
+            [EnableAgentManagement]="true"
             [Provider]="ProviderToUse"
             [StartWithMicrophone]="StartWithMic"
             [StartWithCamera]="StartWithCam"
@@ -226,17 +265,18 @@ export function LoadMeetingsResource(): void {
                   <p class="mj-mtg-home__agent-subtitle">Invite an MJ AI agent directly into an instant Meet room.</p>
                 </div>
               </div>
-              <label class="mj-mtg-home__sr-only" for="mj-meet-home-agent-select">Select AI Agent</label>
-              <select
-                id="mj-meet-home-agent-select"
+              <mj-meet-agent-picker
                 class="mj-mtg-home__agent-select"
                 data-testid="meet-home-agent-select"
-                [(ngModel)]="SelectedAgentID">
-                <option [ngValue]="null">No AI agent (people only)</option>
-                @for (agent of AvailableAgents; track agent.ID) {
-                  <option [ngValue]="agent.ID">{{ agent.Name }}</option>
-                }
-              </select>
+                AriaLabel="Select AI agent for an instant meeting"
+                NoneLabel="No AI agent (people only)"
+                FilterPlaceholder="Filter AI agents..."
+                [EmptyLabel]="HubLoading ? 'Loading AI agents…' : 'No AI agents available'"
+                [Agents]="AvailableAgents"
+                [SelectedAgentID]="SelectedAgentID"
+                [Disabled]="Starting"
+                (SelectedAgentIDChange)="OnAgentSelected($event)"
+              ></mj-meet-agent-picker>
               <button
                 mjButton
                 type="button"
@@ -400,9 +440,49 @@ export function LoadMeetingsResource(): void {
         box-sizing: border-box;
       }
       .mj-mtg-live-container {
+        position: relative;
         height: 100%;
         display: flex;
         flex-direction: column;
+      }
+      /* Floats over the room's top-right corner — never pushes the video layout down. Above the room's floating
+         controls (z 38-45), below its modal dialogs (z 60). */
+      .mj-mtg-toast-stack {
+        position: absolute;
+        top: var(--mj-space-3, 12px);
+        right: var(--mj-space-3, 12px);
+        z-index: 50;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: var(--mj-space-2, 8px);
+        max-width: min(420px, calc(100% - 24px));
+        pointer-events: none;
+      }
+      .mj-mtg-toast,
+      .mj-mtg-toast-alert {
+        pointer-events: auto;
+      }
+      .mj-mtg-toast {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-2, 8px);
+        padding: 6px 6px 6px 12px;
+        border-radius: var(--mj-radius-full, 999px);
+        border: 1px solid var(--mj-status-success-border);
+        background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-md);
+        font-size: var(--mj-text-sm, 0.875rem);
+      }
+      .mj-mtg-toast__icon {
+        color: var(--mj-status-success);
+      }
+      .mj-mtg-toast__text {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-weight: var(--mj-font-medium, 500);
       }
       .mj-mtg-room {
         display: block;
@@ -462,13 +542,8 @@ export function LoadMeetingsResource(): void {
         color: var(--mj-text-secondary);
       }
       .mj-mtg-home__agent-select {
+        display: block;
         width: 100%;
-        padding: 0.5rem 0.75rem;
-        border-radius: 8px;
-        border: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface-card);
-        color: var(--mj-text-primary);
-        font-size: 0.875rem;
       }
       .mj-mtg-home__list-section {
         display: flex;
@@ -563,7 +638,6 @@ export function LoadMeetingsResource(): void {
           grid-template-columns: minmax(0, 1fr);
         }
         .mj-mtg-home button,
-        .mj-mtg-home select,
         .mj-mtg-resource-wrapper button {
           min-height: 44px;
           min-width: 44px;
@@ -606,6 +680,26 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public UnifiedMeetings: MeetHomeUnifiedMeetingItem[] = [];
   public AvailableAgents: MeetHomeAgentOption[] = [];
   public SelectedAgentID: string | null = null;
+  /** The active Realtime co-agent — the voice that brings an AI agent into a room (`null` until loaded / when none). */
+  public RealtimeCoAgentID: string | null = null;
+  /** True briefly after the invitation link is copied from the toast (drives its "Copied!" flash). */
+  public InviteLinkCopied = false;
+  private inviteCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * The `AgentID` the room starts agents with. The server requires one for every agent start — the initial agent and any
+   * added mid-call — and it is the Realtime co-agent that voices the chosen target (`TargetAgentID`). When no co-agent is
+   * configured, the chosen agent itself is sent so the start is still attempted.
+   */
+  public get LiveAgentID(): string | null {
+    return this.RealtimeCoAgentID ?? this.SelectedAgentID;
+  }
+
+  /** The chosen agent's display name (the room's name for the bot), or `null` for a people-only meeting. */
+  public get SelectedAgentName(): string | null {
+    const id = this.SelectedAgentID;
+    return id ? (this.AvailableAgents.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null) : null;
+  }
 
   /** Effective screen-share policy mapped cleanly from `ActiveMeeting.ScreenSharePolicy`. */
   public get EffectiveInitialSharePolicy(): LiveRoomSharePolicy {
@@ -702,14 +796,14 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       const [coreMeetings, bizAppsRows, agents] = await Promise.all([
         typeof client.MyMeetings === 'function' ? client.MyMeetings().catch(() => []) : Promise.resolve([]),
         this.BizAppsInstalled ? LoadBizAppsUpcomingMeetings(provider).catch(() => []) : Promise.resolve([]),
-        this.loadAvailableAgents(),
+        LoadMeetAgentCatalog(provider),
       ]);
 
       this.UnifiedMeetings = MergeAndDeduplicateMeetHomeMeetings(coreMeetings, bizAppsRows, (entityID) => {
         const found = provider?.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
         return found?.Name ?? null;
       });
-      this.AvailableAgents = agents;
+      this.applyAgentCatalog(agents);
     } catch (err) {
       LogError(`MeetingsResource.LoadMeetHomeData failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -727,12 +821,14 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.JoinError = null;
     this.cdr.markForCheck();
     try {
+      if (this.SelectedAgentID && !this.RealtimeCoAgentID) {
+        // The room starts the agent as soon as it renders, so the co-agent that voices it must be known first.
+        this.applyAgentCatalog(await LoadMeetAgentCatalog(this.ProviderToUse));
+      }
       const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
-      const selectedAgent = this.SelectedAgentID
-        ? this.AvailableAgents.find((a) => UUIDsEqual(a.ID, this.SelectedAgentID!))
-        : null;
+      const agentName = this.SelectedAgentName;
       const result = await client.CreateInstantMeeting({
-        Title: selectedAgent ? `Meet with ${selectedAgent.Name}` : 'Instant Meeting',
+        Title: agentName ? `Meet with ${agentName}` : 'Instant Meeting',
       });
       if (!result.Success || !result.Meeting) {
         this.JoinError = result.ErrorMessage || 'Failed to start instant meeting.';
@@ -849,27 +945,18 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
-  private async loadAvailableAgents(): Promise<MeetHomeAgentOption[]> {
-    const provider = this.ProviderToUse;
-    if (!provider || typeof RunView.FromMetadataProvider !== 'function') {
-      return [];
-    }
-    try {
-      const rv = RunView.FromMetadataProvider(provider);
-      const res = await rv.RunView<MeetHomeAgentOption>(
-        {
-          EntityName: 'MJ: AI Agents',
-          ExtraFilter: "Status='Active'",
-          Fields: ['ID', 'Name'],
-          OrderBy: 'Name ASC',
-          MaxRows: 50,
-          ResultType: 'simple',
-        },
-        provider.CurrentUser,
-      );
-      return res.Success && Array.isArray(res.Results) ? res.Results : [];
-    } catch {
-      return [];
+  /** Records the agent chosen in the Meet Home picker (`null` = people-only meeting). */
+  public OnAgentSelected(agentID: string | null): void {
+    this.SelectedAgentID = agentID;
+    this.cdr.markForCheck();
+  }
+
+  /** Applies a loaded agent catalog: the call targets for the pickers and the Realtime co-agent that voices them. */
+  private applyAgentCatalog(catalog: { CoAgentID: string | null; Targets: MeetHomeAgentOption[] }): void {
+    this.AvailableAgents = catalog.Targets;
+    this.RealtimeCoAgentID = catalog.CoAgentID;
+    if (this.SelectedAgentID && !this.AvailableAgents.some((a) => UUIDsEqual(a.ID, this.SelectedAgentID!))) {
+      this.SelectedAgentID = null;
     }
   }
 
@@ -1231,18 +1318,64 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
         return;
       }
       this.GeneratedInviteUrl = result.RedemptionUrl;
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(result.RedemptionUrl);
-        } catch {
-          // Clipboard permissions may block silent writes in non-focused frames
-        }
-      }
-      this.InviteNotice = `External invitation link created: ${result.RedemptionUrl}`;
+      const copied = await this.writeToClipboard(result.RedemptionUrl);
+      // Never the raw URL: it carries a long redemption token. The toast's Copy Link button copies it again.
+      this.InviteNotice = copied ? 'Invitation link copied to clipboard' : 'Invitation link ready';
     } catch (err) {
       this.InviteError = err instanceof Error ? err.message : String(err);
     } finally {
       this.cdr.markForCheck();
+    }
+  }
+
+  /** Copies the generated invitation link again (the toast's Copy Link button) and flashes "Copied!". */
+  public async CopyInviteLink(): Promise<void> {
+    const url = this.GeneratedInviteUrl;
+    if (!url) {
+      return;
+    }
+    const copied = await this.writeToClipboard(url);
+    if (!copied) {
+      this.InviteNotice = 'Invitation link ready';
+      this.cdr.markForCheck();
+      return;
+    }
+    this.InviteNotice = 'Invitation link copied to clipboard';
+    this.InviteLinkCopied = true;
+    this.clearInviteCopiedTimer();
+    this.inviteCopiedTimer = setTimeout(() => {
+      this.InviteLinkCopied = false;
+      this.inviteCopiedTimer = null;
+      this.cdr.markForCheck();
+    }, INVITE_COPIED_FLASH_MS);
+    this.cdr.markForCheck();
+  }
+
+  /** Dismisses the invitation toast (the link stays available to the room's own Copy link pill). */
+  public DismissInviteNotice(): void {
+    this.InviteNotice = null;
+    this.InviteLinkCopied = false;
+    this.clearInviteCopiedTimer();
+    this.cdr.markForCheck();
+  }
+
+  /** Writes `text` to the clipboard; `false` when the browser has no clipboard or blocks the write (e.g. unfocused frame). */
+  private async writeToClipboard(text: string): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private clearInviteCopiedTimer(): void {
+    if (this.inviteCopiedTimer) {
+      clearTimeout(this.inviteCopiedTimer);
+      this.inviteCopiedTimer = null;
     }
   }
 
@@ -1260,6 +1393,8 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.GeneratedInviteUrl = null;
     this.InviteNotice = null;
     this.InviteError = null;
+    this.InviteLinkCopied = false;
+    this.clearInviteCopiedTimer();
     this.LiveRoomName = '';
     this.LiveRoomMode = 'join';
     this.ActiveMeeting = null;
@@ -1270,6 +1405,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   override ngOnDestroy(): void {
+    this.clearInviteCopiedTimer();
     if (this.activeSessionId) {
       this.resolveMeetSession()?.ClearSession(this.activeSessionId);
       this.activeSessionId = null;

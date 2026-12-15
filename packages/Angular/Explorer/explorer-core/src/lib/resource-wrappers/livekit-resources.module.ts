@@ -12,6 +12,7 @@ import {
   MJMeetEmbedCardComponent,
   MeetQuickLaunchWidgetComponent,
   MJMeetingReplayComponent,
+  MJMeetAgentPickerComponent,
 } from '@memberjunction/ng-mj-livekit-room';
 
 import { LiveKitRoomResource } from './livekit-room-resource.component';
@@ -45,6 +46,7 @@ import { MeetingsResource, LoadMeetingsResource } from './meetings-resource.comp
     MJMeetEmbedCardComponent,
     MeetQuickLaunchWidgetComponent,
     MJMeetingReplayComponent,
+    MJMeetAgentPickerComponent,
   ],
   exports: [
     LiveKitRoomResource,

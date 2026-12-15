@@ -380,12 +380,15 @@
   background: var(--mj-bg-surface, #111a2b);
   border-top: 1px solid var(--mj-border-subtle, rgba(255, 255, 255, 0.08));
 }
+/* Control-bar popovers (Devices, Layout) stack above everything a host floats over the stage — MJ Meet's share
+   toolbar (z 38), agents/turn panels (z 40), notices (z 41) and host drawers (z 44-45) — so the bar's own popover is
+   never painted over. They stay below modal backdrops (z 60) and the bar's leave/reaction menus (z 60-62). */
 .lk-room__device-popover {
   position: absolute;
   bottom: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: 55;
 }
 
 /* Split layout — screen share + speaker with a draggable divider */
@@ -424,7 +427,7 @@
   bottom: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 20;
+  z-index: 55;
   display: flex;
   flex-direction: column;
   gap: 2px;

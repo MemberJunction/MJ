@@ -7,6 +7,10 @@
   "include": [
     "src/lib/mj-livekit-room.component.ts",
     "src/lib/mj-livekit-room.component.dom.test.ts",
+    "src/lib/mj-livekit-room.agents.dom.test.ts",
+    "src/lib/meetings/meet-agent-catalog.ts",
+    "src/lib/meetings/meet-agent-picker.component.ts",
+    "src/lib/meetings/meet-agent-picker.dom.test.ts",
     "src/lib/widgets/meet-widget-events.ts",
     "src/lib/widgets/meet-schedule-panel.component.ts",
     "src/lib/widgets/meet-embed-card.component.ts",
