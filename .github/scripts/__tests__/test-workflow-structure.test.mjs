@@ -230,18 +230,50 @@ describe('test.yml — checkout cost', () => {
         const checkouts = WORKFLOW_TEXT.split(/uses: actions\/checkout@\S+/).slice(1).map((block) => block.split(/\n {6}- /)[0]);
         expect(checkouts.length).toBeGreaterThanOrEqual(5);
         const fullHistory = checkouts.filter((c) => /fetch-depth: 0/.test(c));
-        expect(fullHistory.length).toBeGreaterThanOrEqual(3);
+        expect(fullHistory.length).toBeGreaterThanOrEqual(2);
         for (const [i, withBlock] of fullHistory.entries()) {
             expect(withBlock, `full-history checkout #${i + 1} must set filter: blob:none`).toMatch(/filter: blob:none/);
         }
     });
 
-    it('the build fetches the merge parents only for PRs and checks the event base', () => {
+    it.each([
+        ['merge refreshed head', 'packages/MJServer/test.ts', 'tested_base=refreshed\nrelevant=true'],
+        ['merge refreshed head', 'README.md', 'tested_base=refreshed\nrelevant=false'],
+        ['merge refreshed other', 'README.md', 'relevant=true'],
+        ['merge refreshed head extra', 'README.md', 'relevant=true'],
+        ['merge refreshed', 'README.md', 'relevant=true'],
+        ['other refreshed head', 'README.md', 'relevant=true'],
+        ['merge refreshed head', '', 'relevant=true'],
+    ])('verifies the tested merge before narrowing scope (%s, %s)', (parents, path, expected) => {
+        const step = readJobSteps('changes').find((s) => s.name === 'Check changed paths');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1)
+            .filter((line) => line.startsWith('          ')).map((line) => line.slice(10)).join('\n');
+        const dir = mkdtempSync(join(tmpdir(), 'mj-changes-'));
+        try {
+            const output = join(dir, 'out');
+            const git = `git() {
+                if [[ "$1" == rev-list ]]; then echo "$PARENTS"; return; fi
+                [[ "$*" == 'diff --name-only --no-renames refreshed HEAD' && -n "$CHANGED_PATH" ]] || return 1
+                echo "$CHANGED_PATH"
+            }`;
+            const res = spawnSync('bash', ['-e', '-c', git + '\n' + script], {
+                encoding: 'utf8',
+                env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, GITHUB_SHA: 'merge', PR_HEAD_SHA: 'head',
+                    EVENT_NAME: 'pull_request', PARENTS: parents, CHANGED_PATH: path },
+            });
+            expect(res.status, res.stderr).toBe(0);
+            expect(readFileSync(output, 'utf8').trim()).toBe(expected);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('the build fetches the merge parents only for PRs and checks the verified merge base', () => {
         const [checkout] = checkoutsOf('build');
         expect(checkout).toContain("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}");
         expect(checkout).not.toMatch(/filter:/);
         const scope = readJobSteps('build').find((s) => s.name === 'Determine test scope').body.join('\n');
-        expect(scope).toContain('PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}');
+        expect(scope).toContain('PR_BASE_SHA: ${{ needs.changes.outputs.tested_base }}');
         expect(scope).toContain('git rev-parse --verify HEAD^1');
         expect(scope).not.toContain('git fetch');
     });
@@ -407,13 +439,14 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         for (const [cold, filter] of [['true', ''], ['false', ''], ['false', '--filter=...[abc123]']]) {
             const result = spawnSync('bash', ['-e', '-c', `node() { printf '%s\\n' "$@"; }\n${shell}`], {
                 encoding: 'utf8',
-                env: { ...process.env, COLD_PR: cold, COLD_PR_SHARDS: '16', SHARD_COUNT: '8', TURBO_FILTER: filter },
+                env: { ...process.env, RUNNER_TEMP: '/tmp/runner', COLD_PR: cold, COLD_PR_SHARDS: '18', SHARD_COUNT: '8', TURBO_FILTER: filter },
             });
             expect(result.status, result.stderr).toBe(0);
             const args = result.stdout.trim().split('\n');
+            expect(args).toContain('--restored-builds=/tmp/runner/restored-builds.txt');
             expect(args).toContain('--shards=8');
             expect(args).toContain(`--turbo-args=${filter}`);
-            expect(args.filter((arg) => arg.startsWith('--broad-shards='))).toEqual(cold === 'true' ? ['--broad-shards=16'] : []);
+            expect(args.filter((arg) => arg.startsWith('--broad-shards='))).toEqual(cold === 'true' ? ['--broad-shards=18'] : []);
         }
     });
 
@@ -514,7 +547,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
             expect(out.turbo_filter).toBe('');
         });
 
-        it.each(['vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
+        it.each(['scripts/run-class-manifests.mjs', 'vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
             'a PR touching %s runs the full suite (is_full_suite=true)',
             (file) => {
                 const out = runScope('pull_request', ['packages/MJCore/src/index.ts', file]);

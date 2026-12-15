@@ -54,7 +54,7 @@ env:
   # A cold PR runs every test from scratch. Allow extra runners only on that path.
   # Scoped PRs and backstops share whole-package cache keys and the smaller pool.
   SHARD_COUNT: '8'
-  COLD_PR_SHARDS: '16'
+  COLD_PR_SHARDS: '18'
 
 jobs:
   # ---------------------------------------------------------------------------------------
@@ -70,13 +70,14 @@ jobs:
       contents: read
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
+      tested_base: ${{ steps.filter.outputs.tested_base }}
     steps:
       # The diff below reads commit and tree data only, so the job checks out .github/ and
       # the root files and downloads no other file content.
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           sparse-checkout: .github
           persist-credentials: false
@@ -84,7 +85,7 @@ jobs:
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
@@ -93,6 +94,7 @@ jobs:
           # One glob per line; `#` lines are notes. A PR touching any matching path runs the lanes.
           cat > "$RUNNER_TEMP/unit-test-paths.txt" <<'PATHS'
             package.json
+            scripts/run-class-manifests.mjs
             pnpm-lock.yaml
             packages/**
             # Guide-only changes (e.g. guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) must run unit tests
@@ -122,6 +124,7 @@ jobs:
             # The shard planner decides what the test matrix runs; a break in it silently
             # narrows or empties the test tier, so it must run its own suite.
             .github/scripts/plan-test-shards.mjs
+            .github/scripts/shard-timings.mjs
             .github/scripts/test-shard-weights.json
             # The backstop alarm this workflow fires; its vitest suite runs in the guard step below.
             .github/scripts/backstop-alarm.mjs
@@ -240,11 +243,18 @@ jobs:
             -e 's/[][\.^$+?(){}|]/\\&/g' \
             -e 's/\*\*/@@GLOBSTAR@@/g' -e 's/\*/[^\/]*/g' -e 's/@@GLOBSTAR@@/.*/g' \
             -e 's/^/^/' -e 's/$/$/' "$RUNNER_TEMP/unit-test-paths.txt" | paste -sd'|' -)"
-          git fetch --no-tags origin "$PR_BASE_REF"
-          # --no-renames: rename detection reads file content, which this clone does not have.
-          # A rename then lists both its old and its new path.
-          CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
-          if echo "$CHANGED" | grep -qE "$RE"; then
+          # GitHub can refresh the synthetic merge after the event's base SHA was
+          # captured. Compare against the first parent of the actual merge under test.
+          read -r MERGE BASE HEAD_SHA EXTRA <<< "$(git rev-list -1 --parents HEAD)"
+          if [[ "$MERGE" != "$GITHUB_SHA" || -z "$BASE" || -z "$PR_HEAD_SHA" || "$HEAD_SHA" != "$PR_HEAD_SHA" || -n "$EXTRA" ]] ||
+             ! CHANGED="$(git diff --name-only --no-renames "$BASE" HEAD)"; then
+            echo "::warning::Unverified merge or diff. Running the full suite."
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "tested_base=$BASE" >> "$GITHUB_OUTPUT"
+          # --no-renames lists both paths without downloading either blob.
+          if grep -qE "$RE" <<< "$CHANGED"; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -677,16 +687,16 @@ jobs:
       - name: Determine test scope
         id: scope
         env:
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_SHA: ${{ needs.changes.outputs.tested_base }}
         run: |
           FILTER=""
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             # Never narrow the run if a synthetic merge ref or its base is unavailable.
-            if [[ -z "$PR_BASE_SHA" || "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" != "$PR_BASE_SHA" ]]; then
+            if [[ -z "$PR_BASE_SHA" || "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" != "$PR_BASE_SHA" ]] ||
+               ! CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"; then
               echo "::warning::Cannot confirm the PR base. Running the full suite."
             else
-              CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"
-              if grep -qE '^(package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$' <<< "$CHANGED"; then
+              if grep -qE '^(scripts/run-class-manifests\.mjs|package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$' <<< "$CHANGED"; then
                 echo "Root/global change detected — running the FULL suite."
               else
                 FILTER="--filter=...[$PR_BASE_SHA]"
@@ -718,8 +728,13 @@ jobs:
       - name: Build
         id: build
         env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
           TURBO_FILTER: ${{ steps.scope.outputs.turbo_filter }}
         run: |
+          # Only compact restored entries. Keep all newly generated build hashes
+          # even when postbuild regenerates inputs before the planner dry run.
+          mkdir -p .turbo/cache
+          find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > "$RUNNER_TEMP/restored-builds.txt"
           if [ -n "$TURBO_FILTER" ]; then
             npx turbo run build --log-order=stream "$TURBO_FILTER"
             npx turbo run test:types "$TURBO_FILTER"
@@ -828,6 +843,15 @@ jobs:
           # the manifests' presence.
           if-no-files-found: error
 
+      - name: Restore next shard timings
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/shard-timings
+          key: shard-timings-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            shard-timings-v1-${{ runner.os }}-
+
       # Cold PRs bypass the test seed, so give the largest suites dedicated runners.
       # Backstops keep whole test tasks cacheable for subsequent PRs. Smaller PRs
       # still split a long Vitest suite only when it exceeds the mean shard load.
@@ -840,7 +864,7 @@ jobs:
           EXTRA=()
           if [[ "$COLD_PR" == true ]]; then EXTRA+=("--broad-shards=$COLD_PR_SHARDS"); fi
           # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
-          node .github/scripts/plan-test-shards.mjs --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
+          node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
       # The handoff to the shards. Keyed to this RUN (not this ref or sha) so it can never be
       # read by another run, and always deleted by the cleanup job at the end — the repo shares one
@@ -905,6 +929,23 @@ jobs:
         with:
           path: .turbo/cache
           key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+
+      # Integration jobs can check build coverage without downloading the seed.
+      - name: Index next build seed
+        id: seed-index
+        if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
+        run: |
+          if [[ -d .turbo/cache ]]; then
+            find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > .turbo/seed-hashes.txt
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save next build seed index
+        if: always() && steps.seed-index.outputs.ready == 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/seed-hashes.txt
+          key: turbo-index-v1-${{ runner.os }}-${{ github.sha }}
 
   # ---------------------------------------------------------------------------------------
   # The test tier, fanned out. Each shard restores the build job's cache (so every `build`
@@ -1045,6 +1086,7 @@ jobs:
 
       - name: Run unit tests
         env:
+          COLLECT_TIMINGS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' }}
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
           SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}
@@ -1082,7 +1124,9 @@ jobs:
           # at the end if any run failed.
           STATUS=0
           if [ ${#FILTER_ARGS[@]} -gt 0 ]; then
-            npx turbo run test --continue --concurrency=2 "${FILTER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            SUMMARY=()
+            if [[ "$COLLECT_TIMINGS" == true ]]; then SUMMARY+=(--summarize); fi
+            npx turbo run test --continue --concurrency=2 "${FILTER_ARGS[@]}" "${SUMMARY[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
           fi
           # A split package builds its dependency graph first WITHOUT pass-through args, then runs
           # only its own test task. turbo hashes `-- --shard=j/k` into EVERY task of the run, so
@@ -1125,6 +1169,14 @@ jobs:
             COUNT=$((COUNT + 1))
           done < /tmp/new-test-cache.txt
           echo "Staged ${COUNT} new test cache entry pair(s) for next seed."
+
+      - name: Stage whole-package timings only
+        if: success() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && matrix.shard.packages != ''
+        continue-on-error: true
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_INDEX: ${{ matrix.shard.index }}
+        run: node .github/scripts/shard-timings.mjs "/tmp/turbo-test-delta/timing-$GITHUB_RUN_ID-$SHARD_INDEX.json"
 
       - name: Upload test cache delta for next seed
         if: success() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
@@ -1354,7 +1406,7 @@ jobs:
   cleanup:
     name: Clean up run cache
     if: always() && needs.build.result != 'skipped'
-    needs: [build, test, esm-guard]
+    needs: [build, test, esm-guard, unit-tests]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
@@ -1380,6 +1432,39 @@ jobs:
           pattern: turbo-test-delta-*
           merge-multiple: true
           path: .turbo/test-seed
+
+      - name: Restore prior shard timings
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && needs.unit-tests.result == 'success' && needs.test.result == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/shard-timings
+          key: shard-timings-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            shard-timings-v1-${{ runner.os }}-
+
+      # Keep timing files separate from the test archive seed, even on red gates.
+      - name: Separate shard timings from test cache deltas
+        id: timings
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && needs.test.result == 'success'
+        continue-on-error: true
+        run: |
+          shopt -s nullglob
+          FILES=(.turbo/test-seed/timing-*.json)
+          if (( ${#FILES[@]} )); then
+            mkdir -p .turbo/shard-timings
+            mv "${FILES[@]}" .turbo/shard-timings/
+            find .turbo/shard-timings -name 'timing-*.json' -mtime +14 -delete
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save green next shard timings
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && needs.unit-tests.result == 'success' && needs.test.result == 'success' && steps.timings.outputs.updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/shard-timings
+          key: shard-timings-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune next test cache seed to a bounded size
         if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && needs.test.result == 'success'
@@ -1459,7 +1544,7 @@ jobs:
           gh api --paginate --slurp "repos/$REPO/actions/caches?per_page=100" > /tmp/caches.json
 
           TOTAL=$(jq '[.[] | .actions_caches[]] | length' /tmp/caches.json)
-          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-"; do
+          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-"; do
             SEEDS=$(jq --arg p "$PREFIX" '[.[] | .actions_caches[] | select(.key | startswith($p))] | length' /tmp/caches.json)
             echo "caches: $TOTAL total, $SEEDS ${PREFIX}* seeds, keeping the newest $KEEP"
 
