@@ -1134,6 +1134,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         if (event.VisitorKeyHash) {
             visitor = visitorsByHash.get(event.VisitorKeyHash) ?? null;
             if (!visitor && this.autoCreateVisitors) {
+                // Evaluate jurisdiction opt-in and Global Privacy Control BEFORE creating any Visitor row
+                // so unconsented visitors in opt-in jurisdictions (or sending Sec-GPC) leave zero visitor records.
+                const preCreateConsent = EvaluateVisitorConsent({
+                    TrackingConsentState: 'Unknown',
+                    JurisdictionCode: event.JurisdictionCode,
+                    GlobalPrivacyControl: event.GlobalPrivacyControl,
+                    IsErased: false,
+                });
+                if (!preCreateConsent.TrackingAllowed) {
+                    return { Allowed: false, VisitorID: null };
+                }
                 const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
                     {
                         VisitorKeyHash: event.VisitorKeyHash,

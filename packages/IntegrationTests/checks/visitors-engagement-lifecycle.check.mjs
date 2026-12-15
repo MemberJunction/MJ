@@ -305,15 +305,31 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         }
         recordAssertion('workqueue-engagement-ingest-batch-persisted');
 
-        // Verify visitors hashed via SHA-256 and EU visitor without consent had no events persisted
+        // Verify visitors hashed via SHA-256 and unconsented EU (DE) visitor created NO Visitor row or events
         const desktopVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(desktopCookie, systemUser, provider);
         const mobileVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(mobileCookie, systemUser, provider);
-        const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
+        const euVisitorBeforeConsent = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
         assert.ok(desktopVisitor);
         assert.ok(mobileVisitor);
-        assert.ok(euVisitor);
+        assert.equal(euVisitorBeforeConsent, null, 'Unconsented DE visitor must not have a Visitor row created by beacon worker');
         assert.equal(desktopVisitor.VisitorKeyHash, HashVisitorKey(desktopCookie));
         assert.equal(mobileVisitor.VisitorKeyHash, HashVisitorKey(mobileCookie));
+
+        // Explicit /consent endpoint can still create the Visitor row when consent state is recorded
+        const euConsentRes = await fetch(`${baseUrl}/engagement/consent`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: allowedOrigin,
+                cookie: `${VISITOR_COOKIE_NAME}=${euCookie}`,
+                'cf-ipcountry': 'DE',
+                [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+            },
+            body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' }),
+        });
+        assert.equal(euConsentRes.status, 200);
+        const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
+        assert.ok(euVisitor, '/consent endpoint must create DE visitor row when consent state is recorded');
         assert.equal(UUIDsEqual(euVisitor.JurisdictionID, VISITORS_ENGAGEMENT_WORLD.jurisdictions[1].ID), true);
 
         // 5. Conservative 3P Enrichment Isolation (stays strictly inside Visitor.EnrichmentProfile)
@@ -847,11 +863,29 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
 
             const desktopVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(desktopCookie, systemUser, provider);
             const mobileVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(mobileCookie, systemUser, provider);
-            const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
-            assert.ok(desktopVisitor && mobileVisitor && euVisitor);
-            createdVisitorIds.push(desktopVisitor.ID, mobileVisitor.ID, euVisitor.ID);
+            const euVisitorBeforeConsent = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
+            assert.ok(desktopVisitor && mobileVisitor);
+            assert.equal(euVisitorBeforeConsent, null, 'Unconsented DE visitor must not have a Visitor row created in DB');
+            createdVisitorIds.push(desktopVisitor.ID, mobileVisitor.ID);
             assert.equal(desktopVisitor.VisitorKeyHash, HashVisitorKey(desktopCookie));
             assert.equal(mobileVisitor.VisitorKeyHash, HashVisitorKey(mobileCookie));
+
+            // Explicit /consent endpoint can still create the DE visitor row when consent state is recorded
+            const euConsentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${euCookie}`,
+                    'cf-ipcountry': 'DE',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' }),
+            });
+            assert.equal(euConsentRes.status, 200);
+            const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
+            assert.ok(euVisitor, '/consent endpoint must create DE visitor row when consent state is recorded');
+            createdVisitorIds.push(euVisitor.ID);
             assert.equal(UUIDsEqual(euVisitor.JurisdictionID, deJur.ID), true);
 
             // 5. EU consent gate + isolated 3P enrichment inside Visitor.EnrichmentProfile

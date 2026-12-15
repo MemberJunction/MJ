@@ -408,11 +408,14 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         const outcome = await handler.Handle(message, mockContext);
         expect(outcome.Kind).toBe('Complete');
 
-        // 2 US events persisted (1 human + 1 bot); 1 DE event without consent skipped
+        // 2 US events persisted (1 human + 1 bot); 1 DE event without consent skipped with NO Visitor row created
         const storedEvents = harness.Tables.get('MJ: Engagement Events') ?? [];
         expect(storedEvents).toHaveLength(2);
         expect(storedEvents.filter((e) => e.IsMachineEvent === true)).toHaveLength(1);
         expect(storedEvents.every((e) => e.PrincipalRecordID == null)).toBe(true);
+        const storedVisitors = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(storedVisitors).toHaveLength(1);
+        expect(storedVisitors[0].VisitorKeyHash).toBe(HashVisitorKey(rawKey));
 
         // Now promote visitor to verified principal (simulating form signup / login)
         const principal = {
@@ -1215,5 +1218,78 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('does not create Visitor rows for unknown opt-in-jurisdiction or GlobalPrivacyControl events during batch processing', async () => {
+        const harness = createEventTestHarness();
+        const deHash = HashVisitorKey('unknown-de-no-consent-cookie');
+        const gpcHash = HashVisitorKey('unknown-us-gpc-cookie');
+        const result = await EngagementEventService.Instance.ProcessIngestBatch(
+            [
+                {
+                    EventID: crypto.randomUUID(),
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: deHash,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/de',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: new Date().toISOString(),
+                    JurisdictionCode: 'DE',
+                    GlobalPrivacyControl: false,
+                },
+                {
+                    EventID: crypto.randomUUID(),
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: gpcHash,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/us-gpc',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: new Date().toISOString(),
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: true,
+                },
+            ],
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(result.PersistedCount).toBe(0);
+        expect(result.SkippedConsentOrErasedCount).toBe(2);
+        expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(0);
+        expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
     });
 });
