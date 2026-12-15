@@ -5,11 +5,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserInfo } from '@memberjunction/core';
-import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseCommunicationConsentBridge,
+  CommunicationEngineBase,
   type ConsentChangeEvent,
   type ExternalConsentDecision,
   type ExternalConsentEvalContext,
@@ -1760,5 +1761,217 @@ describe('External consent bridge Opted In recency and opt-in regime compatibili
       },
     );
     expect(evidenceExtRes.Decision).toBe('Blocked');
+  });
+});
+
+const TX_BRIDGE_ENTITY_ID = '55555555-5555-4555-8555-555555555599';
+const txBridgeCalls: Array<{ Event: ConsentChangeEvent; InOpenTx: boolean }> = [];
+let inOpenTx = false;
+let txBridgeThrowOnce = false;
+
+@RegisterClass(BaseCommunicationConsentBridge, 'repro-tx-rollback-bridge')
+class ReproTxRollbackBridge extends BaseCommunicationConsentBridge {
+  public get BridgeKey(): string {
+    return 'repro-tx-rollback-bridge';
+  }
+  public AppliesToEntity(entityID: string): boolean {
+    return entityID.toLowerCase() === TX_BRIDGE_ENTITY_ID.toLowerCase();
+  }
+  public async EvaluateExternalConsent(): Promise<ExternalConsentDecision> {
+    return { State: 'Unknown' };
+  }
+  public async OnConsentChanged(event: ConsentChangeEvent): Promise<void> {
+    txBridgeCalls.push({ Event: event, InOpenTx: inOpenTx });
+    if (txBridgeThrowOnce) {
+      txBridgeThrowOnce = false;
+      throw new Error('Simulated external bridge outage after commit');
+    }
+  }
+}
+void ReproTxRollbackBridge;
+
+describe('CommsActivityWorker consent bridge post-commit atomicity', () => {
+  it('does not notify external consent bridges inside an open transaction or when event persistence rolls back', async () => {
+    txBridgeCalls.length = 0;
+    inOpenTx = false;
+    txBridgeThrowOnce = false;
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'Newsletter',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted In',
+      CommunicationSenderID: null,
+    });
+    const ep = SeedEndpoint(db, 'rollback-unsub@example.test');
+    const log = db.Seed(ENTITY.Logs, {
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      CommunicationSenderID: IDS.Sender,
+      CommunicationEndpointID: String(ep.ID),
+      CommunicationPreferenceID: IDS.Preference,
+      RecipientAddress: 'rollback-unsub@example.test',
+      EntityID: TX_BRIDGE_ENTITY_ID,
+      RecordID: 'rec-tx-1',
+      MessageClass: 'Marketing',
+      Direction: 'Sending',
+      Status: 'Complete',
+      MessageDate: new Date('2026-12-01T09:00:00Z'),
+      IsDryRun: false,
+    });
+
+    const baseProvider = CommunicationEngineBase.Instance.ProviderToUse;
+    const txProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+      BeginTransaction: vi.fn(async () => {
+        inOpenTx = true;
+      }),
+      CommitTransaction: vi.fn(async () => {
+        inOpenTx = false;
+      }),
+      RollbackTransaction: vi.fn(async () => {
+        inOpenTx = false;
+      }),
+    });
+    const providerSpy = vi.spyOn(CommunicationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(txProvider);
+    try {
+      db.FailSave(ENTITY.Suppressions, { Times: 1, Message: 'Simulated suppression save failure' });
+      const worker = new CommsActivityWorker();
+      const failedBatch = await worker.ProcessActivityBatch(
+        [
+          {
+            CommunicationProviderID: IDS.Provider,
+            CommunicationEndpointID: String(ep.ID),
+            CommunicationSenderID: IDS.Sender,
+            CommunicationLogID: String(log.ID),
+            NormalizedAddress: 'rollback-unsub@example.test',
+            Principal: { EntityID: TX_BRIDGE_ENTITY_ID, RecordID: 'rec-tx-1' },
+            EventType: 'Unsubscribed',
+            OccurredAt: new Date('2026-12-01T10:00:00Z'),
+            Source: 'Provider Webhook',
+            ProviderEventID: 'evt-rollback-1',
+            IsMachineEvent: false,
+          },
+        ],
+        users.CallerUser,
+      );
+
+      expect(failedBatch.ErrorCount).toBe(1);
+      expect(txProvider.RollbackTransaction).toHaveBeenCalledTimes(1);
+      expect(txBridgeCalls).toHaveLength(0);
+
+      const retryBatch = await worker.ProcessActivityBatch(
+        [
+          {
+            CommunicationProviderID: IDS.Provider,
+            CommunicationEndpointID: String(ep.ID),
+            CommunicationSenderID: IDS.Sender,
+            CommunicationLogID: String(log.ID),
+            NormalizedAddress: 'rollback-unsub@example.test',
+            Principal: { EntityID: TX_BRIDGE_ENTITY_ID, RecordID: 'rec-tx-1' },
+            EventType: 'Unsubscribed',
+            OccurredAt: new Date('2026-12-01T10:00:00Z'),
+            Source: 'Provider Webhook',
+            ProviderEventID: 'evt-rollback-2',
+            IsMachineEvent: false,
+          },
+        ],
+        users.CallerUser,
+      );
+
+      expect(retryBatch.ErrorCount).toBe(0);
+      expect(txProvider.CommitTransaction).toHaveBeenCalledTimes(1);
+      expect(txBridgeCalls).toHaveLength(1);
+      expect(txBridgeCalls[0].InOpenTx).toBe(false);
+      expect(UUIDsEqual(txBridgeCalls[0].Event.PreferenceID, IDS.Preference)).toBe(true);
+      expect(UUIDsEqual(txBridgeCalls[0].Event.ChannelID, IDS.ChannelEmail)).toBe(true);
+    } finally {
+      providerSpy.mockRestore();
+    }
+  });
+
+  it('defers sender-scoped unsubscribe bridge notifications until after CommitTransaction and isolates post-commit bridge errors', async () => {
+    txBridgeCalls.length = 0;
+    inOpenTx = false;
+    txBridgeThrowOnce = false;
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    const ep = SeedEndpoint(db, 'sender-unsub-tx@example.test');
+
+    let failNextCommit = true;
+    const baseProvider = CommunicationEngineBase.Instance.ProviderToUse;
+    const txProvider = Object.assign(Object.create(Object.getPrototypeOf(baseProvider)), baseProvider, {
+      BeginTransaction: vi.fn(async () => {
+        inOpenTx = true;
+      }),
+      CommitTransaction: vi.fn(async () => {
+        if (failNextCommit) {
+          failNextCommit = false;
+          throw new Error('Simulated CommitTransaction failure');
+        }
+        inOpenTx = false;
+      }),
+      RollbackTransaction: vi.fn(async () => {
+        inOpenTx = false;
+      }),
+    });
+    const providerSpy = vi.spyOn(CommunicationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(txProvider);
+    try {
+      const worker = new CommsActivityWorker();
+      // 1. CommitTransaction fails on Rule 2 (no preference) -> bridge MUST NOT be notified
+      const commitFailBatch = await worker.ProcessActivityBatch(
+        [
+          {
+            CommunicationProviderID: IDS.Provider,
+            CommunicationEndpointID: String(ep.ID),
+            CommunicationSenderID: IDS.Sender,
+            NormalizedAddress: 'sender-unsub-tx@example.test',
+            Principal: { EntityID: TX_BRIDGE_ENTITY_ID, RecordID: 'rec-tx-rule2' },
+            EventType: 'Unsubscribed',
+            OccurredAt: new Date('2026-12-01T11:00:00Z'),
+            Source: 'Provider Webhook',
+            ProviderEventID: 'evt-rule2-commit-fail',
+            IsMachineEvent: false,
+          },
+        ],
+        users.CallerUser,
+      );
+
+      expect(commitFailBatch.ErrorCount).toBe(1);
+      expect(txProvider.RollbackTransaction).toHaveBeenCalledTimes(1);
+      expect(txBridgeCalls).toHaveLength(0);
+
+      // 2. Retry succeeds and bridge throws during post-commit flush -> committed batch still succeeds (ErrorCount === 0)
+      txBridgeThrowOnce = true;
+      const retryBatch = await worker.ProcessActivityBatch(
+        [
+          {
+            CommunicationProviderID: IDS.Provider,
+            CommunicationEndpointID: String(ep.ID),
+            CommunicationSenderID: IDS.Sender,
+            NormalizedAddress: 'sender-unsub-tx@example.test',
+            Principal: { EntityID: TX_BRIDGE_ENTITY_ID, RecordID: 'rec-tx-rule2' },
+            EventType: 'Unsubscribed',
+            OccurredAt: new Date('2026-12-01T11:00:00Z'),
+            Source: 'Provider Webhook',
+            ProviderEventID: 'evt-rule2-commit-ok',
+            IsMachineEvent: false,
+          },
+        ],
+        users.CallerUser,
+      );
+
+      expect(retryBatch.ProcessedCount).toBe(1);
+      expect(retryBatch.ErrorCount).toBe(0);
+      expect(txBridgeCalls).toHaveLength(1);
+      expect(txBridgeCalls[0].InOpenTx).toBe(false);
+      expect(txBridgeCalls[0].Event.PreferenceID).toBeNull();
+      expect(UUIDsEqual(txBridgeCalls[0].Event.ChannelID, IDS.ChannelEmail)).toBe(true);
+    } finally {
+      providerSpy.mockRestore();
+    }
   });
 });

@@ -3,6 +3,7 @@ import {
   BaseCommunicationPrincipal,
   BaseCommunicationSuppressionPolicy,
   CommunicationEngineBase,
+  type ConsentChangeEvent,
   NormalizedActivityEvent,
   SuppressionReason,
 } from '@memberjunction/communication-types';
@@ -31,7 +32,7 @@ import {
   UUIDMap,
   UUIDsEqual,
 } from '@memberjunction/global';
-import { NotifyConsentBridges } from './ConsentService';
+import { NotifyConsentBridgesBatch } from './ConsentService';
 import {
   ComputeEndpointHash,
   NormalizeEndpointAddress,
@@ -118,6 +119,7 @@ export class CommsActivityWorker {
     let raceDuplicates = 0;
     let unmatchedCount = 0;
     const processedEvents: NormalizedActivityEvent[] = [];
+    const committedBridgeEvents: ConsentChangeEvent[] = [];
     const provider = this.getProvider();
     const transactional = isTransactionalProvider(provider) ? provider : undefined;
 
@@ -156,12 +158,20 @@ export class CommsActivityWorker {
           }
           claimedEvent = claim.Entity;
         }
-        await this.processSingleEvent(event, persistActivity, contextUser, preCorrelatedLog);
+        const pendingBridgeEvents = await this.processSingleEvent(
+          event,
+          persistActivity,
+          contextUser,
+          preCorrelatedLog,
+        );
         if (inTx && transactional) {
           await transactional.CommitTransaction();
           inTx = false;
         }
         processedEvents.push(event);
+        if (pendingBridgeEvents.length > 0) {
+          committedBridgeEvents.push(...pendingBridgeEvents);
+        }
         processedCount++;
       } catch (err) {
         if (inTx && transactional) {
@@ -176,6 +186,18 @@ export class CommsActivityWorker {
         errorCount++;
         LogError(
           `CommsActivityWorker failed processing event (${event.EventType}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
+    }
+
+    if (committedBridgeEvents.length > 0) {
+      try {
+        await NotifyConsentBridgesBatch(committedBridgeEvents, contextUser, provider);
+      } catch (err) {
+        LogError(
+          `CommsActivityWorker consent bridge notification failed: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
@@ -331,7 +353,7 @@ export class CommsActivityWorker {
     persistActivity: boolean,
     contextUser: UserInfo,
     preCorrelatedLog?: MJCommunicationLogEntity,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     const log = preCorrelatedLog ?? (await this.correlateEvent(event, contextUser));
 
     if (
@@ -343,11 +365,13 @@ export class CommsActivityWorker {
     }
 
     const endpoint = await this.resolveOrLoadEndpoint(event, contextUser);
-    await this.applyComplianceAndHealth(event, log, endpoint, contextUser);
+    const pendingBridgeEvents = await this.applyComplianceAndHealth(event, log, endpoint, contextUser);
 
     if (persistActivity) {
       await this.persistActivityRow(event, contextUser);
     }
+
+    return pendingBridgeEvents;
   }
 
   private async deduplicateEvents(
@@ -616,32 +640,31 @@ export class CommsActivityWorker {
     log: MJCommunicationLogEntity | undefined,
     endpoint: MJCommunicationEndpointEntity | undefined,
     contextUser: UserInfo,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     switch (event.EventType) {
       case 'Delivered':
         await this.handleDelivered(event, endpoint);
-        break;
+        return [];
       case 'Soft Bounce':
         await this.handleSoftBounce(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Hard Bounce':
         await this.handleHardBounce(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Dropped':
         await this.handleDropped(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Spam Complaint':
         await this.handleSpamComplaint(event, endpoint, contextUser);
-        break;
+        return [];
       case 'Unsubscribed':
-        await this.handleUnsubscribed(event, log, endpoint, contextUser);
-        break;
+        return this.handleUnsubscribed(event, log, endpoint, contextUser);
       case 'Opened':
       case 'Clicked':
         await this.handleEngagement(event, endpoint);
-        break;
+        return [];
       default:
-        break;
+        return [];
     }
   }
 
@@ -840,7 +863,7 @@ export class CommsActivityWorker {
     log: MJCommunicationLogEntity | undefined,
     endpoint: MJCommunicationEndpointEntity | undefined,
     contextUser: UserInfo,
-  ): Promise<void> {
+  ): Promise<ConsentChangeEvent[]> {
     const preferenceID = log?.CommunicationPreferenceID ?? null;
     const senderID = event.CommunicationSenderID ?? null;
 
@@ -869,7 +892,20 @@ export class CommsActivityWorker {
         },
         contextUser,
       );
-      return;
+      return [
+        {
+          Principal: event.Principal,
+          PreferenceID: preferenceID,
+          SenderID: senderID,
+          ChannelID: endpoint?.BaseMessageTypeID ?? null,
+          State: 'Opted Out',
+          ConsentAt: event.OccurredAt,
+          Source: event.Source ?? 'Provider Webhook',
+          CommunicationLogID: event.CommunicationLogID ?? null,
+          IPAddress: event.IPAddress ?? null,
+          UserAgent: event.UserAgent ?? null,
+        },
+      ];
     }
 
     if (event.Principal) {
@@ -891,7 +927,7 @@ export class CommsActivityWorker {
         },
         contextUser,
       );
-      await NotifyConsentBridges(
+      return [
         {
           Principal: event.Principal,
           PreferenceID: null,
@@ -904,10 +940,7 @@ export class CommsActivityWorker {
           IPAddress: event.IPAddress ?? null,
           UserAgent: event.UserAgent ?? null,
         },
-        contextUser,
-        this.getProvider(),
-      );
-      return;
+      ];
     }
 
     // Rule 3: No Principal -> endpoint suppression only
@@ -930,6 +963,8 @@ export class CommsActivityWorker {
         contextUser,
       );
     }
+
+    return [];
   }
 
   private async upsertPrincipalPreferenceOptOut(
@@ -998,22 +1033,6 @@ export class CommsActivityWorker {
         event,
       },
       contextUser,
-    );
-
-    await NotifyConsentBridges(
-      {
-        Principal: event.Principal,
-        PreferenceID: preferenceID,
-        SenderID: senderID,
-        State: 'Opted Out',
-        ConsentAt: event.OccurredAt,
-        Source: event.Source ?? 'Provider Webhook',
-        CommunicationLogID: event.CommunicationLogID ?? null,
-        IPAddress: event.IPAddress ?? null,
-        UserAgent: event.UserAgent ?? null,
-      },
-      contextUser,
-      md,
     );
   }
 
