@@ -24,6 +24,7 @@
     "@memberjunction/ai": "5.51.9",
     "@memberjunction/ai-agents": "5.51.9",
     "@memberjunction/ai-core-plus": "5.51.9",
+    "@memberjunction/ai-engine-base": "5.51.9",
     "@memberjunction/sqlserver-dataprovider": "5.51.9",
     "@slack/web-api": "^7.9.1",
     "@slack/socket-mode": "^2.0.3",

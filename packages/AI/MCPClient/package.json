@@ -20,7 +20,7 @@
     "@memberjunction/core-entities": "5.51.9",
     "@memberjunction/credentials": "5.51.9",
     "@memberjunction/global": "5.51.9",
-    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^3.25.0"
   },
   "devDependencies": {

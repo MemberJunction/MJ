@@ -38,17 +38,69 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/sqlserver-dataprovider', () => {
-    const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    // Models the real UserCache: `Instance` is the supported accessor for the shared cache.
+    const users = [
+        { ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' },
+        { ID: 'u-test', Email: 'test@example.com', Name: 'Test User' },
+    ];
+    const store: { instance?: MockUserCache } = {};
     class MockUserCache {
-        get Users() { return users; }
+        _users = users;
+        get Users() { return this._users; }
+        static get Instance(): MockUserCache {
+            if (!store.instance) store.instance = new MockUserCache();
+            return store.instance;
+        }
     }
     return { UserCache: MockUserCache };
 });
 
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const { MirrorEffectivePermissions } = await import('./agent-permission-mirror.js');
+    const agents = [
+        { ID: 'sage-id', Name: 'Sage', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'research-id', Name: 'Research Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'research-bot-id', Name: 'ResearchBot', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'skip-id', Name: 'Skip', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'codesmith-id', Name: 'Codesmith Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+        { ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+    ];
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        Agents: agents,
+        AgentPermissions: [],
+    };
+    return {
+        ...orig,
+        AIAgentPermissionHelper: {
+            GetEffectivePermissions: vi.fn(async (agentId: string, user: unknown) => {
+                const agent = agents.find(a => a.ID.toLowerCase() === agentId.toLowerCase());
+                if (!agent) {
+                    return { canView: false, canRun: false, canEdit: false, canDelete: false, isOwner: false };
+                }
+                return MirrorEffectivePermissions(agent as never, [] as never, user as never);
+            }),
+        },
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
+});
+
+
 vi.mock('@memberjunction/ai-agents', () => ({
     AgentRunner: vi.fn().mockImplementation(() => ({
-        RunAgent: vi.fn().mockResolvedValue({ success: true, payload: 'ok', agentRun: { Steps: [] } })
-    }))
+        RunAgent: vi.fn().mockResolvedValue({ success: true, payload: 'ok', agentRun: { Steps: [] } }),
+        RunAgentInConversation: vi.fn().mockResolvedValue({
+            agentResult: { success: true, payload: 'ok', agentRun: { Steps: [] } },
+            conversationId: 'slack-convo-1',
+            userMessageDetailId: 'u-1',
+            agentResponseDetailId: 'a-1',
+        }),
+        FollowHandoffs: vi.fn().mockResolvedValue([]),
+    })),
+    ResolveHandoffTarget: vi.fn(),
 }));
 
 // ─── Test setup ──────────────────────────────────────────────────────────────

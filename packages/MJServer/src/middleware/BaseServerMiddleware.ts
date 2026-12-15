@@ -16,6 +16,7 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
+import { RegisterDataHook } from '@memberjunction/core';
 import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
 
 export abstract class BaseServerMiddleware {
@@ -138,4 +139,17 @@ export abstract class BaseServerMiddleware {
     PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
         return true;
     }
+}
+
+/**
+ * Registers a middleware's data hooks in the global hook store. `PostRunView` is registered only
+ * when the middleware overrides it; the base pass-through is skipped so that enabling a middleware
+ * which does not filter reads does not turn on per-record read checks for every entity.
+ */
+export function RegisterMiddlewareDataHooks(mw: BaseServerMiddleware): void {
+    RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
+    if (mw.PostRunView !== BaseServerMiddleware.prototype.PostRunView) {
+        RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
+    }
+    RegisterDataHook('PreSave', mw.PreSave.bind(mw));
 }

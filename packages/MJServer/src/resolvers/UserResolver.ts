@@ -77,7 +77,8 @@ export class UserResolver extends MJUserResolverBase {
         })) || [],
       };
       console.log('CurrentUser (from userRecord)', userData.Email);
-      return this.MapFieldNamesToCodeNames('MJ: Users', userData);
+      const provider = GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: true });
+      return this.MapFieldNamesToCodeNames('MJ: Users', userData, userRecord, provider);
     }
 
     // Fall back to email lookup for JWT-based auth
@@ -93,7 +94,7 @@ export class UserResolver extends MJUserResolverBase {
 
     const provider = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true})
     const retVal = super.safeFirstArrayElement(await this.findBy(provider, 'MJ: Users', { ID }, userPayload.userRecord));
-    return this.MapFieldNamesToCodeNames('MJ: Users', retVal);
+    return this.MapFieldNamesToCodeNames('MJ: Users', retVal, userPayload.userRecord, provider);
   }
 
   @Query(() => MJUser_)
@@ -103,7 +104,7 @@ export class UserResolver extends MJUserResolverBase {
 
     const provider = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true})
     const retVal = super.safeFirstArrayElement(await this.findBy(provider, 'MJ: Users', { EmployeeID }, userPayload.userRecord));
-    return this.MapFieldNamesToCodeNames('MJ: Users', retVal);
+    return this.MapFieldNamesToCodeNames('MJ: Users', retVal, userPayload.userRecord, provider);
   }
 
   @Query(() => MJUser_)
@@ -115,7 +116,7 @@ export class UserResolver extends MJUserResolverBase {
     const searchEmail = Email;
     const provider = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true})
     const returnVal = super.safeFirstArrayElement(await this.findBy(provider, 'MJ: Users', { Email: searchEmail }, userPayload.userRecord));
-    return this.MapFieldNamesToCodeNames('MJ: Users', returnVal);
+    return this.MapFieldNamesToCodeNames('MJ: Users', returnVal, userPayload.userRecord, provider);
   }
 }
 export default UserResolver;
