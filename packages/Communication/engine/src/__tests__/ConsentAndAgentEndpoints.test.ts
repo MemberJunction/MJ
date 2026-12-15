@@ -17,7 +17,7 @@ import {
 } from './helpers/CommsDispatchHarness';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
-import { BulkImportConsent, RecordPublicConsent } from '../ConsentService';
+import { BulkImportConsent, RecordPublicConsent, SyncExternalConsent } from '../ConsentService';
 
 describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)', () => {
   let db: FakeCommsDb;
@@ -818,6 +818,127 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
         AgentPayload?: { text?: string };
       };
       expect(textDualCtx?.AgentPayload?.text).toBe('Human plain text summary');
+    });
+  });
+
+  describe('CK_CommunicationPrincipalPreference_Pending invariant in SyncExternalConsent & BulkImportConsent', () => {
+    it('enforces OptInMethod=Double and ConfirmedAt=null whenever State is Pending', async () => {
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-sync-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          OptInMethod: 'Single',
+          ConsentAt: new Date('2026-11-01T00:00:00Z'),
+        },
+        users.CallerUser,
+      );
+
+      const syncRes = await SyncExternalConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-sync-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Pending',
+          ConsentAt: new Date('2026-11-02T00:00:00Z'),
+          Source: 'Signup Form',
+          OriginBridgeKey: 'crm-bridge',
+        },
+        users.CallerUser,
+      );
+      expect(syncRes.Success).toBe(true);
+      const syncedRow = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'pending-sync-1');
+      expect(syncedRow?.State).toBe('Pending');
+      expect(syncedRow?.OptInMethod).toBe('Double');
+      expect(syncedRow?.ConfirmedAt).toBeNull();
+
+      const bulkRes = await BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-bulk-1' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Pending',
+              ConsentAt: new Date('2026-11-03T00:00:00Z'),
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+      expect(bulkRes.Success).toBe(true);
+      const bulkRow = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'pending-bulk-1');
+      expect(bulkRow?.State).toBe('Pending');
+      expect(bulkRow?.OptInMethod).toBe('Double');
+      expect(bulkRow?.ConfirmedAt).toBeNull();
+    });
+
+    it('rejects explicit OptInMethod=Single on Pending in SyncExternalConsent & BulkImportConsent, forces ConfirmedAt=null on Pending, and rejects invalid ConfirmedAt/ExpiresAt strings in BulkImportConsent', async () => {
+      const badSync = await SyncExternalConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-bad-sync' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Pending',
+          OptInMethod: 'Single',
+          ConsentAt: new Date('2026-11-04T00:00:00Z'),
+          Source: 'Signup Form',
+          OriginBridgeKey: 'crm-bridge',
+        },
+        users.CallerUser,
+      );
+      expect(badSync.Success).toBe(false);
+      expect(badSync.Applied).toBe(false);
+      expect(badSync.ErrorMessage).toMatch(/Pending.*Double/i);
+
+      const badBulk = await BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-bad-single' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Pending',
+              OptInMethod: 'Single',
+              ConsentAt: new Date('2026-11-04T00:00:00Z'),
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bad-confirmed-date' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: new Date('2026-11-04T00:00:00Z'),
+              ConfirmedAt: 'not-a-valid-date',
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bad-expires-date' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: new Date('2026-11-04T00:00:00Z'),
+              ExpiresAt: 'also-invalid',
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pending-with-confirmed-cleared' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Pending',
+              ConsentAt: new Date('2026-11-04T00:00:00Z'),
+              ConfirmedAt: new Date('2026-11-04T00:00:00Z'),
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+      expect(badBulk.Success).toBe(false);
+      expect(badBulk.ErrorCount).toBe(3);
+      expect(badBulk.ImportedCount).toBe(1);
+      expect(badBulk.Errors.map((e) => e.Index)).toEqual([0, 1, 2]);
+      const clearedRow = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'pending-with-confirmed-cleared');
+      expect(clearedRow?.State).toBe('Pending');
+      expect(clearedRow?.OptInMethod).toBe('Double');
+      expect(clearedRow?.ConfirmedAt).toBeNull();
     });
   });
 });

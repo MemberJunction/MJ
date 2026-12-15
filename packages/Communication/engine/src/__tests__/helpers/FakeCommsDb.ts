@@ -305,6 +305,9 @@ function firstViolation(checks: Array<string | null>): string | null {
 
 const SUPPRESSION_REASONS = ['User Unsubscribe', 'Hard Bounce', 'Spam Complaint', 'Invalid Address', 'Admin Block', 'Policy'];
 const SUPPRESSION_SOURCES = ['One-Click Header', 'Preference Center', 'Provider Webhook', 'Admin', 'API', 'Policy', 'Import'];
+const PREFERENCE_STATES = ['Pending', 'Opted In', 'Opted Out'];
+const PREFERENCE_OPT_IN_METHODS = ['Single', 'Double'];
+const PREFERENCE_CONSENT_SOURCES = ['One-Click Header', 'Preference Center', 'Signup Form', 'Provider Webhook', 'Admin', 'API', 'Import'];
 const LOG_STATUSES = ['Pending', 'In-Progress', 'Complete', 'Failed'];
 
 function checkSuppression(row: FakeRow): string | null {
@@ -362,8 +365,23 @@ function checkRunChunk(row: FakeRow, others: FakeRow[]): string | null {
   ]);
 }
 
+function checkPrincipalPreference(row: FakeRow): string | null {
+  const prefix = 'The INSERT statement conflicted with the CHECK constraint';
+  return firstViolation([
+    requireOneOf(row, 'State', PREFERENCE_STATES, 'CK_CommunicationPrincipalPreference_State'),
+    row.State === 'Pending' && (row.OptInMethod !== 'Double' || !isBlank(row.ConfirmedAt))
+      ? `${prefix} "CK_CommunicationPrincipalPreference_Pending".`
+      : null,
+    isBlank(row.OptInMethod)
+      ? null
+      : requireOneOf(row, 'OptInMethod', PREFERENCE_OPT_IN_METHODS, 'CK_CommunicationPrincipalPreference_OptInMethod'),
+    requireOneOf(row, 'ConsentSource', PREFERENCE_CONSENT_SOURCES, 'CK_CommunicationPrincipalPreference_ConsentSource'),
+  ]);
+}
+
 const CONSTRAINTS: Record<string, ConstraintCheck> = {
   'MJ: Communication Suppressions': checkSuppression,
+  'MJ: Communication Principal Preferences': checkPrincipalPreference,
   'MJ: Communication Logs': checkLog,
   'MJ: Communication Endpoints': checkEndpoint,
   'MJ: Communication Runs': checkRun,

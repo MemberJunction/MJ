@@ -184,7 +184,13 @@ export interface SyncExternalConsentOptions {
 export interface SyncExternalConsentResult {
   Success: boolean;
   Applied: boolean;
-  Reason?: 'StaleTimestamp' | 'NoChange' | 'MissingOriginBridgeKey' | 'MissingPreferenceID' | 'InvalidConsentAt';
+  Reason?:
+    | 'StaleTimestamp'
+    | 'NoChange'
+    | 'MissingOriginBridgeKey'
+    | 'MissingPreferenceID'
+    | 'InvalidConsentAt'
+    | 'InvalidOptInMethod';
   PrincipalPreferenceID?: string;
   AuditLogID?: string;
   NotifiedBridgeKeys: string[];
@@ -895,6 +901,21 @@ export async function BulkImportConsent(
       errors.push({ Index: i, Message: `Invalid ConsentAt value: ${String(item.ConsentAt)}` });
       continue;
     }
+    if (item.State === 'Pending' && item.OptInMethod === 'Single') {
+      errors.push({
+        Index: i,
+        Message: "Invalid OptInMethod 'Single' for State 'Pending'; Pending requires OptInMethod='Double'",
+      });
+      continue;
+    }
+    if (item.ConfirmedAt != null && !parseDateValue(item.ConfirmedAt)) {
+      errors.push({ Index: i, Message: `Invalid ConfirmedAt value: ${String(item.ConfirmedAt)}` });
+      continue;
+    }
+    if (item.ExpiresAt != null && !parseDateValue(item.ExpiresAt)) {
+      errors.push({ Index: i, Message: `Invalid ExpiresAt value: ${String(item.ExpiresAt)}` });
+      continue;
+    }
     parsed.push({ Index: i, Item: item, ConsentAt: dt });
   }
 
@@ -999,6 +1020,16 @@ export async function SyncExternalConsent(
       ErrorMessage: `SyncExternalConsent received an invalid ExpiresAt date: ${String(event.ExpiresAt)}`,
     };
   }
+  if (event.State === 'Pending' && event.OptInMethod === 'Single') {
+    return {
+      Success: false,
+      Applied: false,
+      Reason: 'InvalidOptInMethod',
+      NotifiedBridgeKeys: [],
+      BridgeErrors: [],
+      ErrorMessage: "SyncExternalConsent cannot set State='Pending' with OptInMethod='Single'; Pending requires OptInMethod='Double'",
+    };
+  }
 
   const md = resolveProvider(options.Provider);
   const existing = await findPrincipalPreference(
@@ -1053,9 +1084,12 @@ export async function SyncExternalConsent(
   }
 
   pref.State = event.State;
-  pref.OptInMethod = event.OptInMethod ?? (event.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
-  pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? consentAt : null;
-  if (event.State !== 'Pending') {
+  if (event.State === 'Pending') {
+    pref.OptInMethod = 'Double';
+    pref.ConfirmedAt = null;
+  } else {
+    pref.OptInMethod = event.OptInMethod ?? (event.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
+    pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? consentAt : null;
     pref.ConfirmationToken = null;
   }
   pref.ConsentSource = prefSource;
@@ -1103,7 +1137,7 @@ export async function SyncExternalConsent(
   }
 
   const fanout = await NotifyConsentBridges(
-    { ...event, ConsentAt: consentAt, OriginBridgeKey: originBridgeKey },
+    { ...event, OptInMethod: pref.OptInMethod, ConsentAt: consentAt, OriginBridgeKey: originBridgeKey },
     contextUser,
     md,
   );
@@ -1256,6 +1290,19 @@ async function applyBulkImportEntry(
   const source: MJCommunicationPrincipalPreferenceEntity['ConsentSource'] = item.ConsentSource ?? 'Import';
   const confirmedAt = item.ConfirmedAt != null ? parseDateValue(item.ConfirmedAt) : null;
   const expiresAt = item.ExpiresAt != null ? parseDateValue(item.ExpiresAt) : null;
+  if (item.ConfirmedAt != null && !confirmedAt) {
+    throw new Error(`Invalid ConfirmedAt value: ${String(item.ConfirmedAt)}`);
+  }
+  if (item.ExpiresAt != null && !expiresAt) {
+    throw new Error(`Invalid ExpiresAt value: ${String(item.ExpiresAt)}`);
+  }
+  if (item.State === 'Pending' && item.OptInMethod === 'Single') {
+    throw new Error("Invalid OptInMethod 'Single' for State 'Pending'; Pending requires OptInMethod='Double'");
+  }
+  const effectiveOptInMethod: MJCommunicationPrincipalPreferenceEntity['OptInMethod'] =
+    item.State === 'Pending'
+      ? 'Double'
+      : (item.OptInMethod ?? (item.State === 'Opted In' ? 'Single' : existing?.OptInMethod ?? null));
 
   const changeEvent: ConsentChangeEvent = {
     Principal: item.Principal,
@@ -1264,7 +1311,7 @@ async function applyBulkImportEntry(
     State: item.State,
     ConsentAt: consentAt,
     Source: source,
-    OptInMethod: item.OptInMethod ?? null,
+    OptInMethod: effectiveOptInMethod,
     ConsentText: item.ConsentText ?? null,
     ExpiresAt: expiresAt,
     IPAddress: item.IPAddress ?? null,
@@ -1315,9 +1362,11 @@ async function applyBulkImportEntry(
   }
 
   pref.State = item.State;
-  pref.OptInMethod = item.OptInMethod ?? (item.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
-  pref.ConfirmedAt = confirmedAt;
-  if (item.State !== 'Pending') {
+  pref.OptInMethod = effectiveOptInMethod;
+  if (item.State === 'Pending') {
+    pref.ConfirmedAt = null;
+  } else {
+    pref.ConfirmedAt = confirmedAt;
     pref.ConfirmationToken = null;
   }
   pref.ConsentSource = source;
