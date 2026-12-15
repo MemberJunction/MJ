@@ -30,7 +30,7 @@ import {
   ViewingFieldValue,
 } from '@memberjunction/viewing-core';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
-import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest, ViewRelatedRecordNavigation } from '../view-type.contracts';
+import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
 import {
   PivotCellVisualization,
   PivotDrilldownSelection,
@@ -400,7 +400,7 @@ type PivotProjectionWithIndexedMetrics = PivotTableProjection & {
                     (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
                     (RowClicked)="OnDrilldownRowClick($event)"
                     (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)"
-                    (OpenRelatedRecordRequested)="openRelatedRecordRequested.emit($event)">
+                    (OpenRelatedRecordRequested)="OpenRelatedRecordRequested.emit($event)">
                   </mj-drilldown-tabs-pane>
                 </div>
               </mj-split-pane>
@@ -890,7 +890,7 @@ export class PivotViewRendererComponent
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
   /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
-  @Output() openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  @Output() OpenRelatedRecordRequested: NonNullable<IViewRenderer['OpenRelatedRecordRequested']> = new EventEmitter();
 
   /** Latest computed cross-tabulation table from {@link PivotAggregatorEngine}. */
   public Projection: PivotTableProjection = {

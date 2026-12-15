@@ -286,7 +286,7 @@ export class DrilldownTabsPaneComponent extends BaseAngularComponent {
 
   /**
    * Forwarded from `<mj-entity-data-grid>` foreign-key cell click — a NAVIGATION request to open the
-   * related record. Hosting renderers re-emit it as `openRelatedRecordRequested` so the outer app
+   * related record. Hosting renderers re-emit it as `OpenRelatedRecordRequested` so the outer app
    * (EntityViewer → ViewPart / ViewWorkspace) routes it, exactly like the Grid view renderer does.
    */
   @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();

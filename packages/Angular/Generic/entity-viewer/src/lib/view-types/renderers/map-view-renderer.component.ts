@@ -36,7 +36,7 @@ import {
   SpatialHealthSummary,
 } from '@memberjunction/viewing-core';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
-import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest, ViewRelatedRecordNavigation } from '../view-type.contracts';
+import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
 import {
   BuildDrilldownTabId,
   ClampDrilldownSplitSize,
@@ -134,7 +134,7 @@ export interface MapViewConfig extends Omit<MapViewConfigSpec, 'renderMode' | 'd
                   (OpenAsGridFilterRequested)="OnOpenAsGridFilter($event)"
                   (RowClicked)="OnDrilldownRowClicked($event)"
                   (RowDoubleClicked)="OnDrilldownRowDoubleClicked($event)"
-                  (OpenRelatedRecordRequested)="openRelatedRecordRequested.emit($event)">
+                  (OpenRelatedRecordRequested)="OpenRelatedRecordRequested.emit($event)">
                 </mj-drilldown-tabs-pane>
               </div>
             </mj-split-pane>
@@ -652,7 +652,7 @@ export class MapViewRendererComponent
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
   /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
-  @Output() openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  @Output() OpenRelatedRecordRequested: NonNullable<IViewRenderer['OpenRelatedRecordRequested']> = new EventEmitter();
 
   // ---- Render state ----
   public ActiveRenderMode: MapRenderMode = 'point';

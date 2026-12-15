@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reflectComponentType, Type } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { ComponentFixture } from '@angular/core/testing';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
@@ -10,13 +11,16 @@ import { ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
 import { ViewRelatedRecordNavigation } from '../view-type.contracts';
 import { ChartViewRendererComponent } from './chart-view-renderer.component';
 import { DrilldownTabsPaneComponent } from './drilldown-tabs-pane.component';
+import { GridViewRendererComponent } from './grid-view-renderer.component';
+import { MapViewRendererComponent } from './map-view-renderer.component';
+import { TagCloudViewRendererComponent } from './tag-cloud-view-renderer.component';
 import { HydratedDrilldownTab } from './drilldown-tabs.helper';
 import { PivotViewRendererComponent } from './pivot-view-renderer.component';
 
 /**
  * Regression coverage for drill-down foreign-key navigation: clicking an FK link (e.g. a Person or
  * Organization) in a chart/pivot/map/tag-cloud drill-down grid must bubble up as
- * `openRelatedRecordRequested` so EntityViewer → ViewPart / ViewWorkspace can open the record.
+ * `OpenRelatedRecordRequested` so EntityViewer → ViewPart / ViewWorkspace can open the record.
  * Previously `<mj-drilldown-tabs-pane>` never bound the grid's `(ForeignKeyClick)`, so the click
  * was silently dropped.
  */
@@ -145,7 +149,7 @@ describe('Drill-down foreign-key navigation (DOM)', () => {
   });
 
   describe('ChartViewRendererComponent', () => {
-    it('bubbles a drill-down grid FK click out as openRelatedRecordRequested', () => {
+    it('bubbles a drill-down grid FK click out as OpenRelatedRecordRequested', () => {
       const entity = buildMembersEntity();
       const fixture = RenderComponentFixture(ChartViewRendererComponent, {
         imports: [EntityViewerModule],
@@ -155,7 +159,7 @@ describe('Drill-down foreign-key navigation (DOM)', () => {
           ref.setInput('config', { chartType: 'pie', categoryField: 'Segment', op: 'count' });
         },
       });
-      const navs = Capture(fixture.componentInstance.openRelatedRecordRequested);
+      const navs = Capture(fixture.componentInstance.OpenRelatedRecordRequested);
 
       fixture.componentInstance.OnCategoryPointClick({
         CategoryIndex: 0,
@@ -174,7 +178,7 @@ describe('Drill-down foreign-key navigation (DOM)', () => {
   });
 
   describe('PivotViewRendererComponent', () => {
-    it('bubbles a drill-down grid FK click out as openRelatedRecordRequested', () => {
+    it('bubbles a drill-down grid FK click out as OpenRelatedRecordRequested', () => {
       const entity = buildMembersEntity();
       const fixture = RenderComponentFixture(PivotViewRendererComponent, {
         imports: [EntityViewerModule],
@@ -188,7 +192,7 @@ describe('Drill-down foreign-key navigation (DOM)', () => {
           });
         },
       });
-      const navs = Capture(fixture.componentInstance.openRelatedRecordRequested);
+      const navs = Capture(fixture.componentInstance.OpenRelatedRecordRequested);
 
       const cell = fixture.nativeElement.querySelector('.pivot-data-cell') as HTMLElement | null;
       expect(cell).not.toBeNull();
@@ -197,6 +201,37 @@ describe('Drill-down foreign-key navigation (DOM)', () => {
 
       findDrilldownGrid(fixture).ForeignKeyClick.emit(fkClick());
 
+      expect(navs).toEqual<ViewRelatedRecordNavigation[]>([{ entityName: 'Persons', recordKey: PERSON_RECORD_ID }]);
+    });
+  });
+
+  describe('PascalCase output naming', () => {
+    const drilldownRenderers: ReadonlyArray<[string, Type<object>]> = [
+      ['ChartViewRendererComponent', ChartViewRendererComponent],
+      ['PivotViewRendererComponent', PivotViewRendererComponent],
+      ['MapViewRendererComponent', MapViewRendererComponent],
+      ['TagCloudViewRendererComponent', TagCloudViewRendererComponent],
+    ];
+    it.each(drilldownRenderers)('%s declares only the PascalCase OpenRelatedRecordRequested output', (_name, type) => {
+      const outputs = reflectComponentType(type)?.outputs.map(o => o.templateName) ?? [];
+      expect(outputs).toContain('OpenRelatedRecordRequested');
+      expect(outputs).not.toContain('openRelatedRecordRequested');
+    });
+
+    it('GridViewRendererComponent keeps the deprecated camelCase output as an alias of the same emitter', () => {
+      const outputs = reflectComponentType(GridViewRendererComponent)?.outputs.map(o => o.templateName) ?? [];
+      expect(outputs).toEqual(expect.arrayContaining(['OpenRelatedRecordRequested', 'openRelatedRecordRequested']));
+      const fixture = RenderComponentFixture(GridViewRendererComponent, {
+        imports: [EntityViewerModule],
+        setup: (_instance, ref) => {
+          ref.setInput('entity', buildMembersEntity());
+          ref.setInput('records', MEMBER_RECORDS);
+        },
+      });
+      const grid = fixture.componentInstance;
+      expect(grid.openRelatedRecordRequested).toBe(grid.OpenRelatedRecordRequested);
+      const navs = Capture(grid.OpenRelatedRecordRequested);
+      grid.OnForeignKeyClick(fkClick());
       expect(navs).toEqual<ViewRelatedRecordNavigation[]>([{ entityName: 'Persons', recordKey: PERSON_RECORD_ID }]);
     });
   });
