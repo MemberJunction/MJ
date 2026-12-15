@@ -1920,6 +1920,30 @@ export interface TaskGraphSubmitOutput {
     errorMessage?: string;
 }
 
+export type TelemetryConsentTier = 'Off' | 'HealthOnly' | 'HealthAndAggregatedUsage' | 'HealthAndMetadataEvents';
+
+/** The operation takes no input: it reads the consent of this install. */
+export interface TelemetryGetConsentInput {}
+
+export interface TelemetrySetConsentInput {
+    ConsentTier: TelemetryConsentTier;
+}
+
+export interface TelemetryConsentOutput {
+    ConsentTier: TelemetryConsentTier;
+    InstallID: string;
+    EndpointURL: string;
+    /** True when MJ Central set the tier. The tier cannot be changed here. */
+    ManagedByEnvironment: boolean;
+    KeyRegistered: boolean;
+    ConsentChangedAt: string | null;
+    /** True when this server runs scheduled jobs. Without it nothing is sent. */
+    SchedulerRunning: boolean;
+    PendingCount: number;
+    DeadLetterCount: number;
+    LastDeliveredAt: string | null;
+}
+
 /** Input for `Template.Run`. */
 export interface TemplateRunInput {
     /** The `MJ: Templates` ID to render. */
@@ -3430,6 +3454,40 @@ export class TaskGraphUpdateTaskInputOperation extends BaseRemotableOperation<Ta
     public readonly RequiredScope = "taskgraph:execute";
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_f58b441dd7e1d28a";
+}
+
+// ============================================================
+// Telemetry.GetConsent — Get Telemetry Consent
+// ============================================================
+/**
+ * Get Telemetry Consent
+ * Returns the telemetry consent tier of this install, the install ID, the receiver address, whether MJ Central manages the tier, whether this server runs scheduled jobs, and the outbound queue counts. Implemented by TelemetryGetConsentServerOperation in @memberjunction/health.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Telemetry.GetConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class TelemetryGetConsentOperation extends BaseRemotableOperation<TelemetryGetConsentInput, TelemetryConsentOutput> {
+    public readonly OperationKey = "Telemetry.GetConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "telemetry:manage";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_4ebbb644b120e769";
+}
+
+// ============================================================
+// Telemetry.SetConsent — Set Telemetry Consent
+// ============================================================
+/**
+ * Set Telemetry Consent
+ * Sets the telemetry consent tier of this install and returns the new consent state. Fails when MJ Central manages the tier. Implemented by TelemetrySetConsentServerOperation in @memberjunction/health.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Telemetry.SetConsent'. This generated base provides the typed contract only (client-safe).
+ */
+export class TelemetrySetConsentOperation extends BaseRemotableOperation<TelemetrySetConsentInput, TelemetryConsentOutput> {
+    public readonly OperationKey = "Telemetry.SetConsent";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "telemetry:manage";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_2089ec34e4eaf5f9";
 }
 
 // ============================================================

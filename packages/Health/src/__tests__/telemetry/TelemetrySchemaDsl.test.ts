@@ -7,6 +7,7 @@ import {
   HEALTH_REPORT_SHARE_SCHEMA,
   DAILY_USAGE_SHARE_SCHEMA,
   FEATURE_USAGE_SHARE_SCHEMA,
+  SAFE_TELEMETRY_CATEGORIES,
   type TelemetrySchema,
   type SafeEntityType,
   type SafeBucketKey,
@@ -241,5 +242,20 @@ describe('ValidateTelemetryRecord', () => {
     // Key with whitespace or email
     expect(ValidateTelemetryRecord(schema, { Errors: { 'bad key with spaces': 1 } }).Valid).toBe(false);
     expect(ValidateTelemetryRecord(schema, { Errors: { 'user@example.com': 1 } }).Valid).toBe(false);
+  });
+});
+
+describe('connector record types', () => {
+  it('allows metadata IDs of integrations, their objects and their declared fields', () => {
+    const schema = {
+      IntegrationID: { kind: 'metadata_uuid', entity: 'Integration' },
+      IntegrationObjectID: { kind: 'metadata_uuid', entity: 'IntegrationObject' },
+      IntegrationObjectFieldID: { kind: 'metadata_uuid', entity: 'IntegrationObjectField' },
+    } as const;
+    expect(CheckTelemetrySchemaAllowlist(schema)).toEqual([]);
+  });
+
+  it('allows the Integration category', () => {
+    expect(SAFE_TELEMETRY_CATEGORIES).toContain('Integration');
   });
 });

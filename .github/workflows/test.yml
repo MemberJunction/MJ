@@ -826,13 +826,10 @@ jobs:
           if-no-files-found: error
 
       # Partition the in-scope packages into balanced shards for the matrix below. Runs after
-      # the build so the turbo dry-run it uses reads a warm graph. `--split-above=700` splits
-      # pure `vitest run` mega-packages (>~11.5 min, e.g. ng-conversations, ai-agents) into
-      # Vitest `--shard=j/k` sub-shards across runners when they exceed BOTH 700s AND the mean
-      # shard weight (`totalWeight / shardCount`) — i.e., small/scoped PRs where one mega-package
-      # dominates the critical path and idle shards are available. On full-suite runs every
-      # package fits well below the mean shard weight, so keeping them unsplit avoids serial
-      # post-block overhead and spreads heavy Angular DOM suites evenly across all 8 shards.
+      # the build so the turbo dry-run reads a warm graph. On scoped PRs a single
+      # package like MJServer can occupy a runner for nearly ten minutes. Split pure
+      # `vitest run` suites above nine minutes only when they also exceed the mean
+      # shard weight. Full runs keep these packages in the concurrent Turbo block.
       - name: Plan test shards
         id: plan
         env:
@@ -841,7 +838,7 @@ jobs:
         # (`--filter=...[base]`), and in the space form the parser cannot tell that apart from
         # a valueless flag followed by the next option — it silently drops the `--filter=`
         # prefix and turbo then reports the remainder as an unknown TASK name.
-        run: node .github/scripts/plan-test-shards.mjs --shards="$SHARD_COUNT" --split-above=700 --turbo-args="$TURBO_FILTER"
+        run: node .github/scripts/plan-test-shards.mjs --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER"
 
       # The handoff to the shards. Keyed to this RUN (not this ref or sha) so it can never be
       # read by another run, and always deleted by the cleanup job at the end — the repo shares one
