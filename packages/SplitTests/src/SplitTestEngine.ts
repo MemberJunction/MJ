@@ -2182,19 +2182,36 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
     const txProvider = this.asTransactionalProvider(md);
     try {
-      const committedPrincipal = await RunInEntityTransaction(txProvider, async () => {
+      const txResult = await RunInEntityTransaction(txProvider, async () => {
+        const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
+        if (
+          freshPrincipal.PromotedFromVisitorID != null &&
+          !UUIDsEqual(freshPrincipal.PromotedFromVisitorID, visitorId)
+        ) {
+          return { Principal: freshPrincipal, SwitchToAlias: true };
+        }
         const deleted = await visitorAssignment.Delete();
         if (!deleted) {
           throw new Error(
             `Failed to delete merged visitor assignment '${visitorAssignment.ID}': ${visitorAssignment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
           );
         }
-        const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
         this.applyVisitorFieldsToPrincipal(freshPrincipal, visitorAssignment, visitorId, true);
         await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments');
-        return freshPrincipal;
+        return { Principal: freshPrincipal, SwitchToAlias: false };
       });
-      this.syncPrincipalEntityFields(existingPrincipal, committedPrincipal);
+      this.syncPrincipalEntityFields(existingPrincipal, txResult.Principal);
+      if (txResult.SwitchToAlias) {
+        return this.keepSecondaryVisitorAssignmentAligned(
+          md,
+          rv,
+          existingPrincipal,
+          visitorAssignment,
+          visitorId,
+          options,
+          failOpen,
+        );
+      }
       return { AssignmentID: existingPrincipal.ID, Outcome: 'Merged' };
     } catch (error) {
       return this.recoverFailedVisitorMerge(
