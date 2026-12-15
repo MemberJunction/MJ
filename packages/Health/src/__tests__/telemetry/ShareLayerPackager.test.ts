@@ -159,6 +159,15 @@ describe('ShareLayerPackager.BuildPackage', () => {
     expect(pkg.Payload.AggregatedUsage?.DailyBuckets?.[0].DateBucket).toBe('2026-11-01');
   });
 
+  it('uses the Now option, not the clock, to decide which day is in progress', () => {
+    const finished: HealthStatusBucket = { BucketStartIso: '2026-12-11', Green: 1, Yellow: 0, Red: 0 };
+    const future: HealthStatusBucket = { BucketStartIso: '2099-01-01', Green: 1, Yellow: 0, Red: 0 };
+    const source: TelemetryBucketSource = { GetHealthBuckets: () => [finished, future], GetCountBuckets: () => [] };
+
+    const pkg = ShareLayerPackager.Instance.BuildPackage('HealthOnly', source, { CompletedDaysOnly: true, Now: new Date('2026-12-12T00:00:00.000Z') });
+    expect(pkg.Payload.HealthSignals?.Buckets.map((b) => b.BucketStartIso)).toEqual(['2026-12-11']);
+  });
+
   it('filters out records at or before WatermarkDate', () => {
     const day1: HealthStatusBucket = { BucketStartIso: '2026-11-05', Green: 1, Yellow: 0, Red: 0 };
     const day2: HealthStatusBucket = { BucketStartIso: '2026-11-06', Green: 2, Yellow: 0, Red: 0 };

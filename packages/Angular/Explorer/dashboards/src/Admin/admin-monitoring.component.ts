@@ -30,6 +30,13 @@ export class AdminMonitoringComponent extends BaseAdminContainerComponent {
             source: { kind: 'resource', driverClass: 'HealthObservatoryResource' }
         },
         {
+            id: 'telemetry-sharing',
+            label: 'Telemetry sharing',
+            icon: 'fa-solid fa-share-nodes',
+            description: 'What this install shares with MemberJunction',
+            source: { kind: 'resource', driverClass: 'TelemetrySharingResource' }
+        },
+        {
             id: 'diagnostics',
             label: 'Diagnostics',
             icon: 'fa-solid fa-stethoscope',

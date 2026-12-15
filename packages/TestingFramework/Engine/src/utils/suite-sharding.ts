@@ -76,29 +76,28 @@ const CO_LOCATED_BUNDLE_PAIRS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 /**
- * Fallback empirical execution weights (in seconds) for heavyweight integration test bundles
- * when `Configuration.estimatedDurationSeconds` is not set on the Test record. Used by
- * Longest Processing Time (LPT) shard assignment so no two multi-minute bundles collide in the
- * same worker shard.
- *
- * Note: Under 4-way parallel execution on a 4-vCPU CI runner, per-test wall times scale by roughly
- * 1.8x-2.0x due to shared CPU and SQL Server I/O contention, while relative test weights remain
- * proportional. New tests should prefer setting `"estimatedDurationSeconds"` in `Configuration`.
+ * Fallback LPT weights in seconds. Server entries are rounded median bundle durations
+ * of at least 10s across 14 complete SQL Server CI runs (2026-12-14, three parallel
+ * server shards, excluding IT128). Refresh together from per-test durations, since a
+ * partial refresh can skew the load. Configuration.estimatedDurationSeconds wins.
  */
 export const KNOWN_INTEGRATION_TEST_WEIGHTS_SECONDS: Readonly<Record<string, number>> = {
-    IT143: 194,
-    IT146: 172,
-    IT145: 95,
-    IT02: 60,
-    IT142: 55,
-    IT151: 43,
-    IT134: 35,
-    IT102: 34,
-    IT140: 32,
-    IT90: 30,
-    IT92: 28,
-    IT133: 28,
-    IT135: 28,
+    IT01: 18, IT02: 89, IT06: 10, IT12: 13, IT21: 25, IT22: 18,
+    IT30: 179, IT36: 11, IT51: 26, IT68: 14, IT71: 11, IT90: 33,
+    IT97: 40, IT102: 125, IT104: 12, IT105: 54, IT108: 14, IT109: 29,
+    IT119: 13, IT120: 26, IT121: 13, IT125: 60, IT130: 47, IT133: 47,
+    IT135: 27, IT138: 24, IT139: 38, IT140: 25, IT142: 94, IT143: 246,
+    IT144: 37, IT146: 198, IT147: 35, IT150: 33, IT151: 139, IT153: 18,
+    IT156: 17, IT157: 21, IT164: 26, IT170: 12, IT172: 18, IT178: 63,
+    IT183: 12, IT185: 14, IT190: 13, IT194: 60, IT195: 16, IT196: 32,
+    IT198: 67, IT199: 32, IT200: 13, IT201: 301, IT204: 52, IT205: 44,
+    IT206: 24, IT207: 54, IT208: 28, IT209: 13, IT210: 42, IT211: 212,
+    IT213: 162, IT214: 27, IT215: 19, IT216: 72, IT219: 33, IT220: 136,
+    IT221: 323, IT224: 256, IT225: 76, IT226: 20, IT227: 26, IT228: 157,
+    IT229: 11, IT233: 38,
+
+    // Client estimates retained for callers sharding across transports.
+    IT92: 28, IT134: 35, IT145: 95,
 };
 
 /** Default weight (in seconds) for tests without an explicit or known weight entry. */

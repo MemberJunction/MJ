@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "keyHex": {
+      "type": "string",
+      "title": "Signing Key",
+      "description": "HMAC-SHA256 key this install signs telemetry packages with (hex)",
+      "isSecret": true,
+      "order": 0
+    }
+  },
+  "required": ["keyHex"]
+}

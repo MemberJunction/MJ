@@ -104,5 +104,7 @@ export interface HealthPreviewSharePackageOutput {
     HealthSignalsCount: number;
     AggregatedUsageCount: number;
     FeatureUsageCount: number;
+    /** Number of shared rows in each provider section. */
+    SectionRowCounts: Record<string, number>;
     AllowlistCompliant: boolean;
 }
