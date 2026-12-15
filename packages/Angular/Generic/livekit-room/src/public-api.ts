@@ -27,3 +27,4 @@ export * from './lib/livekit-room-logic';
 export * from './lib/livekit-turn-state-logic';
 export * from './lib/whiteboard-sync';
 export * from './lib/models';
+export * from './lib/widgets/index';

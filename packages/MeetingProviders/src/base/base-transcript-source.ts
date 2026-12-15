@@ -274,17 +274,28 @@ export function MapJoinUrlPlatformToMeetingProviderID(
     }
 }
 
+/** Pattern matching MJ Meet join paths (`/meet/<JoinCode>`). */
+const MJ_MEET_JOIN_URL_PATTERN = /(?:^|\/)meet\/([A-Za-z0-9]{6,16})(?:[/?#]|$)/i;
+
 /**
  * Classifies a meeting join URL via `@memberjunction/ai-bridge-server`'s `ClassifyJoinUrl`
  * (reusing the realtime bridge join-link resolver with zero duplicated URL rules) and maps
- * it to the matching seeded `MJ: Meeting Providers.ID`.
+ * it to the matching seeded `MJ: Meeting Providers.ID`. Also recognizes native `/meet/<JoinCode>`
+ * MJ Meet URLs.
  */
 export function ResolveMeetingProviderIDFromJoinUrl(joinUrl: string | null | undefined): string | null {
     if (!joinUrl || !joinUrl.trim()) {
         return null;
     }
     const platform = ClassifyJoinUrl(joinUrl);
-    return MapJoinUrlPlatformToMeetingProviderID(platform);
+    const mapped = MapJoinUrlPlatformToMeetingProviderID(platform);
+    if (mapped) {
+        return mapped;
+    }
+    if (MJ_MEET_JOIN_URL_PATTERN.test(joinUrl.trim())) {
+        return MEETING_PROVIDER_IDS.MJ_MEET;
+    }
+    return null;
 }
 
 /**

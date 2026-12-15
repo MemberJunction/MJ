@@ -153,6 +153,15 @@ vetoed (`event.Cancel = true`) or mutated; **notification events** report what h
 - **Chunk-Free Whiteboard & Late-Joiner Sync (`mj.whiteboard`, `mj.whiteboard.syncReq`, `lk-whiteboard` fallback)**: `SendWhiteboardSnapshot()` transfers complete whiteboard snapshots over LiveKit Text Streams without manual chunking, while `RequestWhiteboardSync()` requests current board state for late joiners.
 - **Ephemeral Vision Byte Streams (`mj.vision.attachment`)**: `SendVisionAttachment()` sends image/document byte streams directly to participating AI agents without persisting them as chat attachments.
 
+## L0 Scheduling, RFC-5545 `.ics`, Dial-In & Embed Card Models
+
+Zero-Angular, zero-`@memberjunction/core` pure TypeScript helpers for meeting scheduling, invites, and embeddable cards:
+
+- **One-Tap Dial-In Formatters** (`meeting-dial-in.ts`): `FormatDialInTelUri(phoneNumber, pin)` produces `tel:+1...,,PIN#` URIs and `FormatDialInDisplay(phoneNumber, pin)` formats human-readable labels.
+- **Meeting Scheduling Draft & Validation** (`meeting-schedule-draft.ts`): `MeetingScheduleDraft`, `CreateDefaultMeetingScheduleDraft()`, `ValidateMeetingScheduleDraft()`, `ComputeNextMeetingSlot()`, `IsValidIanaTimeZone()`, `FormatMeetingJoinUrl()`, and `FormatMeetingInviteText()`.
+- **RFC-5545 iCalendar Builder** (`meeting-ics.ts`): `BuildMeetingIcs(input)` emits compliant `VCALENDAR`/`VEVENT` payloads with CRLF (`\r\n`) endings, 75-octet UTF-8 line folding (`FoldIcsLine`), RFC-5545 text escaping (`EscapeIcsText`), UTC timestamps (`FormatIcsUtcTimestamp`), and `METHOD:REQUEST | CANCEL`.
+- **Embed Card View Model** (`meeting-embed-card.ts`): `ResolveMeetingEmbedCardViewModel(input, now?)` computes deterministic state badges (`Scheduled`, `StartingSoon`, `Live`, `Ended`, `RecordingReady`), countdown copy, dial-in `tel:` URI, and CTA enablement flags.
+
 ## Testability
 
 Inject a fake `Room`, custom `ILiveKitRoomSdk`, or `FakeLiveKitRoomSdk` via the `RoomFactory` seam — no WebRTC needed:

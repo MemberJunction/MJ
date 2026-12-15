@@ -27,6 +27,7 @@
     "@memberjunction/credentials": "6.3.0-edge.4",
     "@memberjunction/generic-database-provider": "6.3.0-edge.4",
     "@memberjunction/global": "6.3.0-edge.4",
+    "@memberjunction/livekit-room-core": "6.3.0-edge.4",
     "@memberjunction/storage": "6.3.0-edge.4"
   },
   "repository": {

@@ -149,6 +149,14 @@ notice from it.
 `LIVEKIT_HAND_RAISED_TOPIC` (`mj.handRaised`), and `LIVEKIT_AGENT_STATE_TOPIC` (`lk.agent.state`)
 (with read compatibility for legacy `lk-*` topic names via `@memberjunction/livekit-room-core`).
 
+## Reusable L1 Meeting Widgets
+
+Strict L1 presentational Angular widgets (zero `@memberjunction/core`, zero `@memberjunction/ng-shared`, zero `@angular/router`, semantic `--mj-*` tokens, `mjButton` on all buttons, cancelable `Before*` / `After*` event contracts):
+
+- **`<mj-meeting-scheduler-widget>`** (`MJMeetingSchedulerWidgetComponent`): Title, date/time, IANA timezone selector, duration presets, access policy (`Open`, `Passcode`, `InvitedOnly`, `AuthenticatedOnly`, `MagicLink`), conditional passcode input, waiting room toggle, recording policy, invitees, Schedule CTA, and RFC-5545 `.ics` download (`BeforeSchedule`/`AfterSchedule`, `BeforeDownloadIcs`/`AfterDownloadIcs`).
+- **`<mj-meeting-card-widget>`** (`MJMeetingCardWidgetComponent`): Renders `MeetingEmbedCardViewModel` with status badge, schedule/countdown, host, one-tap `tel:+1...,,PIN#` dial-in pill, and Start/Join, Copy Guest Link, Download `.ics`, and Open Replay CTAs (`BeforeJoin`/`AfterJoin`, `BeforeCopyLink`/`AfterCopyLink`, `BeforeOpenReplay`/`AfterOpenReplay`, `BeforeDownloadIcs`/`AfterDownloadIcs`).
+- **`<mj-quick-meet-widget>`** (`MJQuickMeetWidgetComponent`): Compact card with 1-click **Meet Now**, **Join by Code** input + submit, and **Schedule Meeting** CTAs (`BeforeMeetNow`/`AfterMeetNow`, `BeforeJoinByCode`/`AfterJoinByCode`, `BeforeSchedule`/`AfterSchedule`).
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.

@@ -31,7 +31,7 @@ export interface StoredUserOAuthTokenPayload {
     tenantId?: string;
 }
 
-export type ResolvedCredentialMode = 'UserOAuth' | 'OrgCredential';
+export type ResolvedCredentialMode = 'UserOAuth' | 'OrgCredential' | 'Native';
 
 /**
  * Resolved credential bundle passed from `BaseTranscriptSource` / `BaseMeetingProvider` to concrete drivers.

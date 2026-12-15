@@ -249,3 +249,61 @@ export {
   type LiveKitAnnotateMessage,
   type LiveKitAnnotationRoomState,
 } from './annotation-sync';
+
+export {
+  NormalizeDialInPhoneNumber,
+  NormalizeDialInPin,
+  FormatDialInTelUri,
+  FormatDialInDisplay,
+} from './meeting-dial-in';
+
+export {
+  MEETING_DURATION_PRESET_MINUTES,
+  DEFAULT_MEETING_DURATION_MINUTES,
+  DEFAULT_MEETING_SLOT_INTERVAL_MINUTES,
+  MIN_MEETING_DURATION_MINUTES,
+  MAX_MEETING_DURATION_MINUTES,
+  MIN_MEETING_PASSCODE_LENGTH,
+  MAX_MEETING_TITLE_LENGTH,
+  COMMON_MEETING_TIMEZONES,
+  IsValidIanaTimeZone,
+  ComputeNextMeetingSlot,
+  ComputeMeetingEndDate,
+  FormatDateTimeLocalValue,
+  CreateDefaultMeetingScheduleDraft,
+  FormatMeetingJoinUrl,
+  ValidateMeetingScheduleDraft,
+  FormatMeetingInviteText,
+  type MeetingScheduleAccessPolicy,
+  type MeetingScheduleRecordingPolicy,
+  type MeetingScheduleChatPolicy,
+  type MeetingScheduleScreenSharePolicy,
+  type MeetingScheduleInviteeRole,
+  type MeetingScheduleInvitee,
+  type MeetingScheduleDraft,
+  type MeetingScheduleValidationError,
+  type MeetingScheduleValidationResult,
+  type MeetingInviteTextInput,
+} from './meeting-schedule-draft';
+
+export {
+  ICS_MAX_LINE_OCTETS,
+  FormatIcsUtcTimestamp,
+  EscapeIcsText,
+  FoldIcsLine,
+  BuildMeetingIcs,
+  type MeetingIcsMethod,
+  type MeetingIcsStatus,
+  type MeetingIcsOrganizer,
+  type MeetingIcsAttendee,
+  type MeetingIcsInput,
+} from './meeting-ics';
+
+export {
+  DEFAULT_STARTING_SOON_THRESHOLD_MINUTES,
+  ResolveMeetingEmbedCardViewModel,
+  type MeetingEmbedCardState,
+  type MeetingEmbedCardTone,
+  type MeetingEmbedCardInput,
+  type MeetingEmbedCardViewModel,
+} from './meeting-embed-card';

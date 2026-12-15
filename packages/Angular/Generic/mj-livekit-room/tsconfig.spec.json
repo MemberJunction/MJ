@@ -6,7 +6,13 @@
   // Explicit file list: the DOM project AOT-compiles only the MJ binding and its spec; the generic room comes from its build.
   "include": [
     "src/lib/mj-livekit-room.component.ts",
-    "src/lib/mj-livekit-room.component.dom.test.ts"
+    "src/lib/mj-livekit-room.component.dom.test.ts",
+    "src/lib/widgets/meet-widget-events.ts",
+    "src/lib/widgets/meet-schedule-panel.component.ts",
+    "src/lib/widgets/meet-embed-card.component.ts",
+    "src/lib/widgets/meet-quick-launch-widget.component.ts",
+    "src/lib/widgets/meet-upcoming-meetings-widget.component.ts",
+    "src/lib/widgets/meeting-widgets.l2.dom.test.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }
