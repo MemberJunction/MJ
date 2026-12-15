@@ -315,7 +315,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.equal(desktopVisitor.VisitorKeyHash, HashVisitorKey(desktopCookie));
         assert.equal(mobileVisitor.VisitorKeyHash, HashVisitorKey(mobileCookie));
 
-        // Explicit /consent endpoint can still create the Visitor row when consent state is recorded
+        // Explicit /consent endpoint creates the DE Visitor row; edge 'DE' takes precedence over body 'US'
         const euConsentRes = await fetch(`${baseUrl}/engagement/consent`, {
             method: 'POST',
             headers: {
@@ -325,9 +325,12 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
                 'cf-ipcountry': 'DE',
                 [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
             },
-            body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' }),
+            body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'US' }),
         });
         assert.equal(euConsentRes.status, 200);
+        const euConsentJson = await euConsentRes.json();
+        assert.equal(euConsentJson.trackingAllowed, false);
+        assert.equal(euConsentJson.enrichmentAllowed, false);
         const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
         assert.ok(euVisitor, '/consent endpoint must create DE visitor row when consent state is recorded');
         assert.equal(UUIDsEqual(euVisitor.JurisdictionID, VISITORS_ENGAGEMENT_WORLD.jurisdictions[1].ID), true);
@@ -870,7 +873,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(desktopVisitor.VisitorKeyHash, HashVisitorKey(desktopCookie));
             assert.equal(mobileVisitor.VisitorKeyHash, HashVisitorKey(mobileCookie));
 
-            // Explicit /consent endpoint can still create the DE visitor row when consent state is recorded
+            // Explicit /consent endpoint creates the DE Visitor row; edge 'DE' takes precedence over body 'US'
             const euConsentRes = await fetch(`${baseUrl}/engagement/consent`, {
                 method: 'POST',
                 headers: {
@@ -880,9 +883,12 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                     'cf-ipcountry': 'DE',
                     [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
                 },
-                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' }),
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'US' }),
             });
             assert.equal(euConsentRes.status, 200);
+            const euConsentJson = await euConsentRes.json();
+            assert.equal(euConsentJson.trackingAllowed, false);
+            assert.equal(euConsentJson.enrichmentAllowed, false);
             const euVisitor = await CoreVisitorService.Instance.FindVisitorByRawKey(euCookie, systemUser, provider);
             assert.ok(euVisitor, '/consent endpoint must create DE visitor row when consent state is recorded');
             createdVisitorIds.push(euVisitor.ID);
