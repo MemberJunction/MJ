@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=3900420b955b531101419eb056df5c9ee004e5bf8632bc5de1f50b7e5558cbd4 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=ff776dd40c45717b517b29ddb59530abad5a0ad486ace7f7f40b0f6cfb250b37 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled
@@ -417,7 +417,7 @@ BEGIN
   END IF;
 END $$;
 
-/* SQL text to sync entity unique keys (3 added, 0 updated, 0 removed) */
+/* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityUniqueKey" (
   "ID",
   "EntityID",
@@ -447,21 +447,6 @@ VALUES
     'UQ_MeetingRecordingSegment_MeetingID_SegmentIndex',
     'MeetingID,SegmentIndex',
     NULL
-  );
-INSERT INTO __mj."EntityUniqueKey" (
-  "ID",
-  "EntityID",
-  "Name",
-  "FieldNames",
-  "FilterDefinition"
-)
-VALUES
-  (
-    'a7c9eb5f-af9b-42c6-a3bc-8d3681f4e993',
-    '6D1A3AFF-B596-41E3-8B55-3BC3BEAB3887',
-    'UQ_EntityIndexField_EntityIndexID_EntityFieldID',
-    'EntityIndexID,EntityFieldID',
-    '([EntityFieldID] IS NOT NULL)'
   );
 /* SQL text to sync entity indexes (46 added, 0 updated, 0 removed) */
 INSERT INTO __mj."EntityIndex" (

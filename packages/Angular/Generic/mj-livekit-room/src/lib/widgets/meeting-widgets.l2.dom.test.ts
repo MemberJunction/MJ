@@ -273,7 +273,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
 
     const f = renderComponentFixture(MeetQuickLaunchWidgetComponent, {
       inputs: {
-        Panel: { id: 'panel-quick-launch' } as never,
+        Panel: ({ id: 'panel-quick-launch' } as unknown as MeetQuickLaunchWidgetComponent['Panel']),
         MeetingClientOverride: fakeClient,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -339,7 +339,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     const fakeProvider = { CurrentUser: { ID: 'u-1', Email: 'u@mj.dev' } } as unknown as IMetadataProvider;
     const f = renderComponentFixture(MeetUpcomingMeetingsWidgetComponent, {
       inputs: {
-        Panel: { id: 'panel-upcoming' } as never,
+        Panel: ({ id: 'panel-upcoming' } as unknown as MeetUpcomingMeetingsWidgetComponent['Panel']),
         Provider: fakeProvider,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -370,7 +370,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     );
     f.componentInstance.OnScheduleClicked();
     expect(navEvents.at(-1)?.request?.queryParams).toEqual({ phase: 'schedule' });
-    f.componentInstance.OnReplayClicked({ MeetingID: 'mtg-up-1' } as never);
+    f.componentInstance.OnReplayClicked({ MeetingID: 'mtg-up-1', Cancel: false });
     expect(navEvents.at(-1)?.request?.queryParams).toEqual({ meetingId: 'mtg-up-1', phase: 'replay' });
   });
 

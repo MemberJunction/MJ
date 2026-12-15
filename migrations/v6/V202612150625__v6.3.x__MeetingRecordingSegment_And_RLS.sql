@@ -1231,10 +1231,9 @@ GO
          )
       END;
 
-/* SQL text to sync entity unique keys (3 added, 0 updated, 0 removed) */
+/* SQL text to sync entity unique keys (2 added, 0 updated, 0 removed) */
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('6cfc3a06-fe24-4119-b7c0-5277f16107e3', '32B37498-8C27-4240-A557-C046AF0F91C1', 'UQ_MeetingRecordingSegment_EgressID', 'EgressID', NULL);
 INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('cfd00850-065f-42a8-a9c7-1e8720db4e9b', '32B37498-8C27-4240-A557-C046AF0F91C1', 'UQ_MeetingRecordingSegment_MeetingID_SegmentIndex', 'MeetingID,SegmentIndex', NULL);
-INSERT INTO [${flyway:defaultSchema}].[EntityUniqueKey] ([ID], [EntityID], [Name], [FieldNames], [FilterDefinition]) VALUES ('a7c9eb5f-af9b-42c6-a3bc-8d3681f4e993', '6D1A3AFF-B596-41E3-8B55-3BC3BEAB3887', 'UQ_EntityIndexField_EntityIndexID_EntityFieldID', 'EntityIndexID,EntityFieldID', '([EntityFieldID] IS NOT NULL)');
 
 /* SQL text to sync entity indexes (46 added, 0 updated, 0 removed) */
 INSERT INTO [${flyway:defaultSchema}].[EntityIndex] ([ID], [EntityID], [Name], [IndexType], [NativeType], [IsUnique], [IsPrimaryKey], [IsClustered], [FilterDefinition], [HasExpressions], [Source], [Status], [Description]) SELECT '573562d8-908e-4999-b889-b22adc2fbc48', '32B37498-8C27-4240-A557-C046AF0F91C1', 'IX_MeetingRecordingSegment_FileID', 'BTree', 'NONCLUSTERED', 0, 0, 0, '([FileID] IS NOT NULL)', 0, 'Database', 'Active', NULL WHERE NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityIndex] existing WHERE existing.[EntityID] = '32B37498-8C27-4240-A557-C046AF0F91C1' AND existing.[Name] = 'IX_MeetingRecordingSegment_FileID');

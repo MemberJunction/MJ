@@ -312,7 +312,10 @@ export function NormalizeEmbedAllowedDomain(raw: string | null | undefined): str
   // Wildcard subdomain form: `https://*.example.com`
   const schemeIdx = lower.indexOf('://');
   const scheme = lower.slice(0, schemeIdx);
-  const afterScheme = lower.slice(schemeIdx + 3).replace(/\/+$/, '');
+  let afterScheme = lower.slice(schemeIdx + 3);
+  while (afterScheme.endsWith('/')) {
+    afterScheme = afterScheme.slice(0, -1);
+  }
   if (afterScheme.startsWith('*.')) {
     const rest = afterScheme.slice(2);
     if (!rest || rest.includes('*') || rest.includes('/') || rest.includes('?') || rest.includes('#')) {
