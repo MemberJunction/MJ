@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 
 const mockConfig = vi.hoisted(() => ({
     configInfo: {
@@ -26,7 +27,10 @@ import {
     MountCommsWebhookRouter,
     type CommsWebhookProviderAdapter,
 } from '../../comms/CommsWebhookRouter.js';
-import type { CommsActivityWorkPayload } from '../../rest/CommsWebhookHandler.js';
+import {
+    ClearSendGridWebhookKeyCache,
+    type CommsActivityWorkPayload,
+} from '../../rest/CommsWebhookHandler.js';
 
 async function withMountedApp(
     mountFn: (app: express.Application) => void,
@@ -824,6 +828,186 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                         'POST https://public.example.test/comms/webhooks/proxy-provider?foo=bar',
                         'POST https://override.example.test/custom/webhooks/proxy-provider/cred-9',
                     ]);
+                },
+            );
+        });
+    });
+
+    describe('CommsWebhookRouter standalone default ResolveWebhookKey and PublishActivity', () => {
+        const prevEnvKey = process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID;
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+            ClearSendGridWebhookKeyCache();
+            if (prevEnvKey === undefined) {
+                delete process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID;
+            } else {
+                process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID = prevEnvKey;
+            }
+        });
+
+        it('resolves :credentialId via CredentialEngine (never falling back to global env key) and publishes to WorkQueueEngine by default', async () => {
+            const envPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+            const credPair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+            process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID = envPair.publicKey
+                .export({ type: 'spki', format: 'pem' })
+                .toString();
+            const credPublicKeyPem = credPair.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+            const credId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+            const otherProviderCredId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue({ ID: 'sys-1' } as never);
+            vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(CredentialEngine.Instance, 'getCredentialById').mockImplementation((id: string) => {
+                if (id === credId) {
+                    return { ID: credId, Name: 'Tenant A SendGrid', CredentialType: 'SendGrid' } as never;
+                }
+                if (id === otherProviderCredId) {
+                    return { ID: otherProviderCredId, Name: 'OpenAI Key', CredentialType: 'OpenAI' } as never;
+                }
+                return undefined;
+            });
+            const getCredSpy = vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+                values: { webhookVerificationKey: credPublicKeyPem },
+            } as never);
+
+            const publishedItems: Array<{ topic: string; requests: Array<{ Payload: CommsActivityWorkPayload }> }> = [];
+            vi.spyOn(WorkQueueEngine.Instance, 'Topics', 'get').mockReturnValue([{} as never]);
+            vi.spyOn(WorkQueueEngine.Instance, 'Publish').mockImplementation(async (topic, requests) => {
+                publishedItems.push({ topic, requests: requests as Array<{ Payload: CommsActivityWorkPayload }> });
+                return requests.map(() => ({ MessageID: 'm-1', Status: 'Accepted' })) as never;
+            });
+
+            await withMountedApp(
+                (app) => {
+                    MountCommsWebhookRouter(app, { NowSeconds: () => 1_700_000_000 });
+                },
+                async (baseUrl) => {
+                    const rawBody = JSON.stringify([{ event: 'delivered', email: 'a@example.test', timestamp: 1_700_000_000 }]);
+                    const ts = '1700000000';
+
+                    const signWith = (privKey: crypto.KeyObject): string => {
+                        const s = crypto.createSign('SHA256');
+                        s.update(ts);
+                        s.update(rawBody);
+                        s.end();
+                        return s.sign(privKey, 'base64');
+                    };
+
+                    // 1. Unknown :credentialId signed with global env key MUST fail closed (401), never verify against global env key
+                    const spoofedRes = await fetch(`${baseUrl}/comms/webhooks/sendgrid/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-twilio-email-event-webhook-signature': signWith(envPair.privateKey),
+                            'x-twilio-email-event-webhook-timestamp': ts,
+                        },
+                        body: rawBody,
+                    });
+                    expect(spoofedRes.status).toBe(401);
+                    expect(publishedItems).toHaveLength(0);
+
+                    // 2. Non-SendGrid :credentialId signed with global env key MUST fail closed (401) without decrypting credential
+                    const nonSendGridRes = await fetch(`${baseUrl}/comms/webhooks/sendgrid/${otherProviderCredId}`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-twilio-email-event-webhook-signature': signWith(envPair.privateKey),
+                            'x-twilio-email-event-webhook-timestamp': ts,
+                        },
+                        body: rawBody,
+                    });
+                    expect(nonSendGridRes.status).toBe(401);
+                    expect(getCredSpy).not.toHaveBeenCalled();
+                    expect(publishedItems).toHaveLength(0);
+
+                    // 3. Known SendGrid :credentialId signed with its own credential key MUST succeed (202) and publish via WorkQueueEngine
+                    const validRes = await fetch(`${baseUrl}/comms/webhooks/sendgrid/${credId}`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-twilio-email-event-webhook-signature': signWith(credPair.privateKey),
+                            'x-twilio-email-event-webhook-timestamp': ts,
+                        },
+                        body: rawBody,
+                    });
+                    expect(validRes.status).toBe(202);
+                    expect(publishedItems).toHaveLength(1);
+                    expect(publishedItems[0].topic).toBe('comms.activity');
+                    expect(publishedItems[0].requests[0].Payload.CredentialID).toBe(credId);
+
+                    // 4. Route without :credentialId uses global env key and publishes via WorkQueueEngine
+                    const envRes = await fetch(`${baseUrl}/comms/webhooks/sendgrid`, {
+                        method: 'POST',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-twilio-email-event-webhook-signature': signWith(envPair.privateKey),
+                            'x-twilio-email-event-webhook-timestamp': ts,
+                        },
+                        body: rawBody,
+                    });
+                    expect(envRes.status).toBe(202);
+                    expect(publishedItems).toHaveLength(2);
+                    expect(publishedItems[1].topic).toBe('comms.activity');
+                    expect(publishedItems[1].requests[0].Payload.CredentialID).toBeUndefined();
+                },
+            );
+        });
+
+        it('publishes dynamic provider webhooks via default WorkQueueEngine publisher on standalone CreateCommsWebhookRouter', async () => {
+            const publishedItems: Array<{ topic: string; requests: Array<{ Payload: CommsActivityWorkPayload }> }> = [];
+            vi.spyOn(WorkQueueEngine.Instance, 'Topics', 'get').mockReturnValue([{} as never]);
+            vi.spyOn(WorkQueueEngine.Instance, 'Publish').mockImplementation(async (topic, requests) => {
+                publishedItems.push({ topic, requests: requests as Array<{ Payload: CommsActivityWorkPayload }> });
+                return requests.map(() => ({ MessageID: 'm-dyn-1', Status: 'Accepted' })) as never;
+            });
+
+            await withMountedApp(
+                (app) => {
+                    app.use(
+                        '/comms/webhooks',
+                        CreateCommsWebhookRouter({
+                            NowSeconds: () => 1_700_000_000,
+                            ResolveDynamicProvider: async (key) =>
+                                key === 'postmark'
+                                    ? {
+                                          CommunicationProviderID: 'prov-pm-1',
+                                          ProviderInstance: {
+                                              ParseNotification: async () => ({
+                                                  Success: true,
+                                                  SignatureValid: true,
+                                                  Notifications: [
+                                                      {
+                                                          Kind: 'activity' as const,
+                                                          ActivityEvents: [
+                                                              {
+                                                                  CommunicationProviderID: '',
+                                                                  NormalizedAddress: 'user@example.test',
+                                                                  EventType: 'Delivered' as const,
+                                                                  OccurredAt: new Date('2026-12-01T00:00:00Z'),
+                                                                  IsMachineEvent: false,
+                                                              },
+                                                          ],
+                                                      },
+                                                  ],
+                                              }),
+                                          } as never,
+                                      }
+                                    : null,
+                        }),
+                    );
+                },
+                async (baseUrl) => {
+                    const res = await fetch(`${baseUrl}/comms/webhooks/postmark`, {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ RecordType: 'Delivery' }),
+                    });
+                    expect(res.status).toBe(202);
+                    expect(publishedItems).toHaveLength(1);
+                    expect(publishedItems[0].topic).toBe('comms.activity');
+                    expect(publishedItems[0].requests[0].Payload.Source).toBe('provider-webhook');
+                    expect(publishedItems[0].requests[0].Payload.ProviderKey).toBe('postmark');
                 },
             );
         });

@@ -29,7 +29,11 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { CreateRouteRateLimiter } from '../rest/routeRateLimit.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
-import type { CommsActivityWorkPayload } from '../rest/CommsWebhookHandler.js';
+import {
+    PublishCommsActivityPayload,
+    ResolveSendGridWebhookVerificationKey,
+    type CommsActivityWorkPayload,
+} from './CommsWebhookDefaults.js';
 
 /** Default mount subpath for the communication webhook router, composed through `ApiRoute`. */
 export const COMMS_WEBHOOKS_MOUNT_PATH = '/comms/webhooks';
@@ -96,9 +100,9 @@ export interface DynamicWebhookProviderResolution {
 
 /** Configuration options for {@link CommsWebhookRouterCore} and {@link CreateCommsWebhookRouter}. */
 export interface CommsWebhookRouterOptions {
-    /** Override for resolving a SendGrid verification key by optional credential ID. */
+    /** Override for resolving a SendGrid verification key by optional credential ID (defaults to {@link ResolveSendGridWebhookVerificationKey}). */
     ResolveWebhookKey?: (credentialId?: string) => Promise<string | undefined>;
-    /** Override for publishing onto the `comms.activity` WorkQueue topic. */
+    /** Override for publishing onto the `comms.activity` WorkQueue topic (defaults to {@link PublishCommsActivityPayload}). */
     PublishActivity?: (payload: CommsActivityWorkPayload) => Promise<void>;
     /** Clock override (Unix seconds) for deterministic replay-window testing. */
     NowSeconds?: () => number;
@@ -198,8 +202,8 @@ export class CommsWebhookRouterCore {
             RequestUrl: resolveRequestUrl(req),
             Request: req,
             NowSeconds: this.Options.NowSeconds ?? (() => Math.floor(Date.now() / 1000)),
-            PublishActivity: this.Options.PublishActivity ?? defaultNoopPublishError,
-            ResolveWebhookKey: this.Options.ResolveWebhookKey ?? (async () => process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID),
+            PublishActivity: this.Options.PublishActivity ?? PublishCommsActivityPayload,
+            ResolveWebhookKey: this.Options.ResolveWebhookKey ?? ResolveSendGridWebhookVerificationKey,
         };
 
         try {
@@ -483,10 +487,6 @@ function getSystemUser() {
     } catch {
         return null;
     }
-}
-
-async function defaultNoopPublishError(): Promise<void> {
-    throw new Error('CommsWebhookRouter: PublishActivity callback is not configured');
 }
 
 function defaultResolveRequestUrl(req: express.Request): string {
