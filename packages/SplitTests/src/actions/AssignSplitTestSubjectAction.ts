@@ -82,7 +82,10 @@ export class AssignSplitTestSubjectAction extends BaseSplitTestAction {
 
       return { Success: true, ResultCode: 'SUCCESS', Message: JSON.stringify(result) };
     } catch (error) {
-      return this.HandleActionError('Split Tests: Assign Subject', error);
+      return this.HandleActionError(
+        'Split Tests: Assign Subject',
+        error instanceof Error ? error : String(error),
+      );
     }
   }
 

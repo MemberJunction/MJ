@@ -116,7 +116,10 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
 
       return { Success: true, ResultCode: 'SUCCESS', Message: JSON.stringify(result) };
     } catch (error) {
-      return this.HandleActionError('Split Tests: Create And Partition', error);
+      return this.HandleActionError(
+        'Split Tests: Create And Partition',
+        error instanceof Error ? error : String(error),
+      );
     }
   }
 

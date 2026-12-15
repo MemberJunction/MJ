@@ -52,7 +52,10 @@ export class GetSplitTestResultsAction extends BaseSplitTestAction {
         Message: JSON.stringify(result),
       };
     } catch (error) {
-      return this.HandleActionError('Split Tests: Get Results', error);
+      return this.HandleActionError(
+        'Split Tests: Get Results',
+        error instanceof Error ? error : String(error),
+      );
     }
   }
 }

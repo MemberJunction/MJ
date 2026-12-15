@@ -6,9 +6,16 @@ import type {
   MJSplitTestEntity_ISplitTestVariantConfiguration,
   MJSplitTestGoalEntity,
 } from '@memberjunction/core-entities';
-import type { SplitTestSubjectRef } from '@memberjunction/split-tests-client';
+import type {
+  SplitTestJsonObject,
+  SplitTestJsonValue,
+  SplitTestSubjectRef,
+} from '@memberjunction/split-tests-client';
 
 import type { CreateSplitTestGoalInput, CreateSplitTestVariantInput } from '../types';
+
+/** Unvalidated value passed into Split Tests action parameter parsers and output slots. */
+export type RawActionParamValue = SplitTestJsonValue | Date | object | undefined;
 
 /** Outcome returned by runtime action parameter validators. */
 export type ParamValidationResult<T> =
@@ -36,11 +43,14 @@ const ALLOWED_AUDIENCE_KINDS: readonly MJSplitTestEntity_ISplitTestAudienceSourc
   'view',
 ];
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function isPlainObject(value: RawActionParamValue): value is SplitTestJsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
 }
 
-function asOptionalNonEmptyString(value: unknown, label: string): ParamValidationResult<string | undefined> {
+function asOptionalNonEmptyString(
+  value: RawActionParamValue,
+  label: string,
+): ParamValidationResult<string | undefined> {
   if (value === undefined || value === null) {
     return { Ok: true, Value: undefined };
   }
@@ -51,7 +61,10 @@ function asOptionalNonEmptyString(value: unknown, label: string): ParamValidatio
   return { Ok: true, Value: trimmed.length > 0 ? trimmed : undefined };
 }
 
-function asOptionalFiniteNumber(value: unknown, label: string): ParamValidationResult<number | undefined> {
+function asOptionalFiniteNumber(
+  value: RawActionParamValue,
+  label: string,
+): ParamValidationResult<number | undefined> {
   if (value === undefined || value === null) {
     return { Ok: true, Value: undefined };
   }
@@ -61,7 +74,10 @@ function asOptionalFiniteNumber(value: unknown, label: string): ParamValidationR
   return { Ok: true, Value: value };
 }
 
-function asOptionalBoolean(value: unknown, label: string): ParamValidationResult<boolean | undefined> {
+function asOptionalBoolean(
+  value: RawActionParamValue,
+  label: string,
+): ParamValidationResult<boolean | undefined> {
   if (value === undefined || value === null) {
     return { Ok: true, Value: undefined };
   }
@@ -74,7 +90,10 @@ function asOptionalBoolean(value: unknown, label: string): ParamValidationResult
 /**
  * Parses a raw action parameter value that may already be an object/array or a JSON string.
  */
-export function ParseRawJsonValue(raw: unknown, paramName: string): ParamValidationResult<unknown> {
+export function ParseRawJsonValue(
+  raw: RawActionParamValue,
+  paramName: string,
+): ParamValidationResult<RawActionParamValue> {
   if (raw === undefined || raw === null) {
     return { Ok: true, Value: undefined };
   }
@@ -84,7 +103,8 @@ export function ParseRawJsonValue(raw: unknown, paramName: string): ParamValidat
       return { Ok: true, Value: undefined };
     }
     try {
-      return { Ok: true, Value: JSON.parse(trimmed) };
+      const parsed: RawActionParamValue = JSON.parse(trimmed);
+      return { Ok: true, Value: parsed };
     } catch {
       return { Ok: false, Error: `Parameter '${paramName}' is not valid JSON.` };
     }
@@ -93,7 +113,9 @@ export function ParseRawJsonValue(raw: unknown, paramName: string): ParamValidat
 }
 
 /** Validates a parsed `Variants` action parameter before passing it to `SplitTestEngine`. */
-export function ValidateVariantsParam(raw: unknown): ParamValidationResult<CreateSplitTestVariantInput[]> {
+export function ValidateVariantsParam(
+  raw: RawActionParamValue,
+): ParamValidationResult<CreateSplitTestVariantInput[]> {
   if (!Array.isArray(raw) || raw.length === 0) {
     return { Ok: false, Error: "Parameter 'Variants' must be a non-empty JSON array of variant definitions." };
   }
@@ -151,7 +173,7 @@ export function ValidateVariantsParam(raw: unknown): ParamValidationResult<Creat
   return { Ok: true, Value: variants };
 }
 
-function buildVariantConfig(raw: Record<string, unknown>): MJSplitTestEntity_ISplitTestVariantConfiguration {
+function buildVariantConfig(raw: SplitTestJsonObject): MJSplitTestEntity_ISplitTestVariantConfiguration {
   return {
     Payload: isPlainObject(raw['Payload']) ? raw['Payload'] : undefined,
     TemplateID: typeof raw['TemplateID'] === 'string' ? raw['TemplateID'] : undefined,
@@ -163,7 +185,7 @@ function buildVariantConfig(raw: Record<string, unknown>): MJSplitTestEntity_ISp
 }
 
 /** Validates a parsed `Goals` action parameter before passing it to `SplitTestEngine`. */
-export function ValidateGoalsParam(raw: unknown): ParamValidationResult<CreateSplitTestGoalInput[]> {
+export function ValidateGoalsParam(raw: RawActionParamValue): ParamValidationResult<CreateSplitTestGoalInput[]> {
   if (!Array.isArray(raw)) {
     return { Ok: false, Error: "Parameter 'Goals' must be a JSON array of goal definitions." };
   }
@@ -228,7 +250,7 @@ export function ValidateGoalsParam(raw: unknown): ParamValidationResult<CreateSp
   return { Ok: true, Value: goals };
 }
 
-function buildGoalConfig(raw: Record<string, unknown>): MJSplitTestEntity_ISplitTestGoalConfiguration {
+function buildGoalConfig(raw: SplitTestJsonObject): MJSplitTestEntity_ISplitTestGoalConfiguration {
   return {
     EventType: typeof raw['EventType'] === 'string' ? raw['EventType'] : undefined,
     Channel: typeof raw['Channel'] === 'string' ? raw['Channel'] : undefined,
@@ -244,7 +266,7 @@ function buildGoalConfig(raw: Record<string, unknown>): MJSplitTestEntity_ISplit
 
 /** Validates a parsed `AudienceSource` action parameter. */
 export function ValidateAudienceSourceParam(
-  raw: unknown,
+  raw: RawActionParamValue,
 ): ParamValidationResult<MJSplitTestEntity_ISplitTestAudienceSource> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'AudienceSource' must be a JSON object." };
@@ -290,7 +312,7 @@ export function ValidateAudienceSourceParam(
 
 /** Validates a parsed `Configuration` action parameter for a Split Test. */
 export function ValidateSplitTestConfigParam(
-  raw: unknown,
+  raw: RawActionParamValue,
 ): ParamValidationResult<MJSplitTestEntity_ISplitTestConfiguration> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'Configuration' must be a JSON object." };
@@ -326,7 +348,7 @@ export function ValidateSplitTestConfigParam(
 }
 
 /** Validates a parsed `StratifyByFields` string-array parameter. */
-export function ValidateStratifyByFieldsParam(raw: unknown): ParamValidationResult<string[]> {
+export function ValidateStratifyByFieldsParam(raw: RawActionParamValue): ParamValidationResult<string[]> {
   if (!Array.isArray(raw) || !raw.every((v) => typeof v === 'string' && v.trim().length > 0)) {
     return { Ok: false, Error: "Parameter 'StratifyByFields' must be an array of non-empty field name strings." };
   }
@@ -334,7 +356,7 @@ export function ValidateStratifyByFieldsParam(raw: unknown): ParamValidationResu
 }
 
 /** Validates a parsed `Subject` action parameter for `Split Tests: Assign Subject`. */
-export function ValidateSubjectParam(raw: unknown): ParamValidationResult<SplitTestSubjectRef> {
+export function ValidateSubjectParam(raw: RawActionParamValue): ParamValidationResult<SplitTestSubjectRef> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'Subject' must be a JSON object." };
   }
@@ -375,7 +397,7 @@ export function ValidateSubjectParam(raw: unknown): ParamValidationResult<SplitT
 
 /** Validates a parsed `ManualGoalMetrics` action parameter for `Split Tests: Compute Snapshots`. */
 export function ValidateManualGoalMetricsParam(
-  raw: unknown,
+  raw: RawActionParamValue,
 ): ParamValidationResult<Record<string, { ConversionsCount: number; ValueSum?: number }>> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'ManualGoalMetrics' must be a JSON object." };

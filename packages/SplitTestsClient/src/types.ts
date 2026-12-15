@@ -59,11 +59,36 @@ export interface SplitTestSubjectRef {
 }
 
 /**
+ * Primitive value supported in split-test JSON payloads, overrides, and exposure metadata.
+ */
+export type SplitTestJsonPrimitive = string | number | boolean | null;
+
+/**
+ * Recursive JSON value supported in split-test payloads, overrides, and exposure metadata.
+ */
+export type SplitTestJsonValue =
+  | SplitTestJsonPrimitive
+  | SplitTestJsonObject
+  | SplitTestJsonValue[];
+
+/**
+ * Plain JSON object map used for variant payloads, surface overrides, and exposure metadata.
+ */
+export interface SplitTestJsonObject {
+  [key: string]: SplitTestJsonValue | undefined;
+}
+
+/**
+ * Permissive covariant value union for heterogeneous surface-adapter applied outputs.
+ */
+export type SplitTestAppliedValue = object | SplitTestJsonValue | undefined;
+
+/**
  * Surface-specific variant configuration payload carried on `SplitTestVariant.Configuration`.
  */
 export interface SplitTestVariantConfigPayload {
   /** Surface-specific payload overrides (page block diffs, email/prompt/agent/checkout/tour overrides). */
-  Payload?: Record<string, unknown>;
+  Payload?: SplitTestJsonObject;
   /** Optional `MJ: Templates` ID override for email/comms tests. */
   TemplateID?: string;
   /** Optional subject line override for email tests. */
@@ -73,7 +98,7 @@ export interface SplitTestVariantConfigPayload {
   /** Optional `MJ: Page Versions` ID override for page tests. */
   PageVersionID?: string;
   /** Extensible variant configuration bag. */
-  Custom?: Record<string, unknown>;
+  Custom?: SplitTestJsonObject;
 }
 
 /**
@@ -170,8 +195,8 @@ export interface ParsedCarryoverTokenParts {
  * browser or edge bundles.
  */
 export interface ISplitTestSurfaceAdapter<
-  TContext = Record<string, unknown>,
-  TApplied = Record<string, unknown>
+  TContext = SplitTestJsonObject,
+  TApplied = SplitTestJsonObject
 > {
   /** Target surface kind matching `MJ: Split Tests.TargetKind`. */
   readonly SurfaceKind: SplitTestSurfaceKind;
@@ -184,5 +209,5 @@ export interface ISplitTestSurfaceAdapter<
   /** Applies the assigned variant overrides to produce a surface-native runtime payload. */
   ApplyVariant(context: TContext, assignment: SplitTestAssignmentSummary): TApplied;
   /** Builds structured exposure metadata for telemetry and engagement logging. */
-  BuildExposureMetadata(context: TContext, assignment: SplitTestAssignmentSummary): Record<string, unknown>;
+  BuildExposureMetadata(context: TContext, assignment: SplitTestAssignmentSummary): SplitTestJsonObject;
 }

@@ -40,6 +40,9 @@ import {
   FormatCanonicalSubjectKey,
   type ISplitTestSurfaceAdapter,
   type SplitTestAssignmentSummary,
+  type SplitTestJsonObject,
+  type SplitTestJsonValue,
+  type SplitTestVariantConfigPayload,
 } from '@memberjunction/split-tests-client';
 
 import {
@@ -66,6 +69,7 @@ import {
   PartitionAudienceRecords,
   PickVariantByHash,
   type StratifiableAudienceRecord,
+  type StratumFieldValue,
 } from './StratifiedPartitioner';
 import type {
   AssignSubjectInput,
@@ -100,6 +104,9 @@ const LIST_NAME_MAX_LENGTH = 100; // SQL nvarchar(100) column width on MJ: Lists
 const STRATA_BATCH_SIZE = 200; // Batch size for IN(...) predicates when loading stratification fields
 const ASSIGNMENT_WRITE_CHUNK_SIZE = 100; // Tuning: bounded per-transaction chunk size for pre-partitioned assignment writes so large audiences do not hold one long-lived transaction
 const UUID_SEGMENT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type SplitTestCustomBag = NonNullable<MJSplitTestEntity_ISplitTestConfiguration['Custom']>;
+type SplitTestCustomBagValue = SplitTestCustomBag[string];
 
 interface CommsActivityProjection {
   ID: string;
@@ -770,7 +777,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     context: TContext,
     testRef: { SplitTestID?: string; Slug?: string; RecordExposureImmediately?: boolean },
     options: SplitTestExecutionOptions,
-  ): Promise<{ Assignment: AssignSubjectResult; Applied: TApplied; ExposureMetadata: Record<string, unknown> }> {
+  ): Promise<{ Assignment: AssignSubjectResult; Applied: TApplied; ExposureMetadata: SplitTestJsonObject }> {
     const subject = adapter.ResolveSubject(context);
     if (!subject) {
       throw new Error(`Surface adapter '${adapter.AdapterName}' could not resolve a split test subject from context.`);
@@ -803,13 +810,68 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       AssignmentSource: assignment.AssignmentSource,
       PromotedFromVisitorID: assignment.PromotedFromVisitorID,
       CarryoverToken: assignment.CarryoverToken,
-      Configuration: assignment.Configuration,
+      Configuration: this.toClientVariantConfig(assignment.Configuration),
     };
     return {
       Assignment: assignment,
       Applied: adapter.ApplyVariant(context, summary),
       ExposureMetadata: adapter.BuildExposureMetadata(context, summary),
     };
+  }
+
+  private toClientVariantConfig(
+    config: MJSplitTestEntity_ISplitTestVariantConfiguration | null,
+  ): SplitTestVariantConfigPayload | null {
+    if (!config) {
+      return null;
+    }
+    return {
+      Payload: config.Payload ? this.toJsonObject(config.Payload) : undefined,
+      TemplateID: config.TemplateID,
+      SubjectOverride: config.SubjectOverride,
+      PromptID: config.PromptID,
+      PageVersionID: config.PageVersionID,
+      Custom: config.Custom ? this.toJsonObject(config.Custom) : undefined,
+    };
+  }
+
+  private toJsonObject(bag: SplitTestCustomBag): SplitTestJsonObject {
+    const out: SplitTestJsonObject = {};
+    for (const [key, val] of Object.entries(bag)) {
+      const converted = this.toJsonValue(val);
+      if (converted !== undefined) {
+        out[key] = converted;
+      }
+    }
+    return out;
+  }
+
+  private toJsonValue(value: SplitTestCustomBagValue): SplitTestJsonValue | undefined {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+      return value;
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) ? value : null;
+    }
+    if (Array.isArray(value)) {
+      const items: SplitTestJsonValue[] = [];
+      for (const entry of value) {
+        const converted = this.toJsonValue(entry);
+        items.push(converted === undefined ? null : converted);
+      }
+      return items;
+    }
+    if (typeof value === 'object') {
+      const out: SplitTestJsonObject = {};
+      for (const [key, entry] of Object.entries(value)) {
+        const converted = this.toJsonValue(entry);
+        if (converted !== undefined) {
+          out[key] = converted;
+        }
+      }
+      return out;
+    }
+    return undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -1334,12 +1396,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const rv = this.createRunView(options);
     const pkNames = entityInfo.PrimaryKeys.map((pk) => pk.Name);
     const fieldsToFetch = [...new Set([...pkNames, ...stratifyFields])];
-    const rowByCompactId = new Map<string, Record<string, unknown>>();
+    const rowByCompactId = new Map<string, Record<string, StratumFieldValue>>();
 
     for (let offset = 0; offset < uniqueIds.length; offset += STRATA_BATCH_SIZE) {
       const batch = uniqueIds.slice(offset, offset + STRATA_BATCH_SIZE);
       const filter = this.buildPrimaryKeyFilter(entityInfo, batch);
-      const res = await rv.RunView<Record<string, unknown>>(
+      const res = await rv.RunView<Record<string, StratumFieldValue>>(
         {
           EntityName: entityInfo.Name,
           ExtraFilter: filter,
@@ -1360,7 +1422,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     return uniqueIds.map((id) => {
       const row = rowByCompactId.get(this.normalizeRecordIdMapKey(id));
-      const strataValues: Record<string, unknown> = {};
+      const strataValues: Record<string, StratumFieldValue> = {};
       if (row) {
         for (const field of stratifyFields) {
           strataValues[field] = row[field];
@@ -2296,7 +2358,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         existingPrincipal,
         visitorRowId,
         visitorKey,
-        error,
+        error instanceof Error ? error : new Error(String(error)),
         options,
         failOpen,
       );
@@ -2369,7 +2431,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         existingPrincipal,
         visitorRowId,
         visitorKey,
-        error,
+        error instanceof Error ? error : new Error(String(error)),
         options,
         failOpen,
       );
@@ -2382,7 +2444,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     existingPrincipal: MJSplitTestAssignmentEntity,
     visitorRowId: string,
     visitorKey: string,
-    error: unknown,
+    error: Error,
     options: SplitTestExecutionOptions,
     failOpen: boolean,
   ): Promise<{ AssignmentID: string; Outcome: MergeVisitorOutcome }> {
@@ -2464,12 +2526,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     failOpen: boolean,
   ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean; MergeOutcome?: MergeVisitorOutcome }> {
     const visitorRowId = visitorAssignment.ID;
-    let saveError: unknown = null;
+    let saveError: Error | null = null;
     let saved = false;
     try {
       saved = await visitorAssignment.Save();
     } catch (error) {
-      saveError = error;
+      saveError = error instanceof Error ? error : new Error(String(error));
     }
     if (saved) {
       return { Assignment: visitorAssignment, Merged: false };
@@ -2517,12 +2579,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     Variant: MJSplitTestVariantEntity;
     WasExisting: boolean;
   }> {
-    let saveError: unknown = null;
+    let saveError: Error | null = null;
     let saved = false;
     try {
       saved = await assignment.Save();
     } catch (error) {
-      saveError = error;
+      saveError = error instanceof Error ? error : new Error(String(error));
     }
 
     if (saved) {
@@ -3327,7 +3389,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     assignment: MJSplitTestAssignmentEntity,
     channel: MJEngagementEventEntity['Channel'],
     now: Date,
-    properties: Record<string, unknown> | undefined,
+    properties: SplitTestJsonObject | undefined,
     options: SplitTestExecutionOptions,
     isMachineEvent: boolean = false,
   ): Promise<void> {
@@ -4017,7 +4079,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private mergeCustomLinkageIntoScope(
-    custom: Record<string, unknown>,
+    custom: SplitTestCustomBag,
     activeVariants: readonly MJSplitTestVariantEntity[],
     runIds: UUIDSet,
     senderIds: UUIDSet,
@@ -4047,7 +4109,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     };
   }
 
-  private parseCustomCommsLinkage(custom: Record<string, unknown>): ParsedCustomCommsLinkage {
+  private parseCustomCommsLinkage(custom: SplitTestCustomBag): ParsedCustomCommsLinkage {
     const runIds = new UUIDSet();
     const singleRunId = this.readNonEmptyString(custom['CommunicationRunID']);
     if (singleRunId) {
@@ -4084,11 +4146,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     };
   }
 
-  private readNonEmptyString(value: unknown): string | null {
+  private readNonEmptyString(value: SplitTestCustomBagValue): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
   }
 
-  private readNonEmptyStringArray(value: unknown): string[] {
+  private readNonEmptyStringArray(value: SplitTestCustomBagValue): string[] {
     if (!Array.isArray(value)) {
       return [];
     }
@@ -4503,7 +4565,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private hasMatchingCorrelationSplitTestId(log: CommsLogProjection, splitTestId: string): boolean {
-    const correlation = this.safeParseJson<Record<string, unknown>>(log.CorrelationData);
+    const correlation = this.safeParseJson<SplitTestJsonObject>(log.CorrelationData);
     if (!correlation) {
       return false;
     }
@@ -4542,7 +4604,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     expectedTemplateId: string | null,
     requireCorrelationSplitTestId: boolean,
   ): boolean {
-    const correlation = this.safeParseJson<Record<string, unknown>>(log.CorrelationData);
+    const correlation = this.safeParseJson<SplitTestJsonObject>(log.CorrelationData);
     if (!correlation) {
       return !requireCorrelationSplitTestId;
     }
@@ -4637,7 +4699,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       const extraFilter = config.EntityFilter?.trim()
         ? `(${pkFilter}) AND (${config.EntityFilter.trim()})`
         : pkFilter;
-      const res = await rv.RunView<Record<string, unknown>>(
+      const res = await rv.RunView<Record<string, StratumFieldValue>>(
         {
           EntityName: entityInfo.Name,
           ExtraFilter: extraFilter,
@@ -4682,12 +4744,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return 0;
     }
     try {
-      let current: unknown = JSON.parse(rawJson);
+      let current: SplitTestJsonValue | undefined = JSON.parse(rawJson) as SplitTestJsonValue;
       for (const segment of propertyPath.split('.')) {
-        if (typeof current !== 'object' || current === null) {
+        if (typeof current !== 'object' || current === null || Array.isArray(current)) {
           return 0;
         }
-        current = Reflect.get(current, segment);
+        current = current[segment];
       }
       const numeric = typeof current === 'number' ? current : Number(current);
       return Number.isFinite(numeric) ? numeric : 0;

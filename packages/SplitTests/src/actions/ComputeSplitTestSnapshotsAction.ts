@@ -55,7 +55,10 @@ export class ComputeSplitTestSnapshotsAction extends BaseSplitTestAction {
         Message: JSON.stringify(result),
       };
     } catch (error) {
-      return this.HandleActionError('Split Tests: Compute Snapshots', error);
+      return this.HandleActionError(
+        'Split Tests: Compute Snapshots',
+        error instanceof Error ? error : String(error),
+      );
     }
   }
 }

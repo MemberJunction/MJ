@@ -1,13 +1,17 @@
 import { createHash } from 'node:crypto';
 
 import type { MJSplitTestEntity } from '@memberjunction/core-entities';
+import type { SplitTestJsonValue } from '@memberjunction/split-tests-client';
+
+/** Field value supported in stratification buckets during audience partitioning. */
+export type StratumFieldValue = SplitTestJsonValue | Date | undefined;
 
 /** Single audience record prepared for deterministic stratified partitioning. */
 export interface StratifiableAudienceRecord {
   /** Compact canonical primary key string (matches `MJ: List Details.RecordID`). */
   RecordID: string;
   /** Optional field values keyed by field name for stratification bucketing. */
-  StrataValues?: Record<string, unknown>;
+  StrataValues?: Record<string, StratumFieldValue>;
 }
 
 /** Variant allocation specification passed to {@link PartitionAudienceRecords}. */
@@ -109,7 +113,7 @@ export function PickVariantByHash<T extends HashVariantCandidate>(
   return variants[variants.length - 1];
 }
 
-function normalizeStratumValue(value: unknown): string {
+function normalizeStratumValue(value: StratumFieldValue): string {
   if (value === null || value === undefined) {
     return '__null__';
   }
@@ -129,7 +133,7 @@ function normalizeStratumValue(value: unknown): string {
  * Builds the canonical stratum key for a record from `stratifyByFields`.
  */
 export function BuildStratumKey(
-  strataValues: Record<string, unknown> | undefined,
+  strataValues: Record<string, StratumFieldValue> | undefined,
   stratifyByFields: readonly string[],
 ): string {
   if (stratifyByFields.length === 0) {

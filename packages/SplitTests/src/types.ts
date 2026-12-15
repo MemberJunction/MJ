@@ -9,7 +9,7 @@ import type {
   MJSplitTestEntity_ISplitTestVariantConfiguration,
   MJSplitTestGoalEntity,
 } from '@memberjunction/core-entities';
-import type { SplitTestSubjectRef } from '@memberjunction/split-tests-client';
+import type { SplitTestJsonObject, SplitTestSubjectRef } from '@memberjunction/split-tests-client';
 
 /**
  * Predictive Studio scoring input passed to an {@link IPredictiveStudioVariantScorer}.
@@ -292,7 +292,7 @@ export interface RecordExposureInput {
   /** When true (default), writes a `'Split Test Expose'` row to `MJ: Engagement Events`. */
   EmitEngagementEvent?: boolean;
   /** Optional extra metadata stored in `EngagementEvent.Properties`. */
-  Properties?: Record<string, unknown>;
+  Properties?: SplitTestJsonObject;
 }
 
 /** Reason an exposure was not recorded by {@link SplitTestEngine.RecordExposure}. */

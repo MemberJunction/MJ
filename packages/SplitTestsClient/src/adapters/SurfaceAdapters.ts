@@ -5,7 +5,10 @@ import {
 } from '../carryoverUrl';
 import type {
   ISplitTestSurfaceAdapter,
+  SplitTestAppliedValue,
   SplitTestAssignmentSummary,
+  SplitTestJsonObject,
+  SplitTestJsonValue,
   SplitTestSubjectRef,
   SplitTestSurfaceKind,
 } from '../types';
@@ -66,7 +69,7 @@ export interface PageSurfaceContext {
   /** Authenticated user ID, if present. */
   UserID?: string | null;
   /** Base block overrides before variant patching. */
-  BaseBlockOverrides?: Record<string, unknown>;
+  BaseBlockOverrides?: SplitTestJsonObject;
 }
 
 /** Resolved Page render instructions produced by {@link PagesSurfaceAdapter}. */
@@ -76,7 +79,7 @@ export interface PageSurfaceAppliedVariant {
   /** Effective Page Version ID to render. */
   PageVersionID: string | null;
   /** Merged block/spec override map for the assigned variant. */
-  BlockOverrides: Record<string, unknown>;
+  BlockOverrides: SplitTestJsonObject;
   /** Variant key applied. */
   VariantKey: string;
   /** True when the visitor is in an unexposed holdout arm. */
@@ -123,7 +126,7 @@ export class PagesSurfaceAdapter implements ISplitTestSurfaceAdapter<PageSurface
   public BuildExposureMetadata(
     context: PageSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       PageID: context.PageID,
@@ -167,7 +170,7 @@ export interface CommsSurfaceAppliedVariant {
   /** Effective message subject line. */
   Subject: string | null;
   /** Variant-specific template data overrides. */
-  TemplateOverrides: Record<string, unknown>;
+  TemplateOverrides: SplitTestJsonObject;
   /** Outbound links decorated with `?mj_stg=<token>` when a carryover token is available. */
   DecoratedLinks: string[];
   /** Variant key applied. */
@@ -214,7 +217,7 @@ export class CommsSurfaceAdapter implements ISplitTestSurfaceAdapter<CommsSurfac
   public BuildExposureMetadata(
     context: CommsSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       TemplateID: assignment.Configuration?.TemplateID ?? context.DefaultTemplateID ?? null,
@@ -244,7 +247,7 @@ export interface PromptSurfaceContext {
   /** Optional anonymous visitor ID. */
   VisitorID?: string | null;
   /** Base prompt runtime parameters. */
-  BaseParameters?: Record<string, unknown>;
+  BaseParameters?: SplitTestJsonObject;
   /** Optional carryover token from upstream channel. */
   CarryoverToken?: string | null;
 }
@@ -254,7 +257,7 @@ export interface PromptSurfaceAppliedVariant {
   /** Effective `MJ: AI Prompts` ID to execute. */
   PromptID: string;
   /** Merged prompt parameters including variant overrides. */
-  Parameters: Record<string, unknown>;
+  Parameters: SplitTestJsonObject;
   /** Variant key applied. */
   VariantKey: string;
   /** True when assigned to holdout. */
@@ -296,7 +299,7 @@ export class PromptsSurfaceAdapter implements ISplitTestSurfaceAdapter<PromptSur
   public BuildExposureMetadata(
     context: PromptSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       DefaultPromptID: context.DefaultPromptID,
@@ -328,7 +331,7 @@ export interface AgentSurfaceContext {
   /** Optional anonymous visitor ID. */
   VisitorID?: string | null;
   /** Base runtime options for the agent run. */
-  BaseOptions?: Record<string, unknown>;
+  BaseOptions?: SplitTestJsonObject;
   /** Optional carryover token from upstream channel. */
   CarryoverToken?: string | null;
 }
@@ -340,7 +343,7 @@ export interface AgentSurfaceAppliedVariant {
   /** Effective `MJ: AI Configurations` ID, if overridden. */
   ConfigurationID: string | null;
   /** Merged agent runtime options. */
-  Options: Record<string, unknown>;
+  Options: SplitTestJsonObject;
   /** Variant key applied. */
   VariantKey: string;
   /** True when assigned to holdout. */
@@ -381,7 +384,7 @@ export class AgentsSurfaceAdapter implements ISplitTestSurfaceAdapter<AgentSurfa
   public BuildExposureMetadata(
     context: AgentSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       DefaultAgentID: context.DefaultAgentID,
@@ -412,7 +415,7 @@ export interface CheckoutSurfaceContext {
   /** Optional user ID. */
   UserID?: string | null;
   /** Default pricing, offer, or layout config. */
-  BaseCheckoutConfig?: Record<string, unknown>;
+  BaseCheckoutConfig?: SplitTestJsonObject;
 }
 
 /** Resolved Checkout configuration produced by {@link CheckoutSurfaceAdapter}. */
@@ -420,7 +423,7 @@ export interface CheckoutSurfaceAppliedVariant {
   /** Checkout session identifier. */
   CheckoutSessionID: string;
   /** Effective checkout flow/pricing configuration. */
-  CheckoutConfig: Record<string, unknown>;
+  CheckoutConfig: SplitTestJsonObject;
   /** Optional coupon or offer code from variant payload. */
   OfferCode: string | null;
   /** Variant key applied. */
@@ -464,7 +467,7 @@ export class CheckoutSurfaceAdapter
   public BuildExposureMetadata(
     context: CheckoutSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       CheckoutSessionID: context.CheckoutSessionID,
@@ -521,7 +524,7 @@ export interface GuidedTourSurfaceAppliedVariant {
   /** Effective ordered step overrides for the assigned tour variant. */
   Steps: GuidedTourStepOverride[];
   /** Variant-level tour configuration overrides (trigger mode, placement, dismissal policy). */
-  TourOptions: Record<string, unknown>;
+  TourOptions: SplitTestJsonObject;
   /** Variant key applied. */
   VariantKey: string;
   /** True when assigned to holdout. */
@@ -539,16 +542,32 @@ export interface GuidedTourEngagementEventPayload {
   /** Assigned split test variant ID. */
   SplitTestVariantID: string;
   /** Structured tour telemetry properties. */
-  Properties: Record<string, unknown>;
+  Properties: SplitTestJsonObject;
 }
 
-/** Type guard validating a GuidedTourStepOverride entry from JSON payloads. */
-function isGuidedTourStepOverride(value: unknown): value is GuidedTourStepOverride {
-  if (typeof value !== 'object' || value === null) {
-    return false;
+/** Parses and validates a GuidedTourStepOverride entry from JSON payloads. */
+function parseGuidedTourStepOverride(value: SplitTestJsonValue): GuidedTourStepOverride | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
   }
-  const stepKey = Reflect.get(value, 'StepKey');
-  return typeof stepKey === 'string' && stepKey.length > 0;
+  const stepKey = value['StepKey'];
+  if (typeof stepKey !== 'string' || stepKey.length === 0) {
+    return null;
+  }
+  const step: GuidedTourStepOverride = { StepKey: stepKey };
+  if (typeof value['Title'] === 'string') {
+    step.Title = value['Title'];
+  }
+  if (typeof value['Body'] === 'string') {
+    step.Body = value['Body'];
+  }
+  if (typeof value['TargetSelector'] === 'string') {
+    step.TargetSelector = value['TargetSelector'];
+  }
+  if (typeof value['Sequence'] === 'number' && Number.isFinite(value['Sequence'])) {
+    step.Sequence = value['Sequence'];
+  }
+  return step;
 }
 
 /**
@@ -576,8 +595,10 @@ export class GuidedToursSurfaceAdapter
   ): GuidedTourSurfaceAppliedVariant {
     const payload = assignment.IsHoldout ? {} : (assignment.Configuration?.Payload ?? {});
     const tourId = typeof payload['TourID'] === 'string' ? payload['TourID'] : context.DefaultTourID;
-    const rawSteps = Array.isArray(payload['Steps'])
-      ? payload['Steps'].filter(isGuidedTourStepOverride)
+    const rawSteps: GuidedTourStepOverride[] = Array.isArray(payload['Steps'])
+      ? payload['Steps']
+          .map(parseGuidedTourStepOverride)
+          .filter((step): step is GuidedTourStepOverride => step !== null)
       : (context.DefaultSteps ?? []);
     return {
       TourID: tourId,
@@ -592,7 +613,7 @@ export class GuidedToursSurfaceAdapter
   public BuildExposureMetadata(
     context: GuidedTourSurfaceContext,
     assignment: SplitTestAssignmentSummary,
-  ): Record<string, unknown> {
+  ): SplitTestJsonObject {
     return {
       SurfaceKind: this.SurfaceKind,
       DefaultTourID: context.DefaultTourID,
@@ -613,7 +634,7 @@ export class GuidedToursSurfaceAdapter
     eventType: 'Tour Step' | 'Tour Complete',
     tourId: string,
     stepKey?: string,
-    extraProperties?: Record<string, unknown>,
+    extraProperties?: SplitTestJsonObject,
   ): GuidedTourEngagementEventPayload {
     return {
       EventType: eventType,
@@ -638,7 +659,7 @@ export class GuidedToursSurfaceAdapter
  * Contravariant base adapter signature accepted by {@link SplitTestSurfaceAdapterRegistry}
  * without any unsafe type assertions.
  */
-export type RegisteredSplitTestSurfaceAdapter = ISplitTestSurfaceAdapter<never, unknown>;
+export type RegisteredSplitTestSurfaceAdapter = ISplitTestSurfaceAdapter<never, SplitTestAppliedValue>;
 
 /**
  * Lightweight client-safe registry mapping {@link SplitTestSurfaceKind} values
@@ -648,7 +669,7 @@ export class SplitTestSurfaceAdapterRegistry {
   private readonly adapters = new Map<SplitTestSurfaceKind, RegisteredSplitTestSurfaceAdapter>();
 
   /** Registers or replaces the surface adapter for its declared `SurfaceKind`. */
-  public RegisterAdapter<TContext, TApplied>(
+  public RegisterAdapter<TContext, TApplied extends SplitTestAppliedValue>(
     adapter: ISplitTestSurfaceAdapter<TContext, TApplied>,
   ): void {
     this.adapters.set(adapter.SurfaceKind, adapter);

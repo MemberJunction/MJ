@@ -3,7 +3,11 @@ import type { ActionParam, ActionResultSimple, RunActionParams } from '@memberju
 import { LogError } from '@memberjunction/core';
 
 import type { SplitTestExecutionOptions } from '../types';
-import { type ParamValidationResult, ParseRawJsonValue } from './actionParamValidators';
+import {
+  type ParamValidationResult,
+  ParseRawJsonValue,
+  type RawActionParamValue,
+} from './actionParamValidators';
 
 /**
  * Shared abstract base class for Split Tests Core Actions, providing strongly-typed
@@ -94,7 +98,7 @@ export abstract class BaseSplitTestAction extends BaseAction {
   protected GetValidatedJsonParam<T>(
     params: RunActionParams,
     name: string,
-    validator: (raw: unknown) => ParamValidationResult<T>,
+    validator: (raw: RawActionParamValue) => ParamValidationResult<T>,
   ): { Provided: false } | { Provided: true; Ok: true; Value: T } | { Provided: true; Ok: false; Error: string } {
     const param = this.FindParam(params, name);
     if (!param || param.Value === undefined || param.Value === null) {
@@ -122,7 +126,7 @@ export abstract class BaseSplitTestAction extends BaseAction {
     };
   }
 
-  protected AddOutputParam(params: RunActionParams, name: string, value: unknown): void {
+  protected AddOutputParam(params: RunActionParams, name: string, value: RawActionParamValue): void {
     params.Params.push({
       Name: name,
       Type: 'Output',
@@ -182,7 +186,10 @@ export abstract class BaseSplitTestAction extends BaseAction {
     };
   }
 
-  protected HandleActionError(actionName: string, error: unknown): ActionResultSimple {
+  protected HandleActionError(
+    actionName: string,
+    error: Error | string | object | null | undefined,
+  ): ActionResultSimple {
     const message = error instanceof Error ? error.message : String(error);
     LogError(`Error in ${actionName}: ${message}`);
     return {
