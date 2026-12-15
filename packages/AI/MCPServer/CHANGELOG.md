@@ -1,5 +1,96 @@
 # @memberjunction/ai-mcp-server
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- ff4f26e: Reads of per-user data now follow the records they describe. A read of one record by ID, through GraphQL, REST, the MCP entity tools or the A2A entity operations, runs the same read hooks as a view read, and a record the hooks remove is reported as not found; an update or delete of such a record through any of these paths, or as an item of a transaction group, changes nothing and is reported as not found. A mapped list of records leaves out each record the hooks remove. When `MJ: Files` is not already row-filtered for a caller, a file linked to records is readable only when the caller can read at least one of those records; files with no links and callers whose `MJ: Files` read is already row-filtered are unchanged. Record attachments store the full key of a record with a composite key. Peer sync refuses to page the change history of an entity unless the sync user is the system user or can read every record of that entity; a run records that refusal as a failure of that entity and continues with the other entities. The UI role metadata permissions scope reads to the caller's own diagnostic session chunks, agent run media, prompt run media, and own or shared agent examples, scope updates to the caller's own agent run media, and remove read access to diagnostic sender registrations. New core helpers `ParseStoredRecordKey`, `RecordKeyText`, `UserReadsEveryRecord`, `ReadableRecordKeyTexts`, `RecordPassesReadHooks`, `RowsPassingReadHooks` and `LoadRecordPassingReadHooks` check which stored record keys a user can read.
+- 3efcd0c: Raise the minimum versions of `body-parser` (2.4.0, and 1.20.9 for the copy that Express 4 uses), `ws` (8.23.0), `express-rate-limit` (8.2.2) and `@modelcontextprotocol/sdk` (1.32.2). The root `pnpm.overrides` keeps older copies out of the workspace lock file.
+
+  From `@modelcontextprotocol/sdk` 1.32.0, MCP HTTP/SSE client transports only follow redirects that stay on the same origin; configure MCP server URLs with their final host and port.
+
+  Each WebSocket server that MJAPI creates now sets an explicit message size limit, and closes the socket with code 1009 when a client sends a larger message: 1 MiB on the GraphQL subscriptions socket, 2 MiB on the realtime proxy tunnel (the same limit as the realtime relay), and 64 KiB on the Twilio and Vonage media sockets.
+
+  The MCP Server hands `POST /mcp/messages` requests straight to the SDK transport, which refuses a body larger than 4 MB as soon as that much has arrived. Vonage media socket log lines show the claimed call id as printable ASCII, cut to 100 characters.
+
+- a49f966: Sign-in refuses an identity provider token whose `email_verified` claim is false, before the user lookup and before automatic user creation. Each auth provider accepts a new `requireVerifiedEmail` option (default off). When it is on, sign-in needs `email_verified` to be true and uses only the token's `email` claim to find the user. A value for the option that is not a boolean turns the strict rule on and logs an error.
+
+  The MCP server applies the same rules to bearer tokens and to the upstream token of its OAuth proxy, using the email screen that `@memberjunction/server` now exports.
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [eab6c5c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [055ec6c]
+- Updated dependencies [47d7adf]
+- Updated dependencies [182a0a0]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [d0917fe]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [abc42f2]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [3efcd0c]
+- Updated dependencies [a49f966]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [69ab07b]
+- Updated dependencies [9fd8f6e]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/server@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/encryption@6.3.0-edge.5
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/actions@6.3.0-edge.5
+  - @memberjunction/ai-agent-manager@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/api-keys@6.3.0-edge.5
+  - @memberjunction/auth-providers@6.3.0-edge.5
+  - @memberjunction/credentials@6.3.0-edge.5
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.5
+  - @memberjunction/config@6.3.0-edge.5
+  - @memberjunction/dynamic-packages@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

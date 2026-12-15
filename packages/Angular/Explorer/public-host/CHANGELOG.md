@@ -1,5 +1,11 @@
 # @memberjunction/ng-public-host
 
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- @memberjunction/theme-engine@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

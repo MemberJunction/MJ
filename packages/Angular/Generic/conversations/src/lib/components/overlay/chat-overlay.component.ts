@@ -40,6 +40,7 @@ import {
 import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
+import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { ConversationBridgeService, ConversationSwitchEvent } from '../../services/conversation-bridge.service';
 import {
     NavigationRequest,
@@ -200,15 +201,16 @@ export class ChatAgentsOverlayComponent extends BaseAngularComponent implements 
     /** Environment ID, passed through to conversation-chat-area. Auto-resolved from default if not provided. */
     @Input() EnvironmentId!: string;
 
-    /** Application context snapshot for AI agent awareness. Updated by the host app on navigation transitions. */
     private _appContext: OverlayAppContext | null = null;
 
+    /** Application context snapshot for AI agent awareness. Updated by the host app on navigation transitions. */
     @Input()
-    set AppContext(value: OverlayAppContext | null) {
-        if (this._appContext === value) {
+    set AppContext(value: AppContextSnapshot | OverlayAppContext | Record<string, unknown> | null) {
+        const nextValue = value as OverlayAppContext | null;
+        if (this._appContext === nextValue) {
             return;
         }
-        this._appContext = value;
+        this._appContext = nextValue;
         if (this.initialized) {
             void this.syncActiveRecordBinding();
         }

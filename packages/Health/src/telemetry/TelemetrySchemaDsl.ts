@@ -27,8 +27,25 @@ export type TelemetryFieldType =
  * The closed set of metadata entities a `{ kind: 'metadata_uuid' }` field may reference. Every
  * entry is an immutable configuration definition shipped with the platform or established at
  * provisioning time — never a user, conversation, execution run, or customer record.
+ * Integrations, their objects and their declared fields are connector configuration that ships
+ * with the connector.
  */
-export type SafeEntityType = 'Entity' | 'AIAgent' | 'AIAgentType' | 'AIPrompt' | 'AIModel' | 'AIVendor' | 'AIConfiguration' | 'Action' | 'Query' | 'Application' | 'OpenApp' | 'Dashboard';
+export type SafeEntityType =
+  | 'Entity'
+  | 'AIAgent'
+  | 'AIAgentType'
+  | 'AIPrompt'
+  | 'AIModel'
+  | 'AIVendor'
+  | 'AIConfiguration'
+  | 'Action'
+  | 'Query'
+  | 'Application'
+  | 'OpenApp'
+  | 'Dashboard'
+  | 'Integration'
+  | 'IntegrationObject'
+  | 'IntegrationObjectField';
 
 /** The closed set of allowlisted `{ kind: 'histogram' }` bucket dimensions. */
 export type SafeBucketKey = 'error_class' | 'status_code' | 'model_family' | 'agent_type';
@@ -61,6 +78,9 @@ export const SAFE_ENTITY_TYPES: ReadonlySet<SafeEntityType> = new Set<SafeEntity
   'Application',
   'OpenApp',
   'Dashboard',
+  'Integration',
+  'IntegrationObject',
+  'IntegrationObjectField',
 ]);
 
 /** The full `SafeBucketKey` allowlist, as a runtime-checkable set. */
@@ -68,7 +88,7 @@ export const SAFE_BUCKET_KEYS: ReadonlySet<SafeBucketKey> = new Set<SafeBucketKe
 
 /**
  * Field-name substrings that, regardless of casing, are never permitted on a shareable schema —
- * matches `docs/telemetry-shareable-schema.md` §6.1's CI allowlist gate. A field named
+ * the list in `docs/telemetry-shareable-schema.md` §6.1. A field named
  * `PromptText`, `UserID`, or `RecordID` describes exactly what the DSL's missing `string`/`uuid`
  * types exist to prevent, so this denylist catches someone trying to work around that at the
  * field-name level even if the field's declared `TelemetryFieldType` were otherwise valid.
@@ -210,6 +230,7 @@ export const SAFE_TELEMETRY_CATEGORIES: readonly TelemetryCategory[] = [
   'Cache',
   'Coalesce',
   'Custom',
+  'Integration',
 ];
 
 /** Normative shareable schema for aggregated category usage. */

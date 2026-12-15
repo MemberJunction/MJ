@@ -22,6 +22,7 @@ import {
   IMetadataProvider
 } from '@memberjunction/core';
 import {
+  MJGlobal,
   UUIDsEqual,
   NormalizeUUID
 } from '@memberjunction/global';
@@ -39,6 +40,7 @@ import {
   GetPromptRunLogEntityObject
 } from '@memberjunction/ai-core-plus';
 import {
+  BaseLLM,
   BaseResult,
   ChatResult,
   ErrorAnalyzer,
@@ -51,7 +53,7 @@ import {
   IsCancellationErrorInfo
 } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { AIEngineBase, type ResolvedVendorPreferenceConfig } from '@memberjunction/ai-engine-base';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { ResolvePlatformAICredential, FindVendorDefaultCredential } from './PlatformCredentialResolver';
@@ -78,6 +80,16 @@ export interface ExecutionBound {
     TimedOut: () => boolean;
     /** Releases the timer and the caller-token listener. Safe to call multiple times. */
     Dispose: () => void;
+}
+
+/**
+ * Static capability flags read from a registered {@link BaseLLM} driver class without instantiating it.
+ */
+export interface DriverCapabilities {
+  /** Whether this driver requires an API key / platform credential to be considered available. */
+  RequiresAPIKey: boolean;
+  /** Whether this driver must be explicitly opted into before model selection considers it. */
+  RequiresExplicitVendorOptIn: boolean;
 }
 
 /**
@@ -485,6 +497,35 @@ export abstract class BaseModelRunner {
     return JSON.stringify(resolved.values);
   }
 
+  /** Sub-integer priority decrement per vendor rank slot so ranked vendors stay strictly inside a single model's integer priority band. */
+  private static readonly VENDOR_RANK_SUB_PRIORITY_STEP = 1e-4;
+  /** Offset below the lowest Specific candidate priority so fallback models stay strictly below Specific models even with the +1000 preferredVendorId boost. */
+  private static readonly POWER_MATCH_FALLBACK_PRIORITY_OFFSET = 1100;
+
+  /**
+   * Reads static capability flags from the registered {@link BaseLLM} subclass for `driverClass`
+   * without instantiating it. Defaults to `{ RequiresAPIKey: true, RequiresExplicitVendorOptIn: false }`
+   * for unregistered or non-LLM drivers.
+   */
+  protected GetDriverCapabilities(driverClass: string): DriverCapabilities {
+    const registration = MJGlobal.Instance.ClassFactory?.GetRegistration?.(BaseLLM, driverClass);
+    const subClass = registration?.SubClass as
+      | { RequiresAPIKey?: boolean; RequiresExplicitVendorOptIn?: boolean }
+      | undefined;
+    return {
+      RequiresAPIKey: subClass?.RequiresAPIKey !== false,
+      RequiresExplicitVendorOptIn: subClass?.RequiresExplicitVendorOptIn === true,
+    };
+  }
+
+  /**
+   * Returns true when `MJ_ENABLE_CLI_HARNESS_LLMS` environment opt-in is enabled (`'1'` or `'true'`).
+   */
+  protected IsCliHarnessEnvOptInEnabled(): boolean {
+    const flag = process.env.MJ_ENABLE_CLI_HARNESS_LLMS;
+    return flag === '1' || flag?.toLowerCase() === 'true';
+  }
+
   /**
    * Checks if credentials are available for a given model-vendor combination.
    * This is a pre-flight check used during model selection to determine which
@@ -517,6 +558,13 @@ export abstract class BaseModelRunner {
     vendorId: string | undefined,
     params?: AIPromptParams
   ): boolean {
+    // Keyless local/CLI drivers rely on host environment logins/binaries and must never be
+    // considered available when the run's credential scope disallows Environment credentials.
+    const caps = this.GetDriverCapabilities(driverClass);
+    if (!caps.RequiresAPIKey && !CredentialScopeAllows(params?.CredentialScope, 'Environment')) {
+      return false;
+    }
+
     // Priority 1: Per-request override
     if (params?.credentialId) {
       // Assume valid if credential ID is provided - will be validated at execution time
@@ -530,7 +578,16 @@ export abstract class BaseModelRunner {
 
     // Priority 6 & 7: Legacy methods - check if API key is available (the environment only if the scope allows)
     const apiKey = this.resolveLegacyAPIKey(driverClass, params, params?.verbose);
-    return this.isValidAPIKey(apiKey);
+    if (this.isValidAPIKey(apiKey)) {
+      return true;
+    }
+
+    // Keyless local/CLI drivers (RequiresAPIKey === false) do not need an API key when Environment scope is allowed.
+    if (!caps.RequiresAPIKey) {
+      return true;
+    }
+
+    return false;
   }
 
   /** Priorities 2-5 of {@link HasCredentialsAvailable}: whether a platform MJ Credential applies. */
@@ -635,12 +692,12 @@ export abstract class BaseModelRunner {
 
     // PHASE 1: Handle explicit model ID (highest priority)
     if (explicitModelId) {
-      return this.buildCandidatesForExplicitModel(explicitModelId, prompt, preferredVendorId);
+      return this.buildCandidatesForExplicitModel(explicitModelId, prompt, preferredVendorId, configurationId);
     }
 
     // PHASE 2: SelectionStrategy='Specific' - Use explicit AIPromptModel configuration
     if (prompt.SelectionStrategy === 'Specific') {
-      return this.buildCandidatesForSpecificStrategy(prompt, configurationId, verbose);
+      return this.buildCandidatesForSpecificStrategy(prompt, configurationId, verbose, preferredVendorId);
     }
 
     // PHASE 3: Build candidates with configuration-aware fallback hierarchy
@@ -685,7 +742,8 @@ export abstract class BaseModelRunner {
   private buildCandidatesForExplicitModel(
     explicitModelId: string,
     prompt: MJAIPromptEntityExtended,
-    preferredVendorId?: string
+    preferredVendorId?: string,
+    configurationId?: string
   ): ModelVendorCandidate[] {
     const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(explicitModelId));
     if (!model || !model.IsActive) {
@@ -700,7 +758,8 @@ export abstract class BaseModelRunner {
       );
     }
 
-    const candidates = this.createCandidatesForModel(model, 20000, 'explicit', preferredVendorId);
+    const vendorPreference = this.resolveVendorPreferenceConfig(configurationId);
+    const candidates = this.createCandidatesForModel(model, 20000, 'explicit', preferredVendorId, undefined, vendorPreference);
     candidates.sort((a, b) => b.priority - a.priority);
     return candidates;
   }
@@ -714,8 +773,11 @@ export abstract class BaseModelRunner {
   private buildCandidatesForSpecificStrategy(
     prompt: MJAIPromptEntityExtended,
     configurationId?: string,
-    verbose?: boolean
+    verbose?: boolean,
+    preferredVendorId?: string
   ): ModelVendorCandidate[] {
+    const vendorPreference = this.resolveVendorPreferenceConfig(configurationId);
+
     // Get all active AIPromptModel records for this prompt
     const allPromptModels = this.getPromptModelsForPromptId(prompt.ID).filter(
       pm => pm.Status === 'Active' || pm.Status === 'Preview'
@@ -728,7 +790,7 @@ export abstract class BaseModelRunner {
     const sortedPromptModels = this.sortPromptModelsForSpecificStrategy(promptModels, configurationId);
 
     // Build candidates maintaining order
-    const candidates = this.buildCandidatesFromPromptModels(sortedPromptModels, prompt);
+    const candidates = this.buildCandidatesFromPromptModels(sortedPromptModels, prompt, vendorPreference, preferredVendorId);
 
     // If RequireSpecificModels is true (or no candidates at all), enforce strict behavior
     if (candidates.length === 0 && prompt.RequireSpecificModels) {
@@ -743,7 +805,7 @@ export abstract class BaseModelRunner {
     // so that if none of the specific models have valid credentials, the system
     // gracefully falls back to other available models at a similar power level.
     if (!prompt.RequireSpecificModels) {
-      this.appendPowerMatchedFallbackCandidates(candidates, prompt, sortedPromptModels, verbose);
+      this.appendPowerMatchedFallbackCandidates(candidates, prompt, sortedPromptModels, verbose, vendorPreference, preferredVendorId);
     }
 
     if (candidates.length === 0) {
@@ -774,7 +836,9 @@ export abstract class BaseModelRunner {
     candidates: ModelVendorCandidate[],
     prompt: MJAIPromptEntityExtended,
     configuredPromptModels: MJAIPromptModelEntity[],
-    verbose?: boolean
+    verbose?: boolean,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    preferredVendorId?: string
   ): void {
     // Compute target power rank from the configured models
     const targetPowerRank = this.computeTargetPowerRank(configuredPromptModels);
@@ -794,17 +858,20 @@ export abstract class BaseModelRunner {
     // Sort by proximity to the target power rank
     const sorted = this.sortByPowerProximity(fallbackPool, targetPowerRank);
 
-    // Assign priorities below the lowest specific candidate
+    // Assign priorities below the lowest specific candidate (exceeding the +1000 preferredVendorId boost)
     const lowestSpecificPriority = candidates.length > 0
       ? Math.min(...candidates.map(c => c.priority))
       : 1000;
-    const fallbackBasePriority = lowestSpecificPriority - 100;
+    const fallbackBasePriority = lowestSpecificPriority - BaseModelRunner.POWER_MATCH_FALLBACK_PRIORITY_OFFSET;
 
     sorted.forEach((model, index) => {
       const modelCandidates = this.createCandidatesForModel(
         model,
         fallbackBasePriority - index * 10,
-        'power-match-fallback'
+        'power-match-fallback',
+        preferredVendorId,
+        undefined,
+        vendorPreference
       );
       candidates.push(...modelCandidates);
     });
@@ -868,6 +935,7 @@ export abstract class BaseModelRunner {
     preferredVendorId?: string,
     verbose?: boolean
   ): ModelVendorCandidate[] {
+    const vendorPreference = this.resolveVendorPreferenceConfig(configurationId);
     const preferredVendorName = preferredVendorId ?
       AIEngine.Instance.VendorsByID.get(NormalizeUUID(preferredVendorId))?.Name : undefined;
 
@@ -878,11 +946,19 @@ export abstract class BaseModelRunner {
 
     if (promptModels.length > 0) {
       // Use prompt-specific models with blended priorities
-      this.addPromptSpecificCandidates(candidates, promptModels, preferredVendorId, prompt);
+      this.addPromptSpecificCandidates(candidates, promptModels, preferredVendorId, prompt, vendorPreference);
 
-      // Add configuration fallback candidates if needed
+      // Add configuration fallback candidates if needed (excluding rows already added above)
       if (configurationId) {
-        this.addConfigurationFallbackCandidates(candidates, prompt, configurationId, preferredVendorId, verbose);
+        this.addConfigurationFallbackCandidates(
+          candidates,
+          prompt,
+          configurationId,
+          preferredVendorId,
+          verbose,
+          vendorPreference,
+          new Set(promptModels)
+        );
       }
     } else if (this.hasAnyPromptModelBindings(prompt)) {
       // Bindings exist for this prompt but none are Active/Preview (e.g. deliberately deactivated) —
@@ -891,11 +967,15 @@ export abstract class BaseModelRunner {
       // a "no suitable model found" failure instead of succeeding against an unrelated model.
     } else {
       // No prompt-specific bindings were ever configured, use the general selection strategy
-      this.addStrategyBasedCandidates(candidates, prompt, preferredVendorName);
+      this.addStrategyBasedCandidates(candidates, prompt, preferredVendorId, preferredVendorName, vendorPreference);
     }
 
     // Sort all candidates by priority (highest first)
     candidates.sort((a, b) => b.priority - a.priority);
+
+    if (vendorPreference?.OverridePinnedVendors) {
+      return this.deduplicateCandidates(candidates);
+    }
 
     return candidates;
   }
@@ -957,21 +1037,105 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Builds a composite deduplication key for a candidate: `(normalizedModelId, normalizedVendorId, driverClass)`.
+   */
+  private candidateDedupeKey(candidate: ModelVendorCandidate): string {
+    return `${NormalizeUUID(candidate.model.ID)}|${NormalizeUUID(candidate.vendorId ?? '')}|${candidate.driverClass}`;
+  }
+
+  /**
+   * Deduplicates candidates by `(modelId, vendorId, driverClass)` while preserving the first
+   * (highest-priority) occurrence of each tuple.
+   */
+  private deduplicateCandidates(candidates: ModelVendorCandidate[]): ModelVendorCandidate[] {
+    const seen = new Set<string>();
+    const deduped: ModelVendorCandidate[] = [];
+    for (const candidate of candidates) {
+      const key = this.candidateDedupeKey(candidate);
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(candidate);
+      }
+    }
+    return deduped;
+  }
+
+  /**
+   * Groups `AIPromptModel` rows by normalized `ModelID`, preserving each row's input priority order.
+   */
+  private groupPromptModelsByModel(promptModels: ReadonlyArray<MJAIPromptModelEntity>): Map<string, MJAIPromptModelEntity[]> {
+    const grouped = new Map<string, MJAIPromptModelEntity[]>();
+    for (const pm of promptModels) {
+      const modelKey = NormalizeUUID(pm.ModelID);
+      const list = grouped.get(modelKey);
+      if (list) {
+        list.push(pm);
+      } else {
+        grouped.set(modelKey, [pm]);
+      }
+    }
+    return grouped;
+  }
+
+  /**
+   * Selects the best `AIPromptModel` row for `vendorId` from a priority-ordered list of rows for one model:
+   * prefers a row whose `VendorID` matches `vendorId`, then a vendorless row (`!pm.VendorID`),
+   * then the highest-priority row (`rowsForModel[0]`).
+   */
+  private resolvePromptModelForVendor(
+    rowsForModel: ReadonlyArray<MJAIPromptModelEntity>,
+    vendorId: string | undefined
+  ): MJAIPromptModelEntity | undefined {
+    if (rowsForModel.length === 0) {
+      return undefined;
+    }
+    if (vendorId) {
+      const vendorMatch = rowsForModel.find(pm => pm.VendorID && UUIDsEqual(pm.VendorID, vendorId));
+      if (vendorMatch) {
+        return vendorMatch;
+      }
+    }
+    const vendorless = rowsForModel.find(pm => !pm.VendorID);
+    return vendorless ?? rowsForModel[0];
+  }
+
+  /** Extracts all non-empty pinned `VendorID` values from a model's `AIPromptModel` rows. */
+  private extractPinnedVendorIds(rowsForModel: ReadonlyArray<MJAIPromptModelEntity>): string[] {
+    const ids: string[] = [];
+    for (const pm of rowsForModel) {
+      if (pm.VendorID) {
+        ids.push(pm.VendorID);
+      }
+    }
+    return ids;
+  }
+
+  /**
    * Helper: Build candidates from sorted AIPromptModel records.
-   * Expands VendorID=null to all vendors for that model.
+   * Expands VendorID=null (or pinned rows when `OverridePinnedVendors=true`) across ranked vendors.
    */
   private buildCandidatesFromPromptModels(
     promptModels: MJAIPromptModelEntity[],
-    prompt?: MJAIPromptEntityExtended
+    prompt?: MJAIPromptEntityExtended,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    preferredVendorId?: string
   ): ModelVendorCandidate[] {
     const candidates: ModelVendorCandidate[] = [];
     const requiredTypeId = this.RequiredModelTypeID();
+    const overridePinned = vendorPreference?.OverridePinnedVendors === true;
+    const rowsByModel = overridePinned ? this.groupPromptModelsByModel(promptModels) : null;
+    const expandedModels = new Set<string>();
 
     for (let i = 0; i < promptModels.length; i++) {
       const pm = promptModels[i];
       // Compute priority as inverse of array position so highest-priority (first) gets the largest number
       const computedPriority = promptModels.length - i;
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
+      const modelKey = NormalizeUUID(pm.ModelID);
+      if (overridePinned && expandedModels.has(modelKey)) {
+        continue;
+      }
+
+      const model = AIEngine.Instance.ModelsByID.get(modelKey);
       if (!model || !model.IsActive) continue;
 
       if (!UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
@@ -982,20 +1146,37 @@ export abstract class BaseModelRunner {
         continue;
       }
 
-      if (pm.VendorID) {
-        // Specific vendor specified - create single candidate
-        const candidate = this.createCandidateForSpecificVendor(model, pm, computedPriority);
+      if (pm.VendorID && !overridePinned) {
+        // Specific vendor specified - create single candidate (still subject to Strict mode)
+        const candidate = this.createCandidateForSpecificVendor(
+          model,
+          pm,
+          computedPriority,
+          vendorPreference,
+          preferredVendorId
+        );
         if (candidate) {
           candidates.push(candidate);
         }
       } else {
-        // No vendor specified - create candidates for all vendors
-        const vendorCandidates = this.createCandidatesForAllVendors(model, computedPriority);
+        // No vendor specified, or OverridePinnedVendors is active - expand across ranked vendors
+        if (overridePinned) {
+          expandedModels.add(modelKey);
+        }
+        const rowsForModel = rowsByModel?.get(modelKey) ?? [pm];
+        const vendorCandidates = this.createCandidatesForAllVendors(
+          model,
+          computedPriority,
+          vendorPreference,
+          pm,
+          preferredVendorId,
+          rowsForModel
+        );
         candidates.push(...vendorCandidates);
       }
     }
 
-    return candidates;
+    return overridePinned ? this.deduplicateCandidates(candidates) : candidates;
   }
 
   /**
@@ -1004,7 +1185,9 @@ export abstract class BaseModelRunner {
   private createCandidateForSpecificVendor(
     model: MJAIModelEntityExtended,
     promptModel: MJAIPromptModelEntity,
-    computedPriority: number = 0
+    computedPriority: number = 0,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    preferredVendorId?: string
   ): ModelVendorCandidate | null {
     // Use the model's precomputed ModelVendors (grouped at engine load) instead of scanning
     // the global ModelVendors array — model.ID === promptModel.ModelID here.
@@ -1016,6 +1199,14 @@ export abstract class BaseModelRunner {
 
     if (!modelVendor) return null;
 
+    const isExplicitPreferred = !!preferredVendorId && UUIDsEqual(modelVendor.VendorID, preferredVendorId);
+    if (vendorPreference?.VendorPreferenceMode === 'Strict') {
+      const rankMap = this.buildVendorPreferenceRankMap(vendorPreference);
+      if (!isExplicitPreferred && this.lookupVendorPreferenceRank(modelVendor, rankMap) < 0) {
+        return null;
+      }
+    }
+
     return {
       model,
       vendorId: modelVendor.VendorID,
@@ -1025,49 +1216,73 @@ export abstract class BaseModelRunner {
       supportsEffortLevel: modelVendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
       effortLevel: promptModel.EffortLevel ?? undefined, // Model-specific effort level override
       promptModelConfiguration: promptModel.PromptConfigurationObject,
-      isPreferredVendor: false,
+      isPreferredVendor: isExplicitPreferred,
       priority: computedPriority,
       source: 'prompt-model'
     };
   }
 
   /**
-   * Helper: Create candidates for all vendors of a model, sorted by vendor priority.
+   * Helper: Create candidates for all active inference vendors of a model, ranked by
+   * AI Configuration vendor preferences (when active) or AIModelVendor.Priority DESC.
    */
   private createCandidatesForAllVendors(
     model: MJAIModelEntityExtended,
-    computedPriority: number = 0
+    computedPriority: number = 0,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    promptModel?: MJAIPromptModelEntity,
+    preferredVendorId?: string,
+    rowsForModel?: ReadonlyArray<MJAIPromptModelEntity>
   ): ModelVendorCandidate[] {
-    const vendors = model.ModelVendors
-      .filter(mv =>
-        mv.Status === 'Active' &&
-        this.IsInferenceProvider(mv)
-      )
-      .sort((a, b) => (b.Priority || 0) - (a.Priority || 0));
+    const effectiveRows = rowsForModel && rowsForModel.length > 0
+      ? rowsForModel
+      : (promptModel ? [promptModel] : []);
+    const activeInferenceVendors = model.ModelVendors.filter(
+      mv => mv.Status === 'Active' && this.IsInferenceProvider(mv)
+    );
+    const rankedVendors = this.rankAndFilterModelVendors(
+      model,
+      activeInferenceVendors,
+      vendorPreference,
+      preferredVendorId,
+      this.extractPinnedVendorIds(effectiveRows)
+    );
 
-    const candidates: ModelVendorCandidate[] = [];
-
-    for (const vendor of vendors) {
-      candidates.push({
+    const candidates: ModelVendorCandidate[] = rankedVendors.map((entry, idx) => {
+      const matchedRow = this.resolvePromptModelForVendor(effectiveRows, entry.vendor.VendorID);
+      return {
         model,
-        vendorId: vendor.VendorID,
-        vendorName: vendor.Vendor,
-        driverClass: vendor.DriverClass || model.DriverClass,
-        apiName: vendor.APIName || model.APIName,
-        supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-        isPreferredVendor: false,
-        priority: computedPriority,
+        vendorId: entry.vendor.VendorID,
+        vendorName: entry.vendor.Vendor,
+        driverClass: entry.vendor.DriverClass || model.DriverClass,
+        apiName: entry.vendor.APIName || model.APIName,
+        supportsEffortLevel: entry.vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
+        ...(matchedRow ? {
+          effortLevel: matchedRow.EffortLevel ?? undefined,
+          promptModelConfiguration: matchedRow.PromptConfigurationObject,
+        } : {}),
+        isPreferredVendor: entry.isExplicitPreferred,
+        priority: vendorPreference
+          ? computedPriority + this.computeVendorRankSubPriority(idx)
+          : computedPriority,
         source: 'prompt-model'
-      });
-    }
+      };
+    });
 
-    // If no vendors found, use model defaults
-    if (candidates.length === 0 && model.DriverClass) {
+    // If no active inference vendors exist on the model, use model defaults (never bypassing Strict mode)
+    if (candidates.length === 0 && activeInferenceVendors.length === 0 && model.DriverClass &&
+        vendorPreference?.VendorPreferenceMode !== 'Strict' &&
+        this.isDriverAllowedWithoutVendor(model.DriverClass)) {
+      const fallbackRow = this.resolvePromptModelForVendor(effectiveRows, undefined);
       candidates.push({
         model,
         driverClass: model.DriverClass,
         apiName: model.APIName,
         supportsEffortLevel: model.SupportsEffortLevel ?? false,
+        ...(fallbackRow ? {
+          effortLevel: fallbackRow.EffortLevel ?? undefined,
+          promptModelConfiguration: fallbackRow.PromptConfigurationObject,
+        } : {}),
         isPreferredVendor: false,
         priority: computedPriority,
         source: 'prompt-model'
@@ -1131,35 +1346,81 @@ export abstract class BaseModelRunner {
   }
 
   /**
-   * Helper: Add prompt-specific candidates with blended priorities (legacy behavior).
+   * Appends candidates for one prompt-model tier (direct config, parent config, or universal fallback).
+   * When `vendorPreference` is active, sorts by `Priority DESC` and assigns strictly decreasing integer
+   * `basePriority` bands per distinct model so vendor sub-priorities never cross model boundaries.
+   * When `OverridePinnedVendors` is enabled, expands each distinct model once using all its rows for per-vendor config.
+   */
+  private appendPromptModelTierCandidates(
+    candidates: ModelVendorCandidate[],
+    promptModels: MJAIPromptModelEntity[],
+    tierBasePriority: number,
+    preferredVendorId: string | undefined,
+    prompt: MJAIPromptEntityExtended | undefined,
+    vendorPreference: ResolvedVendorPreferenceConfig | null
+  ): void {
+    const requiredTypeId = this.RequiredModelTypeID();
+    const ordered = vendorPreference
+      ? [...promptModels].sort((a, b) => (b.Priority || 0) - (a.Priority || 0))
+      : promptModels;
+    const overridePinned = vendorPreference?.OverridePinnedVendors === true;
+    const rowsByModel = overridePinned ? this.groupPromptModelsByModel(ordered) : null;
+    const modelIndexByKey = new Map<string, number>();
+    const expandedModels = new Set<string>();
+
+    for (const pm of ordered) {
+      const modelKey = NormalizeUUID(pm.ModelID);
+      if (overridePinned && expandedModels.has(modelKey)) {
+        continue;
+      }
+
+      const model = AIEngine.Instance.ModelsByID.get(modelKey);
+      if (!model || !model.IsActive) {
+        continue;
+      }
+      if (!UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
+        const modelTypeName = this.modelTypeName(model.AIModelTypeID);
+        LogStatus(
+          `Skipping model "${model.Name}" for prompt "${prompt?.Name ?? pm.PromptID}": model type "${modelTypeName}" does not match runner required type "${this.RequiredModelType}"`
+        );
+        continue;
+      }
+
+      let modelIndex = modelIndexByKey.get(modelKey);
+      if (modelIndex === undefined) {
+        modelIndex = modelIndexByKey.size;
+        modelIndexByKey.set(modelKey, modelIndex);
+      }
+
+      if (overridePinned) {
+        expandedModels.add(modelKey);
+      }
+      const basePriority = vendorPreference ? tierBasePriority - modelIndex : tierBasePriority;
+      const rowsForModel = rowsByModel?.get(modelKey);
+      const modelCandidates = this.createCandidatesForModel(
+        model,
+        basePriority,
+        'prompt-model',
+        preferredVendorId,
+        pm,
+        vendorPreference,
+        rowsForModel
+      );
+      candidates.push(...modelCandidates);
+    }
+  }
+
+  /**
+   * Helper: Add prompt-specific candidates with blended priorities (or distinct integer model bands when vendorPreference is active).
    */
   private addPromptSpecificCandidates(
     candidates: ModelVendorCandidate[],
     promptModels: MJAIPromptModelEntity[],
     preferredVendorId?: string,
-    prompt?: MJAIPromptEntityExtended
+    prompt?: MJAIPromptEntityExtended,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null
   ): void {
-    const requiredTypeId = this.RequiredModelTypeID();
-    for (const pm of promptModels) {
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-      if (model && model.IsActive) {
-        if (!UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
-          const modelTypeName = this.modelTypeName(model.AIModelTypeID);
-          LogStatus(
-            `Skipping model "${model.Name}" for prompt "${prompt?.Name ?? pm.PromptID}": model type "${modelTypeName}" does not match runner required type "${this.RequiredModelType}"`
-          );
-          continue;
-        }
-        const modelCandidates = this.createCandidatesForModel(
-          model,
-          5000,
-          'prompt-model',
-          preferredVendorId,
-          pm
-        );
-        candidates.push(...modelCandidates);
-      }
-    }
+    this.appendPromptModelTierCandidates(candidates, promptModels, 5000, preferredVendorId, prompt, vendorPreference);
   }
 
   /**
@@ -1171,10 +1432,11 @@ export abstract class BaseModelRunner {
     prompt: MJAIPromptEntityExtended,
     configurationId: string,
     preferredVendorId?: string,
-    verbose?: boolean
+    verbose?: boolean,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    handledPromptModels?: ReadonlySet<MJAIPromptModelEntity>
   ): void {
     const chain = AIEngine.Instance.GetConfigurationChain(configurationId);
-    const requiredTypeId = this.RequiredModelTypeID();
     const forPrompt = this.getPromptModelsForPromptId(prompt.ID);
 
     // Add models from parent configs (skip index 0 which is the direct config, already handled)
@@ -1182,67 +1444,44 @@ export abstract class BaseModelRunner {
       const parentConfig = chain[i];
       const parentModels = forPrompt.filter(
         pm => (pm.Status === 'Active' || pm.Status === 'Preview') &&
-              UUIDsEqual(pm.ConfigurationID, parentConfig.ID)
+              UUIDsEqual(pm.ConfigurationID, parentConfig.ID) &&
+              !handledPromptModels?.has(pm)
       );
 
       if (parentModels.length > 0 && verbose) {
         LogStatus(`Adding ${parentModels.length} models from parent config "${parentConfig.Name}" as fallback`);
       }
 
-      for (const pm of parentModels) {
-        const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-        if (model && model.IsActive) {
-          if (!UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
-            const modelTypeName = this.modelTypeName(model.AIModelTypeID);
-            LogStatus(
-              `Skipping model "${model.Name}" for prompt "${prompt.Name}": model type "${modelTypeName}" does not match runner required type "${this.RequiredModelType}"`
-            );
-            continue;
-          }
-          // Decrease base priority for each level up the chain (3000, 2500, 2000, etc.)
-          const basePriority = 3000 - (i * 500);
-          const modelCandidates = this.createCandidatesForModel(
-            model,
-            basePriority,
-            'prompt-model',
-            preferredVendorId,
-            pm
-          );
-          candidates.push(...modelCandidates);
-        }
-      }
+      // Decrease base priority for each level up the chain (2500, 2000, 1500, etc.)
+      this.appendPromptModelTierCandidates(
+        candidates,
+        parentModels,
+        3000 - (i * 500),
+        preferredVendorId,
+        prompt,
+        vendorPreference
+      );
     }
 
     // Finally add NULL config models (universal fallback) with lowest priority
     const nullConfigModels = forPrompt.filter(
       pm => (pm.Status === 'Active' || pm.Status === 'Preview') &&
-            !pm.ConfigurationID
+            !pm.ConfigurationID &&
+            !handledPromptModels?.has(pm)
     );
 
     if (nullConfigModels.length > 0 && verbose) {
       LogStatus(`Adding ${nullConfigModels.length} NULL configuration models as universal fallback`);
     }
 
-    for (const pm of nullConfigModels) {
-      const model = AIEngine.Instance.ModelsByID.get(NormalizeUUID(pm.ModelID));
-      if (model && model.IsActive) {
-        if (!UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
-          const modelTypeName = this.modelTypeName(model.AIModelTypeID);
-          LogStatus(
-            `Skipping model "${model.Name}" for prompt "${prompt.Name}": model type "${modelTypeName}" does not match runner required type "${this.RequiredModelType}"`
-          );
-          continue;
-        }
-        const modelCandidates = this.createCandidatesForModel(
-          model,
-          1000, // Lowest priority tier
-          'prompt-model',
-          preferredVendorId,
-          pm
-        );
-        candidates.push(...modelCandidates);
-      }
-    }
+    this.appendPromptModelTierCandidates(
+      candidates,
+      nullConfigModels,
+      1000, // Lowest priority tier
+      preferredVendorId,
+      prompt,
+      vendorPreference
+    );
   }
 
   /**
@@ -1251,7 +1490,9 @@ export abstract class BaseModelRunner {
   private addStrategyBasedCandidates(
     candidates: ModelVendorCandidate[],
     prompt: MJAIPromptEntityExtended,
-    preferredVendorName?: string
+    preferredVendorId?: string,
+    preferredVendorName?: string,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null
   ): void {
     let modelPool = this.getModelPoolForStrategy(prompt, preferredVendorName);
     modelPool = this.sortModelPoolByStrategy(modelPool, prompt);
@@ -1260,7 +1501,7 @@ export abstract class BaseModelRunner {
     modelPool.forEach((model, index) => {
       const basePriority = 1000 - index * 10; // Decrease priority by position
       const source = prompt.SelectionStrategy === 'ByPower' ? 'power-rank' : 'model-type';
-      candidates.push(...this.createCandidatesForModel(model, basePriority, source));
+      candidates.push(...this.createCandidatesForModel(model, basePriority, source, preferredVendorId, undefined, vendorPreference));
     });
   }
 
@@ -1327,23 +1568,191 @@ export abstract class BaseModelRunner {
   }
 
   /**
-   * Helper: Create candidates for a model with AIModelVendor priorities (legacy behavior).
-   * `preferredVendorId` is the caller's runtime vendor override and is boosted above its own model's
-   * other vendors. A prompt-model row's `VendorID` changes no priority: that vendor's candidate is
-   * flagged `isPromptModelVendor`, and selection runs it in place of the first credentialed candidate
-   * of its model (see {@link PromptModelVendorIndex}), so the row picks the vendor but never which
-   * model runs. The row's effort level and configuration go only to the candidates the row
-   * describes: its own vendor, or every vendor of the model when it names none.
+   * Resolves the effective AI Configuration vendor preference config when `configurationId` is provided.
+   * Uses optional chaining so minimal test mocks of `AIEngine.Instance` without the method remain safe.
+   */
+  private resolveVendorPreferenceConfig(configurationId?: string): ResolvedVendorPreferenceConfig | null {
+    if (!configurationId) {
+      return null;
+    }
+    return AIEngine.Instance.GetVendorPreferenceConfig?.(configurationId) ?? null;
+  }
+
+  /**
+   * Builds a normalized O(1) rank lookup map from `VendorPreferenceOrder` entries (both names and UUIDs).
+   */
+  private buildVendorPreferenceRankMap(vendorPreference: ResolvedVendorPreferenceConfig | null): Map<string, number> {
+    const rankMap = new Map<string, number>();
+    if (!vendorPreference) {
+      return rankMap;
+    }
+    for (let idx = 0; idx < vendorPreference.VendorPreferenceOrder.length; idx++) {
+      const entry = vendorPreference.VendorPreferenceOrder[idx];
+      const lowerName = entry.trim().toLowerCase();
+      if (lowerName && !rankMap.has(lowerName)) {
+        rankMap.set(lowerName, idx);
+      }
+      const normalizedUuid = NormalizeUUID(entry);
+      if (normalizedUuid && !rankMap.has(normalizedUuid)) {
+        rankMap.set(normalizedUuid, idx);
+      }
+    }
+    return rankMap;
+  }
+
+  /**
+   * Looks up a model-vendor row's rank index in `rankMap` by VendorID, `vendor.Vendor`, or `VendorsByID`.
+   * Returns `-1` when the vendor is not present in `VendorPreferenceOrder`.
+   */
+  private lookupVendorPreferenceRank(vendor: MJAIModelVendorEntity, rankMap: Map<string, number>): number {
+    if (rankMap.size === 0) {
+      return -1;
+    }
+    let bestRank = -1;
+    const consider = (candidateRank: number | undefined): void => {
+      if (candidateRank !== undefined && (bestRank === -1 || candidateRank < bestRank)) {
+        bestRank = candidateRank;
+      }
+    };
+    if (vendor.VendorID) {
+      consider(rankMap.get(NormalizeUUID(vendor.VendorID)));
+      const lookupName = AIEngine.Instance.VendorsByID.get(NormalizeUUID(vendor.VendorID))?.Name;
+      if (lookupName) {
+        consider(rankMap.get(lookupName.trim().toLowerCase()));
+      }
+    }
+    if (vendor.Vendor) {
+      consider(rankMap.get(vendor.Vendor.trim().toLowerCase()));
+    }
+    return bestRank;
+  }
+
+  /**
+   * Enforces the explicit opt-in safety gate for drivers with `RequiresExplicitVendorOptIn === true`.
+   */
+  private isVendorAllowedByOptInGate(
+    driverClass: string,
+    vendor: MJAIModelVendorEntity,
+    rank: number,
+    isExplicitPreferred: boolean,
+    pinnedVendorIds?: ReadonlyArray<string>
+  ): boolean {
+    const caps = this.GetDriverCapabilities(driverClass);
+    if (!caps.RequiresExplicitVendorOptIn) {
+      return true;
+    }
+    if (rank >= 0 || isExplicitPreferred) {
+      return true;
+    }
+    if (pinnedVendorIds && pinnedVendorIds.some(id => UUIDsEqual(vendor.VendorID, id))) {
+      return true;
+    }
+    return this.IsCliHarnessEnvOptInEnabled();
+  }
+
+  /**
+   * Opt-in gate check for vendorless model default drivers.
+   */
+  private isDriverAllowedWithoutVendor(driverClass: string): boolean {
+    const caps = this.GetDriverCapabilities(driverClass);
+    return !caps.RequiresExplicitVendorOptIn || this.IsCliHarnessEnvOptInEnabled();
+  }
+
+  /**
+   * Computes a strictly descending sub-integer priority offset within `(0, 1)` for a vendor's ranked slot.
+   */
+  private computeVendorRankSubPriority(rankedIndex: number): number {
+    return Math.max(
+      BaseModelRunner.VENDOR_RANK_SUB_PRIORITY_STEP,
+      1 - (rankedIndex + 1) * BaseModelRunner.VENDOR_RANK_SUB_PRIORITY_STEP
+    );
+  }
+
+  /**
+   * Filters active inference vendors by the explicit opt-in safety gate and `VendorPreferenceMode`,
+   * then ranks them: explicit `preferredVendorId` first, then `VendorPreferenceOrder` rank ASC,
+   * then remaining unranked vendors by `AIModelVendor.Priority` DESC.
+   */
+  private rankAndFilterModelVendors(
+    model: MJAIModelEntityExtended,
+    vendors: MJAIModelVendorEntity[],
+    vendorPreference: ResolvedVendorPreferenceConfig | null,
+    preferredVendorId?: string,
+    pinnedVendorIds?: ReadonlyArray<string>
+  ): Array<{ vendor: MJAIModelVendorEntity; rank: number; isExplicitPreferred: boolean }> {
+    const rankMap = this.buildVendorPreferenceRankMap(vendorPreference);
+    const strictMode = vendorPreference?.VendorPreferenceMode === 'Strict';
+
+    const annotated = vendors
+      .map(vendor => {
+        const isExplicitPreferred = !!preferredVendorId && UUIDsEqual(vendor.VendorID, preferredVendorId);
+        const rank = this.lookupVendorPreferenceRank(vendor, rankMap);
+        return { vendor, rank, isExplicitPreferred };
+      })
+      .filter(entry => {
+        const driverClass = entry.vendor.DriverClass || model.DriverClass;
+        if (!this.isVendorAllowedByOptInGate(driverClass, entry.vendor, entry.rank, entry.isExplicitPreferred, pinnedVendorIds)) {
+          return false;
+        }
+        if (strictMode && !entry.isExplicitPreferred && entry.rank < 0) {
+          return false;
+        }
+        return true;
+      });
+
+    annotated.sort((a, b) => {
+      if (a.isExplicitPreferred !== b.isExplicitPreferred) {
+        return a.isExplicitPreferred ? -1 : 1;
+      }
+      if (vendorPreference) {
+        const aRanked = a.rank >= 0;
+        const bRanked = b.rank >= 0;
+        if (aRanked !== bRanked) {
+          return aRanked ? -1 : 1;
+        }
+        if (aRanked && bRanked && a.rank !== b.rank) {
+          return a.rank - b.rank;
+        }
+      }
+      return (b.vendor.Priority || 0) - (a.vendor.Priority || 0);
+    });
+
+    return annotated;
+  }
+
+  /**
+   * Helper: Create candidates for a model with AIModelVendor priorities (or ranked AI Configuration
+   * vendor preferences when active). `preferredVendorId` is the caller's runtime vendor override and
+   * is boosted above its own model's other vendors. A prompt-model row's `VendorID` changes no
+   * priority unless `OverridePinnedVendors` is enabled: normally that vendor's candidate is flagged
+   * `isPromptModelVendor`, and selection runs it in place of the first credentialed candidate of its
+   * model (see {@link PromptModelVendorIndex}), so the row picks the vendor but never which model
+   * runs. When `OverridePinnedVendors` is true, `isPromptModelVendor` is cleared and the row's
+   * effort level and configuration apply across all ranked vendor candidates for that model.
    */
   private createCandidatesForModel(
     model: MJAIModelEntityExtended,
     basePriority: number,
     source: ModelVendorCandidate['source'],
     preferredVendorId?: string,
-    promptModel?: MJAIPromptModelEntity
+    promptModel?: MJAIPromptModelEntity,
+    vendorPreference: ResolvedVendorPreferenceConfig | null = null,
+    rowsForModel?: ReadonlyArray<MJAIPromptModelEntity>
   ): ModelVendorCandidate[] {
     const modelCandidates: ModelVendorCandidate[] = [];
+    const overridePinned = vendorPreference?.OverridePinnedVendors === true;
+    const effectiveRows = rowsForModel && rowsForModel.length > 0
+      ? rowsForModel
+      : (promptModel ? [promptModel] : []);
     const rowFields = (vendorId?: string) => {
+      if (overridePinned) {
+        const matchedRow = this.resolvePromptModelForVendor(effectiveRows, vendorId);
+        return {
+          effortLevel: matchedRow?.EffortLevel ?? undefined,
+          promptModelConfiguration: matchedRow?.PromptConfigurationObject,
+          isPromptModelVendor: false
+        };
+      }
       const isRowVendor = !!promptModel?.VendorID && UUIDsEqual(vendorId, promptModel.VendorID);
       const applies = !!promptModel && (!promptModel.VendorID || isRowVendor);
       return {
@@ -1353,52 +1762,43 @@ export abstract class BaseModelRunner {
       };
     };
 
-    // Get all vendors for this model - filter for inference providers only.
-    // Uses the model's precomputed ModelVendors (grouped at engine load) rather than scanning
-    // the global ModelVendors array.
-    const modelVendors = model.ModelVendors
-      .filter(mv => mv.Status === 'Active' && this.IsInferenceProvider(mv))
-      .sort((a, b) => b.Priority - a.Priority);
+    // Get all active inference providers for this model, then apply opt-in gate + vendor ranking
+    const activeInferenceVendors = model.ModelVendors.filter(
+      mv => mv.Status === 'Active' && this.IsInferenceProvider(mv)
+    );
+    const rankedVendors = this.rankAndFilterModelVendors(
+      model,
+      activeInferenceVendors,
+      vendorPreference,
+      preferredVendorId,
+      this.extractPinnedVendorIds(effectiveRows)
+    );
 
-    // First, add preferred vendor if it exists
-    if (preferredVendorId) {
-      const preferredVendor = modelVendors.find(mv => UUIDsEqual(mv.VendorID, preferredVendorId));
-      if (preferredVendor) {
-        modelCandidates.push({
-          model,
-          vendorId: preferredVendor.VendorID,
-          vendorName: preferredVendor.Vendor,
-          driverClass: preferredVendor.DriverClass || model.DriverClass,
-          apiName: preferredVendor.APIName || model.APIName,
-          supportsEffortLevel: preferredVendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-          isPreferredVendor: true,
-          priority: basePriority + 1000, // Boost priority for preferred vendor
-          source,
-          ...rowFields(preferredVendor.VendorID)
-        });
-      }
-    }
+    rankedVendors.forEach((entry, idx) => {
+      const vendor = entry.vendor;
+      const priority = entry.isExplicitPreferred
+        ? basePriority + 1000
+        : vendorPreference
+          ? basePriority + this.computeVendorRankSubPriority(idx)
+          : basePriority + (vendor.Priority || 0);
+      modelCandidates.push({
+        model,
+        vendorId: vendor.VendorID,
+        vendorName: vendor.Vendor,
+        driverClass: vendor.DriverClass || model.DriverClass,
+        apiName: vendor.APIName || model.APIName,
+        supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
+        isPreferredVendor: entry.isExplicitPreferred,
+        priority,
+        source,
+        ...rowFields(vendor.VendorID)
+      });
+    });
 
-    // Then add other vendors in priority order
-    for (const vendor of modelVendors) {
-      if (!UUIDsEqual(vendor.VendorID, preferredVendorId)) {
-        modelCandidates.push({
-          model,
-          vendorId: vendor.VendorID,
-          vendorName: vendor.Vendor,
-          driverClass: vendor.DriverClass || model.DriverClass,
-          apiName: vendor.APIName || model.APIName,
-          supportsEffortLevel: vendor.SupportsEffortLevel ?? model.SupportsEffortLevel ?? false,
-          isPreferredVendor: false,
-          priority: basePriority + (vendor.Priority || 0),
-          source,
-          ...rowFields(vendor.VendorID)
-        });
-      }
-    }
-
-    // If no vendors found, add model with its default driver
-    if (modelCandidates.length === 0 && model.DriverClass) {
+    // If no active inference vendors exist on the model, add model with its default driver (never bypassing Strict mode)
+    if (modelCandidates.length === 0 && activeInferenceVendors.length === 0 && model.DriverClass &&
+        vendorPreference?.VendorPreferenceMode !== 'Strict' &&
+        this.isDriverAllowedWithoutVendor(model.DriverClass)) {
       modelCandidates.push({
         model,
         driverClass: model.DriverClass,
@@ -1411,8 +1811,10 @@ export abstract class BaseModelRunner {
       });
     }
 
-    // Apply prompt model priority if provided (legacy blended approach)
-    if (promptModel) {
+    // Apply prompt model priority when vendorPreference is inactive (legacy blended approach).
+    // When vendorPreference is active, models are already sorted by Priority DESC and assigned
+    // disjoint integer basePriority bands so vendor sub-priorities never overlap across models.
+    if (promptModel && !vendorPreference) {
       modelCandidates.forEach(c => c.priority += promptModel.Priority * 10);
     }
 
@@ -1953,6 +2355,7 @@ export abstract class BaseModelRunner {
           }]
         });
       }
+      const hadDriverClassBeforeAttempt = attemptedDriverClasses.has(candidate.driverClass);
       attemptedCalls++;
       attemptedDriverClasses.add(candidate.driverClass);
 
@@ -1979,6 +2382,15 @@ export abstract class BaseModelRunner {
         // instead of throwing, so we must check result.success here.
         if (!result.success && result.errorInfo?.canFailover) {
           lastError = this.failedResultError(result);
+
+          // Local CLI preflight unavailability (missing binary / unauthenticated) made no remote LLM
+          // call, so refund the remote call budget while still recording the attempt and filtering out the vendor.
+          if (this.isLocalCliPreflightUnavailability(result.errorInfo)) {
+            attemptedCalls = Math.max(0, attemptedCalls - 1);
+            if (!hadDriverClassBeforeAttempt) {
+              attemptedDriverClasses.delete(candidate.driverClass);
+            }
+          }
 
           // Use shared failover error handling logic
           const decision = await this.processFailoverError(
@@ -2049,6 +2461,14 @@ export abstract class BaseModelRunner {
         if (params.cancellationToken?.aborted || this.IsCallerCancellation(errorInfo)) {
           const cancellation = this.IsCallerCancellation(errorInfo) ? lastError : this.BuildCancellationError();
           return this.stopFailoverForCancellation(prompt, cancellation, failoverAttempts, createErrorResult, promptRun);
+        }
+
+        // Local CLI preflight unavailability made no remote LLM call, so refund the remote call budget.
+        if (this.isLocalCliPreflightUnavailability(errorInfo)) {
+          attemptedCalls = Math.max(0, attemptedCalls - 1);
+          if (!hadDriverClassBeforeAttempt) {
+            attemptedDriverClasses.delete(candidate.driverClass);
+          }
         }
 
         // Use shared failover error handling logic
@@ -2401,17 +2821,44 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Returns true when a failover error represents a local CLI preflight unavailability
+   * (`cli_not_installed` or `cli_not_authenticated`) where no remote LLM call was made.
+   */
+  private isLocalCliPreflightUnavailability(errorInfo: AIErrorInfo | undefined): boolean {
+    const code = errorInfo?.providerErrorCode;
+    return code === 'cli_not_installed' || code === 'cli_not_authenticated';
+  }
+
+  /**
+   * Returns true when a failover error applies to the entire vendor and all remaining
+   * candidates for that vendor should be excluded from the current failover walk.
+   */
+  private shouldSkipVendorInFailover(errorInfo: AIErrorInfo): boolean {
+    if (errorInfo.errorType === 'Authentication' || errorInfo.errorType === 'VendorValidationError') {
+      return true;
+    }
+    if (errorInfo.context?.skipVendorInFailover === true) {
+      return true;
+    }
+    return errorInfo.canFailover === true &&
+      typeof errorInfo.providerErrorCode === 'string' &&
+      errorInfo.providerErrorCode.startsWith('cli_');
+  }
+
+  /**
    * Filters out all candidates from a vendor when a vendor-level error occurs.
    * Vendor-level errors affect all models from that vendor:
    * - Authentication: Invalid API key
    * - VendorValidationError: API schema/validation requirements
+   * - CLI harness vendor unavailability/quota (`skipVendorInFailover` / `cli_*`)
    */
   private filterVendorCandidates(
     errorType: string,
     currentVendorId: string | undefined,
-    allCandidates: ModelVendorCandidate[]
+    allCandidates: ModelVendorCandidate[],
+    forceSkipVendor: boolean = false
   ): ModelVendorCandidate[] {
-    if (errorType !== 'Authentication' && errorType !== 'VendorValidationError') {
+    if (!forceSkipVendor && errorType !== 'Authentication' && errorType !== 'VendorValidationError') {
       return allCandidates; // No filtering needed for non-vendor-level errors
     }
 
@@ -2420,7 +2867,7 @@ export abstract class BaseModelRunner {
 
     // Filter out ALL candidates from this vendor
     const filteredCandidates = allCandidates.filter(c =>
-      (c.vendorId || 'default') !== failedVendorId
+      !UUIDsEqual(c.vendorId || 'default', failedVendorId)
     );
 
     const removedCount = beforeCount - filteredCandidates.length;
@@ -2570,22 +3017,27 @@ export abstract class BaseModelRunner {
     const failoverAttempt = this.recordFailoverAttempt(error, errorInfo.errorType, candidate, attemptStartTime, attemptIndex, failoverAttempts);
 
     // Vendor-level errors: filter out all candidates from this vendor
-    let updatedCandidates = allCandidates;
-    if (errorInfo.errorType === 'Authentication' || errorInfo.errorType === 'VendorValidationError') {
-      updatedCandidates = this.filterVendorCandidates(
-        errorInfo.errorType,
-        candidate.vendorId,
-        allCandidates
-      );
-    }
+    const vendorSkipped = this.shouldSkipVendorInFailover(errorInfo);
+    const updatedCandidates = vendorSkipped
+      ? this.filterVendorCandidates(
+          errorInfo.errorType,
+          candidate.vendorId,
+          allCandidates,
+          true
+        )
+      : allCandidates;
 
     // The filter can remove candidates at or before the attempt index (this one included), which
     // shifts the survivors left. The next candidate sits after the survivors up to this attempt.
     const nextIndex = this.survivorsThrough(attemptIndex, allCandidates, updatedCandidates);
     const isLastCandidate = nextIndex >= updatedCandidates.length;
+    const immediateFailover =
+      errorInfo.context?.immediateFailover === true ||
+      this.isLocalCliPreflightUnavailability(errorInfo);
 
-    // Fatal errors: stop immediately
-    if (errorInfo.severity === 'Fatal') {
+    // Fatal errors: stop immediately (unless a driver explicitly marked a failover-eligible error for immediate cascade
+    // or it is a local CLI preflight unavailability error)
+    if (errorInfo.severity === 'Fatal' && !(errorInfo.canFailover && immediateFailover)) {
       const errorMessage = error?.message || 'Unknown error';
       LogErrorEx(`Stopping failover: Fatal error (${errorInfo.errorType}): ${errorMessage}`);
       this.logFailoverAttempt(prompt.ID, failoverAttempt, false);
@@ -2601,8 +3053,9 @@ export abstract class BaseModelRunner {
       }
     }
 
-    // Rate limit errors: check if we should retry the same model before failing over
-    if (errorInfo.errorType === 'RateLimit') {
+    // Rate limit errors: check if we should retry the same model before failing over,
+    // unless the error explicitly requests immediate failover or the vendor was already evicted.
+    if (errorInfo.errorType === 'RateLimit' && !immediateFailover && !vendorSkipped) {
       const shouldRetry = await this.handleRateLimitRetry(
         errorInfo,
         candidate.model,

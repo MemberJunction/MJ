@@ -107,6 +107,14 @@ export const DEFAULT_PATH_ALLOWLIST = new Map([
                 'Build/CI CLI entrypoint (catalog:generate / gates:run) compiled via tsconfig.catalog.json; not exported by src/index.ts or src/catalog/index.ts and never bundled into browser apps.',
         },
     ],
+    [
+        'packages/AI/ComputerUse/src/browser/HeadlessBrowserEngine.ts',
+        {
+            specifiers: new Set(['node:fs/promises', 'node:path']),
+            reason:
+                'Node-only Playwright browser lifecycle engine; browser-reachable packages (@memberjunction/ng-browser-extension -> @memberjunction/browser-extension-core) only import the Playwright-free @memberjunction/computer-use/browser-probe subpath.',
+        },
+    ],
 ]);
 
 // Build Node built-in lookup sets once from `node:module`'s canonical `builtinModules`.

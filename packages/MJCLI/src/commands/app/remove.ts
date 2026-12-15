@@ -4,7 +4,7 @@ import { confirm } from '@inquirer/prompts';
 import { resolveOrPrompt, WithNonInteractiveHandling } from '../../lib/interactive-guard.js';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildOrchestratorContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext, CloseConnectionPool } from '../../utils/open-app-context.js';
 import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 
 /**
@@ -103,6 +103,9 @@ An app installed from a folder in this repository is removed with the migrations
       spinner.fail('Remove failed');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      spinner.stop();
+      await CloseConnectionPool?.().catch(() => undefined);
     }
     // Outside the try on purpose: oclif's exit() works by throwing, and the catch above would
     // swallow it — printing a second failure line and exiting 2 with "EEXIT: 1".

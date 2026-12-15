@@ -42,7 +42,8 @@ export abstract class BaseModel {
     }
 
     constructor (apiKey: string) {
-        if (!apiKey || apiKey.trim().length === 0)
+        const requiresAPIKey = (new.target as { RequiresAPIKey?: boolean }).RequiresAPIKey;
+        if (requiresAPIKey !== false && (!apiKey || apiKey.trim().length === 0))
             console.warn('BaseModel: API key is empty, this might cause issues with model execution');
 
         this._apiKey = apiKey;

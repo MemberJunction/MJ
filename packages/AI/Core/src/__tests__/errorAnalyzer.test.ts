@@ -422,5 +422,59 @@ describe('ErrorAnalyzer', () => {
             expect(bodyInfo.severity).toBe('Retriable');
             expect(bodyInfo.canFailover).toBe(true);
         });
+
+        it('preserves carried errorInfo directly on Error subclasses such as CLI harness errors', () => {
+            class CliHarnessUnavailableError extends Error {
+                public readonly errorInfo = {
+                    errorType: 'ServiceUnavailable' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_not_installed',
+                    context: {
+                        provider: 'Antigravity CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessUnavailableError';
+                }
+            }
+
+            class CliHarnessQuotaError extends Error {
+                public readonly errorInfo = {
+                    httpStatusCode: 429,
+                    errorType: 'RateLimit' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_quota_exhausted',
+                    context: {
+                        provider: 'Claude Code CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessQuotaError';
+                }
+            }
+
+            const unavailable = new CliHarnessUnavailableError('CLI binary not found on PATH');
+            const analyzedUnavailable = ErrorAnalyzer.AnalyzeError(unavailable, 'Antigravity CLI');
+            expect(analyzedUnavailable).toBe(unavailable.errorInfo);
+            expect(analyzedUnavailable.providerErrorCode).toBe('cli_not_installed');
+            expect(analyzedUnavailable.context?.skipVendorInFailover).toBe(true);
+            expect(analyzedUnavailable.context?.immediateFailover).toBe(true);
+
+            const quota = new CliHarnessQuotaError('Subscription quota exhausted');
+            const analyzedQuota = ErrorAnalyzer.AnalyzeError(quota, 'Claude Code CLI');
+            expect(analyzedQuota).toBe(quota.errorInfo);
+            expect(analyzedQuota.httpStatusCode).toBe(429);
+            expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
+        });
     });
 });

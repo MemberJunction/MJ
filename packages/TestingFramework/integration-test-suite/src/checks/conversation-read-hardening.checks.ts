@@ -1,10 +1,11 @@
 /**
- * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH12).
+ * conversation-read-hardening.checks.ts — 'conversation-read-hardening' bundle (CRH1–CRH13).
  *
  * End-to-end live-database verification of conversation read authorization, child-entity
  * isolation, feedback-query scoping, single-record reads, count/paging accuracy, role grants
  * and support audit logging, mention gating, anchored thread write authorization, and
- * PostgreSQL caller-SQL session-mutator refusal.
+ * PostgreSQL caller-SQL session-mutator refusal. Also verifies Unicode message handling
+ * and the SQL Server create permission check's input declaration.
  *
  * Runs identically against SQL Server and PostgreSQL. Creates isolated throwaway users and
  * conversation fixtures in Setup and cleans them up in Teardown.
@@ -16,6 +17,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { PurgeSoftDeletedTestConversations } from './rls-test-assertions.helpers.js';
+import { AssertMessageBindings, ObserveMessageBindings, type MessageBindings } from './conversation-message-bindings.helpers.js';
 import {
     BUILT_IN_COMMENT_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
@@ -81,6 +83,7 @@ interface CrhFixtures {
     UserRoleIds: string[];
     ConversationAId: string;
     DetailAId: string;
+    DetailABindings: MessageBindings | null;
     AttachmentAId: string | null;
     DetailArtifactAId: string | null;
     DetailRatingAId: string | null;
@@ -239,7 +242,16 @@ const lifecycle: BundleLifecycle = {
         detailA.Message = `Confidential text ${UNIQUE_SECRET_TOKEN}`;
         detailA.UserRating = 9;
         detailA.UserFeedback = `Feedback note ${UNIQUE_SECRET_TOKEN}`;
-        Assert(await detailA.Save(), `Failed to save detailA: ${detailA.LatestResult?.CompleteMessage ?? 'unknown'}`);
+        // Observe this existing write, but assert in CRH13 after Setup publishes the cleanup IDs.
+        const saveDetail = async (): Promise<void> => {
+            Assert(await detailA.Save(), 'Failed to save detailA');
+        };
+        let detailABindings: MessageBindings | null = null;
+        if (ctx.Provider instanceof GenericDatabaseProvider && ctx.Provider.PlatformKey === 'sqlserver') {
+            detailABindings = await ObserveMessageBindings(ctx.Provider, detailA.Message, saveDetail);
+        } else {
+            await saveDetail();
+        }
 
         // 2. Child records under convA / detailA
         let artifactAId: string | null = null;
@@ -442,6 +454,7 @@ const lifecycle: BundleLifecycle = {
             UserRoleIds: userRoleIds,
             ConversationAId: convA.ID,
             DetailAId: detailA.ID,
+            DetailABindings: detailABindings,
             AttachmentAId: attachmentAId,
             DetailArtifactAId: detailArtifactAId,
             DetailRatingAId: detailRatingAId,
@@ -1656,6 +1669,47 @@ export const ConversationReadHardeningChecks: NamedCheck[] = [
                 });
                 for (const id of createdConvIds) {
                     await safeDelete(ctx, 'MJ: Conversations', id);
+                }
+            }
+        },
+    },
+    {
+        Id: 'conversation-read-hardening.CRH13',
+        Name: 'CRH13: Verify the owner save input declaration and Unicode lengths in synthetic rows',
+        RequiresMutation: false,
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const f = requireFixtures();
+            const provider = ctx.Provider;
+            if (!(provider instanceof GenericDatabaseProvider)) {
+                throw new Error('CRH13 requires the server database provider');
+            }
+            const isSqlServer = provider.PlatformKey === 'sqlserver';
+            if (isSqlServer) {
+                if (!f.DetailABindings) throw new Error('CRH13: fixture Save observation missing');
+                AssertMessageBindings(f.DetailABindings);
+            }
+
+            // The real Save above is the authorization check. Exercise the same projection builder
+            // read-only here and let the database verify the byte count across the nvarchar(n) limit.
+            const detail = await provider.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', f.UserA);
+            detail.NewRecord();
+            detail.ConversationID = f.ConversationAId;
+            detail.UserID = f.UserA.ID;
+            detail.Role = 'User';
+            const column = provider.QuoteIdentifier('Message');
+            for (const message of ['好', '🦊 café', '界'.repeat(4000), '界'.repeat(4001)]) {
+                detail.Message = message;
+                const clause = isSqlServer
+                    ? `DATALENGTH(${column}) = ${Buffer.byteLength(message, 'utf16le')}`
+                    : `octet_length(${column}) = ${Buffer.byteLength(message, 'utf8')}`;
+                const check = async (): Promise<void> => {
+                    Assert(await provider.EvaluateSyntheticRowWhereClause(detail, clause, f.UserA),
+                        'CRH13: synthetic Message byte count check failed');
+                };
+                if (isSqlServer) {
+                    AssertMessageBindings(await ObserveMessageBindings(provider, message, check));
+                } else {
+                    await check();
                 }
             }
         },
