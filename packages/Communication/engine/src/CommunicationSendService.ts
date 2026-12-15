@@ -113,6 +113,11 @@ export interface CommunicationDispatchConfig {
    * organization credentials.
    */
   ResolveDelegatedToken?: DelegatedSenderTokenResolver;
+  /**
+   * Per-bridge timeout in milliseconds for `BaseCommunicationConsentBridge.EvaluateExternalConsent`.
+   * Defaults to `DEFAULT_BRIDGE_EVAL_TIMEOUT_MS` (5,000 ms); timed-out bridges fail closed (`Opted Out`).
+   */
+  BridgeEvalTimeoutMs?: number;
 }
 
 /** Reserved `ComplianceDecision` key marking logs created by a delegated send so they can never be re-claimed or replayed. */
@@ -519,7 +524,10 @@ export class CommunicationSendService {
     const preEvaluatedBridgeDecisions = await EvaluateConsentBridgesBatch(
       bridgeEvalContexts,
       contextUser,
-      { DiscoveryCache: bridgeDiscoveryCache },
+      {
+        DiscoveryCache: bridgeDiscoveryCache,
+        TimeoutMs: this.config.BridgeEvalTimeoutMs,
+      },
     );
 
     for (const rec of params.Recipients) {
@@ -2393,6 +2401,7 @@ export class CommunicationSendService {
           },
           contextUser,
           discoveryCache,
+          this.config.BridgeEvalTimeoutMs,
         );
         preEvaluated.set(key, res);
       }

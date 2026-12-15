@@ -17,6 +17,7 @@ import {
   CommunicationEngineBase,
   type ConsentChangeEvent,
   type ExternalConsentBridgeDecision,
+  type ExternalConsentDecision,
   type ExternalConsentEvalContext,
   type PrincipalRecordRef,
 } from '@memberjunction/communication-types';
@@ -25,6 +26,9 @@ import { PrincipalRecordKey } from './DefaultCommunicationPrincipal';
 
 /** Default concurrency ceiling for batched external consent bridge evaluations per send. */
 const DEFAULT_BRIDGE_EVAL_CONCURRENCY = 10; // bounds concurrent external bridge I/O per send without serializing recipient-by-recipient
+
+/** Default per-bridge evaluation timeout in milliseconds so a hung consent bridge cannot stall sends. */
+export const DEFAULT_BRIDGE_EVAL_TIMEOUT_MS = 5_000; // 5s fail-closed fallback timeout per EvaluateExternalConsent call when TimeoutMs is unset
 
 /** Input parameters for {@link InitiateDoubleOptIn}. */
 export interface InitiateDoubleOptInParams {
@@ -230,6 +234,8 @@ export interface EvaluateConsentBridgesBatchOptions {
   DiscoveryCache?: ConsentBridgeDiscoveryCache;
   /** Maximum concurrent bridge evaluations across principals; defaults to 10. */
   Concurrency?: number;
+  /** Per-bridge evaluation timeout in milliseconds; defaults to {@link DEFAULT_BRIDGE_EVAL_TIMEOUT_MS}. */
+  TimeoutMs?: number;
 }
 
 /**
@@ -252,12 +258,13 @@ export function DiscoverConsentBridges(
 /**
  * Evaluates all applicable ClassFactory-registered consent bridges for a principal.
  * Fails closed (`State: 'Opted Out'`) if an applicable bridge throws in either
- * `AppliesToEntity` or `EvaluateExternalConsent`.
+ * `AppliesToEntity` or `EvaluateExternalConsent`, or exceeds `timeoutMs`.
  */
 export async function EvaluateConsentBridges(
   ctx: ExternalConsentEvalContext,
   contextUser: UserInfo,
   discoveryCache?: ConsentBridgeDiscoveryCache,
+  timeoutMs: number = DEFAULT_BRIDGE_EVAL_TIMEOUT_MS,
 ): Promise<ExternalConsentBridgeDecision[]> {
   const entityName = ctx.EntityName ?? resolveEntityName(ctx.Principal.EntityID, ctx.Provider);
   const discovery = discoveryCache
@@ -285,24 +292,27 @@ export async function EvaluateConsentBridges(
     ...ctx,
     EntityName: entityName,
   };
-  for (const bridge of discovery.Bridges) {
-    try {
-      const decision = await bridge.EvaluateExternalConsent(evalCtx, contextUser);
-      decisions.push({ BridgeKey: bridge.BridgeKey, Decision: decision });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      LogError(`ConsentBridge '${bridge.BridgeKey}' EvaluateExternalConsent threw: ${msg}`);
-      decisions.push({
-        BridgeKey: bridge.BridgeKey,
-        Decision: {
-          State: 'Opted Out',
-          ConsentAt: ctx.Now,
-          Reason: `Consent bridge '${bridge.BridgeKey}' evaluation error: ${msg}`,
-          Source: bridge.BridgeKey,
-        },
-      });
-    }
-  }
+  const bridgeOutcomes = await Promise.all(
+    discovery.Bridges.map(async (bridge): Promise<ExternalConsentBridgeDecision> => {
+      try {
+        const decision = await evaluateBridgeWithTimeout(bridge, evalCtx, contextUser, timeoutMs);
+        return { BridgeKey: bridge.BridgeKey, Decision: decision };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`ConsentBridge '${bridge.BridgeKey}' EvaluateExternalConsent threw: ${msg}`);
+        return {
+          BridgeKey: bridge.BridgeKey,
+          Decision: {
+            State: 'Opted Out',
+            ConsentAt: ctx.Now,
+            Reason: `Consent bridge '${bridge.BridgeKey}' evaluation error: ${msg}`,
+            Source: bridge.BridgeKey,
+          },
+        };
+      }
+    }),
+  );
+  decisions.push(...bridgeOutcomes);
   return decisions;
 }
 
@@ -329,7 +339,7 @@ export async function EvaluateConsentBridgesBatch(
       const idx = nextIndex++;
       const ctx = contexts[idx];
       const key = PrincipalRecordKey(ctx.Principal);
-      const decisions = await EvaluateConsentBridges(ctx, contextUser, cache);
+      const decisions = await EvaluateConsentBridges(ctx, contextUser, cache, options.TimeoutMs);
       results.set(key, decisions);
     }
   };
@@ -967,6 +977,35 @@ export async function SyncExternalConsent(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+async function evaluateBridgeWithTimeout(
+  bridge: BaseCommunicationConsentBridge,
+  evalCtx: ExternalConsentEvalContext,
+  contextUser: UserInfo,
+  timeoutMs: number,
+): Promise<ExternalConsentDecision> {
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_BRIDGE_EVAL_TIMEOUT_MS;
+  let timerHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerHandle = setTimeout(() => {
+      reject(new Error(`timed out after ${effectiveTimeoutMs}ms`));
+    }, effectiveTimeoutMs);
+    if (typeof timerHandle.unref === 'function') {
+      timerHandle.unref();
+    }
+  });
+  try {
+    return await Promise.race([
+      bridge.EvaluateExternalConsent(evalCtx, contextUser),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timerHandle !== undefined) {
+      clearTimeout(timerHandle);
+    }
+  }
+}
 
 function resolveProvider(provider?: IMetadataProvider): IMetadataProvider {
   const md = provider ?? CommunicationEngineBase.Instance.ProviderToUse ?? Metadata.Provider;

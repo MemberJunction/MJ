@@ -31,6 +31,8 @@ import { JurisdictionResolver } from '../compliance/JurisdictionResolver';
 import { CommsActivityWorker } from '../CommsActivityWorker';
 import {
   DiscoverConsentBridges,
+  EvaluateConsentBridges,
+  EvaluateConsentBridgesBatch,
   NotifyConsentBridges,
   RecordPublicConsent,
   SyncExternalConsent,
@@ -45,6 +47,7 @@ interface MockBridgeState {
   BridgeAAppliesCallCount: number;
   BridgeAThrowOnAppliesEntityId: string | null;
   BridgeAEvalDelayMs: number;
+  BridgeAHangForever: boolean;
   BridgeAInFlightEvals: number;
   BridgeAMaxConcurrentEvals: number;
 }
@@ -57,6 +60,7 @@ const BRIDGE_STATE: MockBridgeState = {
   BridgeAAppliesCallCount: 0,
   BridgeAThrowOnAppliesEntityId: null,
   BridgeAEvalDelayMs: 0,
+  BridgeAHangForever: false,
   BridgeAInFlightEvals: 0,
   BridgeAMaxConcurrentEvals: 0,
 };
@@ -87,6 +91,11 @@ class MockExternalConsentBridgeA extends BaseCommunicationConsentBridge {
       BRIDGE_STATE.BridgeAMaxConcurrentEvals = BRIDGE_STATE.BridgeAInFlightEvals;
     }
     try {
+      if (BRIDGE_STATE.BridgeAHangForever) {
+        return await new Promise<ExternalConsentDecision>(() => {
+          // Intentionally never resolves to verify fail-closed timeout protection
+        });
+      }
       if (BRIDGE_STATE.BridgeAEvalDelayMs > 0) {
         await new Promise((resolve) => setTimeout(resolve, BRIDGE_STATE.BridgeAEvalDelayMs));
       }
@@ -152,6 +161,7 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     BRIDGE_STATE.BridgeAAppliesCallCount = 0;
     BRIDGE_STATE.BridgeAThrowOnAppliesEntityId = null;
     BRIDGE_STATE.BridgeAEvalDelayMs = 0;
+    BRIDGE_STATE.BridgeAHangForever = false;
     BRIDGE_STATE.BridgeAInFlightEvals = 0;
     BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
 
@@ -639,6 +649,77 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     const prefs = db.Rows(ENTITY.PrincipalPreferences);
     expect(prefs).toHaveLength(1);
     expect(prefs[0].State).toBe('Opted In');
+  });
+
+  it('fails closed with Opted Out and timeout reason when a bridge EvaluateExternalConsent never resolves', async () => {
+    BRIDGE_STATE.BridgeAHangForever = true;
+    SeedEndpoint(db, 'hung-bridge@example.test');
+    SeedPrincipal(db, IDS.ContactsEntity, 'rec-hung', 'hung-bridge@example.test');
+
+    const evalStart = Date.now();
+    const directDecisions = await EvaluateConsentBridges(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-hung' },
+        ChannelID: IDS.ChannelEmail,
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        MessageClass: 'Marketing',
+        Now: new Date('2026-12-10T00:00:00Z'),
+      },
+      users.CallerUser,
+      undefined,
+      40,
+    );
+    expect(Date.now() - evalStart).toBeLessThan(1_000);
+
+    const bridgeADecision = directDecisions.find((d) => d.BridgeKey === 'mock-external-bridge-a');
+    expect(bridgeADecision).toBeDefined();
+    expect(bridgeADecision?.Decision.State).toBe('Opted Out');
+    expect(bridgeADecision?.Decision.Reason).toMatch(/timed out after 40ms/i);
+
+    const batchDecisions = await EvaluateConsentBridgesBatch(
+      [
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-hung' },
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          MessageClass: 'Marketing',
+          Now: new Date('2026-12-10T00:00:00Z'),
+        },
+      ],
+      users.CallerUser,
+      { TimeoutMs: 40 },
+    );
+    const batchA = Array.from(batchDecisions.values())[0]?.find((d) => d.BridgeKey === 'mock-external-bridge-a');
+    expect(batchA?.Decision.State).toBe('Opted Out');
+    expect(batchA?.Decision.Reason).toMatch(/timed out after 40ms/i);
+
+    // End-to-end EvaluateEligibility also completes promptly and fails closed
+    sendService.Configure({ BridgeEvalTimeoutMs: 40 });
+    const eligStart = Date.now();
+    const eligRes = await sendService.EvaluateEligibility(
+      {
+        Envelope: {
+          SenderID: IDS.Sender,
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          MessageClass: 'Marketing',
+        },
+        Recipients: [
+          {
+            Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-hung' },
+            Endpoint: { Address: 'hung-bridge@example.test' },
+          },
+        ],
+      },
+      users.CallerUser,
+    );
+    expect(Date.now() - eligStart).toBeLessThan(1_000);
+    expect(eligRes.Sendable).toHaveLength(0);
+    expect(eligRes.Blocked).toHaveLength(1);
+    expect(eligRes.Blocked[0].Reason).toBe('ExternalOptOut');
+    expect(eligRes.Blocked[0].Detail).toMatch(/timed out after 40ms/i);
   });
 });
 

@@ -104,6 +104,7 @@ export class ComplianceGate {
     options: ComplianceGateEvalOptions,
     contextUser: UserInfo,
     provider?: IMetadataProvider,
+    bridgeTimeoutMs?: number,
   ): Promise<ComplianceGateResult> {
     const collected: ExternalConsentBridgeDecision[] = [...(options.ExternalBridgeDecisions ?? [])];
     const principalsToEvaluate: PrincipalRecordRef[] = [];
@@ -134,6 +135,7 @@ export class ComplianceGate {
         },
         contextUser,
         discoveryCache,
+        bridgeTimeoutMs,
       );
       collected.push(...bridgeDecisions);
     }
