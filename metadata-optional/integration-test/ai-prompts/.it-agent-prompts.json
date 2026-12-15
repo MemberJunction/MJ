@@ -240,6 +240,11 @@
   {
     "fields": {
       "Name": "IT: Payload Parent - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted parent: delegate once to the named payload sub-agent, then complete. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -335,6 +340,11 @@
   {
     "fields": {
       "Name": "IT: Payload Child - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted child: attempt granted and ungranted payload writes in one turn. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -430,6 +440,11 @@
   {
     "fields": {
       "Name": "IT: Payload Scoped Child - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted scoped child: write at its scoped payload root, then complete. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -525,6 +540,11 @@
   {
     "fields": {
       "Name": "IT: Self-Write Restricted - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted self-writer: one allowed and one restricted self-write, then complete. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -620,6 +640,11 @@
   {
     "fields": {
       "Name": "IT: Plan Agent - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted plan-capable agent: plan when required, otherwise one action then complete. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -699,6 +724,11 @@
   {
     "fields": {
       "Name": "IT: Always-Plan Agent - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted always-plan agent: identical script under a mandatory plan gate. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -778,6 +808,11 @@
   {
     "fields": {
       "Name": "IT: Skill Probe Agent - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted skill probe: activate/use skills only exactly as instructed by the user message. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -857,6 +892,11 @@
   {
     "fields": {
       "Name": "IT: Artifact Reader - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted artifact reader: exactly one instructed artifactToolCalls entry, then complete. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",
@@ -1031,6 +1071,11 @@
   {
     "fields": {
       "Name": "IT: Memory Writer - System Prompt",
+      "PromptConfiguration": {
+        "LLM": {
+          "UseNativeToolCalling": false
+        }
+      },
       "Description": "Scripted memory writer: emit exactly the memoryWrites listed in the user message. (mj-integration-test — safe to delete)",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=IT: Integration Test",

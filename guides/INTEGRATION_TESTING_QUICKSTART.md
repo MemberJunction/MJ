@@ -450,6 +450,16 @@ account. Check the CLI's effective `databaseSettings` if the preflight reports m
 `ALTER ANY LOGIN` capability. A separate database on a shared instance does not isolate
 logins. The preflight fails before fixture writes and leaves the tests enabled.
 
+**Scripted agent responses in IT56–59 and IT61.** These fixtures request the JSON
+envelope explicitly with `PromptConfiguration.LLM.UseNativeToolCalling: false` in
+`metadata-optional/integration-test/ai-prompts/.it-agent-prompts.json`. Their scripts
+exercise fields such as `payloadChangeRequest`, `nextStep` and `memoryWrites`. A model
+that defaults to native tools can complete a call with an empty text result. If a
+scripted check reports repeated noncompliance, check the prompt run's `ToolCallingMode`
+and whether `Result` contains JSON before changing the prompt or increasing retries.
+Keep the native tool tests on their own configuration. After changing the optional
+fixtures, sync them once before running the suite.
+
 ### 3.2 The whole tier
 
 ```bash
