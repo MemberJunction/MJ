@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=870d06f029666ff114aaadbe7a366e493ffd86351290851600d949da935595a3 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql source-sha256=3900420b955b531101419eb056df5c9ee004e5bf8632bc5de1f50b7e5558cbd4 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled

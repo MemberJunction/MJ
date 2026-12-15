@@ -4752,7 +4752,7 @@ BEGIN
     CREATE ROLE [mj_rls_bypass];
 END;
 GO
--- Native SQL Server RLS enforcement for MJ: Meeting Participants (__mj.MeetingParticipant) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Meeting Participants (${flyway:defaultSchema}.MeetingParticipant) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: bebf31b627d00ce9fb13635fbaff12537949a6c1e30a13cda1055302ed0bb4d9
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_MeetingParticipant];
@@ -4959,7 +4959,7 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_MeetingParticipant_UserID_MeetingID_BannedAt' AND object_id = OBJECT_ID(N'${flyway:defaultSchema}.MeetingParticipant'))
     CREATE NONCLUSTERED INDEX [IDX_RLS_MeetingParticipant_UserID_MeetingID_BannedAt] ON [${flyway:defaultSchema}].[MeetingParticipant] ([UserID], [MeetingID], [BannedAt]);
 GO
--- Native SQL Server RLS enforcement for MJ: Meetings (__mj.Meeting) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Meetings (${flyway:defaultSchema}.Meeting) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: b3b61b60e2fa7c4368de86ffd5267cd5c7c12d1b958c7dbf2ca0ac6838f34461
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_Meeting];
@@ -5166,7 +5166,7 @@ GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IDX_RLS_MeetingParticipant_MeetingID_UserID_BannedAt_Role' AND object_id = OBJECT_ID(N'${flyway:defaultSchema}.MeetingParticipant'))
     CREATE NONCLUSTERED INDEX [IDX_RLS_MeetingParticipant_MeetingID_UserID_BannedAt_Role] ON [${flyway:defaultSchema}].[MeetingParticipant] ([MeetingID], [UserID], [BannedAt], [Role]);
 GO
--- Native SQL Server RLS enforcement for MJ: Meeting Waiting Room Entries (__mj.MeetingWaitingRoomEntry) [ops: Read, Create, Update, Delete]
+-- Native SQL Server RLS enforcement for MJ: Meeting Waiting Room Entries (${flyway:defaultSchema}.MeetingWaitingRoomEntry) [ops: Read, Create, Update, Delete]
 -- @mj-rls-rule-hash: e0e32f75f2c61d0b127b9ac0db31ad6faf0266965887fb3132369fee562d06e0
 GO
 DROP SECURITY POLICY IF EXISTS [${flyway:defaultSchema}].[sp_rls_MeetingWaitingRoomEntry];

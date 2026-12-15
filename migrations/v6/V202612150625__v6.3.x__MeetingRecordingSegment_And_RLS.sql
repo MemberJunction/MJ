@@ -1,7 +1,7 @@
 /*
  * Migration: MeetingRecordingSegment Table and Native RLS Support (D4)
  *
- * Adds __mj.MeetingRecordingSegment to support multi-segment pause/resume cloud recording,
+ * Adds ${flyway:defaultSchema}.MeetingRecordingSegment to support multi-segment pause/resume cloud recording,
  * AudioOnly/Composite/PerTrack recording modes, idempotent LiveKit egress_ended registration
  * (via unique EgressID), and ordered post-meeting playlist replay under strict host/participant RLS.
  */

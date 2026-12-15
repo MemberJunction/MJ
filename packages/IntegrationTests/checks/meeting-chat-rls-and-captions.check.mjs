@@ -99,7 +99,7 @@ function resolvePlatformFilter(row, platform, userId) {
       template = parsed.FilterText.postgresql;
     }
   }
-  return template.replace(/\{\{UserID\}\}/g, userId);
+  return template.replace(/\{\{UserID\}\}/g, () => userId);
 }
 
 /**
@@ -285,7 +285,8 @@ export async function runMeetingChatRlsAndCaptionsCheck(dbOverride = null) {
     recordAssertion('live_db_rls_sender_write_boundary');
 
     // 5. Verify D9 Foreign Keys: Transcript + WebVTT File + Whiteboard Artifact on live DB
-    const storageProviders = await db.query(`SELECT ${col(db, 'ID')} FROM ${tbl(db, 'FileStorageProvider')} LIMIT 1`.replace('LIMIT 1', db.platform === 'postgresql' ? 'LIMIT 1' : ''));
+    const storageProviderLimit = db.platform === 'postgresql' ? ' LIMIT 1' : '';
+    const storageProviders = await db.query(`SELECT ${col(db, 'ID')} FROM ${tbl(db, 'FileStorageProvider')}${storageProviderLimit}`);
     const topProviderSql = db.platform === 'postgresql'
       ? `SELECT "ID" FROM ${tbl(db, 'FileStorageProvider')} LIMIT 1`
       : `SELECT TOP 1 [ID] FROM ${tbl(db, 'FileStorageProvider')}`;
