@@ -683,6 +683,8 @@ jobs:
               USE [test];
               IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
                 CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              ELSE
+                ALTER USER [mj_api_svc] WITH LOGIN = [mj_api_svc];
               GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
               ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
               ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
@@ -881,6 +883,9 @@ jobs:
               RESTORE DATABASE [test_s1] FROM DISK='/var/opt/mssql/worker_seed.bak' WITH REPLACE, MOVE 'test' TO '/var/opt/mssql/data/test_s1.mdf', MOVE 'test_log' TO '/var/opt/mssql/data/test_s1_log.ldf';
               RESTORE DATABASE [test_s2] FROM DISK='/var/opt/mssql/worker_seed.bak' WITH REPLACE, MOVE 'test' TO '/var/opt/mssql/data/test_s2.mdf', MOVE 'test_log' TO '/var/opt/mssql/data/test_s2_log.ldf';
               RESTORE DATABASE [test_s3] FROM DISK='/var/opt/mssql/worker_seed.bak' WITH REPLACE, MOVE 'test' TO '/var/opt/mssql/data/test_s3.mdf', MOVE 'test_log' TO '/var/opt/mssql/data/test_s3_log.ldf';
+              ALTER DATABASE [test_s1] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;
+              ALTER DATABASE [test_s2] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;
+              ALTER DATABASE [test_s3] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;
             "
           docker exec -u 0 sql rm -f /var/opt/mssql/worker_seed.bak
 
@@ -1692,6 +1697,8 @@ jobs:
                 USE [test];
                 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
                   CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ELSE
+                  ALTER USER [mj_rls_codegen] WITH LOGIN = [mj_rls_codegen];
                 ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
                 IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
                   ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
@@ -1738,6 +1745,8 @@ jobs:
               USE [test];
               IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
                 CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              ELSE
+                ALTER USER [mj_api_svc] WITH LOGIN = [mj_api_svc];
               GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
               ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
               ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
@@ -1981,6 +1990,8 @@ jobs:
               USE [test];
               IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_api_svc')
                 CREATE USER [mj_api_svc] FOR LOGIN [mj_api_svc];
+              ELSE
+                ALTER USER [mj_api_svc] WITH LOGIN = [mj_api_svc];
               GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE, VIEW DEFINITION ON SCHEMA::[__mj] TO [mj_api_svc];
               ALTER ROLE [cdp_UI] ADD MEMBER [mj_api_svc];
               ALTER ROLE [cdp_Developer] ADD MEMBER [mj_api_svc];
@@ -2222,6 +2233,8 @@ jobs:
               USE [test];
               IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
                 CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+              ELSE
+                ALTER USER [mj_rls_codegen] WITH LOGIN = [mj_rls_codegen];
               ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
               IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
                 ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];
@@ -2496,6 +2509,8 @@ jobs:
                 USE [test];
                 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
                   CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+                ELSE
+                  ALTER USER [mj_rls_codegen] WITH LOGIN = [mj_rls_codegen];
                 ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
                 IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
                   ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];

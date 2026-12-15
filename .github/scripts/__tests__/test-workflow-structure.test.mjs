@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -21,7 +21,7 @@ const WORKFLOW_TEXT = readWorkflow();
 /** The lanes whose outcome the gate must consume. */
 // `changes` is a lane too: when it fails, build/test/esm-guard skip, and only its own result
 // keeps the gate from reading those skips as a pass.
-const LANES = ['changes', 'guards', 'build', 'test', 'esm-guard'];
+const LANES = ['changes', 'guards', 'build', 'test', 'typecheck', 'esm-guard'];
 
 describe('test.yml — job graph', () => {
     const jobs = readJobNames();
@@ -58,7 +58,9 @@ describe('test.yml — job graph', () => {
 
     it('the shards depend on the build that produces their dist/', () => {
         expect(readJobNeeds('test')).toContain('build');
+        expect(readJobNeeds('typecheck')).toContain('build');
         expect(readJobNeeds('esm-guard')).toContain('build');
+        expect(readJobNeeds('cleanup')).toContain('typecheck');
     });
 
     it('the cleanup job cannot be skipped by a failing lane', () => {
@@ -132,7 +134,7 @@ describe('test.yml — jobs get the dependencies their scripts need', () => {
     // DIFFERENT turbo version from the registry and computes different hashes — every cache
     // entry the build job wrote would miss.
     it('every turbo-running job installs first', () => {
-        for (const job of ['build', 'test', 'esm-guard', 'coverage']) {
+        for (const job of ['build', 'test', 'typecheck', 'esm-guard', 'coverage']) {
             const block = readWorkflow().split(new RegExp(`^ {2}${job}:$`, 'm'))[1].split(/^ {2}[a-z-]+:$/m)[0];
             expect(block, `job "${job}"`).toMatch(/uses: \.\/\.github\/actions\/mj-setup/);
         }
@@ -500,5 +502,77 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         // Guards job runs the Vitest threads safety guard
         const guardSteps = readJobSteps('guards');
         expect(guardSteps.some((s) => s.name === 'Vitest threads safety guard')).toBe(true);
+    });
+});
+
+describe('Area 1 CI bug fixes and cache hygiene', () => {
+    it('MJExplorer removes its placeholder test script and test.yml excludes mj_explorer from PR builds', () => {
+        const explorerPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'packages/MJExplorer/package.json'), 'utf8'));
+        expect(explorerPkg.scripts?.test).toBeUndefined();
+
+        const buildBody = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
+        const guardBuildBody = readJobSteps('esm-guard')
+            .find((s) => s.name === 'Materialize dist/ from the build cache')
+            .body.join('\n');
+        expect(buildBody).toMatch(/npx turbo run build --log-order=stream "\$TURBO_FILTER" --filter=!mj_explorer/);
+        expect(guardBuildBody).toMatch(/npx turbo run build --log-order=stream "\$TURBO_FILTER" --filter=!mj_explorer/);
+    });
+
+    it('test:types runs in parallel job:typecheck instead of serially inside job:build', () => {
+        const buildBody = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
+        expect(buildBody).not.toMatch(/test:types/);
+
+        const typecheckSteps = readJobSteps('typecheck');
+        const runStep = typecheckSteps.find((s) => s.name === 'Run spec type-checks');
+        expect(runStep, 'typecheck job must have a "Run spec type-checks" step').toBeDefined();
+        expect(runStep.body.join('\n')).toMatch(/npx turbo run test:types/);
+    });
+
+    it('Guard-script unit tests runs inside job:guards rather than waiting on build in job:esm-guard', () => {
+        const guardNames = readJobSteps('guards').map((s) => s.name);
+        const esmNames = readJobSteps('esm-guard').map((s) => s.name);
+        expect(guardNames).toContain('Guard-script unit tests');
+        expect(esmNames).not.toContain('Guard-script unit tests');
+    });
+
+    it('lowers --split-above to 240 or less for scoped PR shard balance', () => {
+        const planStep = readJobSteps('build').find((s) => s.name === 'Plan test shards');
+        const m = planStep.body.join('\n').match(/--split-above=(\d+)/);
+        expect(m).not.toBeNull();
+        expect(Number(m[1])).toBeLessThanOrEqual(240);
+    });
+
+    it('prunes .turbo/cache to active run entries before saving turbo-run handoff cache', () => {
+        const buildSteps = readJobSteps('build');
+        const buildStep = buildSteps.find((s) => s.name === 'Build');
+        expect(buildStep.body.join('\n')).toMatch(/TURBO_RUN_SUMMARY:\s*'?true'?/);
+
+        const names = buildSteps.map((s) => s.name);
+        const stageIdx = names.indexOf('Stage active-run turbo cache for shard handoff');
+        const saveRunIdx = names.indexOf('Save turbo cache for the test shards');
+        const restoreFullIdx = names.indexOf('Restore full turbo seed cache for backstop');
+        const saveSeedIdx = names.indexOf('Save turbo build cache');
+        expect(stageIdx).toBeGreaterThan(-1);
+        expect(stageIdx).toBeLessThan(saveRunIdx);
+        expect(restoreFullIdx).toBeGreaterThan(saveRunIdx);
+        expect(restoreFullIdx).toBeLessThan(saveSeedIdx);
+    });
+
+    it('mj-setup uses prefix restore-keys on pnpm-store-v1 and skips saving on pull_request', () => {
+        const setup = readFileSync(join(REPO_ROOT, '.github/actions/mj-setup/action.yml'), 'utf8');
+        expect(setup).toMatch(/restore-keys:\s*\|\s*\n\s*pnpm-store-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-/);
+        expect(setup).toMatch(/github\.event_name != 'pull_request'/);
+    });
+
+    it('no workflow uses legacy setup-node cache: pnpm', () => {
+        const workflowsDir = join(REPO_ROOT, '.github/workflows');
+        const offenders = [];
+        for (const file of readdirSync(workflowsDir).filter((f) => f.endsWith('.yml'))) {
+            const text = readFileSync(join(workflowsDir, file), 'utf8');
+            if (/^\s*cache:\s*'?pnpm'?\s*$/m.test(text)) {
+                offenders.push(file);
+            }
+        }
+        expect(offenders).toEqual([]);
     });
 });

@@ -255,23 +255,22 @@ describe('planShards — intra-package Vitest splitting', () => {
         const allNames = Object.keys(table.packages);
         const allCmds = new Map(allNames.map((p) => [p, 'vitest run']));
 
-        // Full-suite scope (~17,000s total → mean ~2,130s at 8 shards): ng-conversations (777s)
-        // and ai-agents (766s) are well below the mean shard weight, so they stay unsplit inside
-        // the concurrent block and every heavy Angular DOM suite lands on its own shard.
+        // Full-suite scope: every package sits below the mean shard weight, so they stay unsplit
+        // inside the concurrent block and every heavy Angular DOM suite lands on its own shard.
         for (const shardCount of [6, 8]) {
             const full = planShards(allNames, shardCount, {
                 ...table,
-                splitThresholdSeconds: 700,
+                splitThresholdSeconds: 240,
                 commands: allCmds,
             });
             expect(full.every((s) => s.splitPackages === undefined)).toBe(true);
         }
 
-        // Small scoped PR touching ng-conversations: 780s >> mean (~105s across 8 shards), so
-        // it splits into 1/2 and 2/2 across idle shards.
+        // Small scoped PR touching ng-conversations: well above both 240s and the scoped mean
+        // shard weight, so it splits into 1/2 and 2/2 across idle shards.
         const scoped = planShards(['@memberjunction/ng-conversations', '@memberjunction/ng-shared'], 8, {
             ...table,
-            splitThresholdSeconds: 700,
+            splitThresholdSeconds: 240,
             commands: allCmds,
         });
         const splits = scoped.flatMap((s) => (s.splitPackages ? s.splitPackages.split(',') : [])).sort();

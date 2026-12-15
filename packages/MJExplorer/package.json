@@ -13,8 +13,7 @@
     "postbuild": "mj explorer postbuild --dir dist/MJExplorer/browser",
     "build:stage": "NODE_OPTIONS=--max-old-space-size=16384 ng build --configuration staging",
     "postbuild:stage": "mj explorer postbuild --dir dist/MJExplorer/browser",
-    "watch": "NODE_OPTIONS=--max-old-space-size=16384 ng build --watch --configuration development",
-    "test": "echo \"No tests configured yet\""
+    "watch": "NODE_OPTIONS=--max-old-space-size=16384 ng build --watch --configuration development"
   },
   "private": true,
   "dependencies": {

@@ -29,19 +29,6 @@ module.exports = {
     rules: [
       {
         test: /\.js$/,
-        exclude: /node_modules\/(?!@memberjunction)/,
-        use: {
-          loader: 'babel-loader',
-          options: {
-            presets: [
-              ['@babel/preset-env', {
-                targets: {
-                  browsers: ['last 2 versions', 'ie >= 11']
-                }
-              }]
-            ]
-          }
-        },
         // Disable ESM's strict extension requirement for local imports
         resolve: {
           fullySpecified: false
@@ -71,28 +58,14 @@ module.exports = {
     }
   },
   optimization: {
-    // Minified, but with class and function names preserved.
-    //
-    // `MJGlobal.ClassFactory` keys every registration on `class.name` — it is how
-    // `@RegisterClass(BaseEntity, 'MJ: AI Models')` finds its base class again at resolve time.
-    // Terser's default mangling renames classes, so distinct classes collapse onto the same
-    // identifier and registrations collide: the failure this bundle previously avoided by turning
-    // minification off entirely.
-    //
-    // `keep_classnames` and `keep_fnames` remove the cause rather than the symptom. Everything
-    // else — whitespace, dead code, local variable names — still minifies, which is where the
-    // size actually is.
-    //
-    // This matters beyond tidiness now: the React Native app fetches this bundle at runtime to
-    // render components that need a browser, so its size is a first-render wait on a phone, not
-    // just a number on disk.
+    // Minified with esbuild while preserving class and function names for MJGlobal.ClassFactory.
     minimize: true,
     minimizer: [
       new TerserPlugin({
+        minify: TerserPlugin.esbuildMinify,
         terserOptions: {
-          keep_classnames: true,
-          keep_fnames: true,
-          mangle: { keep_classnames: true, keep_fnames: true }
+          target: 'es2020',
+          keepNames: true
         }
       })
     ]

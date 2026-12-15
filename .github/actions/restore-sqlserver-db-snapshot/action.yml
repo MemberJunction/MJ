@@ -200,9 +200,12 @@ runs:
             -Q "
               IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'mj_rls_codegen')
                 CREATE LOGIN [mj_rls_codegen] WITH PASSWORD = N'MjCodegen!Str0ngP@ss1', CHECK_POLICY = OFF;
+              ALTER DATABASE [test] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;
               USE [test];
               IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'mj_rls_codegen')
                 CREATE USER [mj_rls_codegen] FOR LOGIN [mj_rls_codegen];
+              ELSE
+                ALTER USER [mj_rls_codegen] WITH LOGIN = [mj_rls_codegen];
               ALTER ROLE [db_owner] ADD MEMBER [mj_rls_codegen];
               IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NOT NULL
                 ALTER ROLE [mj_rls_bypass] ADD MEMBER [mj_rls_codegen];

@@ -584,3 +584,32 @@ describe('integration.yml — snapshot wiring', () => {
         expect(saveStep).toContain('key: ${{ steps.db.outputs.save-key }}');
     });
 });
+
+describe('SQL Server snapshot SID re-linking and CI durability', () => {
+    it('restore-sqlserver-db-snapshot re-links orphaned mj_rls_codegen users and enables delayed durability on [test]', () => {
+        const migrateStep = actionStep('Migrate — apply committed migrations to the fresh DB');
+        expect(migrateStep).toMatch(/ELSE\s+ALTER USER \[mj_rls_codegen\] WITH LOGIN = \[mj_rls_codegen\];/);
+        expect(migrateStep).toMatch(/ALTER DATABASE \[test\] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;/);
+    });
+
+    it('every SQL Server CREATE USER in integration.yml re-links orphaned snapshot users via ELSE ALTER USER', () => {
+        const matches = [...integrationText.matchAll(/CREATE USER \[([^\]]+)\] FOR LOGIN \[([^\]]+)\];/g)];
+        expect(matches.length).toBeGreaterThanOrEqual(6);
+        for (const m of matches) {
+            const user = m[1];
+            const after = integrationText.slice(m.index, m.index + 240);
+            expect(after, `CREATE USER [${user}] at offset ${m.index} must have ELSE ALTER USER`).toMatch(
+                new RegExp(`ELSE\\s+ALTER USER \\[${user}\\] WITH LOGIN = \\[${user}\\];`),
+            );
+        }
+    });
+
+    it('cloned worker databases test_s1..s3 enable RECOVERY SIMPLE and DELAYED_DURABILITY = FORCED', () => {
+        const cloneStep = stepBlock(jobBlock('integration-sqlserver'), 'Clone isolated worker databases for parallel server shards');
+        for (const db of ['test_s1', 'test_s2', 'test_s3']) {
+            expect(cloneStep).toMatch(
+                new RegExp(`ALTER DATABASE \\[${db}\\] SET RECOVERY SIMPLE, DELAYED_DURABILITY = FORCED;`),
+            );
+        }
+    });
+});

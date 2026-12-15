@@ -40,10 +40,8 @@
     "@memberjunction/viewing-core": "6.3.0-edge.5"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.0",
-    "@babel/preset-env": "^7.29.0",
     "@types/node": "24.10.11",
-    "babel-loader": "^10.0.0",
+    "esbuild": "0.28.1",
     "path-browserify": "^1.0.1",
     "rimraf": "^6.1.2",
     "terser-webpack-plugin": "^5.3.14",

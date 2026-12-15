@@ -555,6 +555,7 @@ describe('dependency security in this repository', () => {
         // must also put rebaseWhen back, or its pull requests are rebuilt on every run.
         expect(preset.vulnerabilityAlerts.automerge).toBe(false);
         expect(preset.vulnerabilityAlerts.rebaseWhen).toBe('conflicted');
+        expect(preset.vulnerabilityAlerts.groupName).toBe('security updates');
         const firstSelfMerging = preset.packageRules.findIndex((rule) => rule.automerge === true);
         const laterHeld = preset.packageRules.slice(firstSelfMerging + 1).filter((rule) => rule.automerge === false);
         expect(laterHeld.length).toBeGreaterThan(0);

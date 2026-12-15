@@ -27,9 +27,20 @@ import { fileURLToPath } from 'node:url';
  */
 
 const BUNDLE = fileURLToPath(new URL('../../dist/runtime.umd.js', import.meta.url));
+const WEBPACK_CONFIG = fileURLToPath(new URL('../../webpack.umd.config.cjs', import.meta.url));
 
 /** The bundle is a build output; a source-only checkout has not produced it yet. */
 const built = existsSync(BUNDLE);
+
+describe('webpack.umd.config.cjs build performance', () => {
+    it('does not transpile dependencies for IE 11 with babel-loader and uses esbuildMinify with keepNames', () => {
+        const config = readFileSync(WEBPACK_CONFIG, 'utf8');
+        expect(config).not.toMatch(/babel-loader/);
+        expect(config).not.toMatch(/ie >= 11/i);
+        expect(config).toMatch(/TerserPlugin\.esbuildMinify/);
+        expect(config).toMatch(/keepNames:\s*true/);
+    });
+});
 
 describe.skipIf(!built)('runtime.umd.js', () => {
     /**
