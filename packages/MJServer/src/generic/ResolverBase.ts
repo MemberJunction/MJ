@@ -1,6 +1,7 @@
 import {
   AggregateExpression,
   BaseEntity,
+  BaseEntityResult,
   BaseEntityEvent,
   CompositeKey,
   DatabaseProviderBase,
@@ -14,6 +15,10 @@ import {
   LogError,
   LogStatus,
   Metadata,
+  RecordPassesReadHooks,
+  RowsPassingReadHooks,
+  LoadRecordPassingReadHooks,
+  ReadHooksApplyTo,
   RunView,
   RunViewParams,
   RunViewResult,
@@ -113,9 +118,12 @@ export class ResolverBase {
    * @param contextUser - Optional user context for decryption (required for encrypted fields)
    * @returns A new object in transport shape, or null when there is nothing to map
    */
-  protected async MapFieldNamesToCodeNames(entityName: string, dataObject: any, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<any> {
+  protected async MapFieldNamesToCodeNames(entityName: string, dataObject: any, contextUser?: UserInfo, provider?: IMetadataProvider, readHooksChecked = false): Promise<any> {
     // Return null for empty objects (e.g. when no rows found due to RLS filtering)
     if (!dataObject || Object.keys(dataObject).length === 0) {
+      return null;
+    }
+    if (!readHooksChecked && !(await RecordPassesReadHooks(entityName, dataObject as Record<string, unknown>, contextUser, provider))) {
       return null;
     }
     // Shallow copy up front so every write below lands on our object, never the caller's.
@@ -242,9 +250,14 @@ export class ResolverBase {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
     }
+    // Run the read hooks once for the whole array; the per-row mapper below then skips them.
+    dataObjectArray = await RowsPassingReadHooks(entityName, dataObjectArray as Record<string, unknown>[], contextUser, provider);
+    if (dataObjectArray.length === 0) {
+      return [];
+    }
     const mapped: any[] = [];
     for (const element of dataObjectArray) {
-      mapped.push(await this.MapFieldNamesToCodeNames(entityName, element, contextUser, provider));
+      mapped.push(await this.MapFieldNamesToCodeNames(entityName, element, contextUser, provider, true));
     }
     return mapped;
   }
@@ -1524,7 +1537,7 @@ export class ResolverBase {
         }
       });
 
-      if (entityInfo.TrackRecordChanges || !input.OldValues___ || ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW.has(entityInfo.Name.trim().toLowerCase())) {
+      if (entityInfo.TrackRecordChanges || !input.OldValues___ || ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW.has(entityInfo.Name.trim().toLowerCase()) || ReadHooksApplyTo(entityInfo.Name)) {
         // We get here because the entity tracks record changes, the client did not provide OldValues, or the entity's
         // write rules need the stored row (ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW), so we load the old values from the DB
         const cKey = new CompositeKey(
@@ -1536,7 +1549,7 @@ export class ResolverBase {
           })
         );
 
-        if (await entityObject.InnerLoad(cKey)) {
+        if (await LoadRecordPassingReadHooks(entityObject, cKey, userInfo)) {
           // load worked, now, only IF we have OldValues, we need to check them against the values in the DB we just loaded.
           if (input.OldValues___) {
             // we DO have OldValues, so we need to do a more in depth analysis
@@ -1782,6 +1795,35 @@ export class ResolverBase {
     entityObject.SetMany(clientNewValues);
   }
 
+  /**
+   * Loads `entity` by `key` through the read hooks of its entity for `user`. Returns 'refused'
+   * when the record exists but the hooks remove it for `user`: the entity is then reset to a new
+   * record, so it holds no stored value, and holds a failed result with the not-found message.
+   * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
+   */
+  protected async LoadRecordForWrite(
+    entity: BaseEntity,
+    key: CompositeKey,
+    user: UserInfo,
+    operation: 'update' | 'delete'
+  ): Promise<'loaded' | 'missing' | 'refused'> {
+    if (await LoadRecordPassingReadHooks(entity, key, user)) {
+      return 'loaded';
+    }
+    if (!entity.IsSaved) {
+      return 'missing';
+    }
+    entity.NewRecord();
+    const result = new BaseEntityResult();
+    result.Success = false;
+    result.Type = operation;
+    result.Message = 'Record not found or access denied';
+    result.StartedAt = new Date();
+    result.EndedAt = new Date();
+    entity.RegisterResultHistoryEntry(result);
+    return 'refused';
+  }
+
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -1796,7 +1838,7 @@ export class ResolverBase {
     if (await this.BeforeDelete(provider, key)) {
       // fire event and proceed if it wasn't cancelled
       const entityObject = await provider.GetEntityObject(entityName, this.GetUserFromPayload(userPayload));
-      const loadSuccess = await entityObject.InnerLoad(key);
+      const loadSuccess = await LoadRecordPassingReadHooks(entityObject, key, this.GetUserFromPayload(userPayload));
       if (!loadSuccess) {
         // Use a generic message to avoid leaking whether a record exists — distinguishing
         // "not found" from "access denied" would let an attacker enumerate valid record IDs.

@@ -137,12 +137,11 @@ export class FieldValueCollection {
             }
             else {
                 if (typeof value === 'string' || value instanceof Date) {
-                    if (quoteStyle === 'single') {
-                        value = `'${value}'`;
-                    }
-                    else {
-                        value = `"${value}"`;
-                    }
+                    // Double any embedded quote of the chosen style so a value like O'Brien
+                    // cannot end the literal early.
+                    const quote = quoteStyle === 'single' ? "'" : '"';
+                    const text = typeof value === 'string' ? value.split(quote).join(quote + quote) : `${value}`;
+                    value = `${quote}${text}${quote}`;
                 }
                 return `${keyValue.FieldName}=${value}`;
             }

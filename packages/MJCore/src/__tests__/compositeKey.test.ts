@@ -111,6 +111,11 @@ describe('FieldValueCollection', () => {
       expect(fvc.ToWhereClause(true, 'double')).toBe('Name="Bob"');
     });
 
+    it('doubles embedded quotes of the chosen style', () => {
+      expect(CompositeKey.FromKeyValuePair('Name', "O'Brien").ToWhereClause()).toBe("Name='O''Brien'");
+      expect(CompositeKey.FromKeyValuePair('Name', 'a"b').ToWhereClause(true, 'double')).toBe('Name="a""b"');
+    });
+
     it('should not quote numeric values', () => {
       const fvc = new FieldValueCollection([new KeyValuePair('ID', 42)]);
       expect(fvc.ToWhereClause()).toBe('ID=42');

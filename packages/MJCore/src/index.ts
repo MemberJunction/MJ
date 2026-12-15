@@ -55,6 +55,7 @@ export * from "./generic/RegisterForStartup";
 export * from "./generic/telemetryManager";
 export * from "./generic/InMemoryLocalStorageProvider";
 export * from "./generic/dataHooks";
+export * from "./generic/recordReadability";
 export * from "./generic/column-descriptors";
 export * from "./generic/data-table";
 export * from "./generic/data-snapshot";
