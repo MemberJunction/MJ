@@ -10755,7 +10755,7 @@
   {
     "fields": {
       "Name": "Codestral 2508",
-      "Description": "Mistral's code generation model released July 2025. State-of-the-art performance for code completion, generation, and analysis across 80+ programming languages with enhanced understanding of complex codebases.",
+      "Description": "Mistral's code generation model released July 2025. State-of-the-art performance for code completion, generation, and analysis across 80+ programming languages with enhanced understanding of complex codebases. RETIREMENT PENDING 2026-12-31: Mistral deprecated Codestral 25.08 (`codestral-2508` and the `codestral-latest` alias) on 2026-11-30 and retires it on the Mistral API on 2026-12-31, with no named successor (Devstral 2 is the nearest Mistral coding model in this catalog). The Mistral route is `Deprecated` until then; after 2026-12-31 it goes `Inactive` and its cost row `Expired` with that `EndedAt`. Source: https://docs.mistral.ai/models/codestral-25-08 and https://docs.mistral.ai/getting-started/models/models_overview/",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 14,
       "IsActive": true,
@@ -10820,7 +10820,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Mistral AI",
             "Priority": 100,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "MistralLLM",
             "APIName": "codestral-latest",
             "MaxInputTokens": 256000,
@@ -16779,7 +16779,7 @@
     "fields": {
       "Name": "DeepSeek V4.1 Flash",
       "PowerRank": 32,
-      "Description": "DeepSeek's cost-efficient flagship refresh, released September 10, 2026 as the successor to V4 Flash. Mixture-of-Experts with 552B total parameters and NATIVE VISION - the first Flash-tier DeepSeek model to take images without a separate vision-experimental variant. 1,048,576-token context window with up to 384,000 output tokens. The official API model id is `deepseek-flash`; the retired `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` ids temporarily route here at the Flash rate, so existing callers keep working, but new integrations should use `deepseek-flash`. PEAK/OFF-PEAK BILLING: DeepSeek bills two tiers and the cost record below carries the OFF-PEAK rate ($0.15 input / $0.60 output per 1M, $0.003 cached input). Peak rates are exactly double, and DeepSeek's peak window runs Monday-Friday 01:00-04:00 and 06:00-10:00 UTC. Recording off-peak rather than an average is deliberate: the 2026-08-16 `DeepSeek V4 Pro` record was written at a blended figure matching neither tier and has been an open reconciliation item ever since.",
+      "Description": "DeepSeek's cost-efficient flagship refresh, released September 10, 2026 as the successor to V4 Flash. Mixture-of-Experts with 552B total parameters and NATIVE VISION - the first Flash-tier DeepSeek model to take images without a separate vision-experimental variant. 1,048,576-token context window with up to 384,000 output tokens. The official API model id is `deepseek-flash`; the retired `deepseek-v4-flash` and `deepseek-v4-flash-vision-exp` ids temporarily route here at the Flash rate, so existing callers keep working, but new integrations should use `deepseek-flash`. PEAK/OFF-PEAK BILLING: DeepSeek bills two tiers and the cost record below carries the OFF-PEAK rate ($0.15 input / $0.60 output per 1M, $0.003 cached input). Peak rates are exactly double, and DeepSeek's peak window runs Monday-Friday 01:00-04:00 and 06:00-10:00 UTC. Recording off-peak rather than an average is deliberate: the 2026-08-16 `DeepSeek V4 Pro` record was written at a blended figure matching neither tier and has been an open reconciliation item ever since. SNAPSHOT 1214: on 2026-12-14 DeepSeek updated the model behind `deepseek-flash` to DeepSeek-V4.1-Flash-1214, with substantially better long-horizon computer use; DeepSeek states the API calling method and pricing are unchanged, so `APIName` and the cost rows stay as they are. Source: https://api-docs.deepseek.com/updates/",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 9,
