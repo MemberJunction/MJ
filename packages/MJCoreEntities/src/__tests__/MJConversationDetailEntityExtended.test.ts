@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     logError: vi.fn(),
     getUserAvailableResources: vi.fn(),
     engineConfig: vi.fn(),
+    loadAs: vi.fn(),
+    getSystemUser: vi.fn(),
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
@@ -35,7 +37,12 @@ vi.mock('@memberjunction/core', () => {
             return this.Message;
         }
     }
-    return { BaseEntity: class {}, BaseEntityResult, LogError: mocks.logError };
+    return {
+        BaseEntity: class {},
+        BaseEntityResult,
+        LogError: mocks.logError,
+        WellKnownUserSource: { Instance: { GetSystemUser: mocks.getSystemUser } },
+    };
 });
 
 /** Shape of the mocked `BaseEntityResult` — mirrors the real class's public surface. */
@@ -53,12 +60,16 @@ vi.mock('../generated/entity_subclasses', () => ({
         public ContextCurrentUser: { ID: string } | null = { ID: 'system-1' };
         public ProviderToUse: unknown = {
             ProviderType: 'Database',
-            GetEntityObject: async () => ({
+            GetEntityObject: async (_name: string, user: { ID: string }) => ({
                 UserID: 'anon-1',
-                Load: async () => true,
+                Load: async () => mocks.loadAs(user.ID),
             }),
         };
         public Fields: { Name: string; Dirty: boolean }[] = [];
+        public TransactionGroup: unknown = null;
+        public GetFieldByName(name: string) {
+            return this.Fields.find((f) => f.Name.toLowerCase() === name.trim().toLowerCase()) ?? null;
+        }
 
         public ResultHistory: MockResultEntry[] = [];
         public get LatestResult(): MockResultEntry | null {
@@ -93,6 +104,7 @@ type Harness = {
     IsSaved: boolean;
     ContextCurrentUser: { ID: string } | null;
     Fields: { Name: string; Dirty: boolean }[];
+    TransactionGroup: unknown;
     ResultHistory: MockResultEntry[];
     LatestResult: MockResultEntry | null;
     Save: () => Promise<boolean>;
@@ -116,6 +128,8 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
         mocks.superDelete.mockResolvedValue(true);
         mocks.engineConfig.mockResolvedValue(undefined);
         mocks.getUserAvailableResources.mockReturnValue([]);
+        mocks.loadAs.mockResolvedValue(true);
+        mocks.getSystemUser.mockResolvedValue({ ID: 'server-1' });
     });
 
     it('records "You do not have access to this conversation." on a NEW record when a non-owner without a grant saves', async () => {
@@ -195,5 +209,89 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
         expect(entity.LatestResult?.CompleteMessage).toBe(
             'Only the conversation owner can set or change the rating and feedback on this message.'
         );
+    });
+
+    it('refuses a caller who cannot load the conversation when it exists', async () => {
+        mocks.loadAs.mockImplementation(async (userId: string) => userId === 'server-1');
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'user-2' };
+
+        const result = await entity.Save();
+
+        expect(result).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('leaves a save whose conversation is missing to the base save', async () => {
+        mocks.loadAs.mockResolvedValue(false);
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'user-2' };
+
+        const result = await entity.Save();
+
+        expect(result).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+
+    it('refuses moving a saved message to another conversation, even for the owner', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.IsSaved = true;
+        entity.Fields = [{ Name: 'ConversationID', Dirty: true }];
+
+        const result = await entity.Save();
+
+        expect(result).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('A message cannot be moved to another conversation.');
+        expect(entity.LatestResult?.Type).toBe('update');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('still lets the owner set the conversation on a new message', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.Fields = [{ Name: 'ConversationID', Dirty: true }];
+
+        expect(await entity.Save()).toBe(true);
+    });
+
+    it.each(['ID', 'conversationid ', 'UserRating', 'UserFeedback'])(
+        'refuses a save whose %s comes from a transaction variable',
+        async (fieldName) => {
+            const entity = await makeEntity();
+            entity.ContextCurrentUser = { ID: 'anon-1' };
+            entity.Fields = [
+                { Name: 'ID', Dirty: false },
+                { Name: 'ConversationID', Dirty: false },
+                { Name: 'UserRating', Dirty: false },
+                { Name: 'UserFeedback', Dirty: false },
+            ];
+            entity.TransactionGroup = { Variables: [{ EntityObject: entity, Type: 'Use', FieldName: fieldName }] };
+
+            const result = await entity.Save();
+
+            expect(result).toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toBe(
+                'A conversation message cannot take its values from a transaction variable.'
+            );
+            expect(mocks.superSave).not.toHaveBeenCalled();
+        }
+    );
+
+    it('allows a transaction variable on other fields or other items', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.Fields = [{ Name: 'Message', Dirty: false }, { Name: 'ConversationID', Dirty: false }];
+        entity.TransactionGroup = {
+            Variables: [
+                { EntityObject: entity, Type: 'Use', FieldName: 'Message' },
+                { EntityObject: entity, Type: 'Define', FieldName: 'ConversationID' },
+                { EntityObject: {}, Type: 'Use', FieldName: 'ConversationID' },
+            ],
+        };
+
+        expect(await entity.Save()).toBe(true);
     });
 });

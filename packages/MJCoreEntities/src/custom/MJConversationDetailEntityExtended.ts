@@ -4,7 +4,8 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
-    LogError
+    LogError,
+    WellKnownUserSource
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -24,6 +25,12 @@ const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
  * the parent conversation cannot retroactively rewrite the owner's rating.
  */
 const OWNER_ONLY_RATING_FIELDS = ['UserRating', 'UserFeedback'];
+
+/**
+ * The fields the permission check decides on: which row is written (`ID`), its conversation, and the owner's rating.
+ * A transaction variable sets its field at submit, after the check has run, so none of these may take its value from one.
+ */
+const VARIABLE_GATED_FIELDS = ['ID', 'ConversationID', ...OWNER_ONLY_RATING_FIELDS];
 
 /**
  * Server-side defense-in-depth for conversation sharing. The Angular chat UI
@@ -78,6 +85,17 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             // No user context on a server save = system operation; allow.
             return true;
         }
+        if (operation === 'save' && this.fieldSetByTransactionVariable(VARIABLE_GATED_FIELDS)) {
+            // A transaction variable sets its field after this check has passed, at submit, so the message would be
+            // checked as one row or conversation and saved as another.
+            this.RecordDenied('A conversation message cannot take its values from a transaction variable.', resultType);
+            return false;
+        }
+        if (operation === 'save' && this.IsSaved && this.GetFieldByName('ConversationID')?.Dirty) {
+            // The check below reads only the new conversation; moving a message would take it out of the old one.
+            this.RecordDenied('A message cannot be moved to another conversation.', resultType);
+            return false;
+        }
 
         try {
             const conversation = await provider.GetEntityObject<MJConversationEntity>(
@@ -86,7 +104,12 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             );
             const loaded = await conversation.Load(this.ConversationID);
             if (!loaded) {
-                // Parent conversation missing — let the FK/base save handle it.
+                // The caller cannot read the conversation. Refuse when it exists; when it is
+                // missing, let the FK/base save handle it.
+                if (await this.conversationExists(provider)) {
+                    this.RecordDenied('You do not have access to this conversation.', resultType);
+                    return false;
+                }
                 return true;
             }
 
@@ -139,6 +162,31 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             this.RecordDenied('Unable to verify conversation permissions.', resultType);
             return false;
         }
+    }
+
+    /** Whether the conversation exists, read as the system user; false when there is no system user to ask. */
+    private async conversationExists(provider: IMetadataProvider): Promise<boolean> {
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!systemUser) {
+            LogError(
+                `MJConversationDetailEntityExtended: no system user to check whether conversation ${this.ConversationID} ` +
+                    'exists; treating it as missing.'
+            );
+            return false;
+        }
+        const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', systemUser);
+        return conversation.Load(this.ConversationID);
+    }
+
+    /**
+     * Whether a transaction variable of this message's group sets one of `fields` on it. The field is resolved the way
+     * `Set` resolves it at submit (trimmed, any case).
+     */
+    private fieldSetByTransactionVariable(fields: string[]): boolean {
+        return !!this.TransactionGroup?.Variables.some((v) => {
+            const name = v.EntityObject === this && v.Type === 'Use' ? this.GetFieldByName(v.FieldName)?.Name : null;
+            return !!name && fields.includes(name);
+        });
     }
 
     /**
