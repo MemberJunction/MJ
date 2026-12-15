@@ -2534,11 +2534,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
