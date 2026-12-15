@@ -58,6 +58,10 @@ vi.mock('../generated/entity_subclasses', () => ({
             }),
         };
         public Fields: { Name: string; Dirty: boolean }[] = [];
+        public TransactionGroup: unknown = null;
+        public GetFieldByName(name: string) {
+            return this.Fields.find((f) => f.Name.toLowerCase() === name.trim().toLowerCase()) ?? null;
+        }
 
         public ResultHistory: MockResultEntry[] = [];
         public get LatestResult(): MockResultEntry | null {
@@ -92,6 +96,7 @@ type Harness = {
     IsSaved: boolean;
     ContextCurrentUser: { ID: string } | null;
     Fields: { Name: string; Dirty: boolean }[];
+    TransactionGroup: unknown;
     ResultHistory: MockResultEntry[];
     LatestResult: MockResultEntry | null;
     Save: () => Promise<boolean>;
@@ -202,5 +207,65 @@ describe('MJConversationDetailEntityExtended conversation permission check', () 
 
         expect(result).toBe(true);
         expect(mocks.superSave).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses moving a saved message to another conversation, even for the owner', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.IsSaved = true;
+        entity.Fields = [{ Name: 'ConversationID', Dirty: true }];
+
+        const result = await entity.Save();
+
+        expect(result).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('A message cannot be moved to another conversation.');
+        expect(entity.LatestResult?.Type).toBe('update');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('still lets the owner set the conversation on a new message', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.Fields = [{ Name: 'ConversationID', Dirty: true }];
+
+        expect(await entity.Save()).toBe(true);
+    });
+
+    it.each(['ID', 'conversationid ', 'UserRating', 'UserFeedback'])(
+        'refuses a save whose %s comes from a transaction variable',
+        async (fieldName) => {
+            const entity = await makeEntity();
+            entity.ContextCurrentUser = { ID: 'anon-1' };
+            entity.Fields = [
+                { Name: 'ID', Dirty: false },
+                { Name: 'ConversationID', Dirty: false },
+                { Name: 'UserRating', Dirty: false },
+                { Name: 'UserFeedback', Dirty: false },
+            ];
+            entity.TransactionGroup = { Variables: [{ EntityObject: entity, Type: 'Use', FieldName: fieldName }] };
+
+            const result = await entity.Save();
+
+            expect(result).toBe(false);
+            expect(entity.LatestResult?.CompleteMessage).toBe(
+                'A conversation message cannot take its values from a transaction variable.'
+            );
+            expect(mocks.superSave).not.toHaveBeenCalled();
+        }
+    );
+
+    it('allows a transaction variable on other fields or other items', async () => {
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'anon-1' };
+        entity.Fields = [{ Name: 'Message', Dirty: false }, { Name: 'ConversationID', Dirty: false }];
+        entity.TransactionGroup = {
+            Variables: [
+                { EntityObject: entity, Type: 'Use', FieldName: 'Message' },
+                { EntityObject: entity, Type: 'Define', FieldName: 'ConversationID' },
+                { EntityObject: {}, Type: 'Use', FieldName: 'ConversationID' },
+            ],
+        };
+
+        expect(await entity.Save()).toBe(true);
     });
 });
