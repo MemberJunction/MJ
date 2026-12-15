@@ -474,4 +474,212 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             },
         );
     });
+
+    describe('CommsWebhookRouter handshake security & nosniff', () => {
+        it('rejects forged dynamic webhook handshakes when SignatureValid is false and enforces X-Content-Type-Options: nosniff without reflecting HTML', async () => {
+            await withMountedApp(
+                (app) => {
+                    app.use(
+                        '/comms/webhooks',
+                        CreateCommsWebhookRouter({
+                            PublishActivity: async () => undefined,
+                            ResolveDynamicProvider: async (key) =>
+                                key === 'signed-vendor'
+                                    ? {
+                                          CommunicationProviderID: 'prov-1',
+                                          ProviderInstance: {
+                                              ParseNotification: async () => ({
+                                                  Success: true,
+                                                  SignatureValid: false,
+                                                  ErrorMessage: 'Invalid signature on handshake challenge',
+                                                  Handshake: {
+                                                      ResponseStatus: 200,
+                                                      ResponseBody: '<script>alert(1)</script>',
+                                                      ResponseContentType: 'text/html',
+                                                  },
+                                                  Notifications: [],
+                                                  SuggestedResponseStatus: 200,
+                                              }),
+                                          } as never,
+                                      }
+                                    : null,
+                        }),
+                    );
+                },
+                async (baseUrl) => {
+                    const res = await fetch(`${baseUrl}/comms/webhooks/signed-vendor`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ challenge: 'forged' }),
+                    });
+                    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+                    expect(res.status).toBe(401);
+                    expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
+                },
+            );
+        });
+
+        it('rejects failed parses with Handshake, gates pre-auth handshakes on RequiresEndpointValidation + empty Notifications, bounds ResponseBody, forces text/plain without HTML, and strips prototype keys', async () => {
+            let capturedHeaders: Record<string, string> | undefined;
+            let capturedQuery: Record<string, string> | undefined;
+
+            await withMountedApp(
+                (app) => {
+                    app.use(
+                        '/comms/webhooks',
+                        CreateCommsWebhookRouter({
+                            PublishActivity: async () => undefined,
+                            ResolveDynamicProvider: async (key) => {
+                                if (key === 'failed-parse') {
+                                    return {
+                                        CommunicationProviderID: 'prov-fail',
+                                        ProviderInstance: {
+                                            GetSubscriptionCapabilities: () => ({ RequiresEndpointValidation: true }),
+                                            ParseNotification: async () => ({
+                                                Success: false,
+                                                SignatureValid: true,
+                                                ErrorMessage: 'Malformed payload',
+                                                Handshake: {
+                                                    ResponseStatus: 200,
+                                                    ResponseBody: 'should-not-echo',
+                                                    ResponseContentType: 'text/plain',
+                                                },
+                                                Notifications: [],
+                                                SuggestedResponseStatus: 400,
+                                            }),
+                                        } as never,
+                                    };
+                                }
+                                if (key === 'no-preauth-cap') {
+                                    return {
+                                        CommunicationProviderID: 'prov-nocap',
+                                        ProviderInstance: {
+                                            GetSubscriptionCapabilities: () => ({ RequiresEndpointValidation: false }),
+                                            ParseNotification: async () => ({
+                                                Success: true,
+                                                SignatureValid: undefined,
+                                                Handshake: {
+                                                    ResponseStatus: 200,
+                                                    ResponseBody: 'unauth-challenge',
+                                                    ResponseContentType: 'text/plain',
+                                                },
+                                                Notifications: [],
+                                                SuggestedResponseStatus: 200,
+                                            }),
+                                        } as never,
+                                    };
+                                }
+                                if (key === 'graph-preauth') {
+                                    return {
+                                        CommunicationProviderID: 'prov-graph',
+                                        ProviderInstance: {
+                                            GetSubscriptionCapabilities: () => ({ RequiresEndpointValidation: true }),
+                                            ParseNotification: async (input: {
+                                                Headers: Record<string, string>;
+                                                QueryParams: Record<string, string>;
+                                            }) => {
+                                                capturedHeaders = input.Headers;
+                                                capturedQuery = input.QueryParams;
+                                                if (input.QueryParams['mode'] === 'with-notifications') {
+                                                    return {
+                                                        Success: true,
+                                                        SignatureValid: undefined,
+                                                        Handshake: {
+                                                            ResponseStatus: 200,
+                                                            ResponseBody: 'tok-123',
+                                                            ResponseContentType: 'text/plain',
+                                                        },
+                                                        Notifications: [{ Kind: 'activity' as const, MessageIDs: [], ActivityEvents: [] }],
+                                                        SuggestedResponseStatus: 200,
+                                                    };
+                                                }
+                                                if (input.QueryParams['mode'] === 'oversized') {
+                                                    return {
+                                                        Success: true,
+                                                        SignatureValid: undefined,
+                                                        Handshake: {
+                                                            ResponseStatus: 200,
+                                                            ResponseBody: 'x'.repeat(5000),
+                                                            ResponseContentType: 'text/plain',
+                                                        },
+                                                        Notifications: [],
+                                                        SuggestedResponseStatus: 200,
+                                                    };
+                                                }
+                                                return {
+                                                    Success: true,
+                                                    SignatureValid: undefined,
+                                                    Handshake: {
+                                                        ResponseStatus: 200,
+                                                        ResponseBody: 'valid-token-abc',
+                                                        ResponseContentType: 'text/html',
+                                                    },
+                                                    Notifications: [],
+                                                    SuggestedResponseStatus: 200,
+                                                };
+                                            },
+                                        } as never,
+                                    };
+                                }
+                                return null;
+                            },
+                        }),
+                    );
+                },
+                async (baseUrl) => {
+                    const failedParse = await fetch(`${baseUrl}/comms/webhooks/failed-parse`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    expect(failedParse.status).toBe(401);
+                    expect(failedParse.headers.get('x-content-type-options')).toBe('nosniff');
+
+                    const noCap = await fetch(`${baseUrl}/comms/webhooks/no-preauth-cap`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    expect(noCap.status).toBe(401);
+
+                    const withNotifications = await fetch(`${baseUrl}/comms/webhooks/graph-preauth?mode=with-notifications`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    expect(withNotifications.status).toBe(401);
+
+                    const oversized = await fetch(`${baseUrl}/comms/webhooks/graph-preauth?mode=oversized`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    expect(oversized.status).toBe(400);
+
+                    const validPreAuth = await fetch(
+                        `${baseUrl}/comms/webhooks/graph-preauth?validationToken=abc&__proto__=evil&constructor=evil&prototype=evil`,
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                constructor: 'evil-hdr',
+                                prototype: 'evil-hdr',
+                            },
+                            body: '{}',
+                        },
+                    );
+                    expect(validPreAuth.status).toBe(200);
+                    expect(validPreAuth.headers.get('x-content-type-options')).toBe('nosniff');
+                    expect(validPreAuth.headers.get('content-type')).toContain('text/plain');
+                    expect(validPreAuth.headers.get('content-type')).not.toContain('text/html');
+                    expect(await validPreAuth.text()).toBe('valid-token-abc');
+                    expect(Object.prototype.hasOwnProperty.call(capturedQuery ?? {}, '__proto__')).toBe(false);
+                    expect(Object.prototype.hasOwnProperty.call(capturedQuery ?? {}, 'constructor')).toBe(false);
+                    expect(Object.prototype.hasOwnProperty.call(capturedQuery ?? {}, 'prototype')).toBe(false);
+                    expect(Object.prototype.hasOwnProperty.call(capturedHeaders ?? {}, 'constructor')).toBe(false);
+                    expect(Object.prototype.hasOwnProperty.call(capturedHeaders ?? {}, 'prototype')).toBe(false);
+                },
+            );
+        });
+    });
 });

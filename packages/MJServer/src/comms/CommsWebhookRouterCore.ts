@@ -40,7 +40,11 @@ const MAX_QUEUE_PAYLOAD_BYTES = 180_000; // stays safely under WorkQueue's 256 K
 /** Maximum inbound webhook HTTP body size accepted by the raw body parser. */
 const WEBHOOK_BODY_LIMIT = '10mb';
 
+/** Maximum echoed handshake challenge/token response length (bytes) on public webhook routes. */
+const MAX_HANDSHAKE_RESPONSE_BYTES = 4096; // caps echoed endpoint-validation response body to prevent reflection abuse
+
 const PROVIDER_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{1,39}$/i;
+const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Context handed to a pluggable {@link CommsWebhookProviderAdapter}. */
 export interface CommsWebhookRequestContext {
@@ -152,6 +156,7 @@ export class CommsWebhookRouterCore {
 
         router.use((_req, res, next) => {
             res.setHeader('Cache-Control', 'no-store');
+            res.setHeader('X-Content-Type-Options', 'nosniff');
             next();
         });
 
@@ -242,16 +247,19 @@ export class CommsWebhookRouterCore {
             return { Status: 401, Body: { error: 'Webhook signature verification failed' } };
         }
 
-        if (parsed.Handshake) {
+        if (!parsed.Success) {
             return {
-                Status: parsed.Handshake.ResponseStatus,
-                Body: parsed.Handshake.ResponseBody,
-                ContentType: parsed.Handshake.ResponseContentType,
+                Status: 401,
+                Body: { error: parsed.ErrorMessage ?? 'Webhook signature verification failed' },
             };
         }
 
+        if (parsed.Handshake) {
+            return buildDynamicHandshakeResponse(resolved, parsed);
+        }
+
         // Fail-closed: dynamic webhook providers MUST cryptographically verify the request.
-        if (!parsed.Success || parsed.SignatureValid !== true) {
+        if (parsed.SignatureValid !== true) {
             return {
                 Status: 401,
                 Body: { error: parsed.ErrorMessage ?? 'Webhook signature verification failed' },
@@ -494,28 +502,85 @@ function extractRawBodyBuffer(req: RawBodyAugmentedRequest): Buffer | null {
     return null;
 }
 
-function normalizeHeaders(headers: express.Request['headers']): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(headers)) {
-        if (typeof v === 'string') {
-            out[k.toLowerCase()] = v;
-        } else if (Array.isArray(v) && v.length > 0) {
-            out[k.toLowerCase()] = v.join(', ');
+function buildDynamicHandshakeResponse(
+    resolved: DynamicWebhookProviderResolution,
+    parsed: ParseNotificationResult,
+): CommsWebhookDispatchResponse {
+    const handshake = parsed.Handshake!;
+    if (parsed.SignatureValid === false) {
+        return {
+            Status: 401,
+            Body: { error: parsed.ErrorMessage ?? 'Webhook signature verification failed' },
+        };
+    }
+
+    const signatureVerified = parsed.SignatureValid === true;
+    if (!signatureVerified) {
+        const requiresValidation = resolved.ProviderInstance.GetSubscriptionCapabilities?.()?.RequiresEndpointValidation === true;
+        const hasNotifications = Array.isArray(parsed.Notifications) && parsed.Notifications.length > 0;
+        if (!requiresValidation || hasNotifications) {
+            return {
+                Status: 401,
+                Body: { error: parsed.ErrorMessage ?? 'Webhook signature verification failed' },
+            };
         }
     }
-    return out;
+
+    const responseBody = handshake.ResponseBody;
+    if (typeof responseBody !== 'string' || Buffer.byteLength(responseBody, 'utf8') > MAX_HANDSHAKE_RESPONSE_BYTES) {
+        return {
+            Status: 400,
+            Body: { error: 'Invalid or oversized handshake validation response' },
+        };
+    }
+
+    return {
+        Status: handshake.ResponseStatus,
+        Body: responseBody,
+        ContentType: sanitizeHandshakeContentType(handshake.ResponseContentType, signatureVerified),
+    };
+}
+
+function sanitizeHandshakeContentType(rawContentType: string | undefined, signatureVerified: boolean): string {
+    if (!signatureVerified || !rawContentType) {
+        return 'text/plain; charset=utf-8';
+    }
+    const mediaType = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (mediaType === 'text/plain' || mediaType === 'application/json') {
+        return rawContentType;
+    }
+    return 'text/plain; charset=utf-8';
+}
+
+function normalizeHeaders(headers: express.Request['headers']): Record<string, string> {
+    const entries: Array<[string, string]> = [];
+    for (const [k, v] of Object.entries(headers)) {
+        const lowerKey = k.toLowerCase();
+        if (FORBIDDEN_PROP_KEYS.has(lowerKey)) {
+            continue;
+        }
+        if (typeof v === 'string') {
+            entries.push([lowerKey, v]);
+        } else if (Array.isArray(v) && v.length > 0) {
+            entries.push([lowerKey, v.join(', ')]);
+        }
+    }
+    return Object.fromEntries(entries);
 }
 
 function normalizeQueryParams(query: express.Request['query']): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(query)) {
+    const entries: Array<[string, string]> = [];
+    for (const [k, v] of Object.entries(query ?? {})) {
+        if (FORBIDDEN_PROP_KEYS.has(k)) {
+            continue;
+        }
         if (typeof v === 'string') {
-            out[k] = v;
+            entries.push([k, v]);
         } else if (Array.isArray(v) && typeof v[0] === 'string') {
-            out[k] = v[0];
+            entries.push([k, v[0]]);
         }
     }
-    return out;
+    return Object.fromEntries(entries);
 }
 
 function chunkWebhookArrayByBytes(events: unknown[], maxBytes: number): string[] {
@@ -547,7 +612,7 @@ function sendDispatchResponse(res: express.Response, response: CommsWebhookDispa
         return;
     }
     if (typeof response.Body === 'string') {
-        res.status(response.Status).send(response.Body);
+        res.status(response.Status).type('text/plain; charset=utf-8').send(response.Body);
         return;
     }
     res.status(response.Status).json(response.Body);
