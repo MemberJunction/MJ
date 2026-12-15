@@ -45,6 +45,7 @@ import {
     Outcome,
     ResolveConfidence,
     ResolvedConfidenceScale,
+    ResolveSectionSummaryConfig,
     StageContext,
     StageDeclaration,
     StageOutcome,
@@ -85,6 +86,8 @@ interface ResolvedSegmentation {
     /** The configured cleaner, or `null` to choose one from what the record's text is. */
     CleanerKey: string | null;
     CleaningOptions: ContentCleaningOptions;
+    /** Whether the source/type/run opted into the Section Summary stage (`SummaryStatus = 'Pending'` on headed chunks). */
+    SectionSummariesEnabled: boolean;
 }
 
 /** Cleans a record's text and splits text or multimodal cues/pages into chunks. */
@@ -194,7 +197,7 @@ export class SegmentStage extends BasePipelineStage {
 
         const decorator = record.Get('Decorator');
         for (const segment of result.Segments) {
-            record.AddChild(this.toChunk(record, segment, decorator, resolved.Confidence));
+            record.AddChild(this.toChunk(record, segment, decorator, resolved.Confidence, resolved.SectionSummariesEnabled));
         }
         if (cleaned) {
             record.SetExtension(SEGMENT_STAGE, 'cleanerKey', cleaned.CleanerKey);
@@ -548,12 +551,14 @@ export class SegmentStage extends BasePipelineStage {
         segment: ContentSegment,
         decorator: unknown,
         confidence: ResolvedConfidenceScale,
+        sectionSummariesEnabled = false,
     ): WorkingRecord {
         const url = `${parent.Identity.EphemeralID}#segment-${segment.Sequence}`;
         const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', url));
-        const columns = this.buildChunkColumns(segment);
+        const queueSummary = sectionSummariesEnabled && segment.Title != null && segment.Title.trim().length > 0;
+        const columns = this.buildChunkColumns(segment, queueSummary);
         chunk.SetExtension('Pipeline', 'columns', columns);
-        this.applyChunkExtensions(chunk, segment);
+        this.applyChunkExtensions(chunk, segment, queueSummary);
         chunk.Propose('Text', segment.Text ?? '', confidence.SegmentText, SEGMENT_STAGE);
         chunk.Propose('Modality', segment.Modality, confidence.SegmentText, SEGMENT_STAGE);
         if (typeof decorator === 'string' && decorator.length > 0) {
@@ -563,7 +568,7 @@ export class SegmentStage extends BasePipelineStage {
     }
 
     /** Build the non-well-known `MJContentItemChunkEntity` columns emitted by segmentation. */
-    private buildChunkColumns(segment: ContentSegment): Record<string, unknown> {
+    private buildChunkColumns(segment: ContentSegment, queueSummary = false): Record<string, unknown> {
         const columns: Record<string, unknown> = {
             Sequence: segment.Sequence,
         };
@@ -591,11 +596,14 @@ export class SegmentStage extends BasePipelineStage {
         if ((segment.Modality === 'audio' || segment.Modality === 'video') && segment.Text) {
             columns.Transcript = segment.Text;
         }
+        if (queueSummary) {
+            columns.SummaryStatus = 'Pending';
+        }
         return columns;
     }
 
     /** Mirror chunk provenance into `Pipeline.*` extensions so chained in-memory stages match hydration. */
-    private applyChunkExtensions(chunk: WorkingRecord, segment: ContentSegment): void {
+    private applyChunkExtensions(chunk: WorkingRecord, segment: ContentSegment, queueSummary = false): void {
         chunk.SetExtension('Pipeline', 'sequence', segment.Sequence);
         if (segment.SegmenterKey) {
             chunk.SetExtension('Pipeline', 'segmenterKey', segment.SegmenterKey);
@@ -623,6 +631,9 @@ export class SegmentStage extends BasePipelineStage {
         }
         if (segment.ParentSequence != null) {
             chunk.SetExtension('Pipeline', 'parentSequence', segment.ParentSequence);
+        }
+        if (queueSummary) {
+            chunk.SetExtension('Pipeline', 'summaryStatus', 'Pending');
         }
     }
 
@@ -673,6 +684,7 @@ export class SegmentStage extends BasePipelineStage {
                 Options: (context.Configuration.SegmentationOptions as SegmentationOptions) ?? {},
                 CleanerKey: this.firstRegisteredCleaner(cleanerCandidates(recordFileType(record), context.Configuration), context),
                 CleaningOptions: runCleaningOptions,
+                SectionSummariesEnabled: ResolveSectionSummaryConfig(context.Configuration).Enabled,
             };
         }
         const knowledge = KnowledgeHubMetadataEngine.Instance;
@@ -716,6 +728,13 @@ export class SegmentStage extends BasePipelineStage {
                 ...(resolvedConfig?.Settings.SegmentationOptions as Record<string, unknown> | undefined),
                 ...((context.Configuration.SegmentationOptions as Record<string, unknown>) ?? {}),
             },
+            SectionSummariesEnabled: ResolveSectionSummaryConfig(
+                resolvedConfig?.TypeConfiguration,
+                contentTypeConfig,
+                resolvedConfig?.Settings,
+                resolvedConfig?.Configuration,
+                context.Configuration,
+            ).Enabled,
         };
     }
 

@@ -132,9 +132,9 @@ The intended flow: **Search** finds the documents → **Get Document Outline** s
 
 ### Shipped
 
-- **Graph**: `Document Structure` (`metadata/graphs/.graphs.json`, a `Knowledge` graph, `OnDemand`) with two `ForeignKeyEdgeProvider` rows: `Document Sections` (`ContentItemID`, `ExtraFilter` `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL`) and `Subsections` (`ParentChunkID`, `ExtraFilter` `[DeleteStatus] IS NULL`), both `Reverse` with `MaxRowsPerStep` 1000. The `Contains` edge type has inverse `Contained In` and cannot be stored. Permissions: UI read, Developer and Integration use.
-- **`ForeignKeyEdgeProvider` gained `ExtraFilter`**: an administrator's predicate ANDed onto every read, still run as the caller. Without it the providers would count deleted chunks and make every chunk a top-level section.
-- **Actions**: `Get Document Outline` and `Read Document Section` (`packages/Actions/CoreActions/src/custom/data/document-outline.action.ts`, metadata in `metadata/actions/.document-outline-actions.json`), granted to the Research, Database Research and File Research agents. The outline lists up to `MaxSections` (default 200, at most 1000). A section or page range comes back in parts of `MaxCharacters` (default 8000, at most 50000), resumed with `ContinueAfterChunkID`, and reports `FirstPage` and `LastPage` for citations.
+- **Graph (per-content-source)**: Instead of one global `Document Structure` graph, each Content Source (or tenant/org group of sources) provisions its own `Knowledge` (`OnDemand`) graph via `EnsureContentSourceDocumentStructureGraph` (`packages/ContentPipeline/engine/src/graph/DocumentStructureGraphProvisioner.ts`) with two `ForeignKeyEdgeProvider` rows: `Document Sections` (`ContentItemID`, `ExtraFilter` `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL`) and `Subsections` (`ParentChunkID`, `ExtraFilter` `[DeleteStatus] IS NULL`), both `Reverse` with `MaxRowsPerStep` 1000 and cross-dialect `ScopeFilter` scoping `ContentItemID` → `MJ: Content Items.ContentSourceID`. The `Contains` edge type has inverse `Contained In` and cannot be stored. Permissions follow source ownership (no global `UI`/`Developer`/`Integration` grants).
+- **`ForeignKeyEdgeProvider` gained `ExtraFilter` and `ScopeFilter`**: `ExtraFilter` ANDs an administrator predicate on the source entity; `ScopeFilter` scopes edges through a parent FK entity (`MJ: Content Items.ContentSourceID`) via batched caller-scoped `RunView` on both SQL Server and PostgreSQL.
+- **Actions & automatic outline offer**: `Get Document Outline` and `Read Document Section` (`packages/Actions/CoreActions/src/custom/data/document-outline.action.ts`, metadata in `metadata/actions/.document-outline-actions.json`), granted to the Research, Database Research and File Research agents. `Search` and `Scoped Search` automatically attach an optional advisory `DocumentOutline` hint (section count, page count, `HasHeadings`, `ContentItemID`) on hits from long/multi-section documents (supporting IS-A subtypes and explicit-metadata vector hits, skipped under `Audience`, fail-soft) so agents can decide whether to call `Get Document Outline` / `Read Document Section`.
 
 **Deviations:**
 
@@ -159,7 +159,7 @@ Build the benchmark before tuning anything:
 - **Harness**: `packages/ContentPipeline/engine/src/evaluation/document-retrieval/` (see its README). Any retriever implementing `IDocumentRetriever` returns `k` hits per question; the scorer reports `SectionHitAt1`, `SectionHitAtK`, `SectionMRR`, `PageHitAtK` and `AnswerFoundAtK`.
 - **Baselines**: `PassageSearchRetriever` (BM25 over chunks) and `OutlineRetriever` (BM25 over heading paths, summaries and previews), plus a headings-only variant.
 - **World model**: the CWRS Volunteer and Facility Handbook, an 11-page PDF with a 15-entry outline, built from a committed spec (`metadata-optional/canon-eval-demo/documents/`), with 12 questions in `document-structure-questions-v1.json` and a fifth CWRS content source with `SectionSummaries.Enabled`.
-- **Integration**: `IT237 - Document Structure: Pages, Outlines and Sections` (checks DS1 to DS6) runs the handbook through the real pipeline and the benchmark over its chunks. At `k` = 3: `Search` and `Outline` both score 100% on every measure; `Outline (headings only)` scores 67% section@1, 83% section@3, 0.74 MRR, 83% page@3 and 83% answer@3.
+- **Integration**: `IT239 - Document Structure: Pages, Outlines and Sections` (checks DS1 to DS6) runs the handbook through the real pipeline and the benchmark over its chunks. At `k` = 3: `Search` and `Outline` both score 100% on every measure; `Outline (headings only)` scores 67% section@1, 83% section@3, 0.74 MRR, 83% page@3 and 83% answer@3.
 
 **Deviations:**
 
@@ -181,7 +181,7 @@ All five parts shipped together in MJ 7595, with no schema change. Before turnin
 
 ## Open questions
 
-1. ~~Should section summaries live in `ContentItemChunk.Description`?~~ Settled: they do. The Section Summary process selects only chunks with a `SegmentTitle` and no `Description`, so it never overwrites a media description.
+1. ~~Should section summaries live in `ContentItemChunk.Description`?~~ Settled: they do, driven by first-class `SummaryStatus` and `LastSummarizedAt` columns on `ContentItemChunk` (opt-in via `ContentSource.Configuration.SectionSummaries.Enabled`).
 2. ~~Does a chunk need `EndPageNumber`?~~ Settled: no. Chunks never cross a page, so ranges come from consecutive chunks.
-3. Should outline navigation be offered automatically when a search hit lands in a long document, or only when the agent asks?
-4. Is one `Document Structure` graph right for every tenant and content source, or one per content source so graph permissions can follow source ownership?
+3. ~~Should outline navigation be offered automatically when a search hit lands in a long document, or only when the agent asks?~~ Settled: offered automatically as an optional advisory `DocumentOutline` hint on `Search` and `Scoped Search` results (and concise message tip), leaving the decision to call `Get Document Outline` / `Read Document Section` to the agent.
+4. ~~Is one `Document Structure` graph right for every tenant and content source, or one per content source so graph permissions can follow source ownership?~~ Settled: per-content-source (or per-org multi-source) graphs provisioned via `EnsureContentSourceDocumentStructureGraph` using `ForeignKeyEdgeProvider`'s cross-dialect `ScopeFilter`, with no shared global graph or global role grants.

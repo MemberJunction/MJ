@@ -1,7 +1,7 @@
 {
   "SchemaVersion": "cwrs-document-structure-questions/v1",
   "Document": "org-handbook-cwrs-volunteer-facility.pdf-spec.json",
-  "Purpose": "Document retrieval questions over the CWRS Volunteer and Facility Handbook. Each names the section (as its heading path) and the pages that hold the answer, and a phrase the answer text contains. The document-structure integration bundle (IT237) checks every expected section and page against what the pipeline actually extracted, then runs RunDocumentRetrievalBenchmark to compare passage search, outline navigation, and outline navigation from headings alone. Several answers sit under headings that share no words with the question (DS-08 asks about fuel under 'Power Outage Procedure', DS-12 about who answers questions under 'Welcome'), so headings alone miss them while previews, summaries and search find them.",
+  "Purpose": "Document retrieval questions over the CWRS Volunteer and Facility Handbook. Each names the section (as its heading path) and the pages that hold the answer, and a phrase the answer text contains. The document-structure integration bundle (IT239) checks every expected section and page against what the pipeline actually extracted, then runs RunDocumentRetrievalBenchmark to compare passage search, outline navigation, and outline navigation from headings alone. Several answers sit under headings that share no words with the question (DS-08 asks about fuel under 'Power Outage Procedure', DS-12 about who answers questions under 'Welcome'), so headings alone miss them while previews, summaries and search find them.",
   "Questions": [
     {
       "ID": "DS-01",

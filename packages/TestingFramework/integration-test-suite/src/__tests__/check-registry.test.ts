@@ -420,7 +420,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
-        ['document-structure', DocumentStructureChecks, 6], // DS1-DS6 PDF pages and bookmarks through Extract/Segment, Get Document Outline, Read Document Section, the Document Structure graph, Section Summary, CWRS world questions and the retrieval benchmark (IT237)
+        ['document-structure', DocumentStructureChecks, 6], // DS1-DS6 PDF pages and bookmarks through Extract/Segment, Get Document Outline, Read Document Section, per-source Document Structure graph, Section Summary, CWRS world questions and the retrieval benchmark (IT239)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {

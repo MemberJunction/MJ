@@ -112,7 +112,7 @@ export function SplitSegmentAtPageBreaks(segment: RawSegment, sourceText: string
     const offsetsAgree = breaks.length >= parts.length - 1;
     const pieces: RawSegment[] = [];
     parts.forEach((part, index) => {
-        const text = part.replace(/^\s+|\s+$/g, '');
+        const text = part.trim();
         if (text.length === 0) {
             return;
         }

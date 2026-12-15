@@ -75,7 +75,7 @@ ships yet; it is the next step.
   cd packages/ContentPipeline/engine
   pnpm vitest run src/__tests__/evaluation/DocumentRetrieval.test.ts
   ```
-- **Integration** (`IT237 - Document Structure: Pages, Outlines and Sections`, check `DS6`): runs the three
+- **Integration** (`IT239 - Document Structure: Pages, Outlines and Sections`, check `DS6`): runs the three
   baselines at `k` = 3 over the chunks the pipeline actually extracted from the CWRS Volunteer and Facility
   Handbook, with the 12 questions in
   `metadata-optional/canon-eval-demo/documents/document-structure-questions-v1.json`. It first checks that
@@ -85,7 +85,7 @@ ships yet; it is the next step.
 
 ## Measured results
 
-IT237 DS6, 12 questions, `k` = 3:
+IT239 DS6, 12 questions, `k` = 3:
 
 | Retriever | Section@1 | Section@3 | MRR | Page@3 | Answer@3 |
 |---|---|---|---|---|---|

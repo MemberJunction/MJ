@@ -37335,6 +37335,13 @@ export class MJContentItemChunk_ {
     @Field({nullable: true, description: "The earliest time a content pipeline stage may pick this chunk up again, after a Retry outcome. Every pipeline Record Process skips the chunk until then. NULL means no wait."}) 
     RetryAfter?: Date;
         
+    @Field({nullable: true, description: "Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk."}) 
+    @MaxLength(20)
+    SummaryStatus?: string;
+        
+    @Field({nullable: true, description: "Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated."}) 
+    LastSummarizedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(250)
     ContentItem?: string;
@@ -37447,6 +37454,12 @@ export class CreateMJContentItemChunkInput {
     @Field({ nullable: true })
     RetryAfter: Date | null;
 
+    @Field({ nullable: true })
+    SummaryStatus: string | null;
+
+    @Field({ nullable: true })
+    LastSummarizedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -37534,6 +37547,12 @@ export class UpdateMJContentItemChunkInput {
 
     @Field({ nullable: true })
     RetryAfter?: Date | null;
+
+    @Field({ nullable: true })
+    SummaryStatus?: string | null;
+
+    @Field({ nullable: true })
+    LastSummarizedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

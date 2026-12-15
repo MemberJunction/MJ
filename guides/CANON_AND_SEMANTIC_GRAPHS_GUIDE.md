@@ -308,22 +308,24 @@ Beyond concept-to-concept dependencies, derived edge providers project `DependsO
 - It is written by an administrator in the provider's metadata, never taken from a request.
 - The provider still reads as the calling user, one `RunView` per expansion step, so entity permissions and row-level security apply on top of it.
 
-### The Document Structure Graph
+### Per-Content-Source Document Structure Graphs
 
-**Document Structure** (`metadata/graphs/.graphs.json`) shows each Content Item's outline as a tree: a document `Contains` its top-level sections, and each section `Contains` its subsections. Nodes are `MJ: Content Items` and `MJ: Content Item Chunks`; nothing is stored, every edge is derived on read from the chunk columns the Segment stage writes.
+Document Structure graphs are provisioned **per Content Source** (or per tenant/organization over a list of Content Sources) via `EnsureContentSourceDocumentStructureGraph` (`@memberjunction/content-pipeline`) rather than as one shared global graph, so `MJ: Graph Permissions` follow Content Source ownership. Each graph shows its scoped Content Items' outlines as a tree: a document `Contains` its top-level sections, and each section `Contains` its subsections. Nodes are `MJ: Content Items` and `MJ: Content Item Chunks`; nothing is stored, and every edge is derived on read from the chunk columns the Segment stage writes.
 
 | Setting | Value |
 |---|---|
 | Graph type | `Knowledge` (not Canon) |
 | `LoadMode` | `OnDemand` |
-| Edge provider "Document Sections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ContentItemID` → `MJ: Content Items`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [ParentChunkID] IS NULL AND [DeleteStatus] IS NULL` |
-| Edge provider "Subsections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ParentChunkID` → `MJ: Content Item Chunks`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [DeleteStatus] IS NULL` |
-| Permissions | `UI` Read, `Developer` Use, `Integration` Use |
+| Scope & Link | `ScopeEntityID` / `ScopeRecordID` (defaults to `MJ: Content Sources` + `ContentSourceID`, overridable for multi-source org graphs) and `MJ: Graph Links` (`LinkType = 'Source'`) |
+| Edge provider "Document Sections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ContentItemID` → `MJ: Content Items`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [ParentChunkID] IS NULL AND [DeleteStatus] IS NULL`, `ScopeFilter: { ForeignKeyField: "ContentItemID", Field: "ContentSourceID", Value: "<contentSourceID>" }` |
+| Edge provider "Subsections" | `ForeignKeyEdgeProvider`: `MJ: Content Item Chunks.ParentChunkID` → `MJ: Content Item Chunks`, `Reverse: true`, `EdgeType: Contains`, `ExtraFilter: [DeleteStatus] IS NULL`, `ScopeFilter: { ForeignKeyField: "ContentItemID", Field: "ContentSourceID", Value: "<contentSourceID>" }` |
+| Permissions | No global grants — caller-supplied per source/tenant ownership |
 
 - **New edge type `Contains`** (inverse `Contained In`): global, directed, `DefaultWeight` 1, `AllowStored = false`. It is derived only, so like other derived types it has no endpoint rows.
-- **Read as the caller**: a reader sees only the documents and sections they can read, and a chunk marked for deletion drops out of the tree at once.
-- **Agents**: `Get Graph Context` searches only Canon graphs when no graph is named, so name this one (`GraphName: "Document Structure"`). For reading a document, the `Get Document Outline` and `Read Document Section` actions are usually simpler; see [Document outlines and section reading](CONTENT_PIPELINE_GUIDE.md#document-outlines-and-section-reading).
-- **Tested by** `IT237` (`document-structure`, check `DS4`): the edge count matches the chunks, and a chunk marked for deletion leaves the tree.
+- **Cross-dialect `ScopeFilter`**: `ForeignKeyEdgeProvider` evaluates `ScopeFilter` via a batched caller-scoped `RunView` on the parent entity (`MJ: Content Items`), enforcing isolation identically on SQL Server and PostgreSQL without raw subqueries.
+- **Read as the caller**: a reader sees only the documents and sections they can read, chunks from other sources are excluded, and a chunk marked for deletion drops out of the tree at once.
+- **Agents**: `Get Graph Context` searches only Canon graphs when no graph is named, so name the source's Document Structure graph explicitly. For reading a document, `Search` and `Scoped Search` automatically attach optional advisory `DocumentOutline` hints on long-document hits, and the `Get Document Outline` / `Read Document Section` actions let agents inspect and read sections on demand; see [Document outlines and section reading](CONTENT_PIPELINE_GUIDE.md#document-outlines-and-section-reading).
+- **Tested by** `IT239` (`document-structure`, check `DS4`): the edge count matches the chunks, chunks from another content source are excluded, and a chunk marked for deletion leaves the tree.
 
 ### Graph Links (`MJ: Graph Links`)
 

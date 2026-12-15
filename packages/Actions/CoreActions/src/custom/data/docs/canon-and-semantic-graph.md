@@ -99,22 +99,17 @@ is false.
 | `READ_FAILED` | No | Both | A database read failed |
 | `UNEXPECTED_ERROR` | No | Both | Anything else |
 
-### The `Document Structure` graph
+### Per-content-source Document Structure graphs
 
-`Document Structure` (a `Knowledge` graph, `LoadMode` `OnDemand`, metadata in `metadata/graphs/.graphs.json`)
-exposes the same outline as a graph: a Content Item `Contains` its top-level sections, and each section
-`Contains` its subsections. It stores no edges. Two `ForeignKeyEdgeProvider` rows derive them on read from
-`MJ: Content Item Chunks`, as the caller:
+Document Structure graphs are provisioned per Content Source (or per organization over a set of sources) via `EnsureContentSourceDocumentStructureGraph` (`@memberjunction/content-pipeline`) as `Knowledge` graphs (`LoadMode: 'OnDemand'`), so `MJ: Graph Permissions` follow source ownership instead of sharing one global graph. Each exposes its scoped Content Items' outlines as `Contains` edges derived on read from `MJ: Content Item Chunks`, as the caller:
 
-| Provider | Foreign key | `ExtraFilter` |
-|---|---|---|
-| `Document Sections` | `ContentItemID` → `MJ: Content Items` | `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL` |
-| `Subsections` | `ParentChunkID` → `MJ: Content Item Chunks` | `[DeleteStatus] IS NULL` |
+| Provider | Foreign key | `ExtraFilter` | `ScopeFilter` |
+|---|---|---|---|
+| `Document Sections` | `ContentItemID` → `MJ: Content Items` | `[ParentChunkID] IS NULL AND [DeleteStatus] IS NULL` | `ContentItemID` → `MJ: Content Items.ContentSourceID` |
+| `Subsections` | `ParentChunkID` → `MJ: Content Item Chunks` | `[DeleteStatus] IS NULL` | `ContentItemID` → `MJ: Content Items.ContentSourceID` |
 
 Both set `Reverse: true` (the edge runs from the parent to the chunk) and `MaxRowsPerStep: 1000`.
-`ExtraFilter` is an administrator's SQL predicate ANDed onto every read; it narrows rows and never widens
-access. The `Contains` edge type (inverse `Contained In`) cannot be stored. Name the graph in
-`Get Graph Context` to walk it; it is not a Canon graph, so it is never in the default scope.
+`ExtraFilter` narrows source rows; `ScopeFilter` enforces cross-dialect parent-entity scoping via a batched caller-scoped `RunView` on `MJ: Content Items`. The `Contains` edge type (inverse `Contained In`) cannot be stored. Name the source's graph in `Get Graph Context` to walk it; it is not a Canon graph, so it is never in the default scope.
 
 ---
 

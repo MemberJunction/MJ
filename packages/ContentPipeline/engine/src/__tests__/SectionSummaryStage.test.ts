@@ -1,19 +1,62 @@
 /**
- * @fileoverview SectionSummaryStage: which chunks it summarizes, what it hands the model, and where the
- * summary goes. The database read is stubbed at `RunView.FromMetadataProvider`; the model is an
- * injected {@link ISectionSummarizer}.
+ * @fileoverview SectionSummaryStage, opt-in SegmentStage handoff, pluggable BaseSectionSummarizer
+ * resolution, and WorkingRecordCommitter handling of SummaryStatus / LastSummarizedAt.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunView } from '@memberjunction/core';
-import { OutlineChunkRow, StageContext, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
-import { DEFAULT_MIN_SECTION_CHARACTERS, SectionSummaryStage } from '../stages/SectionSummaryStage.js';
-import { CleanSectionSummary, ISectionSummarizer, SectionSummaryRequest, SectionSummaryResult } from '../ManagedPromptSectionSummarizer.js';
+import { RegisterClass } from '@memberjunction/global';
+import { LoadContentSegmenters } from '@memberjunction/ai-segmentation';
+import {
+    BaseSectionSummarizer,
+    DEFAULT_MIN_SECTION_CHARACTERS,
+    FatalStageError,
+    OutlineChunkRow,
+    SectionSummaryRequest,
+    SectionSummaryResult,
+    StageContext,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import { CleanSectionSummary, MANAGED_PROMPT_SECTION_SUMMARIZER, ManagedPromptSectionSummarizer } from '../ManagedPromptSectionSummarizer.js';
+import { SectionSummaryStage } from '../stages/SectionSummaryStage.js';
+import { SegmentStage } from '../stages/SegmentStage.js';
+import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
+
+LoadContentSegmenters();
 
 const ITEM = 'AAAAAAAA-0000-0000-0000-000000000001';
 const C1 = 'AAAAAAAA-0000-0000-0000-0000000000C1';
 const C2 = 'AAAAAAAA-0000-0000-0000-0000000000C2';
 const C3 = 'AAAAAAAA-0000-0000-0000-0000000000C3';
 const LONG = 'Retention rules apply to every member record. '.repeat(20);
+
+const customRequests: SectionSummaryRequest[] = [];
+
+@RegisterClass(BaseSectionSummarizer, 'CustomTestSummarizer')
+class CustomTestSummarizer extends BaseSectionSummarizer {
+    public readonly Key = 'CustomTestSummarizer';
+    public async Summarize(request: SectionSummaryRequest): Promise<SectionSummaryResult> {
+        customRequests.push(request);
+        return {
+            Summary: `Custom summary for ${request.HeadingPath}`,
+            PromptRunID: 'CUSTOM-RUN-1',
+            Extensions: { mode: 'custom' },
+        };
+    }
+}
+void CustomTestSummarizer;
+
+class RecordingSummarizer extends BaseSectionSummarizer {
+    public readonly Key = 'RecordingTest';
+    public readonly Requests: SectionSummaryRequest[] = [];
+    constructor(private readonly reply: SectionSummaryResult = { Summary: 'How long member records are kept.', PromptRunID: 'RUN-1' }) {
+        super();
+    }
+    public async Summarize(request: SectionSummaryRequest): Promise<SectionSummaryResult> {
+        this.Requests.push(request);
+        return this.reply;
+    }
+}
 
 function context(overrides: Partial<StageContext> = {}): StageContext {
     return {
@@ -43,30 +86,71 @@ function row(id: string, sequence: number, title: string | null, text: string, p
 }
 
 /** Stub the one RunViews call the stage makes. Returns the spy so tests can count reads. */
-function stubReads(rows: OutlineChunkRow[], name = 'Member Handbook') {
+function stubReads(rows: OutlineChunkRow[], name = 'Member Handbook', contentSourceID: string | null = null) {
     const runViews = vi.fn().mockResolvedValue([
-        { Success: true, Results: [{ Name: name }] },
+        { Success: true, Results: [{ Name: name, ContentSourceID: contentSourceID }] },
         { Success: true, Results: rows },
     ]);
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
     return runViews;
 }
 
-class RecordingSummarizer implements ISectionSummarizer {
-    public readonly Requests: SectionSummaryRequest[] = [];
-    constructor(private readonly reply: SectionSummaryResult = { Summary: 'How long member records are kept.', PromptRunID: 'RUN-1' }) {}
-    public async Summarize(request: SectionSummaryRequest): Promise<SectionSummaryResult> {
-        this.Requests.push(request);
-        return this.reply;
-    }
-}
-
 beforeEach(() => {
     vi.restoreAllMocks();
+    customRequests.length = 0;
+});
+
+describe('stage contract and driver registration', () => {
+    it('declares SummaryStatus as its StatusField and registers ManagedPrompt as the default BaseSectionSummarizer', () => {
+        const stage = new SectionSummaryStage();
+        expect(stage.Entity).toBe('Content Item Chunk');
+        expect(stage.StatusField).toBe('SummaryStatus');
+
+        const resolved = BaseSectionSummarizer.Resolve(MANAGED_PROMPT_SECTION_SUMMARIZER);
+        expect(resolved).toBeInstanceOf(ManagedPromptSectionSummarizer);
+        expect(resolved?.Key).toBe(MANAGED_PROMPT_SECTION_SUMMARIZER);
+    });
+
+    it('resolves a custom BaseSectionSummarizer from configuration and forwards PromptName and AIConfigurationID', async () => {
+        stubReads([row(C1, 1, 'Retention', LONG, 4)]);
+        const record = chunkRecord(C1);
+        const outcome = await new SectionSummaryStage().Run(
+            record,
+            context({
+                Configuration: {
+                    SectionSummaries: {
+                        SummarizerKey: 'CustomTestSummarizer',
+                        PromptName: 'Custom Summary Prompt',
+                        AIConfigurationID: '22222222-2222-2222-2222-222222222222',
+                    },
+                },
+            }),
+        );
+
+        expect(outcome.Status).toBe('Complete');
+        expect(customRequests).toHaveLength(1);
+        expect(customRequests[0].PromptName).toBe('Custom Summary Prompt');
+        expect(customRequests[0].AIConfigurationID).toBe('22222222-2222-2222-2222-222222222222');
+        expect(record.GetExtension('SectionSummary', 'summarizerKey')).toBe('CustomTestSummarizer');
+        expect(record.GetExtension('SectionSummary.CustomTestSummarizer', 'mode')).toBe('custom');
+        const cols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        expect(cols?.Description).toBe('Custom summary for Retention');
+        expect(cols?.LastSummarizedAt).toBeInstanceOf(Date);
+    });
+
+    it('throws FatalStageError when configured SummarizerKey is not registered', async () => {
+        stubReads([row(C1, 1, 'Retention', LONG, 4)]);
+        await expect(
+            new SectionSummaryStage().Run(
+                chunkRecord(C1),
+                context({ Configuration: { SectionSummaries: { SummarizerKey: 'MissingSummarizer' } } }),
+            ),
+        ).rejects.toThrow(FatalStageError);
+    });
 });
 
 describe('which chunks are summarized', () => {
-    it('summarizes a section on its first chunk, reading the whole section', async () => {
+    it('summarizes a section on its first chunk, reading the whole section and stamping LastSummarizedAt', async () => {
         stubReads([row(C1, 1, 'Retention', LONG, 4), row(C2, 2, 'Retention', 'More rules.', 5), row(C3, 3, 'Appeals', LONG, 6)]);
         const summarizer = new RecordingSummarizer();
         const record = chunkRecord(C1);
@@ -77,7 +161,9 @@ describe('which chunks are summarized', () => {
         expect(summarizer.Requests[0].SectionText).toContain('More rules.');
         expect(summarizer.Requests[0].PageRange).toBe('4-5');
         expect(summarizer.Requests[0].DocumentName).toBe('Member Handbook');
-        expect(record.GetExtension<Record<string, unknown>>('Pipeline', 'columns')).toEqual({ Description: 'How long member records are kept.' });
+        const cols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        expect(cols?.Description).toBe('How long member records are kept.');
+        expect(cols?.LastSummarizedAt).toBeInstanceOf(Date);
         expect(record.GetExtension('SectionSummary', 'promptRunID')).toBe('RUN-1');
     });
 
@@ -161,9 +247,111 @@ describe('outcomes that write nothing', () => {
     });
 });
 
+describe('SegmentStage opt-in handoff to SectionSummary', () => {
+    const markdownDoc = 'Cover blurb before headings.\n\n# Policies\nAll members follow policies.\n\n## Retention\nKeep records for 24 months.';
+
+    it('leaves SummaryStatus unset by default when SectionSummaries.Enabled is not true', async () => {
+        const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/doc', ITEM));
+        item.Propose('Text', markdownDoc, 8, 'Extract');
+        const outcome = await new SegmentStage().Run(item, context());
+        expect(outcome.Status).toBe('Complete');
+        expect(item.Children.length).toBeGreaterThanOrEqual(2);
+        for (const chunk of item.Children) {
+            const cols = chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+            expect(cols.SummaryStatus).toBeUndefined();
+            expect(chunk.GetExtension('Pipeline', 'summaryStatus')).toBeUndefined();
+        }
+    });
+
+    it('sets SummaryStatus = Pending on headed chunks only when SectionSummaries.Enabled is true', async () => {
+        const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/doc', ITEM));
+        item.Propose('Text', markdownDoc, 8, 'Extract');
+        const outcome = await new SegmentStage().Run(
+            item,
+            context({ Configuration: { SectionSummaries: { Enabled: true } } }),
+        );
+        expect(outcome.Status).toBe('Complete');
+        const headed = item.Children.filter((c) => Boolean(c.GetExtension<string>('Pipeline', 'segmentTitle')));
+        const untitled = item.Children.filter((c) => !c.GetExtension<string>('Pipeline', 'segmentTitle'));
+        expect(headed.length).toBeGreaterThanOrEqual(2);
+        for (const chunk of headed) {
+            expect(chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.SummaryStatus).toBe('Pending');
+            expect(chunk.GetExtension('Pipeline', 'summaryStatus')).toBe('Pending');
+        }
+        for (const chunk of untitled) {
+            expect(chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.SummaryStatus).toBeUndefined();
+        }
+    });
+});
+
+describe('WorkingRecordCommitter SummaryStatus semantics', () => {
+    const CHUNK_FIELDS = [
+        'ID', 'ContentItemID', 'Text', 'Description', 'TaggingStatus', 'EmbeddingStatus',
+        'SummaryStatus', 'LastSummarizedAt', 'DeleteStatus', 'RetryCount', 'RetryAfter', 'FieldConfidence',
+    ];
+
+    function committerOver(stored: Record<string, unknown>): WorkingRecordCommitter {
+        const target: Record<string, unknown> = {
+            Fields: CHUNK_FIELDS.map((Name) => ({ Name })),
+            InnerLoad: async () => true,
+            Save: async () => true,
+            NewRecord: () => {},
+        };
+        const entityRow = new Proxy(target, {
+            get: (t, prop: string) => (prop in t ? t[prop] : stored[prop]),
+            set: (t, prop: string, value: unknown) => {
+                if (prop in t) {
+                    t[prop] = value;
+                } else {
+                    stored[prop] = value;
+                }
+                return true;
+            },
+        });
+        return new WorkingRecordCommitter({ GetEntityObject: async () => entityRow } as never, {} as never);
+    }
+
+    it('commits SummaryStatus, Description, and LastSummarizedAt and clears retry schedule', async () => {
+        const stored: Record<string, unknown> = {
+            ID: C1, SummaryStatus: 'Pending', Description: null, LastSummarizedAt: null, RetryCount: 2, RetryAfter: new Date(),
+        };
+        const rec = chunkRecord(C1);
+        const now = new Date();
+        rec.SetExtension('Pipeline', 'columns', { Description: 'Short summary.', LastSummarizedAt: now });
+
+        const result = await committerOver(stored).Commit(rec, 'SummaryStatus', 'Complete', true);
+        expect(stored.SummaryStatus).toBe('Complete');
+        expect(stored.Description).toBe('Short summary.');
+        expect(stored.LastSummarizedAt).toBe(now);
+        expect(stored.RetryCount).toBe(0);
+        expect(stored.RetryAfter).toBeNull();
+        expect(result.ColumnsWritten).toEqual(expect.arrayContaining(['Description', 'LastSummarizedAt', 'SummaryStatus']));
+    });
+
+    it('leaves SummaryStatus NULL on opted-out chunks when completion signal runs', async () => {
+        const stored: Record<string, unknown> = {
+            ID: C1, TaggingStatus: 'Pending', EmbeddingStatus: 'Pending', SummaryStatus: null,
+        };
+        const rec = chunkRecord(C1);
+        rec.MarkComplete();
+
+        await committerOver(stored).Commit(rec, 'TaggingStatus', 'Complete', true);
+        expect(stored.EmbeddingStatus).toBe('Skipped');
+        expect(stored.SummaryStatus).toBeNull();
+    });
+
+    it('blocks custom Columns from overwriting SummaryStatus or LastSummarizedAt', async () => {
+        const stored: Record<string, unknown> = { ID: C1, SummaryStatus: null };
+        const rec = chunkRecord(C1);
+        rec.SetExtension('Pipeline', 'customColumns', { SummaryStatus: 'Complete' });
+        await expect(committerOver(stored).Commit(rec, 'EmbeddingStatus', 'Complete', true)).rejects.toThrow(/owned by the pipeline framework/);
+    });
+});
+
 describe('CleanSectionSummary', () => {
     it('strips quotes and emphasis and collapses whitespace', () => {
         expect(CleanSectionSummary('"Explains **how long**\n records are kept."')).toBe('Explains how long records are kept.');
+        expect(CleanSectionSummary("   '''Nested quotes'''   ")).toBe('Nested quotes');
     });
 
     it('turns NONE and empty replies into null', () => {

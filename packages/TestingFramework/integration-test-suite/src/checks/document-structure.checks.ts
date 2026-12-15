@@ -19,13 +19,14 @@
  * section-summary MODEL CALL (`ManagedPromptSectionSummarizer.Summarize`, stubbed so the tier needs no
  * API key). Everything else is the shipped code: the extractor, the segmenter, the stages and their
  * record process filter, the committer, both actions through `ActionEngineServer`, the graph engine
- * and the Document Structure graph's foreign-key providers.
+ * and a per-content-source Document Structure graph's scoped foreign-key providers.
  *
  * WHAT IS PINNED: DS1 the PDF's pages and bookmarks survive extraction and segmentation (16 chunks,
  * the right page, title and parent on each); DS2 Get Document Outline numbers the sections, nests them
  * and widens a parent's pages over its subsections; DS3 Read Document Section reads by section, by page
- * range, and in parts with ContinueAfterChunkID; DS4 the Document Structure graph walks item →
- * sections → subsections (one Contains edge into each of the 16 chunks) and drops a deleted chunk; DS5 the shipped Section Summary process selects
+ * range, and in parts with ContinueAfterChunkID; DS4 a per-source Document Structure graph walks item →
+ * sections → subsections (one Contains edge into each of the 16 chunks), isolates other Content Sources,
+ * and drops a deleted chunk; DS5 the shipped Section Summary process selects
  * the source's titled chunks, writes each summary once, and the outline shows it; DS6 every world-model
  * question's expected section and pages match what was extracted, and the retrieval benchmark runs over
  * the real chunks.
@@ -45,10 +46,13 @@ import {
     type LocatorFetchRequest,
     type LocatorFetchResponse,
     type OutlineChunkRow,
+    type SectionSummaryRequest,
+    type SectionSummaryResult,
 } from '@memberjunction/content-pipeline-base';
 import { AutotagBase } from '@memberjunction/content-autotagging';
 import {
     BuildDocumentRetrievalCorpus,
+    EnsureContentSourceDocumentStructureGraph,
     FormatDocumentRetrievalReport,
     LoadContentPipelineExtractors,
     LoadContentPipelineStages,
@@ -58,8 +62,6 @@ import {
     PipelineProcessor,
     RunDocumentRetrievalBenchmark,
     type RetrievalCorpusChunk,
-    type SectionSummaryRequest,
-    type SectionSummaryResult,
 } from '@memberjunction/content-pipeline';
 import { LoadDocumentOutlineActions, type OutlineSectionOutput } from '@memberjunction/core-actions';
 import { GraphEngine, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
@@ -78,7 +80,6 @@ const BUNDLE = 'document-structure';
 const MARKER = '(mj-integration-test — safe to delete)';
 const DRIVER_KEY = 'IT-DocumentStructureSource';
 const HANDBOOK_URL = 'it-docstruct://cwrs/org-handbook-cwrs-volunteer-facility.pdf';
-const STRUCTURE_GRAPH = 'Document Structure';
 const SECTION_SUMMARY_PROCESS = 'Content Pipeline — Section Summary';
 
 /** The handbook bytes the source serves; set in Setup. */
@@ -108,6 +109,9 @@ interface BundleState {
     SkipReason: string;
     ModelID: string;
     Prefix: string;
+    ContentTypeID: string;
+    SourceTypeID: string;
+    FileTypeID: string;
     SourceID: string;
     ItemID: string;
     Created: { entity: string; id: string }[];
@@ -177,6 +181,9 @@ async function buildFixture(ctx: IntegrationCheckContext): Promise<void> {
         e.ForceDiscovery = true;
         e.Configuration = JSON.stringify({ SectionSummaries: { Enabled: true } });
     });
+    S.ContentTypeID = contentType.ID;
+    S.SourceTypeID = sourceType.ID;
+    S.FileTypeID = fileType.ID;
     S.SourceID = source.ID;
     await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
     await AIEngineBase.Instance.Config(true, ctx.User, ctx.Provider);
@@ -282,7 +289,9 @@ export const DocumentStructureChecks: NamedCheck[] = [
             const byTitle = (t: string) => chunks.find((c) => c.SegmentTitle === t)!;
             Assert(UUIDsEqual(byTitle('Orientation Schedule').ParentChunkID ?? '', byTitle('Volunteer Onboarding').ID), 'a subsection points at its section');
             AssertEqual(byTitle('Animal Handling').ParentChunkID, null, 'a top-level section has no parent');
-            console.log(`      → DS1: ${chunks.length} chunks over 11 pages, 15 headed sections, parents set`);
+            AssertEqual(chunks[0].SummaryStatus, null, 'the untitled cover chunk is not queued for Section Summary');
+            Assert(chunks.slice(1).every((c) => c.SummaryStatus === 'Pending'), 'Segment queued all 15 headed chunks with SummaryStatus = Pending');
+            console.log(`      → DS1: ${chunks.length} chunks over 11 pages, 15 headed sections (SummaryStatus=Pending), parents set`);
         },
     },
     {
@@ -351,19 +360,94 @@ export const DocumentStructureChecks: NamedCheck[] = [
     },
     {
         Id: `${BUNDLE}.DS4`,
-        Name: 'DS4: the Document Structure graph walks item → sections → subsections as Contains edges and drops a deleted chunk',
+        Name: 'DS4: a per-source Document Structure graph walks item → sections → subsections as Contains edges, isolates other sources, and drops a deleted chunk',
         RequiresMutation: true,
         Fn: async (ctx): Promise<void> => {
             guardSkip();
-            await GraphEngine.Instance.Config(false, ctx.User, ctx.Provider);
+            const provisioned = await EnsureContentSourceDocumentStructureGraph(
+                { ContentSourceID: S.SourceID, ContentSourceName: `${S.Prefix}-src` },
+                ctx.User,
+                ctx.Provider,
+            );
+            // Register parent before children so Teardown's reverse-order deletion removes providers/links before the graph.
+            S.Created.push({ entity: 'MJ: Graphs', id: provisioned.Graph.ID });
+            for (const p of provisioned.Providers) {
+                S.Created.push({ entity: 'MJ: Graph Edge Providers', id: p.ID });
+            }
+            for (const link of provisioned.Links) {
+                S.Created.push({ entity: 'MJ: Graph Links', id: link.ID });
+            }
+            AssertEqual(provisioned.Created, true, 'a fresh per-source Document Structure graph is created');
+            AssertEqual(provisioned.Providers.length, 2, 'the graph registers Document Sections and Subsections providers');
+            AssertEqual(provisioned.Links.length, 1, 'the graph links to its owning Content Source');
+
+            const reused = await EnsureContentSourceDocumentStructureGraph(
+                { ContentSourceID: S.SourceID, ContentSourceName: `${S.Prefix}-src` },
+                ctx.User,
+                ctx.Provider,
+            );
+            AssertEqual(reused.Created, false, 'second provisioning call reuses the existing per-source graph');
+            Assert(UUIDsEqual(reused.Graph.ID, provisioned.Graph.ID), 'idempotent lookup returns the exact same graph');
+
+            const graphName = provisioned.Graph.Name;
             const seed = { EntityName: 'MJ: Content Items', RecordID: S.ItemID };
-            const walk = () => GraphEngine.Instance.Subgraph(STRUCTURE_GRAPH, [seed], { Depth: 2, Direction: 'Out', EdgeTypes: ['Contains'], MaxNodes: 100 }, ctx.User, ctx.Provider);
+            const walk = () => GraphEngine.Instance.Subgraph(graphName, [seed], { Depth: 2, Direction: 'Out', EdgeTypes: ['Contains'], MaxNodes: 100 }, ctx.User, ctx.Provider);
             const before = await walk();
             Assert(!before.Message, `the graph is readable: ${before.Message}`);
             AssertEqual(before.Edges.length, 16, 'one edge into every chunk: seven top-level sections under the item, nine subsections under their sections');
             Assert(before.Edges.every((e) => e.TypeName === 'Contains' && e.Origin === 'Derived'), 'every edge is a derived Contains edge');
             const fromItem = before.Edges.filter((e) => UUIDsEqual(e.Source.RecordID, S.ItemID));
             AssertEqual(fromItem.length, 7, 'the item contains its seven top-level sections');
+
+            // Cross-source isolation: a second Content Source's item and chunks must yield zero edges on the first source's graph.
+            const otherSource = await create<MJContentSourceEntity>(ctx, 'MJ: Content Sources', (e) => {
+                e.Name = `${S.Prefix}-other-src ${MARKER}`;
+                e.ContentTypeID = S.ContentTypeID;
+                e.ContentSourceTypeID = S.SourceTypeID;
+                e.ContentFileTypeID = S.FileTypeID;
+                e.URL = 'it-docstruct://other-source';
+                e.ForceDiscovery = false;
+            });
+            const otherItem = await create<MJContentItemEntity>(ctx, 'MJ: Content Items', (e) => {
+                e.ContentSourceID = otherSource.ID;
+                e.ContentTypeID = S.ContentTypeID;
+                e.ContentSourceTypeID = S.SourceTypeID;
+                e.ContentFileTypeID = S.FileTypeID;
+                e.Name = `${S.Prefix}-other-item ${MARKER}`;
+                e.URL = 'it-docstruct://other-source/doc.pdf';
+                e.Text = '# Other Top\n\n## Other Sub\n\nIsolated content.';
+                e.Checksum = `${S.Prefix}-other-checksum`;
+            });
+            const otherTopChunk = await create<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', (e) => {
+                e.ContentItemID = otherItem.ID;
+                e.Sequence = 0;
+                e.SegmentTitle = 'Other Top';
+                e.Text = 'Isolated top-level section.';
+            });
+            await create<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', (e) => {
+                e.ContentItemID = otherItem.ID;
+                e.ParentChunkID = otherTopChunk.ID;
+                e.Sequence = 1;
+                e.SegmentTitle = 'Other Sub';
+                e.Text = 'Isolated subsection.';
+            });
+
+            const otherItemWalk = await GraphEngine.Instance.Subgraph(
+                graphName,
+                [{ EntityName: 'MJ: Content Items', RecordID: otherItem.ID }],
+                { Depth: 2, Direction: 'Out', EdgeTypes: ['Contains'], MaxNodes: 100 },
+                ctx.User,
+                ctx.Provider,
+            );
+            AssertEqual(otherItemWalk.Edges.length, 0, 'cross-source item returns zero edges on the first source graph');
+            const otherChunkWalk = await GraphEngine.Instance.Subgraph(
+                graphName,
+                [{ EntityName: 'MJ: Content Item Chunks', RecordID: otherTopChunk.ID }],
+                { Depth: 1, Direction: 'Out', EdgeTypes: ['Contains'], MaxNodes: 100 },
+                ctx.User,
+                ctx.Provider,
+            );
+            AssertEqual(otherChunkWalk.Edges.length, 0, 'cross-source subsection walk returns zero edges on the first source graph');
 
             const chunks = await liveChunks(ctx);
             const pool = chunks.find((c) => c.SegmentTitle === 'Pool Water Quality')!;
@@ -378,7 +462,7 @@ export const DocumentStructureChecks: NamedCheck[] = [
                 pool.DeleteStatus = null;
                 Assert(await pool.Save(), `restore: ${pool.LatestResult?.CompleteMessage}`);
             }
-            console.log(`      → DS4: ${before.Edges.length} Contains edges; a deleted chunk leaves the graph and the outline`);
+            console.log(`      → DS4: ${before.Edges.length} Contains edges on per-source graph; cross-source isolated; deleted chunk leaves graph and outline`);
         },
     },
     {
@@ -401,6 +485,12 @@ export const DocumentStructureChecks: NamedCheck[] = [
             Assert(checksRequest!.SectionText.includes('valid for 24 months'), "and given the section's own text");
 
             AssertEqual((await selected()).length, 0, 'summarized chunks leave the selection');
+            const after = await liveChunks(ctx);
+            AssertEqual(after[0].SummaryStatus, null, 'the untitled cover chunk remains SummaryStatus = NULL');
+            Assert(
+                after.slice(1).every((c) => c.SummaryStatus === 'Complete' && c.LastSummarizedAt != null),
+                'all 15 headed chunks settled to SummaryStatus = Complete with LastSummarizedAt stamped',
+            );
             await run(ctx, ['SectionSummary'], before.map((c) => c.ID), options);
             AssertEqual(S.SummaryRequests.length, 15, 'a second run calls the model for nothing');
 
@@ -446,7 +536,7 @@ for (const check of DocumentStructureChecks) {
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
-        S = { Skip: false, SkipReason: '', ModelID: '', Prefix: `mj-ds-${Date.now()}`, SourceID: '', ItemID: '', Created: [], SummaryRequests: [] };
+        S = { Skip: false, SkipReason: '', ModelID: '', Prefix: `mj-ds-${Date.now()}`, ContentTypeID: '', SourceTypeID: '', FileTypeID: '', SourceID: '', ItemID: '', Created: [], SummaryRequests: [] };
         LoadContentPipelineStages();
         LoadContentPipelineExtractors();
         LoadDocumentOutlineActions();

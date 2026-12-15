@@ -45,7 +45,7 @@ outside a server, call `RegisterPipelineWorkType()` and `LoadContentPipelineStag
 | Extract | Content Item | Detection rules from `MJ: Content File Types`; `AccessResolver` + the driver's `Fetch` or `HttpGet`; `@memberjunction/document-parsing`; SHA-256 content checksum reconciliation; durable copies through `FileStorageEngine.UploadFile` |
 | Tag | Content Item | `BaseContentClassifier` registry (`ClassifierKey`), defaulting to `ManagedPromptClassifier` wrapping the shared Content Autotagging prompt (`ContentAutotagPrompt`), plus `DecisionTaxonomyClassifier` (`ClassifierKey: 'DecisionTaxonomy'`, `SupportsMedia = true`) for single-pass multimodal (video, audio, image, PDF, text) taxonomy classification, closed-set attributes, triage flags, and shadow evaluation (`ShadowDecisionClassifier: true`) via `AIDecisionRunner` / `GeminiDecision`; media loaded through `ContentMediaLoader`; tags promoted through `TagEngine` |
 | Segment | Content Item | `@memberjunction/ai-segmentation` (`SegmenterKey`); with no key configured, headed text goes to `StructuralText` and paged text without headings to `PagedContent` (see [Document structure](#document-structure-pages-headings-and-section-summaries)) |
-| SectionSummary | Content Item Chunk | `ManagedPromptSectionSummarizer` (the `Content Section Summary` managed prompt) and `BuildDocumentOutline` from `content-pipeline-base`; writes `Description` on each section's first chunk |
+| SectionSummary | Content Item Chunk | `BaseSectionSummarizer` registry (`SummarizerKey`, default `ManagedPrompt` → `ManagedPromptSectionSummarizer` running `Content Section Summary`) and `BuildDocumentOutline` from `content-pipeline-base`; opt-in via `SummaryStatus = 'Pending'` (seeded by `Segment`), writes `Description` + `LastSummarizedAt` on each section's first chunk |
 | Embed / Delete | Chunk or Item | `ContentVectorInfrastructure` (shared with the autotagger) for index, model, credential and namespace; `AIEmbeddingRunner`; the vector providers |
 | Graph | Content Item | `ResolveGraphOverlayConfig` (`ContentSource.GraphID` + `Configuration.GraphOverlay`), model-backed `ManagedPromptConceptSynthesizer` (`Graph Concept Extraction` managed prompt via `AIPromptRunner` + `AIConfigurationID`), `ValidateModelExtractionOutput` (prompt-injection safe, `Status = 'Proposed'`, edge-type endpoint checks, no document tags in `Synonyms`), SHA-256 section caching (`MJ: Content Item Attributes`), `MaxCostPerRunUSD` cap, full heading paths on each section (`ApplyFullHeadingPaths`), and `Outcome.Skipped` when unconfigured so upstream ingestion & vectorization still complete. See the **[Canon-First Methodology & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md)** |
 
@@ -88,20 +88,27 @@ their heading, and an item's chunks form an outline (`BuildDocumentOutline` in `
   cleaner does not flatten the headings the segmenter needs. Every segmenter splits at page breaks and stamps
   `PageNumber` on each chunk.
 - **Section summaries (opt-in).** `SectionSummaryStage` (`SectionSummary`, runs over `MJ: Content Item
-  Chunks`) summarizes each section and writes the summary to `Description` on the section's first chunk. It
-  skips, without a model call: chunks that already have a summary, continuation chunks, items without
-  headings, and sections shorter than `MinSectionCharacters`. A dry run (`IsTest`) calls no model. The
-  summarizer is an `ISectionSummarizer`; the default, `ManagedPromptSectionSummarizer`, runs the
-  `Content Section Summary` prompt, which answers `NONE` when a section has nothing to summarize.
-  Re-segmenting makes new chunks, so a changed section is summarized again.
+  Chunks`, `StatusField = 'SummaryStatus'`) summarizes each section and writes `Description` and
+  `LastSummarizedAt` onto the section's first chunk. `SegmentStage` leaves `SummaryStatus` `NULL` unless
+  `SectionSummaries.Enabled` is `true` in the configuration cascade, in which case headed chunks start
+  `'Pending'`. Continuation chunks, items without headings, chunks that already have a summary, sections
+  shorter than `MinSectionCharacters`, and empty/`NONE` replies settle to `SummaryStatus = 'Skipped'` without
+  re-polling. A dry run (`IsTest`) calls no model. Summarization delegates to a registered
+  `BaseSectionSummarizer` (`SummarizerKey`); the default, `ManagedPromptSectionSummarizer` (`'ManagedPrompt'`),
+  runs the `Content Section Summary` prompt (overridable via `PromptName` / `AIConfigurationID`). Re-segmenting
+  mints new chunks, so a changed section is summarized again.
 
-  The `Content Pipeline — Section Summary` record process selects chunks with no `Description`, a
-  `SegmentTitle` and no `DeleteStatus`, whose item finished segmentation and whose Content Source sets
-  `Configuration.SectionSummaries.Enabled` to `true`. Settings go in its `Configuration.Options`, at the top
-  level or under `SectionSummaries`:
+  The `Content Pipeline — Section Summary` record process selects `(SummaryStatus = 'Pending') AND
+  (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())`. Settings layer across
+  `ContentSourceType → ContentType → ContentSource.Settings → ContentSource.Configuration → Run.Configuration`
+  under `SectionSummaries` (or top-level in Record Process `Options`):
 
   | Option | Default | Meaning |
   |---|---|---|
+  | `Enabled` | `false` | Opt-in switch (`SectionSummaries.Enabled`); `Segment` sets `SummaryStatus = 'Pending'` on headed chunks |
+  | `SummarizerKey` | `'ManagedPrompt'` | Registered `BaseSectionSummarizer` driver key |
+  | `PromptName` | `'Content Section Summary'` | Managed prompt executed by `ManagedPromptSectionSummarizer` |
+  | `AIConfigurationID` | `null` | Optional `MJ: AI Configurations` ID selecting the model tier |
   | `MinSectionCharacters` | 400 | Shorter sections are skipped; the outline preview already shows them whole |
   | `MaxInputCharacters` | 12000 | How much of the section the model reads |
   | `MaxWords` | 60 | The summary's word budget |

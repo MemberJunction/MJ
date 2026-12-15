@@ -1620,7 +1620,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/content-pipeline (29 classes)
+// @memberjunction/content-pipeline (31 classes)
 import {
     ArchiveExtractor,
     BrowserLoginAccessDriver,
@@ -1640,11 +1640,13 @@ import {
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
     PresentationExtractor,
+    SectionSummaryStage,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
@@ -1967,7 +1969,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (235 classes)
+// @memberjunction/core-actions (237 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -2054,6 +2056,7 @@ import {
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
+    GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
@@ -2139,6 +2142,7 @@ import {
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
+    ReadDocumentSectionAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -3484,11 +3488,13 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
+    ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
     PdfExtractor,
     PlainTextExtractor,
     PresentationExtractor,
+    SectionSummaryStage,
     SegmentStage,
     SettleItemEmbeddingStage,
     SpreadsheetExtractor,
@@ -3515,12 +3521,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     EmailUtilityMailboxExtension,
     SlackMessagingExtension,
     TeamsMessagingExtension,
-    ActionLogRetentionScheduledJobDriver,
-    ActionScheduledJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ActionLogRetentionScheduledJobDriver,
+    ActionScheduledJobDriver,
     AgentRunSweepScheduledJobDriver,
     AgentScheduledJobDriver,
     EvaluateSampledAgentRunsDriver,
@@ -3719,12 +3725,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioAgentEvalDriver,
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
-    PredictiveStudioCreateScoringProcessServerOperation,
-    PredictiveStudioGetModelEvidenceServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioCreateScoringProcessServerOperation,
+    PredictiveStudioGetModelEvidenceServerOperation,
     PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
     PredictiveStudioModelDevAgent,
@@ -3850,6 +3856,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
+    GetDocumentOutlineAction,
     GetDownloadUrlAction,
     GetEntityDetailsAction,
     GetEntityListAction,
@@ -3922,13 +3929,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MoveObjectAction,
     MutateGovernedArtifactAction,
     OAuthFlowAction,
-    ObjectExistsAction,
-    OpenAgentChannelAction,
-    PDFExtractorAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ObjectExistsAction,
+    OpenAgentChannelAction,
+    PDFExtractorAction,
     ParallelExecuteAction,
     PasswordStrengthAction,
     PerplexitySearchAction,
@@ -3939,6 +3946,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ProposeCanonRetrospectivesAction,
     QRCodeAction,
     ReadConnectedChatMessagesAction,
+    ReadDocumentSectionAction,
     ReadRSSFeedAction,
     ReembedLocalVectorsAction,
     RefreshAndSnapshotArtifactAction,
@@ -4081,7 +4089,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1733;
+export const CLASS_REGISTRATIONS_COUNT = 1737;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

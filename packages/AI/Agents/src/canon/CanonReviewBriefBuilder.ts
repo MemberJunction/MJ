@@ -304,7 +304,7 @@ function formatScorePercent(score: number | null): string {
 /** Renders a located evidence passage on one line with the supporting quote in bold. */
 function renderHighlightMarkdown(highlight: CanonReviewBriefEvidenceHighlight): string {
     const oneLine = (text: string) => text.replace(/\s+/g, ' ');
-    const match = oneLine(highlight.Match).trim().replace(/\*/g, '\\*');
+    const match = oneLine(highlight.Match).trim().replace(/\\/g, '\\\\').replace(/\*/g, '\\*');
     return `${oneLine(highlight.Before).trimStart()}**${match}**${oneLine(highlight.After).trimEnd()} _(evidence ${highlight.Status.toLowerCase()} match)_`;
 }
 

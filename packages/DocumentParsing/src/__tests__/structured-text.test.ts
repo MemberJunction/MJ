@@ -29,4 +29,21 @@ describe('HtmlToStructuredText', () => {
         expect(HtmlToStructuredText('<table><tr><td>Species</td><td>Days</td></tr><tr><td>Otter</td><td>30</td></tr></table>').Text)
             .toBe('Species\tDays\n\nOtter\t30');
     });
+
+    it('drops script and style blocks completely', () => {
+        const result = HtmlToStructuredText('<style>p { color: red; }</style><p>Keep</p><script>alert("x")</script><p>This</p>');
+        expect(result.Text).toBe('Keep\n\nThis');
+    });
+
+    it('handles repeated style fragments in linear time without backtracking', () => {
+        const unclosed = '<style'.repeat(10_000) + 'unclosed';
+        expect(HtmlToStructuredText(unclosed).Text).toBe('');
+        const closed = '<style'.repeat(10_000) + '></style><p>Safe text</p>';
+        expect(HtmlToStructuredText(closed).Text).toBe('Safe text');
+    });
+
+    it('does not reconstruct a script tag from nested tag fragments', () => {
+        const result = HtmlToStructuredText('<scr<script>alert(1)</script>ipt>');
+        expect(result.Text.toLowerCase()).not.toContain('<script');
+    });
 });

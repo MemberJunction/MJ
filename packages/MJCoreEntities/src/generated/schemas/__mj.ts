@@ -19913,6 +19913,23 @@ export const MJContentItemChunkSchema = /* @__PURE__ */ deferredEntitySchema(() 
         * * Display Name: Retry After
         * * SQL Data Type: datetimeoffset
         * * Description: The earliest time a content pipeline stage may pick this chunk up again, after a Retry outcome. Every pipeline Record Process skips the chunk until then. NULL means no wait.`),
+    SummaryStatus: z.union([z.literal('Complete'), z.literal('Failed'), z.literal('Pending'), z.literal('Processing'), z.literal('Skipped')]).nullable().describe(`
+        * * Field Name: SummaryStatus
+        * * Display Name: Summary Status
+        * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+        * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.`),
+    LastSummarizedAt: z.date().nullable().describe(`
+        * * Field Name: LastSummarizedAt
+        * * Display Name: Last Summarized At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.`),
     ContentItem: z.string().nullable().describe(`
         * * Field Name: ContentItem
         * * Display Name: Content Item Name

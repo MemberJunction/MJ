@@ -60031,6 +60031,39 @@ export class MJContentItemChunkEntity extends BaseEntity<MJContentItemChunkEntit
     }
 
     /**
+    * * Field Name: SummaryStatus
+    * * Display Name: Summary Status
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+    * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.
+    */
+    get SummaryStatus(): 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null {
+        return this.Get('SummaryStatus');
+    }
+    set SummaryStatus(value: 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null) {
+        this.Set('SummaryStatus', value);
+    }
+
+    /**
+    * * Field Name: LastSummarizedAt
+    * * Display Name: Last Summarized At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.
+    */
+    get LastSummarizedAt(): Date | null {
+        return this.Get('LastSummarizedAt');
+    }
+    set LastSummarizedAt(value: Date | null) {
+        this.Set('LastSummarizedAt', value);
+    }
+
+    /**
     * * Field Name: ContentItem
     * * Display Name: Content Item Name
     * * SQL Data Type: nvarchar(250)
@@ -62483,6 +62516,13 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      */
     GraphOverlay?: MJContentSourceEntity_IContentSourceGraphOverlayConfig;
     /**
+     * Optional Section Summary configuration for the Content Pipeline `SectionSummary` stage
+     * (`@RegisterClass(BasePipelineStage, 'SectionSummary')`). Opt-in: when `Enabled` is true,
+     * `SegmentStage` sets `SummaryStatus = 'Pending'` on headed chunks so the Section Summary
+     * process writes a short summary onto each section's first chunk (`Description`).
+     */
+    SectionSummaries?: MJContentSourceEntity_IContentSourceSectionSummaryConfig;
+    /**
      * Optional artifact indexing for a push-only (`Upload`) source. When set, the Content Pipeline's
      * `ArtifactGraphIndexer` pushes the latest version of every artifact of these types into this
      * source as it is saved, one Content Item per artifact, linked to the `MJ: Artifacts` record
@@ -62490,6 +62530,27 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      * the documents into a graph.
      */
     Artifacts?: MJContentSourceEntity_IContentSourceArtifactsConfiguration;
+}
+
+/**
+ * Per-source Section Summary configuration for the Content Pipeline `SectionSummary` stage.
+ * Opt-in (`Enabled: true`), with pluggable `BaseSectionSummarizer` driver selection.
+ */
+export interface MJContentSourceEntity_IContentSourceSectionSummaryConfig {
+    /** Enable section summarization for headed chunks produced from this source. Default false. */
+    Enabled?: boolean;
+    /** ClassFactory key of the `BaseSectionSummarizer` driver. Default 'ManagedPrompt'. */
+    SummarizerKey?: string;
+    /** `MJ: AI Prompts` name used by the default `ManagedPrompt` summarizer. Default 'Content Section Summary'. */
+    PromptName?: string;
+    /** Optional `MJ: AI Configurations` ID selecting the model tier for summarization. */
+    AIConfigurationID?: string | null;
+    /** Sections shorter than this many characters are skipped without a model call. Default 400. */
+    MinSectionCharacters?: number;
+    /** Maximum section text characters handed to the summarizer. Default 12000. */
+    MaxInputCharacters?: number;
+    /** Target word budget for each generated summary. Default 60. */
+    MaxWords?: number;
 }
 
 /**

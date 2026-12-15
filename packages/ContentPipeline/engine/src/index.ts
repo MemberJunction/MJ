@@ -39,6 +39,7 @@ export * from './graph/CanonContradictionSweep.js';
 export * from './graph/CanonConceptProfileBuilder.js';
 export * from './graph/CanonUsageMeasuresProposer.js';
 export * from './graph/CanonSemanticConceptSearchProvider.js';
+export * from './graph/DocumentStructureGraphProvisioner.js';
 export * from './DecisionTaxonomyClassifier.js';
 export * from './ManagedPromptClassifier.js';
 export * from './ManagedPromptConceptSynthesizer.js';

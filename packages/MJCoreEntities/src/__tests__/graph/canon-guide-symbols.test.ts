@@ -313,7 +313,7 @@ const NON_TS_SCREAMING_SNAKE = new Set([
     'SG7',
     // Integration test and check IDs
     'IT201',
-    'IT237',
+    'IT239',
     'DS4',
     'W1B_24',
 ]);

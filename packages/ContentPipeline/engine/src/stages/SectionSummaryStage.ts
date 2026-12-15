@@ -1,82 +1,77 @@
 /**
  * @fileoverview {@link SectionSummaryStage}: writes a short summary of each document section onto the
- * section's first chunk (`MJ: Content Item Chunks.Description`), so document outlines can show what each
+ * section's first chunk (`MJ: Content Item Chunks.Description`), so document outlines show what each
  * section says.
  *
- * A section is a run of chunks under one heading (see `BuildDocumentOutline`). The stage runs per chunk:
- * the first chunk of a section gets the summary of the whole section's own text; every other chunk is
- * skipped. Chunks are recreated when an item is re-segmented, so a changed section loses its old
- * summary and is summarized again — the summary can never describe stale text.
+ * Runs over `Content Item Chunk`; ready when `SummaryStatus = 'Pending'`. Opt-in: `SegmentStage`
+ * leaves `SummaryStatus = NULL` unless the source/type/run sets `SectionSummaries.Enabled = true`,
+ * in which case headed chunks start `'Pending'`. A section is a run of chunks under one heading
+ * (see `BuildDocumentOutline`). The first chunk of each section receives the summary of the whole
+ * section's own text (`Description` + `LastSummarizedAt` + `SummaryStatus = 'Complete'`);
+ * continuation chunks, short sections, and empty replies settle to `SummaryStatus = 'Skipped'` so
+ * they are never re-polled. Re-segmenting an item mints fresh chunks, so changed sections are
+ * summarized again automatically.
  *
- * Opt-in, because every section costs one model call. The `Content Pipeline — Section Summary` record
- * process selects chunks only from Content Sources whose `Configuration.SectionSummaries.Enabled` is true,
- * and only from items whose text has headings: a document with no headings has no outline to annotate.
- *
- * Run settings, in the record process's `Configuration.Options` (either at the top level or under a
- * `SectionSummaries` object):
- * - `MinSectionCharacters` (default {@link DEFAULT_MIN_SECTION_CHARACTERS}): shorter sections are skipped;
- *   the outline's preview already shows all of them.
- * - `MaxInputCharacters` (default {@link DEFAULT_MAX_INPUT_CHARACTERS}): how much of the section the model reads.
- * - `MaxWords` (default {@link DEFAULT_MAX_SUMMARY_WORDS}): the summary's word budget.
+ * Summarization itself is delegated to a registered {@link BaseSectionSummarizer} resolved through
+ * the pipeline's configuration cascade:
+ * `ContentSourceType → ContentType → ContentSource.Settings → ContentSource.Configuration → Run.Configuration`
+ * (with optional per-record `Pipeline.summarizerKeyOverride`, defaulting to `'ManagedPrompt'`).
  *
  * @module @memberjunction/content-pipeline
  */
 
 import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { EscapeSQLString, IsPlainObject, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     BasePipelineStage,
+    BaseSectionSummarizer,
     BuildDocumentOutline,
     DocumentOutline,
+    FatalStageError,
     FindOutlineSection,
     OutlineChunkRow,
     Outcome,
+    ResolveSectionSummaryConfig,
+    ResolvedSectionSummaryConfig,
+    SectionSummaryRequest,
+    SectionSummaryResult,
     StageContext,
     StageDeclaration,
     StageOutcome,
+    TransientStageError,
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
-import { ISectionSummarizer, ManagedPromptSectionSummarizer } from '../ManagedPromptSectionSummarizer.js';
+import { ContentSourceConfigurationResolver } from '../ContentSourceConfigurationResolver.js';
+import { ManagedPromptSectionSummarizer } from '../ManagedPromptSectionSummarizer.js';
+import { ResolvePipelineRunScope } from '../PipelineProcessor.js';
+
+void ManagedPromptSectionSummarizer;
 
 /** The registered name. */
 export const SECTION_SUMMARY_STAGE = 'SectionSummary';
 
-/** Sections shorter than this are not summarized. */
-export const DEFAULT_MIN_SECTION_CHARACTERS = 400; // A paragraph or two; the outline preview already shows anything shorter whole
-
-/** How much of a section the model reads. */
-export const DEFAULT_MAX_INPUT_CHARACTERS = 12000; // About 3k tokens: enough for a long section on a cheap model, and a bounded cost per call
-
-/** The summary's word budget. */
-export const DEFAULT_MAX_SUMMARY_WORDS = 60; // One to three sentences; an outline of 100 sections stays readable
-
-/** Settings resolved for one run. */
-interface SectionSummarySettings {
-    MinSectionCharacters: number;
-    MaxInputCharacters: number;
-    MaxWords: number;
-}
-
-/** One item's chunks and outline, shared by every chunk of that item in a run. */
+/** One item's metadata, live chunks, and outline, shared by every chunk of that item in a run. */
 interface ItemOutline {
     Name: string;
+    ContentSourceID: string | null;
     Rows: UUIDMap<OutlineChunkRow>;
     Outline: DocumentOutline;
 }
 
-/** Summarizes document sections onto their first chunk. */
+/** Summarizes document sections onto their first chunk (`SummaryStatus`-driven, opt-in). */
 @RegisterClass(BasePipelineStage, SECTION_SUMMARY_STAGE)
 export class SectionSummaryStage extends BasePipelineStage {
     public readonly Name = SECTION_SUMMARY_STAGE;
     public readonly Entity: WorkingRecordEntity = 'Content Item Chunk';
-    public readonly StatusField = null;
+    public readonly StatusField = 'SummaryStatus';
 
-    /** Item outlines for the run in progress, keyed by the run's abort signal so runs never share them. */
-    private readonly outlinesByRun = new WeakMap<AbortSignal, UUIDMap<Promise<ItemOutline>>>();
+    /** Item outlines for the run in progress, keyed by the stable per-run scope token. */
+    private readonly outlinesByRun = new WeakMap<object, UUIDMap<Promise<ItemOutline>>>();
 
-    /** @param summarizer Overrides the default managed-prompt summarizer (tests, custom model paths). */
-    public constructor(private readonly summarizer?: ISectionSummarizer) {
+    /** @param summarizerOverride Optional driver override (for unit tests or programmatic injection). */
+    public constructor(private readonly summarizerOverride?: BaseSectionSummarizer) {
         super();
     }
 
@@ -84,8 +79,15 @@ export class SectionSummaryStage extends BasePipelineStage {
         return {
             Reads: ['Text'],
             Writes: [],
-            ReadsExtensions: ['Pipeline.contentItemID', 'Pipeline.description', 'Pipeline.segmentTitle'],
-            WritesExtensions: [`${SECTION_SUMMARY_STAGE}.promptRunID`],
+            ReadsExtensions: [
+                'Pipeline.contentItemID',
+                'Pipeline.contentSourceID',
+                'Pipeline.description',
+                'Pipeline.segmentTitle',
+                'Pipeline.summaryStatus',
+                'Pipeline.summarizerKeyOverride',
+            ],
+            WritesExtensions: [`${SECTION_SUMMARY_STAGE}.promptRunID`, `${SECTION_SUMMARY_STAGE}.summarizerKey`],
         };
     }
 
@@ -110,7 +112,9 @@ export class SectionSummaryStage extends BasePipelineStage {
         if (!section || !UUIDsEqual(section.SectionID, chunkID)) {
             return Outcome.Skipped('continues a section; the section is summarized on its first chunk');
         }
-        const settings = resolveSettings(context.Configuration);
+
+        const contentSourceID = item.ContentSourceID ?? record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
+        const settings = await this.resolveConfig(record, contentSourceID, context);
         const text = section.ChunkIDs.map((id) => item.Rows.Get(id)?.Text ?? '').join('\n\n').trim();
         if (text.length < settings.MinSectionCharacters) {
             return Outcome.Skipped(`section is shorter than ${settings.MinSectionCharacters} characters; its preview shows it whole`);
@@ -118,18 +122,45 @@ export class SectionSummaryStage extends BasePipelineStage {
         if (context.IsTest) {
             return Outcome.Complete('dry run: would summarize this section');
         }
-        const result = await this.Summarizer.Summarize({
+        if (context.Signal.aborted) {
+            return Outcome.Retry('cancelled before summarizing');
+        }
+
+        const summarizer = this.resolveSummarizer(settings.SummarizerKey);
+        const request: SectionSummaryRequest = {
             DocumentName: item.Name,
             HeadingPath: section.HeadingPath ?? '(text before the first heading)',
             PageRange: pageRange(section.StartPage, section.EndPage),
             SectionText: text.slice(0, settings.MaxInputCharacters),
             MaxWords: settings.MaxWords,
+            PromptName: settings.PromptName,
+            AIConfigurationID: settings.AIConfigurationID,
+            ContentSourceID: contentSourceID,
+            Configuration: context.Configuration,
             ContextUser: context.ContextUser,
             Provider: context.Provider,
             Signal: context.Signal,
-        });
+        };
+
+        let result: SectionSummaryResult;
+        try {
+            result = await this.summarize(summarizer, request);
+        } catch (error) {
+            if (context.Signal.aborted) {
+                return Outcome.Retry('cancelled during section summarization');
+            }
+            throw error;
+        }
+        if (context.Signal.aborted) {
+            return Outcome.Retry('cancelled during section summarization');
+        }
+
+        record.SetExtension(SECTION_SUMMARY_STAGE, 'summarizerKey', summarizer.Key);
         if (result.PromptRunID) {
             record.SetExtension(SECTION_SUMMARY_STAGE, 'promptRunID', result.PromptRunID);
+        }
+        for (const [key, value] of Object.entries(result.Extensions ?? {})) {
+            record.SetExtension(`${SECTION_SUMMARY_STAGE}.${summarizer.Key}`, key, value);
         }
         if (!result.Summary) {
             return Outcome.Skipped('the model found nothing to summarize in this section');
@@ -137,22 +168,115 @@ export class SectionSummaryStage extends BasePipelineStage {
         record.SetExtension('Pipeline', 'columns', {
             ...(record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {}),
             Description: result.Summary,
+            LastSummarizedAt: new Date(),
         });
-        return Outcome.Complete(`summarized '${section.Title ?? 'untitled section'}'`);
+        context.ReportProgress(`summarized '${section.Title ?? 'untitled section'}' via ${summarizer.Key}`);
+        return Outcome.Complete(`summarized '${section.Title ?? 'untitled section'}' via ${summarizer.Key}`);
     }
 
-    /** The summarizer this stage uses: the injected one, else the managed prompt. */
-    protected get Summarizer(): ISectionSummarizer {
-        return this.summarizer ?? (this.defaultSummarizer ??= new ManagedPromptSectionSummarizer());
+    /** Run the summarizer; unexpected driver errors retry unless the driver marks them fatal. */
+    private async summarize(
+        summarizer: BaseSectionSummarizer,
+        request: SectionSummaryRequest,
+    ): Promise<SectionSummaryResult> {
+        try {
+            return await summarizer.Summarize(request);
+        } catch (error) {
+            if (error instanceof FatalStageError || error instanceof TransientStageError) {
+                throw error;
+            }
+            throw new TransientStageError(
+                `Summarizing with '${summarizer.Key}' failed: ${error instanceof Error ? error.message : String(error)}`,
+                { cause: error },
+            );
+        }
     }
-    private defaultSummarizer?: ISectionSummarizer;
 
-    /** One read per item per run: every chunk of an item in the page shares it. */
+    /** Resolve the configured {@link BaseSectionSummarizer}, or use the injected override. */
+    private resolveSummarizer(key: string): BaseSectionSummarizer {
+        if (this.summarizerOverride) {
+            return this.summarizerOverride;
+        }
+        const resolved = BaseSectionSummarizer.Resolve(key);
+        if (!resolved) {
+            throw new FatalStageError(
+                `Section summarizer '${key}' is not registered. Check that the package registering it has been loaded.`,
+            );
+        }
+        return resolved;
+    }
+
+    /**
+     * Resolve settings across the canonical precedence order:
+     * `ContentSourceType → ContentType → ContentSource.Settings → ContentSource.Configuration → Run.Configuration → record override`.
+     */
+    private async resolveConfig(
+        record: WorkingRecord,
+        contentSourceID: string | null,
+        context: StageContext,
+    ): Promise<ResolvedSectionSummaryConfig> {
+        const recordOverrideKey = this.recordSummarizerKeyOverride(record);
+        const overrideLayer = recordOverrideKey ? { SectionSummaries: { SummarizerKey: recordOverrideKey } } : undefined;
+        if (!contentSourceID) {
+            return ResolveSectionSummaryConfig(context.Configuration, overrideLayer);
+        }
+        const layers = await this.loadSourceConfigLayers(contentSourceID, context);
+        return ResolveSectionSummaryConfig(
+            layers.SourceType,
+            layers.ContentType,
+            layers.SourceSettings,
+            layers.Source,
+            context.Configuration,
+            overrideLayer,
+        );
+    }
+
+    private recordSummarizerKeyOverride(record: WorkingRecord): string | null {
+        const columns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        const raw =
+            columns?.SummarizerKeyOverride ??
+            record.GetExtension<string>('Pipeline', 'summarizerKeyOverride') ??
+            record.GetExtension<string>(SECTION_SUMMARY_STAGE, 'summarizerKeyOverride');
+        return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+    }
+
+    private async loadSourceConfigLayers(
+        contentSourceID: string,
+        context: StageContext,
+    ): Promise<{
+        SourceType?: Record<string, unknown>;
+        ContentType?: Record<string, unknown>;
+        SourceSettings?: Record<string, unknown>;
+        Source?: Record<string, unknown>;
+    }> {
+        try {
+            const resolved = await new ContentSourceConfigurationResolver(context.Provider, context.ContextUser).Resolve(
+                contentSourceID,
+                context.ContextUser,
+            );
+            const knowledge = KnowledgeHubMetadataEngine.Instance;
+            const source = knowledge.GetContentSourceByID(contentSourceID);
+            const contentType = source?.ContentTypeID ? knowledge.GetContentTypeByID(source.ContentTypeID) : undefined;
+            const contentTypeConfig = readPlainObject(contentType?.ConfigurationObject);
+            return {
+                SourceType: resolved.TypeConfiguration as Record<string, unknown>,
+                ContentType: contentTypeConfig,
+                SourceSettings: resolved.Settings as Record<string, unknown>,
+                Source: resolved.Configuration as Record<string, unknown>,
+            };
+        } catch {
+            // Tests or lightweight providers without KnowledgeHubMetadataEngine fall back to run configuration.
+            return {};
+        }
+    }
+
+    /** One read per item per run: every chunk of an item in the run shares it. */
     private loadItemOutline(itemID: string, context: StageContext): Promise<ItemOutline> {
-        let cache = this.outlinesByRun.get(context.Signal);
+        const scope = ResolvePipelineRunScope(context.Signal, context.Configuration) ?? context.Signal;
+        let cache = this.outlinesByRun.get(scope);
         if (!cache) {
             cache = new UUIDMap<Promise<ItemOutline>>();
-            this.outlinesByRun.set(context.Signal, cache);
+            this.outlinesByRun.set(scope, cache);
         }
         let pending = cache.Get(itemID);
         if (!pending) {
@@ -165,13 +289,13 @@ export class SectionSummaryStage extends BasePipelineStage {
     }
 }
 
-/** Read an item's name and live chunks, as the run's user, and build its outline. */
+/** Read an item's name, owning source, and live chunks, as the run's user, and build its outline. */
 async function readItemOutline(itemID: string, context: StageContext): Promise<ItemOutline> {
     const id = EscapeSQLString(itemID);
     const rv = RunView.FromMetadataProvider(context.Provider);
-    const [itemResult, chunkResult] = await rv.RunViews<{ Name: string | null } | OutlineChunkRow>(
+    const [itemResult, chunkResult] = await rv.RunViews<{ Name: string | null; ContentSourceID?: string | null } | OutlineChunkRow>(
         [
-            { EntityName: 'MJ: Content Items', ExtraFilter: `[ID] = '${id}'`, Fields: ['ID', 'Name'], ResultType: 'simple', MaxRows: 1 },
+            { EntityName: 'MJ: Content Items', ExtraFilter: `[ID] = '${id}'`, Fields: ['ID', 'Name', 'ContentSourceID'], ResultType: 'simple', MaxRows: 1 },
             {
                 EntityName: 'MJ: Content Item Chunks',
                 ExtraFilter: `[ContentItemID] = '${id}' AND [DeleteStatus] IS NULL`,
@@ -189,24 +313,16 @@ async function readItemOutline(itemID: string, context: StageContext): Promise<I
     const rows = chunkResult.Results as OutlineChunkRow[];
     const byID = new UUIDMap<OutlineChunkRow>();
     rows.forEach((r) => byID.Set(r.ID, r));
-    const name = (itemResult.Results as { Name: string | null }[])[0]?.Name ?? 'Untitled document';
-    return { Name: name, Rows: byID, Outline: BuildDocumentOutline(rows, { PreviewChars: 0 }) };
+    const itemRow = (itemResult.Results as { Name: string | null; ContentSourceID?: string | null }[])[0];
+    const name = itemRow?.Name ?? 'Untitled document';
+    const contentSourceID = typeof itemRow?.ContentSourceID === 'string' && itemRow.ContentSourceID.trim().length > 0
+        ? itemRow.ContentSourceID.trim()
+        : null;
+    return { Name: name, ContentSourceID: contentSourceID, Rows: byID, Outline: BuildDocumentOutline(rows, { PreviewChars: 0 }) };
 }
 
-/** Settings from the run configuration, falling back to the defaults. */
-function resolveSettings(configuration: Record<string, unknown>): SectionSummarySettings {
-    const nested = configuration.SectionSummaries;
-    const source = nested && typeof nested === 'object' && !Array.isArray(nested) ? (nested as Record<string, unknown>) : configuration;
-    return {
-        MinSectionCharacters: positiveNumber(source.MinSectionCharacters, DEFAULT_MIN_SECTION_CHARACTERS),
-        MaxInputCharacters: positiveNumber(source.MaxInputCharacters, DEFAULT_MAX_INPUT_CHARACTERS),
-        MaxWords: positiveNumber(source.MaxWords, DEFAULT_MAX_SUMMARY_WORDS),
-    };
-}
-
-/** A non-negative finite number, else the fallback. */
-function positiveNumber(value: unknown, fallback: number): number {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+function readPlainObject(value: unknown): Record<string, unknown> | undefined {
+    return IsPlainObject(value) ? (value as Record<string, unknown>) : undefined;
 }
 
 /** "4" or "4-6", or null when the pages are unknown. */

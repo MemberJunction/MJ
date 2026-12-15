@@ -361,7 +361,7 @@
     "fields": {
       "GraphID": null,
       "Name": "Contains",
-      "Description": "A document contains a section, or a section contains a subsection. Derived on read from MJ: Content Item Chunks (ContentItemID for a document's top-level sections, ParentChunkID for subsections) by Foreign Key edge providers on the Document Structure graph; never stored.",
+      "Description": "A document contains a section, or a section contains a subsection. Derived on read from MJ: Content Item Chunks (ContentItemID for a document's top-level sections, ParentChunkID for subsections) by Foreign Key edge providers on per-content-source Document Structure graphs; never stored.",
       "IsDirected": true,
       "InverseName": "Contained In",
       "DefaultWeight": 1,

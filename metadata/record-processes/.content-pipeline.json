@@ -195,12 +195,12 @@
   {
     "fields": {
       "Name": "Content Pipeline — Section Summary",
-      "Description": "Writes a short summary of each document section onto the section's first Content Item Chunk (its Description), so a document outline shows what each section says. Opt-in: selects chunks only from Content Sources whose Configuration sets SectionSummaries.Enabled to true, and only chunks under a heading that have no summary yet. Continuation chunks and sections shorter than MinSectionCharacters are skipped without a model call. Re-segmenting an item makes new chunks, so a changed section is summarized again.",
+      "Description": "Writes a short summary of each document section onto the section's first Content Item Chunk (Description + LastSummarizedAt), so a document outline shows what each section says. Opt-in: Segment leaves SummaryStatus NULL unless the source, type, or run sets SectionSummaries.Enabled to true, in which case headed chunks start Pending. Continuation chunks, short sections, and empty model replies settle to Skipped so they are never re-polled. Delegates summarization to a registered BaseSectionSummarizer (default ManagedPrompt). Re-segmenting an item mints new chunks, so changed sections are summarized again.",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Item Chunks",
       "Status": "Active",
       "WorkType": "Pipeline Stage",
       "ScopeType": "Filter",
-      "ScopeFilter": "(Description IS NULL) AND (SegmentTitle IS NOT NULL) AND (DeleteStatus IS NULL) AND ContentItemID IN (SELECT ci.[ID] FROM [__mj].[ContentItem] ci INNER JOIN [__mj].[ContentSource] cs ON cs.[ID] = ci.[ContentSourceID] WHERE ci.[DeleteStatus] IS NULL AND ci.[SegmentationStatus] = 'Complete' AND CASE WHEN ISJSON(cs.[Configuration]) = 1 THEN JSON_VALUE(cs.[Configuration], '$.SectionSummaries.Enabled') ELSE NULL END = 'true')",
+      "ScopeFilter": "(SummaryStatus = 'Pending') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())",
       "OnChangeEnabled": false,
       "ScheduleEnabled": false,
       "OnDemandEnabled": true,
