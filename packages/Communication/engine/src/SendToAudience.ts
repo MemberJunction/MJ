@@ -1,4 +1,4 @@
-import { Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
+import { EntityInfo, Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
 import {
   MessageRecipient,
   type CommunicationSendResult,
@@ -9,7 +9,7 @@ import {
   type RecipientSendTarget,
   type SendingEnvelope,
 } from '@memberjunction/communication-types';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import { AudienceResolver } from '@memberjunction/lists';
 import type { AudienceSource } from '@memberjunction/lists-base';
 
@@ -140,7 +140,16 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     return emptyResult(args.PreviewOnly === true);
   }
 
-  // 1. Apply ExcludeSources (e.g. Split Test holdout lists) before loading recipient rows.
+  // 1. Resolve entity metadata up front so ExcludeSources and correlation lookup know whether
+  //    the entity's primary key is a UUID (case-insensitive via NormalizeUUID) or case-sensitive.
+  const md = args.Provider ?? Metadata.Provider;
+  const entityInfo = md ? md.EntityByName(resolved.EntityName) : new Metadata().EntityByName(resolved.EntityName); // global-provider-ok: fallback when args.Provider and Metadata.Provider are unset in isolated unit test mocks
+  if (!entityInfo) {
+    throw new Error(`Entity '${resolved.EntityName}' not found in metadata`);
+  }
+  const isUuidPk = isSingleUuidPrimaryKey(entityInfo);
+
+  // 2. Apply ExcludeSources (e.g. Split Test holdout lists) before loading recipient rows.
   const skipped: AudienceSkipDetail[] = [];
   let candidateIds = resolved.RecordIds;
   let excludedCount = 0;
@@ -150,10 +159,11 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
       resolver,
       args.ExcludeSources!,
       resolved.EntityName,
+      isUuidPk,
     );
     const remaining: string[] = [];
     for (const id of resolved.RecordIds) {
-      if (excludedIdSet.has(id.toLowerCase())) {
+      if (excludedIdSet.has(normalizeAudienceRecordId(id, isUuidPk))) {
         excludedCount++;
         skipped.push({
           RecordID: id,
@@ -180,12 +190,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     };
   }
 
-  // 2. Bulk-load the underlying records so we can extract the recipient field.
-  const md = args.Provider ?? Metadata.Provider;
-  const entityInfo = md ? md.EntityByName(resolved.EntityName) : new Metadata().EntityByName(resolved.EntityName); // global-provider-ok: fallback when args.Provider and Metadata.Provider are unset in isolated unit test mocks
-  if (!entityInfo) {
-    throw new Error(`Entity '${resolved.EntityName}' not found in metadata`);
-  }
+  // 3. Bulk-load the underlying records so we can extract the recipient field.
   const pkFields = entityInfo.PrimaryKeys.map((pk) => pk.Name);
   const fields = unique([
     ...pkFields,
@@ -252,7 +257,12 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
       continue;
     }
 
-    const correlationData = computeRecipientCorrelation(args.PerRecipientCorrelation, row, recordId);
+    const correlationData = computeRecipientCorrelation(
+      args.PerRecipientCorrelation,
+      row,
+      recordId,
+      isUuidPk,
+    );
     const fullName =
       args.FullNameField && row[args.FullNameField] != null
         ? String(row[args.FullNameField])
@@ -348,10 +358,27 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   };
 }
 
+function isSingleUuidPrimaryKey(entityInfo: Pick<EntityInfo, 'PrimaryKeys'>): boolean {
+  if (entityInfo.PrimaryKeys.length !== 1) {
+    return false;
+  }
+  const pkField = entityInfo.PrimaryKeys[0];
+  if (typeof pkField.IsUniqueIdentifier === 'boolean') {
+    return pkField.IsUniqueIdentifier;
+  }
+  const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
+  return typeName === 'uniqueidentifier' || typeName === 'uuid';
+}
+
+function normalizeAudienceRecordId(recordId: string, isUuidPk: boolean): string {
+  return isUuidPk ? NormalizeUUID(recordId) : recordId;
+}
+
 async function resolveExcludedRecordIds(
   resolver: AudienceResolver,
   excludeSources: ReadonlyArray<AudienceSource>,
   expectedEntityName: string,
+  isUuidPk: boolean,
 ): Promise<Set<string>> {
   const excluded = new Set<string>();
   const resolvedSets = await Promise.all(excludeSources.map((src) => resolver.Resolve(src)));
@@ -366,7 +393,7 @@ async function resolveExcludedRecordIds(
       );
     }
     for (const id of set.RecordIds) {
-      excluded.add(id.toLowerCase());
+      excluded.add(normalizeAudienceRecordId(id, isUuidPk));
     }
   }
   return excluded;
@@ -376,14 +403,21 @@ function computeRecipientCorrelation(
   provider: PerRecipientCorrelationProvider | undefined,
   row: Record<string, unknown>,
   recordId: string,
+  isUuidPk: boolean,
 ): Record<string, unknown> | undefined {
   if (!provider) {
     return undefined;
   }
-  const raw =
-    typeof provider === 'function'
-      ? provider(row, recordId)
-      : (provider[recordId] ?? provider[recordId.toLowerCase()] ?? provider[recordId.toUpperCase()]);
+  let raw: Record<string, unknown> | undefined;
+  if (typeof provider === 'function') {
+    raw = provider(row, recordId);
+  } else if (Object.prototype.hasOwnProperty.call(provider, recordId)) {
+    raw = provider[recordId];
+  } else if (isUuidPk) {
+    const normalized = NormalizeUUID(recordId);
+    const matchedKey = Object.keys(provider).find((k) => NormalizeUUID(k) === normalized);
+    raw = matchedKey ? provider[matchedKey] : undefined;
+  }
   if (!raw || Object.keys(raw).length === 0) {
     return undefined;
   }

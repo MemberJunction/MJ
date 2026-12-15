@@ -33,8 +33,24 @@ vi.mock('@memberjunction/core', () => {
   class Metadata {
     static Provider = undefined;
     EntityByName(name: string) {
-      if (name === 'Contacts') return { ID: '55555555-5555-4555-8555-555555555555', PrimaryKeys: [{ Name: 'ID' }] };
-      if (name === 'Composites') return { ID: '66666666-6666-4666-8666-666666666666', PrimaryKeys: [{ Name: 'A' }, { Name: 'B' }] };
+      if (name === 'Contacts') {
+        return {
+          ID: '55555555-5555-4555-8555-555555555555',
+          PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', IsUniqueIdentifier: true }],
+        };
+      }
+      if (name === 'CaseSensitiveAccounts') {
+        return {
+          ID: '77777777-7777-4777-8777-777777777777',
+          PrimaryKeys: [{ Name: 'AccountCode', Type: 'nvarchar', IsUniqueIdentifier: false }],
+        };
+      }
+      if (name === 'Composites') {
+        return {
+          ID: '66666666-6666-4666-8666-666666666666',
+          PrimaryKeys: [{ Name: 'A', Type: 'nvarchar' }, { Name: 'B', Type: 'nvarchar' }],
+        };
+      }
       return undefined;
     }
   }
@@ -309,5 +325,40 @@ describe('SendToAudience', () => {
     await expect(
       SendToAudience(args({ ExcludeSources: [{ kind: 'list', listId: 'wrong-entity-list' }] })),
     ).rejects.toThrow(/ExcludeSources entity mismatch/);
+  });
+
+  it('compares non-UUID primary keys case-sensitively in ExcludeSources so distinct keys never collide', async () => {
+    resolveMock
+      .mockResolvedValueOnce({ EntityName: 'CaseSensitiveAccounts', RecordIds: ['AbC', 'abc', 'XYZ'] })
+      .mockResolvedValueOnce({ EntityName: 'CaseSensitiveAccounts', RecordIds: ['AbC'] });
+    runViewMock.mockResolvedValue({
+      Success: true,
+      Results: [
+        { AccountCode: 'abc', Email: 'lower@example.test' },
+        { AccountCode: 'XYZ', Email: 'xyz@example.test' },
+      ],
+    });
+
+    const result = await SendToAudience(
+      args({
+        ExcludeSources: [{ kind: 'list', listId: 'case-sensitive-holdout' }],
+        PerRecipientCorrelation: {
+          AbC: { Arm: 'UpperShouldNotMatchLower' },
+          abc: { Arm: 'LowerExactMatch' },
+        },
+        PreviewOnly: true,
+      }),
+    );
+
+    expect(result.TotalAudienceSize).toBe(3);
+    expect(result.ExcludedCount).toBe(1);
+    expect(result.WillReceiveCount).toBe(2);
+    expect(result.Skipped).toEqual([
+      { RecordID: 'AbC', Reason: 'EXCLUDED_BY_SOURCE', Message: 'Record excluded by ExcludeSources' },
+    ]);
+    expect(result.PreviewRecipients).toEqual([
+      { RecordID: 'abc', To: 'lower@example.test', CorrelationData: { Arm: 'LowerExactMatch' } },
+      { RecordID: 'XYZ', To: 'xyz@example.test' },
+    ]);
   });
 });
