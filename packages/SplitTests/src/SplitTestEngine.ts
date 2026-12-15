@@ -588,8 +588,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           options,
           false,
         );
-        mergedCount += 1;
-        affectedIds.push(mergeRes.AssignmentID);
+        if (this.isMutatingMergeOutcome(mergeRes.Outcome)) {
+          mergedCount += 1;
+          affectedIds.push(mergeRes.AssignmentID);
+        }
       } else {
         const outcome = await this.promoteVisitorAssignmentInPlace(
           md,
@@ -601,12 +603,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           principalSubjectKey,
           options,
         );
-        if (outcome.Merged) {
-          mergedCount += 1;
-        } else {
+        if (!outcome.MergeOutcome) {
           promotedCount += 1;
+          affectedIds.push(outcome.Assignment.ID);
+        } else if (this.isMutatingMergeOutcome(outcome.MergeOutcome)) {
+          mergedCount += 1;
+          affectedIds.push(outcome.Assignment.ID);
         }
-        affectedIds.push(outcome.Assignment.ID);
       }
     }
 
@@ -2378,6 +2381,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     throw error instanceof Error ? error : new Error(message);
   }
 
+  private isMutatingMergeOutcome(outcome: MergeVisitorOutcome): boolean {
+    return outcome === 'Merged' || outcome === 'KeptAlias';
+  }
+
   private async promoteVisitorAssignmentInPlace(
     md: IMetadataProvider,
     rv: RunView,
@@ -2387,7 +2394,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     visitorId: string,
     principalSubjectKey: string,
     options: SplitTestExecutionOptions,
-  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean }> {
+  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean; MergeOutcome?: MergeVisitorOutcome }> {
     visitorAssignment.SubjectKind = targetSubjectKind;
     visitorAssignment.EntityID = normalizedTarget.EntityID ?? null;
     visitorAssignment.RecordID = normalizedTarget.RecordID ?? null;
@@ -2415,7 +2422,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     visitorId: string,
     options: SplitTestExecutionOptions,
     failOpen: boolean,
-  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean }> {
+  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; Merged: boolean; MergeOutcome?: MergeVisitorOutcome }> {
+    const visitorRowId = visitorAssignment.ID;
     let saveError: unknown = null;
     let saved = false;
     try {
@@ -2429,8 +2437,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     const winner = await this.findAssignmentBySubjectKey(rv, splitTestId, principalSubjectKey, options, true);
     if (winner) {
-      let merged = true;
-      if (!UUIDsEqual(winner.ID, visitorAssignment.ID)) {
+      let mergeOutcome: MergeVisitorOutcome = 'AlreadyMerged';
+      if (!UUIDsEqual(winner.ID, visitorRowId)) {
         const mergeRes = await this.mergeVisitorIntoPrincipalAssignment(
           md,
           rv,
@@ -2440,9 +2448,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
           options,
           failOpen,
         );
-        merged = mergeRes.Outcome !== 'SkippedOnFailure';
+        mergeOutcome = mergeRes.Outcome;
       }
-      return { Assignment: winner, Merged: merged };
+      const merged =
+        mergeOutcome === 'Merged' || mergeOutcome === 'AlreadyMerged' || mergeOutcome === 'KeptAlias';
+      return { Assignment: winner, Merged: merged, MergeOutcome: mergeOutcome };
     }
 
     if (saveError instanceof Error) {

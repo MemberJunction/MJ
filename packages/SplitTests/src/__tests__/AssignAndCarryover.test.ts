@@ -2868,7 +2868,10 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
       },
       raceOpts,
     );
-    expect(c2Promo.MergedCount).toBe(1);
+    // Concurrent connection already merged c2Visitor ('AlreadyMerged' no-op -> not double-counted in MergedCount/AssignmentIDs)
+    expect(c2Promo.PromotedCount).toBe(0);
+    expect(c2Promo.MergedCount).toBe(0);
+    expect(c2Promo.AssignmentIDs).toEqual([]);
     expect(
       raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c2PrincipalKey)?.['ExposureCount'],
     ).toBe(3);
@@ -2908,7 +2911,10 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
       },
       raceOpts,
     );
-    expect(c3Promo.MergedCount).toBe(1);
+    // Concurrent connection already merged c3Visitor ('AlreadyMerged' no-op -> not double-counted in MergedCount/AssignmentIDs)
+    expect(c3Promo.PromotedCount).toBe(0);
+    expect(c3Promo.MergedCount).toBe(0);
+    expect(c3Promo.AssignmentIDs).toEqual([]);
     expect(
       raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c3PrincipalKey)?.['ExposureCount'],
     ).toBe(3);
@@ -3100,6 +3106,20 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     expect(principalRowB['PromotedFromVisitorID']).toBe(v3);
     expect(keptV4Row['SplitTestVariantID']).toBe(variantBId);
     expect(keptV4Row['ExposureCount']).toBe(0);
+
+    // Repeated PromoteVisitorAssignments for the already-aligned secondary alias MUST be a no-op (MergedCount: 0, AssignmentIDs: [])
+    const repeatPromoB = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: v4,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: recordB,
+        SplitTestID: created.SplitTestID,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(repeatPromoB.PromotedCount).toBe(0);
+    expect(repeatPromoB.MergedCount).toBe(0);
+    expect(repeatPromoB.AssignmentIDs).toEqual([]);
 
     // Repeated Assign with AnonymousVisitorID: v4 MUST NOT double-count exposures and is an idempotent no-op
     const repeatV4Assign = await SplitTestEngine.Instance.Assign(

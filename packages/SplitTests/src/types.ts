@@ -340,9 +340,9 @@ export interface PromoteVisitorInput {
 export interface PromoteVisitorResult {
   /** Number of anonymous assignments promoted in place. */
   PromotedCount: number;
-  /** Number of visitor assignments deduplicated against an existing principal assignment. */
+  /** Number of visitor assignments merged or re-pointed against an existing principal assignment by this call (excluding idempotent no-op alias or already-merged outcomes). */
   MergedCount: number;
-  /** Assignment IDs affected by promotion. */
+  /** Assignment IDs mutated by promotion or merge in this call. */
   AssignmentIDs: string[];
 }
 
