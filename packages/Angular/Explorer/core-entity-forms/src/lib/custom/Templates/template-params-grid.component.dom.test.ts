@@ -82,4 +82,16 @@ describe('TemplateParamsGridComponent (DOM)', () => {
     expect(c.getTypeIcon('Entity')).toBe('fa-table');
     expect(c.getTypeIcon('Unknown')).toBe('fa-question');
   });
+
+  it('shows parameter values as plain text', () => {
+    const value = '<img src="x" data-marker="1"><b>bold</b>';
+    const cols = render().componentInstance.ColumnDefs;
+    for (const field of ['Name', 'Type', 'Description', 'DefaultValue']) {
+      const renderer = cols.find((c) => c.field === field)?.cellRenderer as (p: unknown) => string;
+      const cell = document.createElement('div');
+      cell.innerHTML = renderer({ value, data: { IsRequired: false } });
+      expect(cell.querySelector('img, b'), field).toBeNull();
+      expect(cell.textContent, field).toContain(value);
+    }
+  });
 });
