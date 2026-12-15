@@ -2536,3 +2536,179 @@ describe('Engagement Event goal without EventType', () => {
     expect(exposeControl.ConversionsCount).toBe(2);
   });
 });
+
+describe('Comms Activity multi-goal SQL pushdown isolation', () => {
+  it('does not drop conversions on a run-wide Comms Activity goal when a sibling goal narrows by CommunicationSenderID or CommunicationLogIDs', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const runId = '90000000-0000-0000-0000-000000000001';
+    const senderA = '90000000-0000-0000-0000-0000000000aa';
+    const senderB = '90000000-0000-0000-0000-0000000000bb';
+    const scopedLogId = '90000000-0000-0000-0000-0000000000cc';
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Multi-Goal Comms Scope Test',
+        Slug: 'multi-goal-comms-scope-test',
+        TargetKind: 'Email',
+        Configuration: { Custom: { CommunicationRunID: runId } },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 0 },
+        ],
+        Goals: [
+          {
+            Name: 'Run-Wide Clicks',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+          {
+            Name: 'Sender-A Hard Bounces',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Comms Activity',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.25,
+            Configuration: { CommsEventType: 'Hard Bounce', Custom: { CommunicationSenderID: senderA } },
+          },
+          {
+            Name: 'Single-Log Opens',
+            GoalRole: 'Secondary',
+            GoalKind: 'Comms Activity',
+            Configuration: { CommsEventType: 'Opened', Custom: { CommunicationLogIDs: [scopedLogId] } },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'contact-1' },
+        RecordExposureImmediately: true,
+        ExposureChannel: 'Email',
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const logRow = provider.InsertRow('MJ: Communication Logs', {
+      CommunicationRunID: runId,
+      CommunicationSenderID: senderB,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-1',
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: logRow['ID'],
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: t1,
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: logRow['ID'],
+      EventType: 'Hard Bounce',
+      IsMachineEvent: false,
+      OccurredAt: t1,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 42 },
+    );
+    const clickSnap = snap.Snapshots.find((s) => s.GoalName === 'Run-Wide Clicks' && s.VariantKey === 'control')!;
+    const bounceSnap = snap.Snapshots.find((s) => s.GoalName === 'Sender-A Hard Bounces' && s.VariantKey === 'control')!;
+    expect(clickSnap.ConversionsCount).toBe(1);
+    expect(bounceSnap.ConversionsCount).toBe(0);
+  });
+
+  it('does not push partial VariantRunIDs to SQL and matches VariantRunIDs keys case-insensitively', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const runControl = '90000000-0000-0000-0000-000000000101';
+    const runVariantB = '90000000-0000-0000-0000-000000000102';
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Partial VariantRunIDs Scope Test',
+        Slug: 'partial-variant-run-ids-scope-test',
+        TargetKind: 'Email',
+        Configuration: { Custom: { VariantRunIDs: { CONTROL: runControl } } },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'variant-b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Email Clicks',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['control'],
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-ctrl',
+      SubjectKey: `p:${TEST_ENTITY_IDS.Contacts}:contact-ctrl`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['variant-b'],
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-b',
+      SubjectKey: `p:${TEST_ENTITY_IDS.Contacts}:contact-b`,
+      AssignmentSource: 'Audience Partition',
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+
+    const ctrlLog = provider.InsertRow('MJ: Communication Logs', {
+      CommunicationRunID: runControl,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-ctrl',
+    });
+    const bLog = provider.InsertRow('MJ: Communication Logs', {
+      CommunicationRunID: runVariantB,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-b',
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: ctrlLog['ID'],
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: t1,
+    });
+    provider.InsertRow('MJ: Communication Activities', {
+      CommunicationLogID: bLog['ID'],
+      EventType: 'Clicked',
+      IsMachineEvent: false,
+      OccurredAt: t1,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t1, Seed: 42 },
+    );
+
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'control')?.ConversionsCount).toBe(1);
+    expect(snap.Snapshots.find((s) => s.VariantKey === 'variant-b')?.ConversionsCount).toBe(1);
+  });
+});

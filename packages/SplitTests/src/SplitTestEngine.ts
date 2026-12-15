@@ -192,6 +192,8 @@ interface CommsSendLinkageScope {
   LogIds: string[];
   EventTypes: string[];
   AllGoalsSpecifyRunScope: boolean;
+  AllGoalsSpecifySenderScope: boolean;
+  AllGoalsSpecifyLogScope: boolean;
   HasAnyExplicitLinkage: boolean;
 }
 
@@ -3729,7 +3731,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       return { activities: [], logsById: new UUIDMap<CommsLogProjection>(), excludedMachineCount: 0 };
     }
 
-    const scope = this.collectCommsSendLinkageScope(md, splitTest, goals);
+    const activeVariants = variants.filter((v) => !v.IsHoldout);
+    const scope = this.collectCommsSendLinkageScope(md, splitTest, activeVariants, goals);
     const logsById = await this.loadScopedCommsLogs(rv, splitTest.ID, eligibleAssignments, scope, options);
     const uniqueLogIds = Array.from(logsById.Keys());
     if (uniqueLogIds.length === 0) {
@@ -3823,6 +3826,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   private collectCommsSendLinkageScope(
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
+    activeVariants: readonly MJSplitTestVariantEntity[],
     goals: readonly GoalProjection[],
   ): CommsSendLinkageScope {
     const runIds = new UUIDSet();
@@ -3831,30 +3835,28 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const logIds = new UUIDSet();
     const eventTypes = new Set<string>();
 
-    const commRunsEntity = md.EntityByName('MJ: Communication Runs');
-    let hasTestLevelRunScope = false;
-    if (commRunsEntity && splitTest.OwnerEntityID && splitTest.OwnerRecordID && UUIDsEqual(splitTest.OwnerEntityID, commRunsEntity.ID)) {
-      runIds.Add(splitTest.OwnerRecordID);
-      hasTestLevelRunScope = true;
-    }
-
-    const testCustom = this.parseSplitTestConfig(splitTest)?.Custom;
-    if (testCustom && this.mergeCustomLinkageIntoScope(testCustom, runIds, senderIds, providerIds, logIds)) {
-      hasTestLevelRunScope = true;
-    }
-
+    const testLevel = this.collectTestLevelCommsScope(md, splitTest, activeVariants, runIds, senderIds, providerIds, logIds);
     const commsGoals = goals.filter((g) => g.GoalKind === 'Comms Activity');
     let allGoalsSpecifyRunScope = commsGoals.length > 0;
+    let allGoalsSpecifySenderScope = commsGoals.length > 0;
+    let allGoalsSpecifyLogScope = commsGoals.length > 0;
+
     for (const goal of commsGoals) {
       const gCfg = this.parseGoalConfig(goal);
       if (gCfg?.CommsEventType) {
         eventTypes.add(gCfg.CommsEventType);
       }
-      const goalHasRunScope = gCfg?.Custom
-        ? this.mergeCustomLinkageIntoScope(gCfg.Custom, runIds, senderIds, providerIds, logIds)
-        : false;
-      if (!goalHasRunScope && !hasTestLevelRunScope) {
+      const goalFlags = gCfg?.Custom
+        ? this.mergeCustomLinkageIntoScope(gCfg.Custom, activeVariants, runIds, senderIds, providerIds, logIds)
+        : { HasCompleteRunScope: false, HasSenderScope: false, HasLogScope: false };
+      if (!testLevel.HasCompleteRunScope && !goalFlags.HasCompleteRunScope) {
         allGoalsSpecifyRunScope = false;
+      }
+      if (!testLevel.HasSenderScope && !goalFlags.HasSenderScope) {
+        allGoalsSpecifySenderScope = false;
+      }
+      if (!testLevel.HasLogScope && !goalFlags.HasLogScope) {
+        allGoalsSpecifyLogScope = false;
       }
     }
 
@@ -3865,27 +3867,76 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       LogIds: Array.from(logIds),
       EventTypes: Array.from(eventTypes),
       AllGoalsSpecifyRunScope: allGoalsSpecifyRunScope && runIds.Size > 0,
+      AllGoalsSpecifySenderScope: allGoalsSpecifySenderScope && senderIds.Size > 0,
+      AllGoalsSpecifyLogScope: allGoalsSpecifyLogScope && logIds.Size > 0,
       HasAnyExplicitLinkage:
         runIds.Size > 0 || senderIds.Size > 0 || providerIds.Size > 0 || logIds.Size > 0,
     };
   }
 
-  private mergeCustomLinkageIntoScope(
-    custom: Record<string, unknown>,
+  private collectTestLevelCommsScope(
+    md: IMetadataProvider,
+    splitTest: MJSplitTestEntity,
+    activeVariants: readonly MJSplitTestVariantEntity[],
     runIds: UUIDSet,
     senderIds: UUIDSet,
     providerIds: UUIDSet,
     logIds: UUIDSet,
+  ): { HasCompleteRunScope: boolean; HasSenderScope: boolean; HasLogScope: boolean } {
+    const commRunsEntity = md.EntityByName('MJ: Communication Runs');
+    let hasCompleteRunScope = false;
+    if (
+      commRunsEntity &&
+      splitTest.OwnerEntityID &&
+      splitTest.OwnerRecordID &&
+      UUIDsEqual(splitTest.OwnerEntityID, commRunsEntity.ID)
+    ) {
+      runIds.Add(splitTest.OwnerRecordID);
+      hasCompleteRunScope = true;
+    }
+
+    const testCustom = this.parseSplitTestConfig(splitTest)?.Custom;
+    const customFlags = testCustom
+      ? this.mergeCustomLinkageIntoScope(testCustom, activeVariants, runIds, senderIds, providerIds, logIds)
+      : { HasCompleteRunScope: false, HasSenderScope: false, HasLogScope: false };
+    return {
+      HasCompleteRunScope: hasCompleteRunScope || customFlags.HasCompleteRunScope,
+      HasSenderScope: customFlags.HasSenderScope,
+      HasLogScope: customFlags.HasLogScope,
+    };
+  }
+
+  private hasCompleteCommsRunScope(
+    linkage: ParsedCustomCommsLinkage,
+    activeVariants: readonly MJSplitTestVariantEntity[],
   ): boolean {
+    if (linkage.RunIds.Size > 0) {
+      return true;
+    }
+    if (activeVariants.length === 0 || linkage.VariantRunIds.size === 0) {
+      return false;
+    }
+    return activeVariants.every(
+      (v) =>
+        linkage.VariantRunIds.has(v.VariantKey.toLowerCase()) ||
+        linkage.VariantRunIds.has(v.ID.toLowerCase()),
+    );
+  }
+
+  private mergeCustomLinkageIntoScope(
+    custom: Record<string, unknown>,
+    activeVariants: readonly MJSplitTestVariantEntity[],
+    runIds: UUIDSet,
+    senderIds: UUIDSet,
+    providerIds: UUIDSet,
+    logIds: UUIDSet,
+  ): { HasCompleteRunScope: boolean; HasSenderScope: boolean; HasLogScope: boolean } {
     const linkage = this.parseCustomCommsLinkage(custom);
-    let foundRun = false;
     for (const id of linkage.RunIds) {
       runIds.Add(id);
-      foundRun = true;
     }
     for (const id of linkage.VariantRunIds.values()) {
       runIds.Add(id);
-      foundRun = true;
     }
     if (linkage.SenderId) {
       senderIds.Add(linkage.SenderId);
@@ -3896,7 +3947,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     for (const id of linkage.LogIds) {
       logIds.Add(id);
     }
-    return foundRun;
+    return {
+      HasCompleteRunScope: this.hasCompleteCommsRunScope(linkage, activeVariants),
+      HasSenderScope: linkage.SenderId !== null,
+      HasLogScope: linkage.LogIds.Size > 0,
+    };
   }
 
   private parseCustomCommsLinkage(custom: Record<string, unknown>): ParsedCustomCommsLinkage {
@@ -3913,12 +3968,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const rawVariantRuns = custom['VariantRunIDs'];
     if (typeof rawVariantRuns === 'object' && rawVariantRuns !== null && !Array.isArray(rawVariantRuns)) {
       for (const [key, value] of Object.entries(rawVariantRuns)) {
+        const trimmedKey = key.trim();
         const trimmed = this.readNonEmptyString(value);
-        if (trimmed) {
-          variantRunIds.set(key, trimmed);
-          if (UUID_SEGMENT_PATTERN.test(key)) {
-            variantRunIds.set(key.toLowerCase(), trimmed);
-          }
+        if (trimmedKey && trimmed) {
+          variantRunIds.set(trimmedKey.toLowerCase(), trimmed);
         }
       }
     }
@@ -3972,14 +4025,18 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
 
     const extraClauses: string[] = [];
-    if (scope.LogIds.length > 0) {
+    if (scope.AllGoalsSpecifyLogScope && scope.LogIds.length > 0) {
       extraClauses.push(`ID IN (${scope.LogIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
     if (scope.AllGoalsSpecifyRunScope && scope.RunIds.length > 0) {
       extraClauses.push(`CommunicationRunID IN (${scope.RunIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
-    if (scope.SenderIds.length === 1) {
-      extraClauses.push(`CommunicationSenderID = '${EscapeSQLString(scope.SenderIds[0])}'`);
+    if (scope.AllGoalsSpecifySenderScope && scope.SenderIds.length > 0) {
+      extraClauses.push(
+        scope.SenderIds.length === 1
+          ? `CommunicationSenderID = '${EscapeSQLString(scope.SenderIds[0])}'`
+          : `CommunicationSenderID IN (${scope.SenderIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+      );
     }
     const suffix = extraClauses.length > 0 ? ` AND ${extraClauses.join(' AND ')}` : '';
 
@@ -4420,8 +4477,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     linkage: ParsedCustomCommsLinkage,
   ): boolean {
     const perVariantRun =
-      linkage.VariantRunIds.get(variant.VariantKey) ??
-      linkage.VariantRunIds.get(variant.ID) ??
+      linkage.VariantRunIds.get(variant.VariantKey.toLowerCase()) ??
       linkage.VariantRunIds.get(variant.ID.toLowerCase());
     if (perVariantRun && (!log.CommunicationRunID || !UUIDsEqual(log.CommunicationRunID, perVariantRun))) {
       return false;
