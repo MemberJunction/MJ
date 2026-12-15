@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
@@ -30,6 +30,58 @@ describe('RecordingPolicyService & RecordingConsentModalComponent (REQ-7.4)', ()
   it('safely handles PlayConsentChime in headless/non-WebAudio DOM contexts', async () => {
     const played = await service.PlayConsentChime();
     expect(typeof played).toBe('boolean');
+  });
+
+  it('B-P1-5: closes AudioContext on oscillator end and times out suspended autoplay resume', async () => {
+    const closeSpy = vi.fn(async () => undefined);
+    let capturedOnEnded: (() => void) | null = null;
+    class FakeAudioContext {
+      public state: AudioContextState = 'running';
+      public currentTime = 0;
+      public destination = {};
+      public close = closeSpy;
+      public createOscillator = () => ({
+        type: 'sine',
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        set onended(fn: (() => void) | null) {
+          capturedOnEnded = fn;
+        },
+        get onended() {
+          return capturedOnEnded;
+        },
+      });
+      public createGain = () => ({
+        gain: { setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+      });
+    }
+
+    const origAudio = (window as { AudioContext?: typeof AudioContext }).AudioContext;
+    (window as { AudioContext?: unknown }).AudioContext = FakeAudioContext;
+    try {
+      const ok = await service.PlayConsentChime();
+      expect(ok).toBe(true);
+      expect(capturedOnEnded).not.toBeNull();
+      capturedOnEnded!();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      // Hanging suspended resume must settle promptly as false and close AudioContext
+      const closeHungSpy = vi.fn(async () => undefined);
+      class HungAudioContext extends FakeAudioContext {
+        public override state: AudioContextState = 'suspended';
+        public override close = closeHungSpy;
+        public resume = () => new Promise<void>(() => undefined); // never resolves
+      }
+      (window as { AudioContext?: unknown }).AudioContext = HungAudioContext;
+      const hungOk = await service.PlayConsentChime();
+      expect(hungOk).toBe(false);
+      expect(closeHungSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      (window as { AudioContext?: typeof AudioContext }).AudioContext = origAudio;
+    }
   });
 
   it('renders blocking ARIA consent dialog and emits Accepted / Declined events', () => {

@@ -119,6 +119,9 @@ export class MeetingType {
   @Field(() => Boolean)
   HasPasscode: boolean;
 
+  @Field(() => Boolean, { nullable: true })
+  IsRecording?: boolean;
+
   @Field(() => String)
   ScreenSharePolicy: string;
 
@@ -752,6 +755,12 @@ export class GuestMeetingSessionResult {
   @Field(() => String, { nullable: true })
   ParticipantIdentity?: string;
 
+  @Field(() => String, { nullable: true })
+  RecordingPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  IsRecording?: boolean;
+
   @Field(() => Number, { nullable: true })
   RetryAfterSeconds?: number;
 }
@@ -796,6 +805,9 @@ export class WaitingRoomAdmissionResult {
 
   @Field(() => String, { nullable: true })
   RecordingPolicy?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  IsRecording?: boolean;
 }
 
 @ObjectType()

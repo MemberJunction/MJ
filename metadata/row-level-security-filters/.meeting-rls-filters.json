@@ -32,9 +32,9 @@
   {
     "fields": {
       "Name": "UI: Meetings - Updatable Rows",
-      "Description": "Allows updating MJ: Meetings rows only when the caller is the meeting Host or an unbanned CoHost.",
-      "FilterText": "([HostUserID] = '{{UserID}}' OR [ID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"HostUserID\\\" = '{{UserID}}' OR \\\"ID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Allows updating MJ: Meetings rows only for the meeting HostUserID (Co-Host moderation mutations enforce membership server-side).",
+      "FilterText": "[HostUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"HostUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "D488FE0B-84DE-4B7E-A5EE-FB8778C195A0"
@@ -107,9 +107,9 @@
   {
     "fields": {
       "Name": "UI: Meeting Waiting Room Entries - Creatable Rows",
-      "Description": "Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host/CoHost or the caller's linked participant entry.",
-      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL) OR [MeetingParticipantID] IN (SELECT [mp2].[ID] FROM [__mj].[MeetingParticipant] [mp2] WHERE [mp2].[UserID] = '{{UserID}}' AND [mp2].[BannedAt] IS NULL))",
-      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL) OR \\\"MeetingParticipantID\\\" IN (SELECT mp2.\\\"ID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp2 WHERE mp2.\\\"UserID\\\" = '{{UserID}}' AND mp2.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+      "Description": "Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host or an unbanned CoHost (external guests enter via server-side GuestMeetingResolver).",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"Role\\\" IN ('Host', 'CoHost') AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
     },
     "primaryKey": {
       "ID": "AFB4D3D0-F50C-49B2-824A-69444B2EEED9"

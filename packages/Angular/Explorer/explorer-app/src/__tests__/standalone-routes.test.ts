@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { IsStandaloneRoute } from '../lib/standalone-routes';
 
@@ -33,11 +35,17 @@ describe('IsStandaloneRoute', () => {
 
     it('strips the base href from a browser path', () => {
         expect(IsStandaloneRoute('/explorer/office/connect', '/explorer/')).toBe(true);
+        expect(IsStandaloneRoute('/explorer/meet/ABCD234567', '/explorer/')).toBe(true);
         expect(IsStandaloneRoute('/explorer/app/home', '/explorer')).toBe(false);
     });
 
     it('leaves a path alone when the base href is the root or does not prefix it', () => {
         expect(IsStandaloneRoute('/office/connect', '/')).toBe(true);
         expect(IsStandaloneRoute('/office/connect', '/explorer')).toBe(true);
+    });
+
+    it('B-P1-3: skips HandleLogin initialPath replay when IsStandaloneRoute is active', () => {
+        const src = readFileSync(resolve(__dirname, '../lib/explorer-app.component.ts'), 'utf8');
+        expect(src).toContain('if (this.initialPath !== \'/\' && !this.IsStandaloneRoute)');
     });
 });

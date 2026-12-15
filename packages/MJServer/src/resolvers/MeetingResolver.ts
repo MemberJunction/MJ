@@ -782,7 +782,7 @@ export class MeetingResolver extends ResolverBase {
         this.sendMeetingInviteNotification(meeting, targetUserID, contextUser, provider),
       NormalizeParticipantRole: (roleInput, defaultRole) => this.normalizeParticipantRole(roleInput, defaultRole),
       NormalizeRecordingPolicy: (policyInput) => this.normalizeRecordingPolicy(policyInput),
-      MapMeetingToType: (m, participants) => this.mapMeetingToType(m, participants),
+      MapMeetingToType: (m, participants, options) => this.mapMeetingToType(m, participants, options),
       MapParticipantToType: (p, userName, userEmail) => this.mapParticipantToType(p, userName, userEmail),
     };
   }
@@ -874,8 +874,12 @@ export class MeetingResolver extends ResolverBase {
     return NormalizeRecordingPolicy(policyInput);
   }
 
-  protected mapMeetingToType(m: MJMeetingEntity, participants?: MeetingParticipantType[]): MeetingType {
-    return MapMeetingToType(m, participants);
+  protected mapMeetingToType(
+    m: MJMeetingEntity,
+    participants?: MeetingParticipantType[],
+    options?: { hasPasscode?: boolean; isRecording?: boolean },
+  ): MeetingType {
+    return MapMeetingToType(m, participants, options);
   }
 
   protected mapParticipantToType(

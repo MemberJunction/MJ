@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/livekit-room-server';
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { GetReadWriteProvider } from '../util.js';
 import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeModelVoices, CreateBridgeRoomTranscriptSink, RealtimeTurnModeratorDecision, GetBridgeRealtimeRuntime } from '@memberjunction/ai-agents';
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
@@ -331,6 +332,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
    * Mints a scoped LiveKit access token for the current user to join the given room. The participant
    * identity is derived server-side from the authenticated user (never trusted from the client).
    */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitClientTokenResult)
   async MintLiveKitClientToken(
     @Arg('input', () => MintLiveKitClientTokenInput) input: MintLiveKitClientTokenInput,
@@ -355,7 +357,18 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return failure(auth.Reason ?? 'Unauthorized room access.');
       }
       const tokenService = new LiveKitTokenService();
-      const minted = await tokenService.MintClientToken(input.RoomName, this.participantIdentity(user), input.DisplayName ?? user.Name ?? user.Email);
+      const identity = this.participantIdentity(user);
+      const displayName = input.DisplayName ?? user.Name ?? user.Email;
+      const minted = auth.IsMeetingHost
+        ? typeof tokenService.MintToken === 'function'
+          ? await tokenService.MintToken({
+              RoomName: input.RoomName,
+              Identity: identity,
+              DisplayName: displayName,
+              Role: 'host',
+            })
+          : await tokenService.MintClientToken(input.RoomName, identity, displayName, undefined, 'host')
+        : await tokenService.MintClientToken(input.RoomName, identity, displayName);
       return { Success: true, ...minted };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -370,6 +383,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
    * user one fails with nothing started. When no `AgentSessionID` is passed, an agent session is created for the
    * agent; if the agent then fails to start, that session is closed (`Error`) before the failure is returned.
    */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitAgentRoomSessionResult)
   async StartLiveKitAgentRoomSession(
     @Arg('input', () => StartLiveKitAgentRoomSessionInput) input: StartLiveKitAgentRoomSessionInput,
@@ -757,6 +771,15 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: '', Status: '' };
       }
       const info = await StartMeetingRoomRecording(input.RoomName, user, provider, input.Layout);
+      const participantService = new LiveKitParticipantService();
+      if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
+        void participantService
+          .BroadcastModerationEvent(input.RoomName, {
+            Action: 'RecordingStarted',
+            RequestedBy: user.Name ?? user.Email ?? 'The host',
+          })
+          .catch(() => undefined);
+      }
 
       return { Success: true, EgressID: info.EgressID, Status: info.Status };
     } catch (error) {
@@ -817,6 +840,15 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
 
       const info = await egressService.StopRecording(egressID);
+      const participantService = new LiveKitParticipantService();
+      if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
+        void participantService
+          .BroadcastModerationEvent(roomName, {
+            Action: 'RecordingStopped',
+            RequestedBy: user.Name ?? user.Email ?? 'The host',
+          })
+          .catch(() => undefined);
+      }
 
       // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still

@@ -168,6 +168,20 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
             </button>
           }
         }
+        @if (CanReclaimHost && !IsHost && ReclaimHostHandler) {
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            Variant="primary"
+            [disabled]="ReclaimingHost"
+            data-testid="reclaim-host-btn"
+            (click)="ReclaimHost()"
+          >
+            <i class="fa-solid fa-crown" aria-hidden="true"></i>
+            <span>{{ ReclaimingHost ? 'Reclaiming...' : 'Reclaim Host' }}</span>
+          </button>
+        }
       </div>
 
       @if (!CanShareScreen) {
@@ -248,24 +262,36 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
                     <span>Stop Video</span>
                   </button>
                 }
-                @if (IsHost && PromoteCoHostHandler && participant.Role === 'participant') {
+                @if (CanModerate && ParticipantSharePermissionHandler && participant.Role !== 'host') {
                   <button
                     mjButton
                     type="button"
-                    size="sm"
-                    variant="outline"
+                    Size="sm"
+                    Variant="outline"
+                    [attr.data-testid]="'toggle-share-' + participant.Identity"
+                    (click)="SetParticipantScreenShare(participant.Identity, !IsParticipantScreenShareAllowed(participant.Identity))">
+                    <i class="fa-solid fa-display" aria-hidden="true"></i>
+                    <span>{{ IsParticipantScreenShareAllowed(participant.Identity) ? 'Revoke Share' : 'Allow Share' }}</span>
+                  </button>
+                }
+                @if (IsHost && PromoteCoHostHandler && participant.Role === 'participant' && !IsGuestIdentity(participant.Identity)) {
+                  <button
+                    mjButton
+                    type="button"
+                    Size="sm"
+                    Variant="outline"
                     [attr.data-testid]="'promote-cohost-' + participant.Identity"
                     (click)="PromoteCoHost(participant.Identity, !IsParticipantCoHost(participant.Identity))">
                     <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
                     <span>{{ IsParticipantCoHost(participant.Identity) ? 'Demote' : 'Co-Host' }}</span>
                   </button>
                 }
-                @if (CanModerate && RemoveAndBanHandler && participant.Role !== 'host') {
+                @if (CanModerate && RemoveAndBanHandler && CanRemoveParticipant(participant)) {
                   <button
                     mjButton
                     type="button"
-                    size="sm"
-                    variant="danger"
+                    Size="sm"
+                    Variant="danger"
                     [attr.data-testid]="'ban-participant-' + participant.Identity"
                     (click)="RemoveAndBan(participant.Identity)">
                     <i class="fa-solid fa-ban" aria-hidden="true"></i>
@@ -454,6 +480,12 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   @Input() public SharePolicyHandler?: (policy: LiveKitSharePolicy) => Promise<void>;
   /** Server-backed per-participant screen-share permission updater (`SetParticipantScreenSharePermission`). */
   @Input() public ParticipantSharePermissionHandler?: (targetIdentity: string, canShare: boolean) => Promise<void>;
+  /** Per-participant screen-share permission overrides keyed by lowercase LiveKit identity. */
+  @Input() public ParticipantCanShareMap: Readonly<Record<string, boolean>> = {};
+  /** Whether the local authenticated meeting creator can reclaim Host privileges. */
+  @Input() public CanReclaimHost = false;
+  /** Server-backed Reclaim Host actuator (`MeetingResolver.ReclaimHost`). */
+  @Input() public ReclaimHostHandler?: () => Promise<void>;
 
   /** Fires whenever local or remote participant hand-raise state changes. */
   @Output() public HandRaiseChanged = new EventEmitter<LiveKitHandRaiseChangeEvent>();
@@ -483,6 +515,7 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   public MutingIdentity: string | null = null;
   public MutingAll = false;
   public TogglingLock = false;
+  public ReclaimingHost = false;
   public ErrorMessage: string | null = null;
 
   /** True when caller holds Host or Co-Host moderation privileges. */
@@ -490,10 +523,35 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
     return this.IsHost || this.IsCoHost;
   }
 
+  /** True when the remote participant identity represents an external guest (`guest-*`). */
+  public IsGuestIdentity(identity: string): boolean {
+    return identity.trim().toLowerCase().startsWith('guest-');
+  }
+
   /** True when the remote participant identity is currently a Co-Host. */
   public IsParticipantCoHost(identity: string): boolean {
     const target = identity.trim().toLowerCase();
     return this.CoHostIdentities.some((id) => id.trim().toLowerCase() === target);
+  }
+
+  /** True when the current moderator is authorized to remove/ban `participant`. */
+  public CanRemoveParticipant(participant: LiveKitParticipantView): boolean {
+    if (participant.Role === 'host') {
+      return false;
+    }
+    if (!this.IsHost && this.IsParticipantCoHost(participant.Identity)) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Effective screen-share permission state for a remote participant identity. */
+  public IsParticipantScreenShareAllowed(identity: string): boolean {
+    const key = identity.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(this.ParticipantCanShareMap, key)) {
+      return Boolean(this.ParticipantCanShareMap[key]);
+    }
+    return this.SharePolicy === 'Everyone';
   }
 
   private readonly raisedHands = new Set<string>();
@@ -756,6 +814,24 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
       await this.RemoveAndBanHandler(identity);
     } catch (err) {
       this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Reclaims primary Host privileges for the authenticated meeting creator. */
+  public async ReclaimHost(): Promise<void> {
+    if (!this.CanReclaimHost || this.IsHost || !this.ReclaimHostHandler || this.ReclaimingHost) {
+      return;
+    }
+    this.ErrorMessage = null;
+    this.ReclaimingHost = true;
+    this.cdr.markForCheck();
+    try {
+      await this.ReclaimHostHandler();
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.ReclaimingHost = false;
+      this.cdr.markForCheck();
     }
   }
 

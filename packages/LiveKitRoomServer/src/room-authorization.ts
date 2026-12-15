@@ -8,6 +8,8 @@ export const SIP_CALL_ROOM_PREFIX = DEFAULT_SIP_CALL_ROOM_PREFIX;
 export interface RoomAuthorizationResult {
   Authorized: boolean;
   Reason?: string;
+  /** True when the authorized caller is the primary meeting host (`Meeting.HostUserID`). */
+  IsMeetingHost?: boolean;
 }
 
 export type RoomAuthorizerFn = (
@@ -246,13 +248,22 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
 
       // 1. Check if room is tied to an MJ: Meetings record
       if (meetings.length > 0) {
+        // Anonymous magic-link sessions share the single Anonymous principal and MUST enter meetings
+        // exclusively through GuestMeetingResolver (waiting room / passcode / scoped guest token).
+        if (user.IsMagicLinkAnonymous) {
+          return {
+            Authorized: false,
+            Reason: 'Anonymous magic-link sessions cannot authorize meeting rooms directly; use guest meeting admission.',
+          };
+        }
+
         const meeting = meetings[0];
         if (meeting.Status === 'Cancelled') {
           return { Authorized: false, Reason: 'Meeting is cancelled.' };
         }
 
         if (UUIDsEqual(meeting.HostUserID, user.ID)) {
-          return { Authorized: true };
+          return { Authorized: true, IsMeetingHost: true };
         }
 
         const participantResult = await rv.RunView<ParticipantLookupRow>(

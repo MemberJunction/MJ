@@ -15,12 +15,14 @@ import {
 } from '@memberjunction/livekit-room-server';
 import { BuildSessionClaims, GenerateSessionId } from '../../auth/magicLink/magicLinkCore.js';
 import { MagicLinkKeyManager } from '../../auth/magicLink/MagicLinkKeys.js';
-import { MagicLinkService } from '../../auth/magicLink/MagicLinkService.js';
+import { ANONYMOUS_USER_ID, MagicLinkService, ResolveAnonymousPrincipalEmail } from '../../auth/magicLink/MagicLinkService.js';
 import type { MagicLinkScopeEntry } from '../../auth/magicLink/types.js';
 import { configInfo } from '../../config.js';
-import { IsUserHostOrCoHost } from './meetingHelpers.js';
+import { IsMeetingRoomRecordingActive, IsUserHostOrCoHost } from './meetingHelpers.js';
 import {
   BuildMeetingMagicLinkScope,
+  GUEST_LIVEKIT_TOKEN_TTL_SECONDS,
+  GuestBanTracker,
   HasMeetingResourceScope,
   HashSessionNonce,
   MEETING_MAGIC_LINK_RESOURCE_TYPE,
@@ -132,6 +134,50 @@ function getPrivilegedUser(fallback?: UserInfo): UserInfo {
   throw new Error('System user unavailable for guest meeting server operation.');
 }
 
+function resolveAnonymousPrincipalEmail(anonymousOverride?: UserInfo): string | null {
+  if (anonymousOverride) {
+    const overrideEmail = anonymousOverride.Email?.trim();
+    return overrideEmail ? overrideEmail : null;
+  }
+  return ResolveAnonymousPrincipalEmail();
+}
+
+function resolveMeetApplicationID(provider: IMetadataProvider, fallbackMeetingID: string): string {
+  const apps = provider?.Applications ?? [];
+  const meetApp = apps.find(
+    (a) =>
+      a.Name?.trim().toLowerCase() === 'meet' ||
+      a.Path?.trim().toLowerCase() === 'meet',
+  );
+  return meetApp?.ID || apps[0]?.ID || fallbackMeetingID;
+}
+
+async function isUserIdHostOrCoHostPrivileged(
+  meeting: MJMeetingEntity,
+  deciderUserID: string | null | undefined,
+  provider: IMetadataProvider,
+  privilegedUser: UserInfo,
+): Promise<boolean> {
+  if (!deciderUserID?.trim()) {
+    return false;
+  }
+  if (UUIDsEqual(meeting.HostUserID, deciderUserID)) {
+    return true;
+  }
+  const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+  const res = await rv.RunView<{ ID: string }>(
+    {
+      EntityName: 'MJ: Meeting Participants',
+      ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND UserID = '${EscapeSQLString(deciderUserID.trim())}' AND Role IN ('Host', 'CoHost') AND BannedAt IS NULL`,
+      Fields: ['ID'],
+      MaxRows: 1,
+      ResultType: 'simple',
+    },
+    privilegedUser,
+  );
+  return Boolean(res.Success && res.Results && res.Results.length > 0);
+}
+
 async function loadMeetingByJoinCode(
   joinCode: string,
   provider: IMetadataProvider,
@@ -224,6 +270,13 @@ export async function ResolveGuestMeetingPreviewOp(
       meeting = await loadMeetingByJoinCode(args.joinCode, provider, sysUser);
     } else if (args.meetingID?.trim() && HasMeetingResourceScope(args.magicLinkScopes, args.meetingID)) {
       meeting = await loadMeetingByIDPrivileged(args.meetingID, provider, sysUser);
+    } else if (args.magicLinkScopes && args.magicLinkScopes.length > 0) {
+      const scopedMeeting = args.magicLinkScopes.find(
+        (s) => s.resourceType?.trim() === MEETING_MAGIC_LINK_RESOURCE_TYPE && Boolean(s.resourceId?.trim()),
+      );
+      if (scopedMeeting?.resourceId) {
+        meeting = await loadMeetingByIDPrivileged(scopedMeeting.resourceId, provider, sysUser);
+      }
     }
 
     if (!meeting) {
@@ -274,13 +327,17 @@ export async function StartGuestMeetingSessionOp(
   input: StartGuestMeetingSessionInput,
   ctx: {
     clientIp?: string;
+    sessionId?: string;
     magicLinkScopes?: readonly MagicLinkScopeEntry[];
     systemUserOverride?: UserInfo;
+    anonymousUserOverride?: UserInfo;
     rateLimiter?: PasscodeRateLimiter;
+    banTracker?: GuestBanTracker;
     tokenService?: LiveKitTokenService;
   },
 ): Promise<GuestMeetingSessionResult> {
   const limiter = ctx.rateLimiter ?? PasscodeRateLimiter.Instance;
+  const banTracker = ctx.banTracker ?? GuestBanTracker.Instance;
   try {
     const sysUser = getPrivilegedUser(ctx.systemUserOverride);
     const meeting = await loadMeetingByJoinCode(input.JoinCode, provider, sysUser);
@@ -323,11 +380,22 @@ export async function StartGuestMeetingSessionOp(
       };
     }
 
-    if (await isEmailOrUserBannedFromMeeting(meeting.ID, input.GuestEmail, provider, sysUser)) {
+    if (
+      banTracker.IsBanned(meeting.ID, { sessionId: ctx.sessionId, clientIp: ctx.clientIp }) ||
+      (await isEmailOrUserBannedFromMeeting(meeting.ID, input.GuestEmail, provider, sysUser))
+    ) {
       return {
         Success: false,
         ErrorCode: 'BANNED',
         ErrorMessage: 'You have been removed from this meeting by the host.',
+      };
+    }
+
+    if (meeting.AccessPolicy === 'Passcode' && !meeting.PasscodeHash) {
+      return {
+        Success: false,
+        ErrorCode: 'PASSCODE_NOT_CONFIGURED',
+        ErrorMessage: 'This passcode-protected meeting does not have a passcode configured.',
       };
     }
 
@@ -356,23 +424,39 @@ export async function StartGuestMeetingSessionOp(
       limiter.RecordSuccess(clientKey, meeting.ID);
     }
 
-    // Mint short-lived RS256 Magic Link scope JWT bound strictly to { ResourceType: 'MJ: Meetings', ResourceID: meeting.ID }
+    // Mint short-lived RS256 Magic Link scope JWT bound strictly to { ResourceType: 'MJ: Meetings', ResourceID: meeting.ID }.
+    // Always sign with the shared Anonymous principal's email (never client-supplied GuestEmail) to prevent impersonation.
+    const anonymousEmail = resolveAnonymousPrincipalEmail(ctx.anonymousUserOverride);
+    if (!anonymousEmail) {
+      LogError(`[GuestMeeting] Anonymous principal ${ANONYMOUS_USER_ID} is not configured in UserCache.`);
+      return {
+        Success: false,
+        ErrorCode: 'ANONYMOUS_NOT_CONFIGURED',
+        ErrorMessage: 'Anonymous guest access is not configured on this server.',
+      };
+    }
+
     const magicConfig = configInfo.magicLink;
-    const issuer = configInfo.publicUrl?.trim() || magicConfig?.explorerUrl?.trim() || 'http://localhost:4000';
+    const issuer =
+      MagicLinkService.GetActiveInstance()?.PublicUrl?.trim() ||
+      configInfo.publicUrl?.trim() ||
+      magicConfig?.explorerUrl?.trim() ||
+      'http://localhost:4000';
     const audience = magicConfig?.audience || 'mj-magic-link';
     const roleName = magicConfig?.restrictedRoleName || 'Magic Link Baseline';
     const sessionId = GenerateSessionId();
     const nowSec = Math.floor(Date.now() / 1000);
     const scope = BuildMeetingMagicLinkScope(meeting.ID);
+    const applicationId = resolveMeetApplicationID(provider, meeting.ID);
 
     MagicLinkKeyManager.Instance.Initialize(magicConfig?.rsaPrivateKey);
     const sessionClaims = BuildSessionClaims({
       issuer,
       audience,
       inviteId: `mtg-guest-${meeting.ID}`,
-      email: input.GuestEmail?.trim() || 'guest@meeting.local',
+      email: anonymousEmail,
       firstName: input.DisplayName?.trim() || 'Guest',
-      applicationId: meeting.ID,
+      applicationId,
       roleName,
       anonymous: true,
       sessionId,
@@ -385,6 +469,8 @@ export async function StartGuestMeetingSessionOp(
     const sessionToken = MagicLinkKeyManager.Instance.Sign(sessionClaims);
     const expiresAt = new Date((nowSec + GUEST_MEETING_SESSION_TTL_SECONDS) * 1000).toISOString();
 
+    const isRecording = await IsMeetingRoomRecordingActive(meeting);
+
     // FAIL-CLOSED WAIT RULE (D3/D5): When WaitingRoomEnabled, NEVER emit LiveKit JWT in StartGuestMeetingSession.
     if (meeting.WaitingRoomEnabled || meeting.Status !== 'Live') {
       return {
@@ -393,6 +479,8 @@ export async function StartGuestMeetingSessionOp(
         SessionToken: sessionToken,
         ExpiresAt: expiresAt,
         RequiresWaitingRoom: true,
+        RecordingPolicy: meeting.RecordingPolicy,
+        IsRecording: isRecording,
         LiveKitToken: undefined,
         RoomName: undefined,
       };
@@ -422,6 +510,12 @@ export async function StartGuestMeetingSessionOp(
       };
     }
 
+    banTracker.RecordOrigin(meeting.ID, {
+      participantId: guestParticipant.ID,
+      sessionId,
+      clientIp: ctx.clientIp,
+    });
+
     const participantIdentity = DirectGuestParticipantIdentity(guestParticipant.ID);
     const lkToken = await tokenService.MintToken({
       RoomName: meeting.RoomName,
@@ -431,6 +525,7 @@ export async function StartGuestMeetingSessionOp(
       CanPublish: true,
       CanSubscribe: true,
       CanPublishData: true,
+      TtlSeconds: GUEST_LIVEKIT_TOKEN_TTL_SECONDS,
       Metadata: {
         mjRole: 'guest',
         meetingParticipantId: guestParticipant.ID,
@@ -447,6 +542,8 @@ export async function StartGuestMeetingSessionOp(
       RoomName: meeting.RoomName,
       LiveKitToken: lkToken.Token,
       ParticipantIdentity: participantIdentity,
+      RecordingPolicy: meeting.RecordingPolicy,
+      IsRecording: isRecording,
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -465,9 +562,13 @@ export async function RequestWaitingRoomAdmissionOp(
   ctx: {
     magicLinkScopes?: readonly MagicLinkScopeEntry[];
     user?: UserInfo;
+    sessionId?: string;
+    clientIp?: string;
+    banTracker?: GuestBanTracker;
     systemUserOverride?: UserInfo;
   },
 ): Promise<WaitingRoomAdmissionResult> {
+  const banTracker = ctx.banTracker ?? GuestBanTracker.Instance;
   try {
     const sysUser = getPrivilegedUser(ctx.systemUserOverride);
     const hasScope = HasMeetingResourceScope(ctx.magicLinkScopes, input.MeetingID);
@@ -491,7 +592,11 @@ export async function RequestWaitingRoomAdmissionOp(
     if (meeting.LockState === 'Locked') {
       return { Success: false, ErrorCode: 'MEETING_LOCKED', ErrorMessage: 'Meeting is locked by the host.' };
     }
-    if (await isEmailOrUserBannedFromMeeting(meeting.ID, input.GuestEmail, provider, sysUser)) {
+    const callerSessionId = ctx.sessionId ?? ctx.user?.AnonymousVisitorID;
+    if (
+      banTracker.IsBanned(meeting.ID, { sessionId: callerSessionId, clientIp: ctx.clientIp }) ||
+      (await isEmailOrUserBannedFromMeeting(meeting.ID, input.GuestEmail, provider, sysUser))
+    ) {
       return { Success: false, ErrorCode: 'BANNED', ErrorMessage: 'You have been banned from this meeting.' };
     }
 
@@ -517,6 +622,12 @@ export async function RequestWaitingRoomAdmissionOp(
         ErrorMessage: entry.LatestResult?.CompleteMessage ?? 'Failed to enter waiting room.',
       };
     }
+
+    banTracker.RecordOrigin(meeting.ID, {
+      entryId: entry.ID,
+      sessionId: callerSessionId,
+      clientIp: ctx.clientIp,
+    });
 
     // FAIL-CLOSED INVARIANT: NEVER issue LiveKitToken or RoomName while Status === 'Waiting'.
     return {
@@ -545,10 +656,14 @@ export async function PollGuestAdmissionStatusOp(
   ctx: {
     magicLinkScopes?: readonly MagicLinkScopeEntry[];
     user?: UserInfo;
+    sessionId?: string;
+    clientIp?: string;
+    banTracker?: GuestBanTracker;
     systemUserOverride?: UserInfo;
     tokenService?: LiveKitTokenService;
   },
 ): Promise<WaitingRoomAdmissionResult> {
+  const banTracker = ctx.banTracker ?? GuestBanTracker.Instance;
   try {
     const sysUser = getPrivilegedUser(ctx.systemUserOverride);
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
@@ -598,6 +713,18 @@ export async function PollGuestAdmissionStatusOp(
       };
     }
 
+    const callerSessionId = ctx.sessionId ?? ctx.user?.AnonymousVisitorID;
+    if (banTracker.IsBanned(entry.MeetingID, { sessionId: callerSessionId, clientIp: ctx.clientIp })) {
+      return {
+        Success: false,
+        ErrorCode: 'BANNED',
+        Status: 'Denied',
+        ErrorMessage: 'You have been removed and banned from this meeting.',
+        LiveKitToken: undefined,
+        RoomName: undefined,
+      };
+    }
+
     const meeting = await loadMeetingByIDPrivileged(entry.MeetingID, provider, sysUser);
     if (!meeting || meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
       return {
@@ -608,18 +735,43 @@ export async function PollGuestAdmissionStatusOp(
       };
     }
 
+    // Fail-closed anti-forgery verification (A-P0-2): admission MUST have been decided by
+    // the meeting's Host or an unbanned CoHost, never self-forged.
+    const validDecider = await isUserIdHostOrCoHostPrivileged(meeting, entry.DecidedByUserID, provider, sysUser);
+    if (!validDecider) {
+      return {
+        Success: false,
+        ErrorCode: 'UNAUTHORIZED',
+        Status: 'Denied',
+        ErrorMessage: 'Waiting room admission was not authorized by a meeting host or co-host.',
+        LiveKitToken: undefined,
+        RoomName: undefined,
+      };
+    }
+
     if (entry.MeetingParticipantID) {
-      const pRes = await rv.RunView<{ BannedAt: Date | string | null }>(
+      const pRes = await rv.RunView<{ MeetingID: string; BannedAt: Date | string | null }>(
         {
           EntityName: 'MJ: Meeting Participants',
           ExtraFilter: `ID = '${EscapeSQLString(entry.MeetingParticipantID)}'`,
-          Fields: ['BannedAt'],
+          Fields: ['MeetingID', 'BannedAt'],
           MaxRows: 1,
           ResultType: 'simple',
         },
         sysUser,
       );
-      if (pRes.Success && pRes.Results?.[0]?.BannedAt != null) {
+      const participantRow = pRes.Success && pRes.Results?.[0] ? pRes.Results[0] : null;
+      if (!participantRow || !UUIDsEqual(participantRow.MeetingID, entry.MeetingID)) {
+        return {
+          Success: false,
+          ErrorCode: 'UNAUTHORIZED',
+          Status: 'Denied',
+          ErrorMessage: 'Waiting room participant record does not belong to this meeting.',
+          LiveKitToken: undefined,
+          RoomName: undefined,
+        };
+      }
+      if (participantRow.BannedAt != null) {
         return {
           Success: false,
           ErrorCode: 'BANNED',
@@ -634,6 +786,7 @@ export async function PollGuestAdmissionStatusOp(
     const tokenService = ctx.tokenService ?? new LiveKitTokenService();
     tokenService.AssertConfigured();
 
+    const isRecording = await IsMeetingRoomRecordingActive(meeting);
     const identity = GuestParticipantIdentity(entry.ID);
     const minted = await tokenService.MintToken({
       RoomName: meeting.RoomName,
@@ -643,6 +796,7 @@ export async function PollGuestAdmissionStatusOp(
       CanPublish: true,
       CanSubscribe: true,
       CanPublishData: true,
+      TtlSeconds: GUEST_LIVEKIT_TOKEN_TTL_SECONDS,
       Metadata: {
         mjRole: 'guest',
         waitingRoomEntryId: entry.ID,
@@ -661,6 +815,7 @@ export async function PollGuestAdmissionStatusOp(
       LiveKitToken: minted.Token,
       ParticipantIdentity: identity,
       RecordingPolicy: meeting.RecordingPolicy,
+      IsRecording: isRecording,
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -1055,13 +1210,19 @@ export async function DenyWaitingRoomEntryOp(
         };
       }
 
+      GuestBanTracker.Instance.BanByTarget(meeting.ID, {
+        entryId: entry.ID,
+        participantId: entry.MeetingParticipantID ?? undefined,
+        includeIp: Boolean(input.Ban),
+      });
+
       return {
         Success: true,
         EntryID: entry.ID,
         Status: 'Denied',
-      LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
-      DecisionNote: entry.DecisionNote ?? undefined,
-    };
+        LobbyMessages: ParseWaitingRoomLobbyMessages(entry.LobbyMessagesJSON),
+        DecisionNote: entry.DecisionNote ?? undefined,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`[GuestMeeting] DenyWaitingRoomEntry failed: ${msg}`);

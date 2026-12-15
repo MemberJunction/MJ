@@ -456,21 +456,28 @@ export class MJWaitingRoomLobbyComponent implements OnInit, OnChanges, OnDestroy
     if (!body || this.SendingMessage) {
       return;
     }
+    const generation = this.pollGeneration;
     this.SendingMessage = true;
     this.cdr?.markForCheck();
     try {
       if (this.SendLobbyMessageHandler) {
         const updated = await this.SendLobbyMessageHandler(body);
+        if (this.destroyed || generation !== this.pollGeneration) {
+          return;
+        }
         if (updated) {
           this.LobbyMessages = updated;
+          this.DraftMessage = '';
         }
       } else {
         this.LobbyMessageSubmitted.emit(body);
+        this.DraftMessage = '';
       }
-      this.DraftMessage = '';
     } finally {
-      this.SendingMessage = false;
-      this.cdr?.markForCheck();
+      if (!this.destroyed && generation === this.pollGeneration) {
+        this.SendingMessage = false;
+        this.cdr?.markForCheck();
+      }
     }
   }
 

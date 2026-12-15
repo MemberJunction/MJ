@@ -143,15 +143,23 @@ export class LiveKitTokenService {
   }
 
   /**
-   * Mints a token for a HUMAN participant (publish + subscribe + data, `participant` role).
+   * Mints a token for a HUMAN participant (publish + subscribe + data, defaulting to `participant` role
+   * or `host` when the caller is the meeting host).
    *
    * @param roomName The room to join.
    * @param identity The participant identity.
    * @param displayName The display name.
    * @param ttlSeconds Optional token lifetime.
+   * @param role Optional participant role (`'host'` or `'participant'`).
    */
-  public MintClientToken(roomName: string, identity: string, displayName?: string, ttlSeconds?: number): Promise<MintedToken> {
-    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'participant', TtlSeconds: ttlSeconds });
+  public MintClientToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    ttlSeconds?: number,
+    role: 'host' | 'participant' = 'participant',
+  ): Promise<MintedToken> {
+    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: role, TtlSeconds: ttlSeconds });
   }
 
   /**

@@ -28,6 +28,7 @@ class StubLiveKitAgentRoomComponent {
   @Input() public LocalIdentityOverride: string | null = null;
   @Input() public JoinCode: string | null = null;
   @Input() public RecordingPolicy = 'Allowed';
+  @Input() public IsRecording = false;
   @Input() public PreMintedServerUrl: string | null = null;
   @Input() public PreMintedToken: string | null = null;
   @Input() public EnableInvite = false;
@@ -413,5 +414,152 @@ describe('PublicMeetingGuestComponent (/meet/:code & /guest/meet)', () => {
     expect(c.PendingDirectConsentVisible).toBe(false);
     expect(c.Phase).toBe('live');
     expect(c.GuestParticipantIdentity).toBe('guest-wr-77');
+  });
+
+  it('B-P0-2: triggers blocking consent when IsRecording is true even under Allowed policy and propagates AdmittedIsRecording', async () => {
+    const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+      providers: [
+        {
+          provide: ActivatedRoute,
+          useValue: {
+            paramMap: new BehaviorSubject(convertToParamMap({})),
+            queryParamMap: new BehaviorSubject(convertToParamMap({})),
+          },
+        },
+      ],
+    });
+    const c = f.componentInstance;
+    c.Phase = 'waiting-room';
+    c.Preview = { Success: true, RecordingPolicy: 'Allowed' };
+    await c.OnWaitingRoomAdmitted({
+      Success: true,
+      Status: 'Admitted',
+      RecordingPolicy: 'Allowed',
+      IsRecording: true,
+      RoomName: 'active-rec-room',
+      LiveKitUrl: 'wss://example.test',
+      LiveKitToken: 'fixture',
+      ParticipantIdentity: 'guest-wr-88',
+    });
+    expect(c.PendingDirectConsentVisible).toBe(true);
+    expect(c.AdmittedIsRecording).toBe(true);
+  });
+
+  it('B-P1-3: loads /guest/meet#token=<jwt> preview automatically, strips #token via replaceState, uses subpath SignInUrl, and never overwrites MAGIC_LINK_TOKEN_STORAGE_KEY on ad-hoc join', async () => {
+    const { MAGIC_LINK_TOKEN_STORAGE_KEY } = await import('@memberjunction/ng-auth-services');
+    window.sessionStorage.setItem(MAGIC_LINK_TOKEN_STORAGE_KEY, 'existing-magic-link-jwt');
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState').mockImplementation(() => undefined);
+    const origHash = window.location.hash;
+    window.location.hash = '#token=ml-invite-jwt-999';
+
+    const executeGql = vi.fn(async (query: string) => {
+      if (query.includes('ResolveGuestMeetingPreview')) {
+        return {
+          ResolveGuestMeetingPreview: {
+            Success: true,
+            MeetingID: 'mtg-ml-1',
+            Title: 'Magic Link Room',
+            Status: 'Live',
+            AccessPolicy: 'MagicLink',
+            WaitingRoomEnabled: true,
+          },
+        };
+      }
+      if (query.includes('StartGuestMeetingSession')) {
+        return {
+          StartGuestMeetingSession: {
+            Success: true,
+            MeetingID: 'mtg-adhoc-1',
+            SessionToken: 'adhoc-guest-jwt',
+            RequiresWaitingRoom: true,
+          },
+        };
+      }
+      if (query.includes('RequestWaitingRoomAdmission')) {
+        return {
+          RequestWaitingRoomAdmission: {
+            Success: true,
+            EntryID: 'wr-1',
+            Status: 'Waiting',
+            SessionNonce: 'nonce-1',
+          },
+        };
+      }
+      return {};
+    });
+
+    try {
+      const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+        providers: [
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: new BehaviorSubject(convertToParamMap({})),
+              queryParamMap: new BehaviorSubject(convertToParamMap({})),
+            },
+          },
+          { provide: APP_BASE_HREF, useValue: '/explorer-sub/' },
+        ],
+        inputs: {
+          MeetingExecutor: { ExecuteGQL: executeGql },
+        },
+      });
+      await flushMicrotasks();
+      f.detectChanges();
+
+      expect(f.componentInstance.Phase).toBe('join-form');
+      expect(replaceStateSpy).toHaveBeenCalled();
+      expect(f.componentInstance.SignInUrl).toBe('/explorer-sub/');
+
+      // Ad-hoc join with JoinCode must NOT overwrite MAGIC_LINK_TOKEN_STORAGE_KEY
+      window.sessionStorage.setItem(MAGIC_LINK_TOKEN_STORAGE_KEY, 'preserve-me-jwt');
+      f.componentInstance.JoinCode = 'ADHOC12345';
+      f.componentInstance.DisplayName = 'AdHoc Guest';
+      await f.componentInstance.SubmitGuestJoin();
+      expect(window.sessionStorage.getItem(MAGIC_LINK_TOKEN_STORAGE_KEY)).toBe('preserve-me-jwt');
+      expect(window.sessionStorage.getItem('mj_guest_meeting_token:mtg-adhoc-1')).toBe('adhoc-guest-jwt');
+    } finally {
+      window.location.hash = origHash;
+      replaceStateSpy.mockRestore();
+      window.sessionStorage.clear();
+    }
+  });
+
+  it('B-P1-5: guards late PlayConsentChime resolution after ResetToJoinForm so stale modal never opens', async () => {
+    const { RecordingPolicyService } = await import('@memberjunction/ng-mj-livekit-room');
+    let releaseChime!: (val: boolean) => void;
+    const playSpy = vi
+      .spyOn(RecordingPolicyService.prototype, 'PlayConsentChime')
+      .mockImplementation(() => new Promise<boolean>((r) => { releaseChime = r; }));
+
+    try {
+      const f = RenderComponentFixture(PublicMeetingGuestComponent, {
+        providers: [
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: new BehaviorSubject(convertToParamMap({})),
+              queryParamMap: new BehaviorSubject(convertToParamMap({})),
+            },
+          },
+        ],
+      });
+      const c = f.componentInstance;
+      c.Preview = { Success: true, RecordingPolicy: 'Automatic' };
+      const pending = c.OnWaitingRoomAdmitted({
+        Success: true,
+        Status: 'Admitted',
+        RecordingPolicy: 'Automatic',
+        RoomName: 'race-room',
+        LiveKitToken: 'jwt-1',
+        ParticipantIdentity: 'guest-race',
+      });
+      c.ResetToJoinForm();
+      releaseChime(true);
+      await pending;
+      expect(c.PendingDirectConsentVisible).toBe(false);
+    } finally {
+      playSpy.mockRestore();
+    }
   });
 });

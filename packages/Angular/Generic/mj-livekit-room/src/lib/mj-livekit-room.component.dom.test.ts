@@ -1639,8 +1639,13 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       expect(f.componentInstance.InviteUrl).toMatch(/\/apps\/explorer\/meet\/SUB1234567$/);
     });
 
-    it('shows blocking recording consent and disconnects on decline when RecordingStarted is broadcast mid-call', async () => {
-      const controller = fakeController({ Status: 'connected', RoomName: 'mj-mtg-midrec' });
+    it('shows blocking recording consent, mutes local media tracks mid-call, and disconnects on decline when RecordingStarted is broadcast by verified Host', async () => {
+      const controller = fakeController({
+        Status: 'connected',
+        RoomName: 'mj-mtg-midrec',
+        LocalMedia: { MicrophoneEnabled: true, CameraEnabled: true, ScreenShareEnabled: true },
+        Remote: [{ ...person('user-host'), Role: 'host' }],
+      });
       const f = renderComponentFixture(MJLiveKitRoomComponent, {
         providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
         inputs: {
@@ -1653,6 +1658,7 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
       f.componentInstance.ServerUrl = 'wss://example.test';
       f.componentInstance.Token = 'token';
       f.componentInstance.ResolvedRoomName = 'mj-mtg-midrec';
+      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
       f.detectChanges();
       await settle(f);
 
@@ -1669,9 +1675,131 @@ describe("MJLiveKitRoomComponent: what went wrong with the user's devices (DOM)"
 
       expect(f.componentInstance.IsRecording).toBe(true);
       expect(f.componentInstance.RecordingConsentVisible).toBe(true);
+      expect(controller.SetMicrophoneEnabled).toHaveBeenCalledWith(false);
+      expect(controller.SetCameraEnabled).toHaveBeenCalledWith(false);
+      expect(controller.SetScreenShareEnabled).toHaveBeenCalledWith(false);
 
       await f.componentInstance.OnRecordingConsentDeclined();
       expect(controller.Disconnect).toHaveBeenCalled();
+    });
+
+    it('B-P0-1: drops spoofed mj.moderation packets from non-Host/non-CoHost senders, requires explicit TargetIdentity on RequestUnmute, and reads RequestedByIdentity', async () => {
+      const controller = fakeController({
+        Status: 'connected',
+        RoomName: 'mj-mtg-spoof',
+        Local: person('user-alice', { Local: true }),
+      });
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
+        inputs: {
+          AutoStart: false,
+          Mode: 'join',
+          RoomName: 'mj-mtg-spoof',
+          RecordingPolicy: 'Allowed',
+        },
+      });
+      f.componentInstance.ServerUrl = 'wss://example.test';
+      f.componentInstance.Token = 'token';
+      f.componentInstance.ResolvedRoomName = 'mj-mtg-spoof';
+      f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+      f.detectChanges();
+      await settle(f);
+
+      // Spoofed RecordingStarted from random guest must be ignored
+      const spoofedRec = JSON.stringify({ Version: 1, Action: 'RecordingStarted' });
+      f.componentInstance.OnRoomDataReceived({
+        Topic: 'mj.moderation',
+        Text: spoofedRec,
+        Bytes: new TextEncoder().encode(spoofedRec),
+        FromIdentity: 'guest-attacker',
+        ReceivedAt: Date.now(),
+      });
+      await settle(f);
+      expect(f.componentInstance.IsRecording).toBe(false);
+      expect(f.componentInstance.RecordingConsentVisible).toBe(false);
+
+      // Server-originated RequestUnmute without TargetIdentity must be ignored
+      const missingTarget = JSON.stringify({ Version: 1, Action: 'RequestUnmute', RequestedByIdentity: 'user-host' });
+      f.componentInstance.OnRoomDataReceived({
+        Topic: 'mj.moderation',
+        Text: missingTarget,
+        Bytes: new TextEncoder().encode(missingTarget),
+        FromIdentity: '',
+        ReceivedAt: Date.now(),
+      });
+      expect(f.componentInstance.UnmutePromptFrom).toBeNull();
+
+      // Server-originated RequestUnmute with matching TargetIdentity & RequestedByIdentity displays prompt
+      const validUnmute = JSON.stringify({
+        Version: 1,
+        Action: 'RequestUnmute',
+        TargetIdentity: 'user-alice',
+        RequestedByIdentity: 'user-host',
+      });
+      f.componentInstance.OnRoomDataReceived({
+        Topic: 'mj.moderation',
+        Text: validUnmute,
+        Bytes: new TextEncoder().encode(validUnmute),
+        FromIdentity: '',
+        ReceivedAt: Date.now(),
+      });
+      expect(f.componentInstance.UnmutePromptFrom).toBe('user-host');
+    });
+
+    it('B-P0-2 & B-P1-4: blocks late-joiner when [IsRecording]=true, updates EffectiveIsCoHost on server RoleUpdated, surfaces WaitingRoomError, and wires ReclaimHostHandler', async () => {
+      const controller = fakeController({
+        Status: 'idle',
+        RoomName: 'mj-mtg-late-rec',
+        Local: person('user-bob', { Local: true }),
+      });
+      const f = renderComponentFixture(MJLiveKitRoomComponent, {
+        providers: [{ provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => controller }],
+        inputs: {
+          Mode: 'join',
+          RoomName: 'mj-mtg-late-rec',
+          MeetingID: 'mtg-late-rec',
+          RecordingPolicy: 'Allowed',
+          IsRecording: true,
+          CanReclaimHost: true,
+          PreMintedServerUrl: 'wss://example.test',
+          PreMintedToken: 'fixture',
+          ShowPreJoin: false,
+        },
+      });
+      await settle(f);
+      expect(f.componentInstance.RecordingConsentVisible).toBe(true);
+      expect(controller.Connect).not.toHaveBeenCalled();
+
+      // Server-originated RoleUpdated flips EffectiveIsCoHost live
+      const rolePacket = JSON.stringify({ Version: 1, Action: 'RoleUpdated', TargetIdentity: 'user-bob', Role: 'CoHost' });
+      f.componentInstance.OnRoomDataReceived({
+        Topic: 'mj.moderation',
+        Text: rolePacket,
+        Bytes: new TextEncoder().encode(rolePacket),
+        FromIdentity: '',
+        ReceivedAt: Date.now(),
+      });
+      expect(f.componentInstance.EffectiveIsCoHost).toBe(true);
+      expect(f.componentInstance.EffectiveCanModerate).toBe(true);
+
+      // WaitingRoom admit error is surfaced via WaitingRoomError
+      vi.spyOn(GraphQLMeetingClient.prototype, 'AdmitWaitingRoomEntry').mockResolvedValue({
+        Success: false,
+        ErrorMessage: 'Entry expired',
+      });
+      vi.spyOn(GraphQLMeetingClient.prototype, 'ListWaitingRoomEntries').mockResolvedValue([]);
+      await f.componentInstance.OnAdmitWaitingEntry('wr-expired');
+      expect(f.componentInstance.WaitingRoomError).toBe('Entry expired');
+
+      // ReclaimHostHandler invokes GraphQLMeetingClient.ReclaimHost and promotes local caller to Host
+      const reclaimSpy = vi.spyOn(GraphQLMeetingClient.prototype, 'ReclaimHost').mockResolvedValue({
+        Success: true,
+        ClientToken: 'host-reclaimed-jwt',
+      });
+      await f.componentInstance.ReclaimHostHandler();
+      expect(reclaimSpy).toHaveBeenCalledWith('mtg-late-rec');
+      expect(f.componentInstance.IsHost).toBe(true);
+      expect(f.componentInstance.Token).toBe('host-reclaimed-jwt');
     });
 
     it('closes ShowWaitingRoomPanel when opening Moderation panel and vice versa', async () => {

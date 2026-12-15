@@ -25,7 +25,7 @@ import {
   UpdateMeetingScreenSharePolicyInput,
 } from './meetingTypes.js';
 import * as defaultHelpers from './meetingHelpers.js';
-import { NormalizeLockState, NormalizeScreenSharePolicy } from './meetingSecurityHelpers.js';
+import { GuestBanTracker, NormalizeLockState, NormalizeScreenSharePolicy } from './meetingSecurityHelpers.js';
 
 export type ModerationHelpers = typeof defaultHelpers;
 
@@ -63,6 +63,7 @@ export async function ExecutePromoteToCoHost(
   user: UserInfo,
   input: PromoteToCoHostInput,
   helpers?: Partial<ModerationHelpers>,
+  participantService: LiveKitParticipantService = new LiveKitParticipantService(),
 ): Promise<ModerationActionResult> {
   const h = resolveHelpers(helpers);
   try {
@@ -90,6 +91,17 @@ export async function ExecutePromoteToCoHost(
     participant.PromotedToCoHostAt = promote ? new Date() : null;
     if (!(await participant.Save())) {
       return { Success: false, ErrorMessage: participant.LatestResult?.CompleteMessage ?? 'Failed to update participant role.' };
+    }
+
+    if (participant.UserID && participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
+      await participantService
+        .BroadcastModerationEvent(meeting.RoomName, {
+          Action: 'RoleUpdated',
+          TargetIdentity: LiveKitUserIdentity(participant.UserID),
+          Role: participant.Role,
+          ParticipantID: participant.ID,
+        })
+        .catch(() => undefined);
     }
 
     const updatedParticipants = await h.LoadParticipants(meeting.ID, user, provider);
@@ -402,8 +414,30 @@ export async function ExecuteRemoveAndBanParticipant(
           le.DecidedByUserID = user.ID;
           le.DecisionNote = input.Reason?.trim() || 'Removed and banned by host.';
           await le.Save();
+          GuestBanTracker.Instance.BanByTarget(meeting.ID, {
+            entryId: le.ID,
+            participantId: participant.ID,
+            includeIp: true,
+          });
         }
       }
+      GuestBanTracker.Instance.BanByTarget(meeting.ID, {
+        participantId: participant.ID,
+        includeIp: true,
+      });
+    }
+
+    const rawEntryIdFromIdentity = input.TargetIdentity?.trim().toLowerCase().startsWith('guest-') &&
+      !input.TargetIdentity.trim().toLowerCase().startsWith('guest-direct-')
+      ? input.TargetIdentity.trim().slice('guest-'.length)
+      : undefined;
+    const banEntryId = input.TargetWaitingRoomEntryID?.trim() || rawEntryIdFromIdentity;
+    if (banEntryId) {
+      GuestBanTracker.Instance.BanByTarget(meeting.ID, {
+        entryId: banEntryId,
+        participantId: participant?.ID,
+        includeIp: true,
+      });
     }
 
     const identityToEvict =
@@ -447,19 +481,23 @@ export async function ExecuteLockMeeting(
     }
 
     const nextLockState = NormalizeLockState(input.LockState);
-    meeting.LockState = nextLockState;
-    if (!(await meeting.Save())) {
-      return { Success: false, ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting lock state.' };
+    const sysUser = getSystemOrUser(user);
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID)
+      ? ((await h.LoadMeetingEntity(meeting.ID, sysUser, provider)) ?? meeting)
+      : meeting;
+    writableMeeting.LockState = nextLockState;
+    if (!(await writableMeeting.Save())) {
+      return { Success: false, ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting lock state.' };
     }
 
     if (participantService.IsConfigured) {
-      await participantService.UpdateRoomLockState(meeting.RoomName, nextLockState, meeting.AccessPolicy);
+      await participantService.UpdateRoomLockState(writableMeeting.RoomName, nextLockState, writableMeeting.AccessPolicy);
     }
 
-    const participants = await h.LoadParticipants(meeting.ID, user, provider);
+    const participants = await h.LoadParticipants(writableMeeting.ID, user, provider);
     return {
       Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
+      Meeting: h.MapMeetingToType(writableMeeting, participants),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -685,15 +723,18 @@ export async function ExecuteUpdateMeetingScreenSharePolicy(
     }
 
     const policy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, 'Everyone');
-    meeting.ScreenSharePolicy = policy;
-    if (!(await meeting.Save())) {
+    const sysUser = getSystemOrUser(user);
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID)
+      ? ((await h.LoadMeetingEntity(meeting.ID, sysUser, provider)) ?? meeting)
+      : meeting;
+    writableMeeting.ScreenSharePolicy = policy;
+    if (!(await writableMeeting.Save())) {
       return {
         Success: false,
-        ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update screen-share policy.',
+        ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update screen-share policy.',
       };
     }
 
-    const sysUser = getSystemOrUser(user);
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
     const pRes = await rv.RunView<MJMeetingParticipantEntity>(
       {

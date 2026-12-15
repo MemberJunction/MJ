@@ -3051,13 +3051,13 @@ SET
 SET
   @Name_2f3278434005 = N'UI: Meetings - Updatable Rows'
 SET
-  @Description_2f3278434005 = N'Allows updating MJ: Meetings rows only when the caller is the meeting Host or an unbanned CoHost.'
+  @Description_2f3278434005 = N'Allows updating MJ: Meetings rows only for the meeting HostUserID (Co-Host moderation mutations enforce membership server-side).'
 SET
-  @FilterText_2f3278434005 = N'([HostUserID] = ''{{UserID}}'' OR [ID] IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL))'
+  @FilterText_2f3278434005 = N'[HostUserID] = ''{{UserID}}'''
 SET
-  @PlatformVariants_2f3278434005 = N'{"FilterText":{"postgresql":"(\"HostUserID\" = ''{{UserID}}'' OR \"ID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+  @PlatformVariants_2f3278434005 = N'{"FilterText":{"postgresql":"\"HostUserID\" = ''{{UserID}}''"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
 SET
-  @EnforcementAnalysis_2f3278434005 = N'{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.274Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"},{"TableOrAlias":null,"Column":"ID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID","ID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}'
+  @EnforcementAnalysis_2f3278434005 = N'{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.274Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[],"ReferencedColumns":[{"TableOrAlias":null,"Column":"HostUserID","TargetScope":"EntityBaseTable"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["HostUserID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Filtered by RLS predicate on ''MJ: Meetings''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meetings"]}'
 SET
   @EnforcementLayer_2f3278434005 = N'Native'
 SET
@@ -3321,13 +3321,13 @@ SET
 SET
   @Name_9f5a7103b910 = N'UI: Meeting Waiting Room Entries - Creatable Rows'
 SET
-  @Description_9f5a7103b910 = N'Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host/CoHost or the caller''s linked participant entry.'
+  @Description_9f5a7103b910 = N'Allows creating MJ: Meeting Waiting Room Entries only for parent Meeting Host or an unbanned CoHost (external guests enter via server-side GuestMeetingResolver).'
 SET
-  @FilterText_9f5a7103b910 = N'([MeetingID] IN (SELECT [m].[ID] FROM [${flyway:defaultSchema}].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL) OR [MeetingParticipantID] IN (SELECT [mp2].[ID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp2] WHERE [mp2].[UserID] = ''{{UserID}}'' AND [mp2].[BannedAt] IS NULL))'
+  @FilterText_9f5a7103b910 = N'([MeetingID] IN (SELECT [m].[ID] FROM [${flyway:defaultSchema}].[Meeting] [m] WHERE [m].[HostUserID] = ''{{UserID}}'') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE [mp].[UserID] = ''{{UserID}}'' AND [mp].[Role] IN (N''Host'', N''CoHost'') AND [mp].[BannedAt] IS NULL))'
 SET
-  @PlatformVariants_9f5a7103b910 = N'{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL) OR \"MeetingParticipantID\" IN (SELECT mp2.\"ID\" FROM \"__mj\".\"MeetingParticipant\" mp2 WHERE mp2.\"UserID\" = ''{{UserID}}'' AND mp2.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
+  @PlatformVariants_9f5a7103b910 = N'{"FilterText":{"postgresql":"(\"MeetingID\" IN (SELECT m.\"ID\" FROM \"__mj\".\"Meeting\" m WHERE m.\"HostUserID\" = ''{{UserID}}'') OR \"MeetingID\" IN (SELECT mp.\"MeetingID\" FROM \"__mj\".\"MeetingParticipant\" mp WHERE mp.\"UserID\" = ''{{UserID}}'' AND mp.\"Role\" IN (''Host'', ''CoHost'') AND mp.\"BannedAt\" IS NULL))"},"_meta":{"translatedBy":"manual","sourceDialect":"sqlserver","verified":true}}'
 SET
-  @EnforcementAnalysis_9f5a7103b910 = N'{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.270Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingParticipantID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp2","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp2","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID","MeetingParticipantID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID","MeetingParticipantID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Waiting Room Entries"]}'
+  @EnforcementAnalysis_9f5a7103b910 = N'{"ClassifierVersion":"1.1.0","AnalyzedAt":"2026-12-13T18:51:52.270Z","Platforms":{"sqlserver":{"Platform":"sqlserver","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false},"postgresql":{"Platform":"postgresql","Layer":"Native","Reasons":[],"ReferencedObjects":[{"Schema":"__mj","Name":"Meeting","Kind":"Table","IsSelfReference":false},{"Schema":"__mj","Name":"MeetingParticipant","Kind":"Table","IsSelfReference":false}],"ReferencedColumns":[{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"m","Column":"ID","TargetScope":"SubqueryObject"},{"TableOrAlias":"m","Column":"HostUserID","TargetScope":"SubqueryObject"},{"TableOrAlias":null,"Column":"MeetingID","TargetScope":"EntityBaseTable"},{"TableOrAlias":"mp","Column":"MeetingID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"UserID","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"Role","TargetScope":"SubqueryObject"},{"TableOrAlias":"mp","Column":"BannedAt","TargetScope":"SubqueryObject"}],"Tokens":["UserID"],"BaseTableColumnsUsed":["MeetingID"],"RequiredParentJoins":[],"RewritableViews":[],"RequiredIndexes":[{"SchemaName":"__mj","TableName":"Meeting","Columns":["HostUserID"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingParticipant","Columns":["MeetingID","UserID","BannedAt","Role"],"Reason":"Subquery semi-join projected key in RLS predicate"},{"SchemaName":"__mj","TableName":"MeetingWaitingRoomEntry","Columns":["MeetingID"],"Reason":"Filtered by RLS predicate on ''MJ: Meeting Waiting Room Entries''"}],"RequiresSelfReferenceHelper":false}},"BoundEntities":["MJ: Meeting Waiting Room Entries"]}'
 SET
   @EnforcementLayer_9f5a7103b910 = N'Native'
 SET
@@ -4209,7 +4209,7 @@ DECLARE @CanCreate_323f803300ab BIT,
 @DeleteRLSFilterID_323f803300ab UNIQUEIDENTIFIER,
 @ID_323f803300ab UNIQUEIDENTIFIER
 SET
-  @CanCreate_323f803300ab = 1
+  @CanCreate_323f803300ab = 0
 SET
   @CanUpdate_323f803300ab = 1
 SET
@@ -4678,6 +4678,73 @@ GO
 UPDATE [${flyway:defaultSchema}].[Entity] SET [RecordAccessModel] = 'LegacyRowFilter', [__mj_UpdatedAt] = GETUTCDATE() WHERE [Name] IN (N'MJ: Meetings', N'MJ: Meeting Participants', N'MJ: Meeting Waiting Room Entries') AND [RecordAccessModel] <> 'LegacyRowFilter';
 GO
 
+/* Revoke direct client CanCreate on MJ: Meeting Waiting Room Entries for UI, Developer, and Integration (server creates entries as System) */
+UPDATE ep
+   SET ep.[CanCreate] = 0,
+       ep.[__mj_UpdatedAt] = GETUTCDATE()
+  FROM [${flyway:defaultSchema}].[EntityPermission] ep
+  INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ep.[EntityID]
+  INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+ WHERE e.[Name] = N'MJ: Meeting Waiting Room Entries'
+   AND r.[Name] IN (N'UI', N'Developer', N'Integration')
+   AND LOWER(ep.[Type]) = N'allow';
+GO
+
+/* Enable Field-Level Security on MJ: Meetings and MJ: Meeting Waiting Room Entries and restrict PasscodeHash / SessionNonceHash to System only */
+UPDATE [${flyway:defaultSchema}].[Entity]
+   SET [EnableFieldLevelSecurity] = 1,
+       [__mj_UpdatedAt] = GETUTCDATE()
+ WHERE [Name] IN (N'MJ: Meetings', N'MJ: Meeting Waiting Room Entries')
+   AND [EnableFieldLevelSecurity] <> 1;
+GO
+
+INSERT INTO [${flyway:defaultSchema}].[EntityFieldPermission] ([EntityFieldID], [RoleID], [ReadAccess], [UpdateAccess], [CreateAccess])
+SELECT
+    ef.[ID],
+    ep.[RoleID],
+    CASE
+        WHEN ef.[Name] IN (N'PasscodeHash', N'SessionNonceHash') AND r.[Name] <> N'System' THEN N'No Access'
+        WHEN ep.[CanRead] = 1 THEN N'Allow'
+        ELSE N'No Access'
+    END AS [ReadAccess],
+    CASE
+        WHEN ef.[Name] IN (N'PasscodeHash', N'SessionNonceHash') AND r.[Name] <> N'System' THEN N'No Access'
+        WHEN ep.[CanRead] = 1 AND ep.[CanUpdate] = 1 AND ef.[AllowUpdateAPI] = 1 THEN N'Allow'
+        ELSE N'No Access'
+    END AS [UpdateAccess],
+    CASE
+        WHEN ef.[Name] IN (N'PasscodeHash', N'SessionNonceHash') AND r.[Name] <> N'System' THEN N'No Access'
+        WHEN ep.[CanRead] = 1 AND ep.[CanCreate] = 1 AND ef.[AllowUpdateAPI] = 1 THEN N'Allow'
+        ELSE N'No Access'
+    END AS [CreateAccess]
+FROM [${flyway:defaultSchema}].[Entity] e
+INNER JOIN [${flyway:defaultSchema}].[EntityField] ef ON ef.[EntityID] = e.[ID]
+INNER JOIN [${flyway:defaultSchema}].[EntityPermission] ep ON ep.[EntityID] = e.[ID] AND LOWER(ep.[Type]) = N'allow'
+INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = ep.[RoleID]
+WHERE e.[Name] IN (N'MJ: Meetings', N'MJ: Meeting Waiting Room Entries')
+  AND ef.[IsPrimaryKey] = 0
+  AND ef.[Name] NOT LIKE N'\_\_mj\_%' ESCAPE N'\'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM [${flyway:defaultSchema}].[EntityFieldPermission] efp
+      WHERE efp.[EntityFieldID] = ef.[ID]
+        AND efp.[RoleID] = ep.[RoleID]
+  );
+GO
+
+UPDATE efp
+   SET efp.[ReadAccess] = CASE WHEN r.[Name] = N'System' THEN N'Allow' ELSE N'No Access' END,
+       efp.[UpdateAccess] = CASE WHEN r.[Name] = N'System' THEN N'Allow' ELSE N'No Access' END,
+       efp.[CreateAccess] = CASE WHEN r.[Name] = N'System' THEN N'Allow' ELSE N'No Access' END,
+       efp.[__mj_UpdatedAt] = GETUTCDATE()
+  FROM [${flyway:defaultSchema}].[EntityFieldPermission] efp
+  INNER JOIN [${flyway:defaultSchema}].[EntityField] ef ON ef.[ID] = efp.[EntityFieldID]
+  INNER JOIN [${flyway:defaultSchema}].[Entity] e ON e.[ID] = ef.[EntityID]
+  INNER JOIN [${flyway:defaultSchema}].[Role] r ON r.[ID] = efp.[RoleID]
+ WHERE e.[Name] IN (N'MJ: Meetings', N'MJ: Meeting Waiting Room Entries')
+   AND ef.[Name] IN (N'PasscodeHash', N'SessionNonceHash');
+GO
+
 /* Native SQL Server Row-Level Security enforcement for MJ: Meetings, Meeting Participants, and Meeting Waiting Room Entries */
 GO
 IF DATABASE_PRINCIPAL_ID(N'mj_rls_bypass') IS NULL
@@ -5008,7 +5075,7 @@ RETURN (
                 OR (
                     /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meetings - Updatable Rows */
                     (CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0)
-                    AND ((@HostUserID = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) OR @ID IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([mp].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))))
+                    AND (@HostUserID = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')))
                 )
             )
         )
@@ -5187,7 +5254,7 @@ RETURN (
                 OR (
                     /* Roles: deafccec-6a37-ef11-86d4-000d3a4e707e, dfafccec-6a37-ef11-86d4-000d3a4e707e, e0afccec-6a37-ef11-86d4-000d3a4e707e | Filter: UI: Meeting Waiting Room Entries - Creatable Rows */
                     (CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0)
-                    AND ((@MeetingID IN (SELECT [m].[ID] FROM [${flyway:defaultSchema}].[Meeting] [m] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([m].[HostUserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')))) OR @MeetingID IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([mp].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL)) OR @MeetingParticipantID IN (SELECT [mp2].[ID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp2] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([mp2].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) AND [mp2].[BannedAt] IS NULL))))
+                    AND ((@MeetingID IN (SELECT [m].[ID] FROM [${flyway:defaultSchema}].[Meeting] [m] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([m].[HostUserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')))) OR @MeetingID IN (SELECT [mp].[MeetingID] FROM [${flyway:defaultSchema}].[MeetingParticipant] [mp] WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (CHARINDEX(N',d372ee5d-e56d-472c-b2e7-3d26b81548c1,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0) AND ((CHARINDEX(N',deafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',dfafccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0 OR CHARINDEX(N',e0afccec-6a37-ef11-86d4-000d3a4e707e,', N',' + REPLACE(LOWER(COALESCE(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.role_ids')), N'')), N' ', N'') + N',') > 0))) AND ([mp].[UserID] = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'mj.user_id')) AND [mp].[Role] IN (N'Host', N'CoHost') AND [mp].[BannedAt] IS NULL))))
                 )
             )
         )

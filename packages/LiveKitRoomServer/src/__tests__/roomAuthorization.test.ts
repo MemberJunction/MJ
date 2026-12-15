@@ -135,7 +135,33 @@ describe('RoomAuthorizationService', () => {
 
       const result = await service.AuthorizeRoomAccess('mtg-room', user, provider);
       expect(result.Authorized).toBe(true);
+      expect(result.IsMeetingHost).toBe(true);
       expect(mockRunView).not.toHaveBeenCalled();
+    });
+
+    it('A-P0-1: refuses IsMagicLinkAnonymous callers in the meeting branch even for Open meetings', async () => {
+      const anonUser: UserInfo = {
+        ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+        Name: 'Anonymous',
+        Email: 'anonymous@mj.local',
+        IsMagicLinkAnonymous: true,
+      } as unknown as UserInfo;
+      const mockMeeting = {
+        ID: 'meeting-1',
+        Status: 'Live',
+        HostUserID: 'host-user-id',
+        AccessPolicy: 'Open',
+        WaitingRoomEnabled: false,
+      };
+      mockRunViews.mockResolvedValueOnce([
+        { Success: true, Results: [mockMeeting] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]);
+      const result = await service.AuthorizeRoomAccess('mtg-room', anonUser, provider);
+      expect(result.Authorized).toBe(false);
+      expect(result.Reason).toMatch(/guest/i);
     });
 
     it('grants access when user is an accepted participant', async () => {

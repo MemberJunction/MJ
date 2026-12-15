@@ -46,9 +46,14 @@ vi.mock('../../config.js', () => ({
 }));
 
 vi.mock('../../auth/magicLink/MagicLinkService.js', () => ({
+  ANONYMOUS_USER_ID: '273910DF-28F1-45C1-A8F8-6E9AD8E5F008',
+  ResolveAnonymousPrincipalEmail: () => null,
   MagicLinkService: class {
-    public static GetActiveInstance(): null {
-      return null;
+    public get PublicUrl(): string {
+      return 'https://api.example.com';
+    }
+    public static GetActiveInstance(): { PublicUrl: string } {
+      return { PublicUrl: 'https://api.example.com' };
     }
     public static SetActiveInstance(): void {
       // no-op for unit tests
@@ -69,7 +74,7 @@ vi.mock('@memberjunction/livekit-room-server', async () => {
   };
 });
 
-import { ExecuteCreateInstantMeeting } from '../meetings/meetingMutations.js';
+import { ExecuteCreateInstantMeeting, ExecuteCreateMeeting, ExecuteUpdateMeeting } from '../meetings/meetingMutations.js';
 import { StartGuestMeetingSessionOp } from '../meetings/guestMeetingOperations.js';
 import {
   ExecuteHostMuteAll,
@@ -83,7 +88,7 @@ import {
   ExecuteStopParticipantVideo,
   ExecuteUpdateMeetingScreenSharePolicy,
 } from '../meetings/meetingModeration.js';
-import { JOIN_CODE_LENGTH } from '../meetings/meetingSecurityHelpers.js';
+import { GuestBanTracker, HashMeetingPasscode, JOIN_CODE_LENGTH } from '../meetings/meetingSecurityHelpers.js';
 
 interface ModerationStore {
   meetings: MJMeetingEntity[];
@@ -254,6 +259,7 @@ function makeParticipantServiceStub(): LiveKitParticipantService {
     RemoveParticipant: vi.fn(async () => ({ Success: true })),
     UpdateRoomLockState: vi.fn(async () => ({ Success: true })),
     SetParticipantScreenSharePermission: vi.fn(async () => ({ Success: true })),
+    BroadcastModerationEvent: vi.fn(async () => ({ Success: true })),
   };
   return svc as LiveKitParticipantService;
 }
@@ -268,6 +274,7 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    GuestBanTracker.Instance.ResetForTesting();
     tokenMocks.assertConfigured.mockClear();
     tokenMocks.mintToken.mockClear();
     store = {
@@ -439,12 +446,13 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
   });
 
   it('makes the default Meet Now invitation usable by its intended guest', async () => {
+    const anonymousUser = makeUser('273910DF-28F1-45C1-A8F8-6E9AD8E5F008', 'Anonymous');
     const created = await ExecuteCreateInstantMeeting(provider, hostUser);
     expect(created.Success).toBe(true);
     const guest = await StartGuestMeetingSessionOp(
       provider,
       { JoinCode: created.Meeting!.JoinCode!, DisplayName: 'Guest' },
-      { systemUserOverride: hostUser },
+      { systemUserOverride: hostUser, anonymousUserOverride: anonymousUser },
     );
     expect(guest.ErrorCode).not.toBe('MAGIC_LINK_REQUIRED');
   });
@@ -529,5 +537,49 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
     expect(grantRes.Success).toBe(true);
     expect(store.participants.find((p) => p.ID === 'p-att-share')?.CanShareScreen).toBe(true);
     expect(lkService.SetParticipantScreenSharePermission).toHaveBeenCalled();
+  });
+
+  it('A-P1-3: rejects Passcode access policy without a passcode in Create, Instant, Update, and ClearPasscode', async () => {
+    const createNoPasscode = await ExecuteCreateMeeting(provider, hostUser, {
+      Title: 'No Passcode',
+      AccessPolicy: 'Passcode',
+    });
+    expect(createNoPasscode.Success).toBe(false);
+    expect(createNoPasscode.ErrorMessage).toMatch(/passcode/i);
+
+    const instantNoPasscode = await ExecuteCreateInstantMeeting(provider, hostUser, {
+      Title: 'Instant No Passcode',
+      AccessPolicy: 'Passcode',
+    });
+    expect(instantNoPasscode.Success).toBe(false);
+    expect(instantNoPasscode.ErrorMessage).toMatch(/passcode/i);
+
+    store.meetings[0].AccessPolicy = 'Passcode';
+    store.meetings[0].PasscodeHash = HashMeetingPasscode('secret-42');
+    const clearWhilePasscode = await ExecuteUpdateMeeting(provider, hostUser, {
+      MeetingID: 'mtg-1',
+      ClearPasscode: true,
+    });
+    expect(clearWhilePasscode.Success).toBe(false);
+    expect(clearWhilePasscode.ErrorMessage).toMatch(/passcode/i);
+  });
+
+  it('B-P1-4: broadcasts RoleUpdated moderation event on PromoteToCoHost', async () => {
+    const promoted = await ExecutePromoteToCoHost(
+      provider,
+      hostUser,
+      { MeetingID: 'mtg-1', ParticipantID: 'p-cohost', Promote: true },
+      undefined,
+      lkService,
+    );
+    expect(promoted.Success).toBe(true);
+    expect(lkService.BroadcastModerationEvent).toHaveBeenCalledWith(
+      'mj-mtg-product-sync',
+      expect.objectContaining({
+        Action: 'RoleUpdated',
+        TargetIdentity: `user-${coHostUser.ID.toLowerCase()}`,
+        Role: 'CoHost',
+      }),
+    );
   });
 });

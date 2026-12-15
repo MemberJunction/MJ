@@ -376,6 +376,58 @@ export class LiveKitParticipantService {
   }
 
   /**
+   * Checks whether the LiveKit room currently has active composite egress recording (`room.activeRecording`).
+   * Returns `false` when LiveKit is unconfigured or the room is not currently live.
+   */
+  public async IsRoomRecordingActive(roomName: string): Promise<boolean> {
+    if (!this.configured || !this.client.listRooms) {
+      return false;
+    }
+    try {
+      const rooms = await this.client.listRooms([roomName]);
+      const room = rooms.find((r) => r.name === roomName) ?? rooms[0];
+      return Boolean(room?.activeRecording);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Dispatches a server-originated `mj.moderation` data packet (empty `FromIdentity` on clients,
+   * proving server authority) to all participants or a targeted subset of identities.
+   */
+  public async BroadcastModerationEvent(
+    roomName: string,
+    payload: Record<string, unknown>,
+    destinationIdentities?: string[],
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.sendData) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.sendData is unavailable.' };
+    }
+    try {
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          Version: 1,
+          ...payload,
+        }),
+      );
+      await this.client.sendData(roomName, encoded, DataPacket_Kind.RELIABLE, {
+        ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
+        topic: 'mj.moderation',
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
    * Dispatches a targeted `mj.moderation` data packet asking a muted participant to unmute their microphone.
    * Clients present a consent prompt rather than silently unmuting on behalf of another person.
    */

@@ -21,6 +21,7 @@ const CHIME_SECOND_HZ = 880; // A5 musical chime resolution tone in Hz
 const CHIME_STEP_SECONDS = 0.11; // duration of each chime tone segment in seconds
 const CHIME_TOTAL_SECONDS = 0.28; // full two-tone chime envelope duration
 const CHIME_GAIN_PEAK = 0.08; // gentle non-startling WebAudio gain ceiling
+const CHIME_RESUME_TIMEOUT_MS = 250; // bounded wait so autoplay-suspended AudioContext never stalls modal
 
 /**
  * Coordinates blocking recording consent and audio chime feedback across LiveKit rooms.
@@ -123,14 +124,34 @@ export class RecordingPolicyService {
     if (!audioCtor) {
       return false;
     }
+    let ctx: AudioContext | null = null;
     try {
-      const ctx = new audioCtor();
+      ctx = new audioCtor();
       if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-        await ctx.resume();
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          await Promise.race([
+            ctx.resume(),
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, CHIME_RESUME_TIMEOUT_MS);
+            }),
+          ]);
+        } finally {
+          if (timer !== null) {
+            clearTimeout(timer);
+          }
+        }
+        if (ctx.state === 'suspended') {
+          if (typeof ctx.close === 'function') {
+            void ctx.close().catch(() => undefined);
+          }
+          return false;
+        }
       }
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const activeCtx = ctx;
+      const now = activeCtx.currentTime;
+      const osc = activeCtx.createOscillator();
+      const gain = activeCtx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(CHIME_FIRST_HZ, now);
       osc.frequency.setValueAtTime(CHIME_SECOND_HZ, now + CHIME_STEP_SECONDS);
@@ -140,11 +161,20 @@ export class RecordingPolicyService {
       gain.gain.exponentialRampToValueAtTime(0.001, now + CHIME_TOTAL_SECONDS);
 
       osc.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(activeCtx.destination);
+      const closeContext = (): void => {
+        if (typeof activeCtx.close === 'function') {
+          void activeCtx.close().catch(() => undefined);
+        }
+      };
+      osc.onended = closeContext;
       osc.start(now);
       osc.stop(now + CHIME_TOTAL_SECONDS);
       return true;
     } catch {
+      if (ctx && typeof ctx.close === 'function') {
+        void ctx.close().catch(() => undefined);
+      }
       return false;
     }
   }

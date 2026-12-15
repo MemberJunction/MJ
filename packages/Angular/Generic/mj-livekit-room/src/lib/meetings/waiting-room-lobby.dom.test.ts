@@ -130,4 +130,44 @@ describe('MJWaitingRoomLobbyComponent (Pre-JWT Guest Lobby & Host Queue)', () =>
     expect(/\brgba?\s*\(/.test(src)).toBe(false);
     expect(/\bhsla?\s*\(/.test(src)).toBe(false);
   });
+
+  it('B-P1-4: preserves DraftMessage when SendLobbyMessageHandler returns null and guards destroyed state', async () => {
+    let resolvePending!: (val: WaitingRoomEntryInfo['LobbyMessages'] | null) => void;
+    const failingHandler = vi.fn(async () => null);
+    const fixture = renderComponentFixture(MJWaitingRoomLobbyComponent, {
+      inputs: {
+        Mode: 'guest',
+        MeetingTitle: 'Partner Demo',
+        EntryID: 'wr-1',
+        SessionNonce: 'nonce-1',
+        Status: 'Waiting',
+        AutoPoll: false,
+        SendLobbyMessageHandler: failingHandler,
+      },
+    });
+    const inst = fixture.componentInstance;
+    inst.DraftMessage = 'Keep this draft on failure';
+    await inst.SendLobbyMessage();
+    expect(inst.DraftMessage).toBe('Keep this draft on failure');
+    expect(inst.SendingMessage).toBe(false);
+
+    // Late resolution after destroy must not throw or mutate LobbyMessages
+    inst.SendLobbyMessageHandler = () =>
+      new Promise((resolveReply) => {
+        resolvePending = resolveReply;
+      });
+    const inFlight = inst.SendLobbyMessage();
+    inst.ngOnDestroy();
+    resolvePending([
+      {
+        MessageID: 'late-1',
+        SenderRole: 'Guest',
+        SenderName: 'Guest',
+        Body: 'Late msg',
+        SentAt: '2026-12-13T10:00:00Z',
+      },
+    ]);
+    await inFlight;
+    expect(inst.LobbyMessages).toEqual([]);
+  });
 });

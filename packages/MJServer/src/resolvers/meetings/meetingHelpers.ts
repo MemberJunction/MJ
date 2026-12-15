@@ -13,7 +13,8 @@ import type {
   MJInteractionEntity,
   MJInteractionEventEntity,
 } from '@memberjunction/core-entities';
-import { MeetingDialInService } from '@memberjunction/livekit-room-server';
+import { LiveKitParticipantService, MeetingDialInService } from '@memberjunction/livekit-room-server';
+import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { MeetingChatMessageType, MeetingParticipantType, MeetingType } from './meetingTypes.js';
 
@@ -277,7 +278,60 @@ export function NormalizeChatPolicy(
   }
 }
 
-export function MapMeetingToType(m: MJMeetingEntity, participants?: MeetingParticipantType[]): MeetingType {
+export async function IsMeetingRoomRecordingActive(
+  meeting: Pick<MJMeetingEntity, 'RoomName' | 'Status' | 'RecordingPolicy'>,
+): Promise<boolean> {
+  if (meeting.Status !== 'Live') {
+    return false;
+  }
+  if (meeting.RecordingPolicy === 'Automatic') {
+    return true;
+  }
+  try {
+    const svc = new LiveKitParticipantService();
+    if (!svc.IsConfigured) {
+      return false;
+    }
+    return await svc.IsRoomRecordingActive(meeting.RoomName);
+  } catch {
+    return false;
+  }
+}
+
+export async function ResolveMeetingHasPasscode(
+  meeting: MJMeetingEntity,
+  provider: IMetadataProvider,
+): Promise<boolean> {
+  if (typeof meeting.IsFieldReadableByActiveUser !== 'function' || meeting.IsFieldReadableByActiveUser('PasscodeHash')) {
+    return Boolean(meeting.PasscodeHash);
+  }
+  const sysUser = UserCache.Instance?.GetSystemUser();
+  if (!sysUser) {
+    return false;
+  }
+  const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+  const res = await rv.RunView<{ PasscodeHash: string | null }>(
+    {
+      EntityName: 'MJ: Meetings',
+      ExtraFilter: `ID = '${EscapeSQLString(meeting.ID)}'`,
+      Fields: ['PasscodeHash'],
+      MaxRows: 1,
+      ResultType: 'simple',
+    },
+    sysUser,
+  );
+  return Boolean(res.Success && res.Results?.[0]?.PasscodeHash);
+}
+
+export function MapMeetingToType(
+  m: MJMeetingEntity,
+  participants?: MeetingParticipantType[],
+  options?: { hasPasscode?: boolean; isRecording?: boolean },
+): MeetingType {
+  const canReadPasscode =
+    typeof m.IsFieldReadableByActiveUser === 'function' ? m.IsFieldReadableByActiveUser('PasscodeHash') : true;
+  const hasPasscode = options?.hasPasscode ?? (canReadPasscode ? Boolean(m.PasscodeHash) : false);
+  const isRecording = options?.isRecording ?? (m.Status === 'Live' && m.RecordingPolicy === 'Automatic');
   return {
     ID: m.ID,
     Title: m.Title,
@@ -299,7 +353,8 @@ export function MapMeetingToType(m: MJMeetingEntity, participants?: MeetingParti
     JoinCode: m.JoinCode ?? undefined,
     AccessPolicy: m.AccessPolicy ?? 'AuthenticatedOnly',
     WaitingRoomEnabled: Boolean(m.WaitingRoomEnabled),
-    HasPasscode: Boolean(m.PasscodeHash),
+    HasPasscode: hasPasscode,
+    IsRecording: isRecording,
     ScreenSharePolicy: m.ScreenSharePolicy ?? 'Everyone',
     LockState: m.LockState ?? 'Unlocked',
     SourceEntityID: m.SourceEntityID ?? undefined,

@@ -51,7 +51,17 @@ import type {
 const INVITE_ENTITY = 'MJ: Magic Link Invites';
 const REDEMPTION_ENTITY = 'MJ: Magic Link Redemptions';
 /** Shared Anonymous principal — seeded by the Phase-4 migration; must match that UUID. */
-const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+export const ANONYMOUS_USER_ID = '273910DF-28F1-45C1-A8F8-6E9AD8E5F008';
+
+/**
+ * Resolves the shared Anonymous principal's email from `UserCache` so anonymous guest session JWTs
+ * are always signed for the shared Anonymous principal — never a caller-supplied email.
+ */
+export function ResolveAnonymousPrincipalEmail(): string | null {
+  const anon = UserCache.Instance?.Users?.find((u) => UUIDsEqual(u.ID, ANONYMOUS_USER_ID));
+  const email = anon?.Email?.trim();
+  return email ? email : null;
+}
 
 /** Outcome of the atomic single-use consume — see {@link MagicLinkService.consumeInvite}. */
 type ConsumeOutcome = 'won' | 'lost' | 'failed';
@@ -220,6 +230,11 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     if (!MagicLinkService.GetActiveInstance()) {
       MagicLinkService.SetActiveInstance(this);
     }
+  }
+
+  /** Configured canonical public URL / issuer for Magic Link session JWTs. */
+  public get PublicUrl(): string {
+    return this.publicUrl;
   }
 
   /**

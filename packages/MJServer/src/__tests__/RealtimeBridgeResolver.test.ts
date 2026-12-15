@@ -34,6 +34,7 @@ const h = vi.hoisted(() => ({
   stopAllAgentsInRoom: vi.fn(async (_roomName: string, _reason?: BridgeDisconnectReason): Promise<number> => 1),
   getRoomForBridge: vi.fn((_id: string): string | undefined => 'room-1'),
   sessionClosedHook: vi.fn(async () => undefined),
+  broadcastModerationEvent: vi.fn(async () => ({ Success: true })),
 }));
 
 // These two are instantiated with `new` by the resolver, so they must be constructible. They were
@@ -83,7 +84,8 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
   LiveKitParticipantService: class {
     SetAgentVision = h.setAgentVision;
     RemoveParticipant = vi.fn(async () => ({ Success: true }));
-    IsConfigured = false;
+    BroadcastModerationEvent = h.broadcastModerationEvent;
+    IsConfigured = true;
   },
   LiveKitRoomRegistryService: {
     Instance: {
@@ -745,6 +747,31 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toBe('User is not authorized for this room.');
       expect(h.startRecording).not.toHaveBeenCalled();
+    });
+
+    it('A-P0-1: applies @RefuseScopeLimitedPrincipals() middleware to MintLiveKitClientToken and StartLiveKitAgentRoomSession', async () => {
+      const { IsRefusedToScopeLimitedPrincipals } = await import('../auth/scopeLimitedAccess.js');
+      expect(IsRefusedToScopeLimitedPrincipals(RealtimeBridgeResolver, 'MintLiveKitClientToken')).toBe(true);
+      expect(IsRefusedToScopeLimitedPrincipals(RealtimeBridgeResolver, 'StartLiveKitAgentRoomSession')).toBe(true);
+    });
+
+    it('B-P1-4 & B-P0-1: stamps host role on MintLiveKitClientToken when IsMeetingHost is true and broadcasts RecordingStopped on StopLiveKitRecording', async () => {
+      RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({
+        Authorized: true,
+        IsMeetingHost: true,
+      }));
+      const mintInput = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'host-room' });
+      const mintRes = await resolver.MintLiveKitClientToken(mintInput, ctx);
+      expect(mintRes.Success).toBe(true);
+      expect(h.mintClientToken).toHaveBeenCalledWith('host-room', expect.any(String), expect.any(String), undefined, 'host');
+
+      h.broadcastModerationEvent.mockClear();
+      const stopRes = await resolver.StopLiveKitRecording('eg-1', ctx);
+      expect(stopRes.Success).toBe(true);
+      expect(h.broadcastModerationEvent).toHaveBeenCalledWith(
+        'room-1',
+        expect.objectContaining({ Action: 'RecordingStopped' }),
+      );
     });
   });
 

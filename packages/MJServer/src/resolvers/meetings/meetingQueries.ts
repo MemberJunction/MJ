@@ -16,8 +16,10 @@ import {
   DialInPhoneNumberType,
 } from './meetingTypes.js';
 import {
+  IsMeetingRoomRecordingActive,
   LoadParticipants,
   MapMeetingToType,
+  ResolveMeetingHasPasscode,
 } from './meetingHelpers.js';
 
 export async function ExecuteMyMeetings(
@@ -78,8 +80,12 @@ export async function ExecuteMyMeetings(
 
     const output: MeetingType[] = [];
     for (const m of meetingsResult.Results) {
-      const participants = await LoadParticipants(m.ID, user, provider);
-      output.push(MapMeetingToType(m, participants));
+      const [participants, hasPasscode, isRecording] = await Promise.all([
+        LoadParticipants(m.ID, user, provider),
+        ResolveMeetingHasPasscode(m, provider),
+        IsMeetingRoomRecordingActive(m),
+      ]);
+      output.push(MapMeetingToType(m, participants, { hasPasscode, isRecording }));
     }
     return output;
   } catch (error) {
@@ -120,7 +126,12 @@ export async function ExecuteMeeting(
       return null;
     }
 
-    return MapMeetingToType(meeting, participants);
+    const [hasPasscode, isRecording] = await Promise.all([
+      ResolveMeetingHasPasscode(meeting, provider),
+      IsMeetingRoomRecordingActive(meeting),
+    ]);
+
+    return MapMeetingToType(meeting, participants, { hasPasscode, isRecording });
   } catch (error) {
     LogError(`[MeetingResolver] Meeting query failed: ${error instanceof Error ? error.message : String(error)}`);
     return null;

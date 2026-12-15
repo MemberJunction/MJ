@@ -66,6 +66,7 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
             [EnableGalleryToolbar]="true"
             [IsHost]="IsPrimaryHost"
             [IsCoHost]="IsCoHost"
+            [CanReclaimHost]="IsPrimaryHost"
             [InitialLockState]="ActiveMeeting?.LockState === 'Locked' ? 'Locked' : 'Unlocked'"
             [InitialSharePolicy]="EffectiveInitialSharePolicy"
             [ExplorerBaseUrl]="ConfiguredExplorerBaseUrl"
@@ -78,6 +79,7 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
             [MeetingID]="ActiveMeeting?.ID ?? null"
             [JoinCode]="ActiveMeeting?.JoinCode ?? null"
             [RecordingPolicy]="ActiveMeeting?.RecordingPolicy ?? 'Allowed'"
+            [IsRecording]="ActiveMeeting?.IsRecording ?? false"
             (Connected)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (StateChanged)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (SharePolicyChanged)="OnRoomSharePolicyChanged($event)"
@@ -90,8 +92,8 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
       @case ('lobby') {
         @if (ActiveMeeting) {
           <div class="mj-mtg-resource-wrapper">
-            <button type="button" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
-              <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+            <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
             </button>
             @if (StartError) {
               <mj-alert Variant="error" Title="The meeting could not start" [Message]="StartError" [Dismissible]="true"></mj-alert>
@@ -107,8 +109,8 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
       }
       @case ('schedule') {
         <div class="mj-mtg-resource-wrapper">
-          <button type="button" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
-            <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+          <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
           </button>
           <mj-meeting-schedule-form
             [Provider]="ProviderToUse"
@@ -155,21 +157,10 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         height: 100%;
       }
       .mj-mtg-back-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        border: none;
-        background: none;
-        color: var(--mj-brand-primary, #0076b6);
-        font-size: 0.875rem;
-        font-weight: 500;
-        cursor: pointer;
-        padding: 8px 12px;
-        margin-bottom: 12px;
-        border-radius: 6px;
+        margin-bottom: var(--mj-space-3, 12px);
       }
       .mj-mtg-back-btn:hover {
-        background: rgba(0, 118, 182, 0.08);
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
       }
     `,
   ],

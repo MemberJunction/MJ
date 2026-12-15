@@ -48,6 +48,7 @@ export type PublicGuestMeetingPhase = 'loading' | 'error' | 'join-form' | 'waiti
 
 const DEFAULT_HTTP_PORT = 4000; // Default local MJAPI GraphQL port fallback
 const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
+const GUEST_MEETING_TOKEN_STORAGE_PREFIX = 'mj_guest_meeting_token:';
 
 /**
  * Standalone external guest meeting route component mounted at `/meet/:code` and `/guest/meet`.
@@ -83,7 +84,7 @@ const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
           <h1 class="mj-guest-meet__title">{{ Preview?.Title || 'Join Meeting' }}</h1>
         </div>
         <div class="mj-guest-meet__header-actions">
-          <a class="mj-guest-meet__signin" href="/" (click)="ClearGuestSessionToken()">
+          <a class="mj-guest-meet__signin" [href]="SignInUrl" data-testid="guest-signin-link" (click)="ClearGuestSessionToken()">
             <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
             Sign In
           </a>
@@ -215,6 +216,7 @@ const DEFAULT_LOCAL_GRAPHQL_ORIGIN = `http://localhost:${DEFAULT_HTTP_PORT}`;
                 [LocalIdentityOverride]="GuestParticipantIdentity"
                 [JoinCode]="JoinCode"
                 [RecordingPolicy]="EffectiveRecordingPolicy"
+                [IsRecording]="AdmittedIsRecording"
                 [InitialSharePolicy]="EffectiveSharePolicy"
                 [PreMintedServerUrl]="LiveKitServerUrl"
                 [PreMintedToken]="LiveKitToken"
@@ -417,6 +419,8 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   public PendingConsentChimePlayed = false;
   /** Authoritative recording policy received on waiting-room admission or session start. */
   public AdmittedRecordingPolicy: string | null = null;
+  /** Authoritative active recording state received on waiting-room admission or session start. */
+  public AdmittedIsRecording = false;
   private deferredAdmittedPayload: WaitingRoomAdmissionResult | null = null;
   public GuestParticipantIdentity: string | null = null;
 
@@ -427,6 +431,11 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   private destroyed = false;
   private lastRouteKey: string | null = null;
   private readonly subs: Subscription[] = [];
+
+  /** Configured base-path-aware Sign-In URL preserving Explorer subpath deployments. */
+  public get SignInUrl(): string {
+    return `${this.resolveConfiguredBasePath()}/`;
+  }
 
   /** Effective recording policy prioritizing authoritative admission/session state over pre-join preview. */
   public get EffectiveRecordingPolicy(): string {
@@ -457,9 +466,15 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     return null;
   }
 
-  /** Resolved {@link GraphQLMeetingExecutor} used for guest GraphQL operations (provider or standalone fetch). */
+  /** Resolved {@link GraphQLMeetingExecutor} used for guest GraphQL operations (prefers standalone fetch when guest token is active). */
   public get EffectiveMeetingExecutor(): GraphQLMeetingExecutor {
-    return this.MeetingExecutor ?? this.EffectiveProvider ?? this.buildStandaloneFetchAdapter();
+    if (this.MeetingExecutor) {
+      return this.MeetingExecutor;
+    }
+    if (this.guestSessionToken) {
+      return this.buildStandaloneFetchAdapter();
+    }
+    return this.EffectiveProvider ?? this.buildStandaloneFetchAdapter();
   }
 
   public readonly PollAdmissionBound = async (
@@ -544,7 +559,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
           }
         }
 
-        if (this.JoinCode || this.activeMeetingID || hadPreviousRoute) {
+        if (this.JoinCode || this.activeMeetingID || this.guestSessionToken || hadPreviousRoute) {
           void this.LoadPreview();
         }
       }),
@@ -562,9 +577,13 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   }
 
   public ClearGuestSessionToken(): void {
+    const scopeKey = this.guestTokenStorageKey();
     this.guestSessionToken = null;
     try {
       if (typeof window !== 'undefined') {
+        if (scopeKey) {
+          window.sessionStorage?.removeItem(scopeKey);
+        }
         window.sessionStorage?.removeItem(MAGIC_LINK_TOKEN_STORAGE_KEY);
       }
     } catch {
@@ -629,7 +648,8 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
   public async SubmitGuestJoin(): Promise<void> {
     const code = this.JoinCode?.trim();
     const displayName = this.DisplayName.trim();
-    if (!code || !displayName || this.Submitting) {
+    const knownMeetingID = this.Preview?.MeetingID || this.activeMeetingID || '';
+    if ((!code && !(this.guestSessionToken && knownMeetingID)) || !displayName || this.Submitting) {
       return;
     }
 
@@ -640,8 +660,35 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
     try {
       const client = new GraphQLMeetingClient(this.EffectiveMeetingExecutor);
+
+      // Magic-Link-authenticated guest with no JoinCode enters the Waiting Room directly using their scoped token.
+      if (!code && this.guestSessionToken && knownMeetingID) {
+        this.activeMeetingID = knownMeetingID;
+        const reqRes = await client.RequestWaitingRoomAdmission({
+          MeetingID: knownMeetingID,
+          DisplayName: displayName,
+          GuestEmail: this.GuestEmail.trim() || undefined,
+        });
+        if (this.destroyed || joinSeq !== this.joinRequestSeq) {
+          return;
+        }
+        if (!reqRes.Success || !reqRes.EntryID || !reqRes.SessionNonce) {
+          this.FormError = reqRes.ErrorMessage || 'Could not enter waiting room.';
+          return;
+        }
+        this.WaitingRoomEntryID = reqRes.EntryID;
+        this.WaitingRoomSessionNonce = reqRes.SessionNonce;
+        this.WaitingRoomStatus = reqRes.Status || 'Waiting';
+        this.WaitingRoomLobbyMessages = reqRes.LobbyMessages ?? [];
+        this.WaitingRoomDecisionNote = reqRes.DecisionNote ?? null;
+        this.LiveKitToken = null;
+        this.LiveRoomName = null;
+        this.Phase = 'waiting-room';
+        return;
+      }
+
       const session = await client.StartGuestMeetingSession({
-        JoinCode: code,
+        JoinCode: code!,
         DisplayName: displayName,
         GuestEmail: this.GuestEmail.trim() || undefined,
         Passcode: this.Passcode.trim() || undefined,
@@ -658,19 +705,21 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
         return;
       }
 
+      const meetingID = session.MeetingID || this.Preview?.MeetingID || this.activeMeetingID || '';
+      this.activeMeetingID = meetingID;
+
       if (session.SessionToken) {
         this.guestSessionToken = session.SessionToken;
+        // Store ad-hoc guest session tokens under a meeting-scoped key so they never overwrite Magic Link session storage.
+        const scopedKey = this.guestTokenStorageKey(meetingID || code);
         try {
-          if (typeof window !== 'undefined') {
-            window.sessionStorage?.setItem(MAGIC_LINK_TOKEN_STORAGE_KEY, session.SessionToken);
+          if (typeof window !== 'undefined' && scopedKey) {
+            window.sessionStorage?.setItem(scopedKey, session.SessionToken);
           }
         } catch {
           // Ignore sessionStorage restrictions
         }
       }
-
-      const meetingID = session.MeetingID || this.Preview?.MeetingID || this.activeMeetingID || '';
-      this.activeMeetingID = meetingID;
 
       // Wait in Waiting Room (strictly zero LiveKitToken) when required
       if (session.RequiresWaitingRoom || !session.LiveKitToken || !session.RoomName) {
@@ -704,7 +753,8 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
         RoomName: session.RoomName,
         LiveKitToken: session.LiveKitToken,
         ParticipantIdentity: session.ParticipantIdentity,
-        RecordingPolicy: this.Preview?.RecordingPolicy,
+        RecordingPolicy: session.RecordingPolicy || this.Preview?.RecordingPolicy,
+        IsRecording: session.IsRecording,
       });
     } finally {
       this.Submitting = false;
@@ -755,6 +805,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     this.PendingConsentChimePlayed = false;
     this.deferredAdmittedPayload = null;
     this.AdmittedRecordingPolicy = null;
+    this.AdmittedIsRecording = false;
     this.GuestParticipantIdentity = null;
   }
 
@@ -770,6 +821,7 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
       if (payload.RecordingPolicy) {
         this.AdmittedRecordingPolicy = payload.RecordingPolicy;
       }
+      this.AdmittedIsRecording = Boolean(payload.IsRecording);
       this.recordingPolicyService.AcceptConsent(
         payload.RoomName,
         payload.ParticipantIdentity || this.DisplayName || 'guest',
@@ -797,11 +849,17 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
       return;
     }
     const policy = result.RecordingPolicy || this.Preview?.RecordingPolicy || 'Allowed';
+    const isRecording = Boolean(result.IsRecording);
     this.AdmittedRecordingPolicy = policy;
+    this.AdmittedIsRecording = isRecording;
     const identity = result.ParticipantIdentity || this.DisplayName || 'guest';
-    if (this.recordingPolicyService.RequiresBlockingConsent(policy, false, result.RoomName, identity)) {
+    if (this.recordingPolicyService.RequiresBlockingConsent(policy, isRecording, result.RoomName, identity)) {
       this.deferredAdmittedPayload = result;
-      this.PendingConsentChimePlayed = await this.recordingPolicyService.PlayConsentChime();
+      const chimePlayed = await this.recordingPolicyService.PlayConsentChime();
+      if (this.destroyed || this.deferredAdmittedPayload !== result) {
+        return;
+      }
+      this.PendingConsentChimePlayed = chimePlayed;
       this.PendingDirectConsentVisible = true;
       this.cdr.markForCheck();
       return;
@@ -811,11 +869,17 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
 
   private mountLiveRoom(result: WaitingRoomAdmissionResult): void {
     this.GuestParticipantIdentity = result.ParticipantIdentity || this.DisplayName || 'guest';
+    this.AdmittedIsRecording = Boolean(result.IsRecording);
     this.LiveRoomName = result.RoomName ?? null;
     this.LiveKitServerUrl = result.LiveKitUrl ?? null;
     this.LiveKitToken = result.LiveKitToken ?? null;
     this.Phase = 'live';
     this.cdr.markForCheck();
+  }
+
+  private guestTokenStorageKey(scope?: string | null): string | null {
+    const normalized = (scope ?? this.activeMeetingID ?? this.JoinCode ?? '').trim().toLowerCase();
+    return normalized ? `${GUEST_MEETING_TOKEN_STORAGE_PREFIX}${normalized}` : null;
   }
 
   private readTokenFromFragmentOrStorage(): string | null {
@@ -825,10 +889,24 @@ export class PublicMeetingGuestComponent implements OnInit, OnDestroy {
     try {
       const hash = window.location?.hash ?? '';
       const fragment = hash.startsWith('#') ? hash.slice(1) : hash;
-      const fromHash = new URLSearchParams(fragment).get('token');
+      const hashParams = new URLSearchParams(fragment);
+      const fromHash = hashParams.get('token');
       if (fromHash) {
         window.sessionStorage?.setItem(MAGIC_LINK_TOKEN_STORAGE_KEY, fromHash);
+        hashParams.delete('token');
+        const nextHash = hashParams.toString();
+        const cleanUrl = `${window.location.pathname}${window.location.search}${nextHash ? `#${nextHash}` : ''}`;
+        if (typeof window.history?.replaceState === 'function') {
+          window.history.replaceState(null, '', cleanUrl);
+        }
         return fromHash;
+      }
+      const scopedKey = this.guestTokenStorageKey();
+      if (scopedKey) {
+        const scopedToken = window.sessionStorage?.getItem(scopedKey);
+        if (scopedToken) {
+          return scopedToken;
+        }
       }
       return window.sessionStorage?.getItem(MAGIC_LINK_TOKEN_STORAGE_KEY) ?? null;
     } catch {

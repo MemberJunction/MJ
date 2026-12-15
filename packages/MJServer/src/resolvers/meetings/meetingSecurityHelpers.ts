@@ -32,6 +32,9 @@ export const PASSCODE_RATE_WINDOW_MS = 900_000; // 15-minute (900,000 ms) slidin
 /** Minimum length enforced on user-configured meeting passcodes when hashed. */
 const MIN_PASSCODE_LENGTH = 4; // require at least 4 characters for meeting passcodes
 
+/** Short lifetime (seconds) for external guest LiveKit JWTs; LiveKit automatically refreshes connected clients. */
+export const GUEST_LIVEKIT_TOKEN_TTL_SECONDS = 120; // 2-minute TTL prevents hour-long reconnect after ban/eviction
+
 /** Allowed AccessPolicy values matching CK_Meeting_AccessPolicy. */
 export type MeetingAccessPolicyValue = MJMeetingEntity['AccessPolicy'];
 
@@ -327,4 +330,144 @@ export function BuildMeetingMagicLinkScope(meetingID: string): MeetingMagicLinkS
     ResourceType: 'MJ: Meetings',
     ResourceID: meetingID,
   };
+}
+
+/** Origin metadata associated with a guest waiting-room entry or direct participant row. */
+interface GuestOriginBinding {
+  sessionId?: string;
+  clientIp?: string;
+}
+
+/** Per-meeting ban sets keyed by `mj_sid` session ID and client IP address. */
+interface MeetingBanState {
+  bannedSessions: Set<string>;
+  bannedClientIps: Set<string>;
+  entryOrigins: Map<string, GuestOriginBinding>;
+  participantOrigins: Map<string, GuestOriginBinding>;
+}
+
+/**
+ * Tracks guest session (`mj_sid`) and client-IP bans per meeting so banned or denied guests
+ * cannot bypass email-only checks by omitting or changing self-reported `GuestEmail` or reusing
+ * a still-valid guest session token.
+ */
+export class GuestBanTracker extends BaseSingleton<GuestBanTracker> {
+  private readonly meetings = new Map<string, MeetingBanState>();
+
+  public constructor() {
+    super();
+  }
+
+  public static get Instance(): GuestBanTracker {
+    return GuestBanTracker.getInstance<GuestBanTracker>();
+  }
+
+  /** Clears all tracked origins and bans (for isolated unit test setup/teardown). */
+  public ResetForTesting(): void {
+    this.meetings.clear();
+  }
+
+  /** Associates a waiting-room entry or direct guest participant with its originating `mj_sid` and client IP. */
+  public RecordOrigin(
+    meetingID: string,
+    binding: { entryId?: string; participantId?: string; sessionId?: string; clientIp?: string },
+  ): void {
+    const state = this.getOrCreate(meetingID);
+    const normalizedSession = this.normalize(binding.sessionId);
+    const normalizedIp = this.normalizeIp(binding.clientIp);
+    if (!normalizedSession && !normalizedIp) {
+      return;
+    }
+    const origin: GuestOriginBinding = { sessionId: normalizedSession, clientIp: normalizedIp };
+    if (binding.entryId?.trim()) {
+      state.entryOrigins.set(binding.entryId.trim().toLowerCase(), origin);
+    }
+    if (binding.participantId?.trim()) {
+      state.participantOrigins.set(binding.participantId.trim().toLowerCase(), origin);
+    }
+  }
+
+  /** Bans the session (`mj_sid`) and optionally the client IP associated with a denied or evicted guest. */
+  public BanByTarget(
+    meetingID: string,
+    target: { entryId?: string; participantId?: string; sessionId?: string; clientIp?: string; includeIp?: boolean },
+  ): void {
+    const state = this.getOrCreate(meetingID);
+    const origins: GuestOriginBinding[] = [];
+    if (target.sessionId || target.clientIp) {
+      origins.push({
+        sessionId: this.normalize(target.sessionId),
+        clientIp: this.normalizeIp(target.clientIp),
+      });
+    }
+    if (target.entryId?.trim()) {
+      const found = state.entryOrigins.get(target.entryId.trim().toLowerCase());
+      if (found) {
+        origins.push(found);
+      }
+    }
+    if (target.participantId?.trim()) {
+      const found = state.participantOrigins.get(target.participantId.trim().toLowerCase());
+      if (found) {
+        origins.push(found);
+      }
+    }
+    for (const o of origins) {
+      if (o.sessionId) {
+        state.bannedSessions.add(o.sessionId);
+      }
+      if (target.includeIp !== false && o.clientIp) {
+        state.bannedClientIps.add(o.clientIp);
+      }
+    }
+  }
+
+  /** Returns `true` if either the caller's `mj_sid` or client IP has been denied/banned for `meetingID`. */
+  public IsBanned(meetingID: string, caller: { sessionId?: string; clientIp?: string }): boolean {
+    const key = this.normalize(meetingID);
+    if (!key) {
+      return false;
+    }
+    const state = this.meetings.get(key);
+    if (!state) {
+      return false;
+    }
+    const sid = this.normalize(caller.sessionId);
+    if (sid && state.bannedSessions.has(sid)) {
+      return true;
+    }
+    const ip = this.normalizeIp(caller.clientIp);
+    if (ip && state.bannedClientIps.has(ip)) {
+      return true;
+    }
+    return false;
+  }
+
+  private getOrCreate(meetingID: string): MeetingBanState {
+    const key = meetingID.trim().toLowerCase();
+    let state = this.meetings.get(key);
+    if (!state) {
+      state = {
+        bannedSessions: new Set<string>(),
+        bannedClientIps: new Set<string>(),
+        entryOrigins: new Map<string, GuestOriginBinding>(),
+        participantOrigins: new Map<string, GuestOriginBinding>(),
+      };
+      this.meetings.set(key, state);
+    }
+    return state;
+  }
+
+  private normalize(val: string | undefined): string | undefined {
+    const trimmed = val?.trim().toLowerCase();
+    return trimmed ? trimmed : undefined;
+  }
+
+  private normalizeIp(ip: string | undefined): string | undefined {
+    const trimmed = ip?.trim().toLowerCase();
+    if (!trimmed || trimmed === 'unknown-client') {
+      return undefined;
+    }
+    return trimmed;
+  }
 }

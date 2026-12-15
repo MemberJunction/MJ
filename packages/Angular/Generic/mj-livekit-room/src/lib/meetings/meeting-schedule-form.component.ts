@@ -12,13 +12,14 @@ import {
   type MeetingParticipantInput,
   type DialInPhoneNumberInfo,
 } from '@memberjunction/graphql-dataprovider';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { MJMeetingParticipantPickerComponent } from './meeting-participant-picker.component';
 
 @Component({
   selector: 'mj-meeting-schedule-form',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule, MJMeetingParticipantPickerComponent],
+  imports: [CommonModule, FormsModule, MJButtonDirective, MJMeetingParticipantPickerComponent],
   template: `
     <div class="mj-mtg-form">
       <div class="mj-mtg-form__header">
@@ -221,8 +222,9 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         <!-- Actions — Confirm button LEFT per MJ UX standards -->
         <div class="mj-mtg-form__actions">
           <button
+            mjButton
             type="submit"
-            class="mj-btn mj-btn--primary"
+            Variant="primary"
             [disabled]="Saving || !Title.trim()">
             @if (Saving) {
               <i class="fa-solid fa-spinner fa-spin"></i> Saving…
@@ -231,8 +233,9 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
             }
           </button>
           <button
+            mjButton
             type="button"
-            class="mj-btn mj-btn--secondary"
+            Variant="outline"
             [disabled]="Saving"
             (click)="OnCancel()">
             Cancel
@@ -347,30 +350,6 @@ import { MJMeetingParticipantPickerComponent } from './meeting-participant-picke
         margin-top: var(--mj-space-6, 24px);
         padding-top: var(--mj-space-4, 16px);
         border-top: 1px solid var(--mj-border-default);
-      }
-      .mj-btn {
-        padding: 9px 20px;
-        border-radius: 6px;
-        font-size: 0.875rem;
-        font-weight: 500;
-        cursor: pointer;
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-      }
-      .mj-btn--primary {
-        background: var(--mj-brand-primary);
-        color: var(--mj-brand-on-primary);
-        border: none;
-      }
-      .mj-btn--secondary {
-        background: var(--mj-bg-surface);
-        color: var(--mj-text-primary);
-        border: 1px solid var(--mj-border-default);
-      }
-      .mj-btn:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
       }
     `,
   ],

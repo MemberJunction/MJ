@@ -626,8 +626,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
         }
 
         // Navigate to the initial route. A deep link is replayed through the router;
-        // a bare '/' is left to the router's default route (the Home app).
-        if (this.initialPath !== '/') {
+        // a bare '/' is left to the router's default route (the Home app), and standalone
+        // routes (e.g. `/meet/:code`, `/guest/meet`) stay on their active standalone view
+        // without replaying raw pathname (which may include the subpath base href).
+        if (this.initialPath !== '/' && !this.IsStandaloneRoute) {
           this.router.navigateByUrl(this.initialPath, { replaceUrl: true })?.catch(() => {
             void this.router.navigateByUrl('/', { replaceUrl: true });
           });

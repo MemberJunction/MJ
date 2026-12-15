@@ -5,7 +5,8 @@
     ],
     "fields": {
       "Name": "MJ: Meetings",
-      "AllowCaching": false
+      "AllowCaching": false,
+      "EnableFieldLevelSecurity": true
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
@@ -14,6 +15,58 @@
             "IncludeInGeneratedForm": false,
             "DefaultInView": false,
             "IncludeInUserSearchAPI": false
+          },
+          "relatedEntities": {
+            "MJ: Entity Field Permissions": [
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=System",
+                  "ReadAccess": "Allow",
+                  "UpdateAccess": "Allow",
+                  "CreateAccess": "Allow"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=System?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=UI",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=UI?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Developer",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Developer?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Integration",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Integration?create"
+                }
+              }
+            ]
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&Name=PasscodeHash"
@@ -56,7 +109,8 @@
     "fields": {
       "Name": "MJ: Meeting Waiting Room Entries",
       "TrackRecordChanges": false,
-      "AllowCaching": false
+      "AllowCaching": false,
+      "EnableFieldLevelSecurity": true
     },
     "relatedEntities": {
       "MJ: Entity Fields": [
@@ -79,6 +133,58 @@
             "IncludeInGeneratedForm": false,
             "DefaultInView": false,
             "IncludeInUserSearchAPI": false
+          },
+          "relatedEntities": {
+            "MJ: Entity Field Permissions": [
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=System",
+                  "ReadAccess": "Allow",
+                  "UpdateAccess": "Allow",
+                  "CreateAccess": "Allow"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=System?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=UI",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=UI?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Developer",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Developer?create"
+                }
+              },
+              {
+                "fields": {
+                  "EntityFieldID": "@parent:ID",
+                  "RoleID": "@lookup:MJ: Roles.Name=Integration",
+                  "ReadAccess": "No Access",
+                  "UpdateAccess": "No Access",
+                  "CreateAccess": "No Access"
+                },
+                "primaryKey": {
+                  "ID": "@lookup:MJ: Entity Field Permissions.EntityFieldID=@parent:ID&RoleID=@lookup:MJ: Roles.Name=Integration?create"
+                }
+              }
+            ]
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries&Name=SessionNonceHash"

@@ -48,6 +48,7 @@ export interface MeetingInfo {
   HasPasscode?: boolean;
   ScreenSharePolicy?: 'Everyone' | 'HostOnly' | 'Disabled';
   LockState?: 'Unlocked' | 'Locked';
+  IsRecording?: boolean;
   SourceEntityID?: string;
   SourceRecordID?: string;
   TranscriptID?: string;
@@ -190,6 +191,8 @@ export interface GuestMeetingSessionResult {
   RoomName?: string;
   LiveKitToken?: string;
   ParticipantIdentity?: string;
+  RecordingPolicy?: string;
+  IsRecording?: boolean;
   RetryAfterSeconds?: number;
 }
 
@@ -208,6 +211,7 @@ export interface WaitingRoomAdmissionResult {
   LiveKitToken?: string;
   ParticipantIdentity?: string;
   RecordingPolicy?: string;
+  IsRecording?: boolean;
 }
 
 /** Host request parameters for issuing a resource-scoped Magic Link invitation to an external meeting guest. */
@@ -452,6 +456,7 @@ const MEETING_FIELDS = `
   HasPasscode
   ScreenSharePolicy
   LockState
+  IsRecording
   SourceEntityID
   SourceRecordID
   TranscriptID
@@ -545,20 +550,7 @@ export class GraphQLMeetingClient {
       const query = gql`
         query MeetingParticipants($meetingID: String!) {
           MeetingParticipants(meetingID: $meetingID) {
-            ID
-            MeetingID
-            UserID
-            UserName
-            UserEmail
-            AgentID
-            AgentName
-            ExternalName
-            ExternalEmail
-            ExternalPhone
-            Role
-            InviteStatus
-            JoinedAt
-            LeftAt
+            ${PARTICIPANT_FIELDS}
           }
         }
       `;
@@ -1086,6 +1078,8 @@ export class GraphQLMeetingClient {
             RoomName
             LiveKitToken
             ParticipantIdentity
+            RecordingPolicy
+            IsRecording
             RetryAfterSeconds
           }
         }
@@ -1145,6 +1139,7 @@ export class GraphQLMeetingClient {
             LiveKitToken
             ParticipantIdentity
             RecordingPolicy
+            IsRecording
             LobbyMessages {
               MessageID
               SenderRole

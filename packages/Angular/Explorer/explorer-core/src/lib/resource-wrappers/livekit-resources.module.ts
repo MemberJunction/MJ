@@ -1,7 +1,7 @@
 import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { MJAlertComponent, MJDialogComponent } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective, MJDialogComponent } from '@memberjunction/ng-ui-components';
 import { MJConversationOffersComponent } from '@memberjunction/ng-conversation-offers';
 import {
   MJLiveKitRoomComponent,
@@ -30,6 +30,7 @@ import { MeetingsResource } from './meetings-resource.component';
     FormsModule,
     MJDialogComponent,
     MJAlertComponent,
+    MJButtonDirective,
     MJConversationOffersComponent,
     MJLiveKitRoomComponent,
     MJMeetingListComponent,

@@ -72,9 +72,11 @@ export class GuestMeetingResolver extends ResolverBase {
     @Ctx() { userPayload, providers, ClientIp }: AppContext,
   ): Promise<GuestMeetingSessionResult> {
     try {
+      const user = userPayload?.userRecord ? this.GetUserFromPayload(userPayload) : undefined;
       const provider = GetReadWriteProvider(providers) ?? Metadata.Provider;
       return await StartGuestMeetingSessionOp(provider, input, {
         clientIp: ClientIp,
+        sessionId: user?.AnonymousVisitorID || userPayload?.sessionId,
         magicLinkScopes: userPayload?.magicLinkScopes,
       });
     } catch (error) {
@@ -88,7 +90,7 @@ export class GuestMeetingResolver extends ResolverBase {
   @Mutation(() => WaitingRoomAdmissionResult)
   async RequestWaitingRoomAdmission(
     @Arg('input', () => RequestWaitingRoomAdmissionInput) input: RequestWaitingRoomAdmissionInput,
-    @Ctx() { userPayload, providers }: AppContext,
+    @Ctx() { userPayload, providers, ClientIp }: AppContext,
   ): Promise<WaitingRoomAdmissionResult> {
     try {
       const user = userPayload?.userRecord ? this.GetUserFromPayload(userPayload) : undefined;
@@ -96,6 +98,8 @@ export class GuestMeetingResolver extends ResolverBase {
       return await RequestWaitingRoomAdmissionOp(provider, input, {
         magicLinkScopes: userPayload?.magicLinkScopes,
         user,
+        sessionId: user?.AnonymousVisitorID || userPayload?.sessionId,
+        clientIp: ClientIp,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -108,7 +112,7 @@ export class GuestMeetingResolver extends ResolverBase {
   @Query(() => WaitingRoomAdmissionResult)
   async PollGuestAdmissionStatus(
     @Arg('input', () => PollGuestAdmissionInput) input: PollGuestAdmissionInput,
-    @Ctx() { userPayload, providers }: AppContext,
+    @Ctx() { userPayload, providers, ClientIp }: AppContext,
   ): Promise<WaitingRoomAdmissionResult> {
     try {
       const user = userPayload?.userRecord ? this.GetUserFromPayload(userPayload) : undefined;
@@ -116,6 +120,8 @@ export class GuestMeetingResolver extends ResolverBase {
       return await PollGuestAdmissionStatusOp(provider, input, {
         magicLinkScopes: userPayload?.magicLinkScopes,
         user,
+        sessionId: user?.AnonymousVisitorID || userPayload?.sessionId,
+        clientIp: ClientIp,
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
