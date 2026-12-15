@@ -473,6 +473,24 @@ describe('RealtimeWhiteboardHostComponent — chrome inputs and item protection 
       expect(state.GetItem(res.itemId)).toBeDefined();
     });
 
+    it('placing a widget under a rule that matches it: the placement editor still commits (creation is not gated)', () => {
+      const state = new WhiteboardState();
+      const f = render({ ItemProtection: [{ Kind: 'html' }] }, state);
+      focusHost(f);
+      pressKey(f, 'w'); // the widget tool
+      fire(f, q(f, '.board-canvas')!, 'pointerdown', { clientX: 300, clientY: 300 });
+      const board = f.componentInstance.Board!;
+      expect(q(f, '.rich-editor')).not.toBeNull();
+      const placed = state.Items.find((i) => i.Kind === 'html') as WhiteboardHtmlItem;
+      board.OnRichEditorDraftChange('<p>my widget</p>');
+      board.RichEditorDone();
+      expect((state.GetItem(placed.ID) as WhiteboardHtmlItem).Html).toBe('<p>my widget</p>');
+      // ...and once that creation session is over, the rule applies: no editor re-opens
+      f.detectChanges();
+      fire(f, widgetCard(f, 'New widget').querySelector('.html-card__head')!, 'dblclick');
+      expect(q(f, '.rich-editor')).toBeNull();
+    });
+
     it('junk policy input (a string, as a static attribute would pass) reads as no protection', () => {
       const { state } = seeded();
       const f = render({ ItemProtection: 'html' }, state);

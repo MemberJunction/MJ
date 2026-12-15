@@ -257,6 +257,16 @@ describe('protection edges found in review', () => {
     expect(CanUserApply(mine, w, 'delete')).toBe(true);
   });
 
+  it('a shallow-frozen caller array whose rule is mutated is not answered from the cache either', () => {
+    const state = new WhiteboardState();
+    const w = makeItem(state, 'html', 'agent');
+    const rule: WhiteboardItemProtectionRule = { Kind: 'html' };
+    const frozen = Object.freeze([rule]);
+    expect(CanUserApply(frozen, w, 'delete')).toBe(false);
+    rule.Kind = 'sticky';
+    expect(CanUserApply(frozen, w, 'delete')).toBe(true);
+  });
+
   it('WhiteboardState.MoveItemsBy over a subset moves exactly as the engine group move does (bounds captured first)', () => {
     const build = (): { state: WhiteboardState; ids: string[]; connId: string; widgetId: string } => {
       const state = new WhiteboardState();

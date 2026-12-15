@@ -149,6 +149,12 @@ interface RichEditorState {
   TitleDraft: string;
   /** Markdown only: show the rendered preview instead of the source editor. */
   Preview: boolean;
+  /**
+   * The editor was opened by PLACING this item (markdown / widget click-place). Its commits are
+   * part of creating the item, which item protection never gates — the rich-editor twin of the
+   * inline editor's `editIsNew`.
+   */
+  IsNew: boolean;
 }
 
 /**
@@ -1803,11 +1809,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return;
     }
     if (editor.Kind === 'markdown') {
-      this.applyContent(editor.ItemID, 'markdown', editor.Draft);
+      this.applyContent(editor.ItemID, 'markdown', editor.Draft, undefined, editor.IsNew);
     }
     else {
       // empty title clears the header label (UpdateItem skips undefined, so pass '' to clear)
-      this.applyContent(editor.ItemID, 'html', editor.Draft, editor.TitleDraft.trim());
+      this.applyContent(editor.ItemID, 'html', editor.Draft, editor.TitleDraft.trim(), editor.IsNew);
     }
   }
 
@@ -1831,10 +1837,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
   }
 
-  private openRichEditor(item: WhiteboardMarkdownItem | WhiteboardHtmlItem): void {
+  private openRichEditor(item: WhiteboardMarkdownItem | WhiteboardHtmlItem, isNew = false): void {
     this.RichEditor = item.Kind === 'markdown'
-      ? { ItemID: item.ID, Kind: 'markdown', Draft: item.Markdown, TitleDraft: '', Preview: false }
-      : { ItemID: item.ID, Kind: 'html', Draft: item.Html, TitleDraft: item.Title ?? '', Preview: false };
+      ? { ItemID: item.ID, Kind: 'markdown', Draft: item.Markdown, TitleDraft: '', Preview: false, IsNew: isNew }
+      : { ItemID: item.ID, Kind: 'html', Draft: item.Html, TitleDraft: item.Title ?? '', Preview: false, IsNew: isNew };
   }
 
   // ────────────────────────────────────────────── context menu (right-click)
@@ -2315,7 +2321,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return; // canceled via ItemAdding
     }
     this.State.Select(item.ID);
-    this.openRichEditor(item);
+    this.openRichEditor(item, true);
   }
 
   /** Click-place a starter HTML widget (sandboxed) and open its editor. */
@@ -2333,7 +2339,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return; // canceled via ItemAdding
     }
     this.State.Select(item.ID);
-    this.openRichEditor(item);
+    this.openRichEditor(item, true);
   }
 
   private beginEdit(id: string, isNew: boolean): void {

@@ -87,10 +87,12 @@ interface NormalizedRule {
 }
 
 /**
- * Cache of normalized rule lists, keyed by the policy array. Only FROZEN arrays are cached (what
- * {@link NormalizeWhiteboardItemProtection} returns and the components hold): a caller passing its
- * own mutable array to an exported predicate gets a fresh answer every time, never a stale one.
+ * Cache of normalized rule lists, keyed by the policy array. Only arrays PRODUCED by
+ * {@link NormalizeWhiteboardItemProtection} (deep-frozen; what the components hold) are cached:
+ * a caller passing its own array — even a shallow-frozen one whose rules it later mutates — gets a
+ * fresh answer every time, never a stale one.
  */
+const normalizedOutputs = new WeakSet<readonly WhiteboardItemProtectionRule[]>();
 const normalizedCache = new WeakMap<readonly WhiteboardItemProtectionRule[], NormalizedRule[]>();
 
 /**
@@ -118,7 +120,12 @@ export function NormalizeWhiteboardItemProtection(value: unknown): WhiteboardIte
       kept.push(rule);
     }
   }
-  return kept.length > 0 ? Object.freeze(kept) : null;
+  if (kept.length === 0) {
+    return null;
+  }
+  const frozen = Object.freeze(kept);
+  normalizedOutputs.add(frozen);
+  return frozen;
 }
 
 function normalizeRule(entry: unknown): WhiteboardItemProtectionRule | null {
@@ -159,7 +166,7 @@ function normalizeRule(entry: unknown): WhiteboardItemProtectionRule | null {
 }
 
 function normalizedRules(rules: readonly WhiteboardItemProtectionRule[]): NormalizedRule[] {
-  const cacheable = Object.isFrozen(rules);
+  const cacheable = normalizedOutputs.has(rules);
   const hit = cacheable ? normalizedCache.get(rules) : undefined;
   if (hit) {
     return hit;
