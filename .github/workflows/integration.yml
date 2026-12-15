@@ -385,7 +385,14 @@ jobs:
         run: pnpm run test:python
 
   integration-sqlserver:
-    name: Integration (SQL Server, deterministic)
+    name: SQL Server deterministic (${{ matrix.worker }})
+    # Each VM restores/migrates once. Keep the wire tests and their sequence-ordered
+    # server prerequisites together on one dedicated MJAPI database. The other VMs
+    # each have three isolated DB clones and share no CPU or SQL locks with that client.
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [1, 2, 3, client]
     needs: [changes, preflight]
     # Runs on PRs, merges, dispatch, and the NIGHTLY cron (with the mutation tier armed).
     # The weekly Sunday cron is the live-model lane's trigger — the deterministic suite
@@ -403,6 +410,8 @@ jobs:
     # from these env vars (LoadDbConfig falls back to DB_* when mj.config has no
     # databaseSettings block — which the repo-root config does not).
     env:
+      SQL_WORKER: ${{ matrix.worker }}
+      SQL_WORKERS: ${{ strategy.job-total }}
       DB_HOST: localhost
       DB_DATABASE: test
       DB_USERNAME: sa
@@ -819,7 +828,7 @@ jobs:
       # Gated on prebake.outcome == 'success' so a failed pre-bake never saves an incomplete v4 seed.
       - name: Snapshot the provisioned DB
         id: dbsnapshot
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.prebake.outcome == 'success'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.prebake.outcome == 'success' && matrix.worker == 'client'
         continue-on-error: true
         run: |
           rm -rf /tmp/mjdb
@@ -833,7 +842,7 @@ jobs:
           ls -lh /tmp/mjdb/test.bak
 
       - name: Save the provisioned-DB snapshot
-        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.dbsnapshot.outcome == 'success'
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && steps.db.outputs.cache-hit != 'true' && steps.dbsnapshot.outcome == 'success' && matrix.worker == 'client'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -855,11 +864,10 @@ jobs:
           echo "MJ_COMMS_HMAC_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
           echo "MJ_MAGIC_LINK_PRIVATE_KEY=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null | base64 | tr -d '\n')" >> "$GITHUB_ENV"
 
-      # Clone the provisioned [test] database into 3 isolated worker databases ([test_s1],
-      # [test_s2], [test_s3]) so the 101 pure-server deterministic bundles can execute across
-      # 3 LPT-balanced shards concurrently without cross-bundle mutation or entity-cache collisions,
-      # while [test] remains dedicated to MJAPI and the client-transport (+ wire-companion) worker.
+      # Only the client saves the shared snapshot above. Every server worker clones
+      # its own provisioned DB before MJAPI can mutate it, as in the single-VM lane.
       - name: Clone isolated worker databases for parallel server shards
+        if: matrix.worker != 'client'
         run: |
           docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
             /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -b \
@@ -910,9 +918,6 @@ jobs:
       # RUN_MUTATION_TESTS=1 on the nightly cron arms the save/delete cache-invalidation
       # checks — PR/push runs keep them Skipped (visible in the summary, never false-green).
       #
-      # Parallel sharding across 4 isolated databases (1 per vCPU on standard 4-core runners):
-      #   - server-1..3 run `--transport=server --shard=k/3` against `test_s1..3`
-      #   - client runs `--transport=client` against `test` (the DB served by MJAPI on :4000)
       - name: Run integration tier (mj test)
         env:
           MJ_API_KEY: mj-integration-ci-${{ github.run_id }}
@@ -941,7 +946,7 @@ jobs:
           # Run the entire deterministic server suite with RLS session stamping on and fail on any unstamped caller label.
           MJ_RLS_STAMPING_CENSUS: '1'
         run: |
-          set -uo pipefail
+          set -euo pipefail
           SUITE_NAME="Integration Tests — Deterministic"
           rm -f /tmp/integration-shard-*.log /tmp/integration-shard-*.status /tmp/integration-shard-*.json /tmp/integration.log
 
@@ -957,7 +962,7 @@ jobs:
             echo "[shard:${name}] Starting on DB=${db} args=($*)..."
             local rc=0
             DB_DATABASE="${db}" MJ_INTEGRATION_TEST=1 \
-              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --output "${json_file}" "$@" > "${log}" 2>&1 || rc=$?
+              node packages/MJCLI/bin/run.js test suite "${SUITE_NAME}" --format=json --output "${json_file}" "$@" > "${log}" 2>&1 || rc=$?
             local end_ts
             end_ts=$(date +%s)
             local elapsed=$((end_ts - start_ts))
@@ -991,23 +996,35 @@ jobs:
           }
 
           IT128_NAME="IT128 - Performance and Agent Overhead Benchmark"
-          run_shard "server-1" "test_s1" --transport=server --shard=1/3 --exclude-test="${IT128_NAME}" &
-          PID_S1=$!
-          run_shard "server-2" "test_s2" --transport=server --shard=2/3 --exclude-test="${IT128_NAME}" &
-          PID_S2=$!
-          run_shard "server-3" "test_s3" --transport=server --shard=3/3 --exclude-test="${IT128_NAME}" &
-          PID_S3=$!
-          { wait_for_first_run_jobs; run_shard "client" "test" --transport=client; } &
-          PID_CLIENT=$!
+          SHARDS=()
+          if [[ "$SQL_WORKER" == client ]]; then
+            SHARDS+=(client)
+            wait_for_first_run_jobs
+            run_shard client test --transport=client
+          else
+            # One matrix entry is the client. The CLI applies the same deterministic
+            # LPT partition on every VM, then restores suite order within each shard.
+            DBS=(test_s1 test_s2 test_s3)
+            TOTAL=$(( (SQL_WORKERS - 1) * ${#DBS[@]} ))
+            PIDS=()
+            for slot in "${!DBS[@]}"; do
+              index=$(( (SQL_WORKER - 1) * ${#DBS[@]} + slot + 1 ))
+              SHARDS+=("server-$index")
+              run_shard "server-$index" "${DBS[$slot]}" --transport=server --shard="$index/$TOTAL" --exclude-test="$IT128_NAME" &
+              PIDS+=("$!")
+            done
+            for pid in "${PIDS[@]}"; do wait "$pid"; done
 
-          wait "${PID_S1}" "${PID_S2}" "${PID_S3}" "${PID_CLIENT}"
+            # Calibrate once, after all CPU/DB competition on this VM has ended.
+            if [[ "$SQL_WORKER" == 1 ]]; then
+              SHARDS+=(perf)
+              run_shard perf test_s1 --transport=server --test="$IT128_NAME"
+            fi
+          fi
 
-          # Run IT128 alone on a quiet runner after all parallel shards complete so sibling-shard
-          # CPU/DB bursts on the 4-vCPU VM cannot skew PB7–PB9 or the same-run calibration probes.
-          run_shard "perf" "test_s1" --transport=server --test="${IT128_NAME}"
-
+          echo "SQL_SHARDS=${SHARDS[*]}" >> "$GITHUB_ENV"
           OVERALL_EXIT=0
-          for SHARD in server-1 server-2 server-3 client perf; do
+          for SHARD in "${SHARDS[@]}"; do
             LOG="/tmp/integration-shard-${SHARD}.log"
             STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
             RC=$(cut -f4 "${STATUS_FILE}")
@@ -1016,17 +1033,17 @@ jobs:
             cat "${LOG}"
             echo "::endgroup::"
             cat "${LOG}" >> /tmp/integration.log
-            if [ "${RC}" -ne 0 ]; then
+            if [[ "$RC" != 0 ]]; then
               OVERALL_EXIT=1
             fi
           done
 
           if [ "${OVERALL_EXIT}" -ne 0 ]; then
             echo "::error::One or more integration shards failed — summary of failing shards:"
-            for SHARD in server-1 server-2 server-3 client perf; do
+            for SHARD in "${SHARDS[@]}"; do
               STATUS_FILE="/tmp/integration-shard-${SHARD}.status"
               RC=$(cut -f4 "${STATUS_FILE}")
-              if [ "${RC}" -ne 0 ]; then
+              if [[ "$RC" != 0 ]]; then
                 echo "=== Failing shard: ${SHARD} (exit=${RC}) ==="
                 grep -E '(\[(SUITE_COMPLETE|SUMMARY|DURATION|FAILURES|SKIPPED)\]|✗|Error:)' "/tmp/integration-shard-${SHARD}.log" | tail -80 || true
               fi
@@ -1040,6 +1057,7 @@ jobs:
       # would leave every one of them unrun while the gate stays green. Same reasoning as the RLS
       # fixture check above: fail loudly when any of their checks skipped or none ran.
       - name: Verify the over-the-wire FLS bundles ran (IT92, IT134)
+        if: matrix.worker == 'client'
         run: node .github/scripts/check-fls-wire-bundles-ran.mjs /tmp/integration.log
 
       # Verify MJAPI itself observed zero unstamped SQL caller labels during the full deterministic run.
@@ -1060,9 +1078,9 @@ jobs:
         run: |
           node -e '
             const fs = require("node:fs");
-            const shards = ["server-1", "server-2", "server-3", "client", "perf"];
+            const shards = (process.env.SQL_SHARDS || "").split(" ").filter(Boolean);
             const lines = [
-              "## Integration tier result (4 parallel shards + quiet perf shard)",
+              `## SQL Server integration results (worker ${process.env.SQL_WORKER})`,
               "",
               "| Shard | Database | Flags | Exit | Wall Time | Suite Summary |",
               "| --- | --- | --- | --- | --- | --- |",
@@ -1074,29 +1092,22 @@ jobs:
               const statusPath = `/tmp/integration-shard-${shard}.status`;
               const jsonPath = `/tmp/integration-shard-${shard}.json`;
               const logPath = `/tmp/integration-shard-${shard}.log`;
-              if (!fs.existsSync(statusPath)) continue;
+              if (!fs.existsSync(statusPath)) {
+                console.error(`::error::Missing status for ${shard}`);
+                process.exitCode = 1;
+                continue;
+              }
 
               const [, db = "", flags = "", rc = "", elapsed = ""] =
                 fs.readFileSync(statusPath, "utf8").trim().split("\t");
               const logText = fs.existsSync(logPath) ? fs.readFileSync(logPath, "utf8") : "";
 
-              let parsed = null;
-              if (fs.existsSync(jsonPath)) {
-                try { parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8")); } catch {}
-              }
-              if (!parsed && logText) {
-                const p = /"passedTests":\s*(\d+)/.exec(logText);
-                const f = /"failedTests":\s*(\d+)/.exec(logText);
-                const s = /"skippedTests":\s*(\d+)/.exec(logText);
-                const t = /"totalTests":\s*(\d+)/.exec(logText);
-                if (p && f && t) {
-                  parsed = {
-                    passedTests: Number(p[1]),
-                    failedTests: Number(f[1]),
-                    skippedTests: s ? Number(s[1]) : 0,
-                    totalTests: Number(t[1]),
-                  };
-                }
+              let parsed;
+              try { parsed = JSON.parse(fs.readFileSync(jsonPath, "utf8")); } catch {}
+              if (!parsed?.totalTests || parsed.testResults?.length !== parsed.totalTests ||
+                  parsed.failedTests !== 0 || (shard === "perf" && parsed.totalTests !== 1)) {
+                console.error(`::error::${shard} did not report a complete, passing suite`);
+                process.exitCode = 1;
               }
 
               let summaryCell = "(no summary line)";
@@ -1144,7 +1155,7 @@ jobs:
           '
 
       - name: Upload IT128 performance benchmark report
-        if: always()
+        if: always() && matrix.worker == 1
         uses: actions/upload-artifact@v4
         with:
           name: it128-performance-benchmark-${{ github.run_attempt }}
@@ -1166,14 +1177,29 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: mjapi-log-deterministic-${{ github.run_attempt }}
+          name: mjapi-log-deterministic-${{ matrix.worker }}-${{ github.run_attempt }}
           path: /tmp/mjapi.log
           if-no-files-found: ignore
           retention-days: 14
 
 
+  # Preserve the required check name and the pass-record verifier's job lookup.
+  # Keep intentional skips, but surface a failed matrix even when another worker passed.
+  integration-sqlserver-gate:
+    name: Integration (SQL Server, deterministic)
+    needs: [changes, preflight, integration-sqlserver]
+    if: |
+      !cancelled() && needs.preflight.result == 'success' &&
+      (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') &&
+      needs.changes.outputs.integration != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every SQL Server worker to pass
+        run: test "${{ needs.integration-sqlserver.result }}" = success
+
   # ── Deterministic tier on PostgreSQL ────────────────────────────────────────────────
-  # The same suite, the same 4-shard layout, against a PostgreSQL database built only from
+  # The same suite, the original single-VM layout, against a PostgreSQL database built only from
   # migrations-pg and the two metadata pushes. SQL Server stays the hard gate; this lane catches
   # what SQL Server cannot see: T-SQL in a check, a PG twin that lost metadata, a provider that
   # behaves differently (a COMMIT PostgreSQL silently turned into ROLLBACK was found this way).
@@ -1422,7 +1448,7 @@ jobs:
           (cd packages/MJAPI && exec node dist/index.js > /tmp/pg-mjapi.log 2>&1) &
           .github/scripts/wait-for-mjapi.sh http://localhost:4000 /tmp/pg-mjapi.log 36 5 "$!"
 
-      # Same shards as the SQL Server job. A shard's exit code is not the verdict here: the
+      # Keep the original PostgreSQL shard count. A shard's exit code is not the verdict here: the
       # known-failures check below is. A shard that crashes leaves no JSON, which fails that check.
       - name: Run integration tier (mj test)
         env:
@@ -1519,10 +1545,10 @@ jobs:
   # skip, so it must not fail the run.
   record-integration-pass:
     name: Record that these PR changes passed
-    needs: [changes, integration-sqlserver, integration-postgres]
+    needs: [changes, integration-sqlserver-gate, integration-postgres]
     if: |
       !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.fingerprint != '' &&
-      needs.integration-sqlserver.result == 'success' &&
+      needs.integration-sqlserver-gate.result == 'success' &&
       needs.integration-postgres.result == 'success' && needs.integration-postgres.outputs.complete == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2540,7 +2566,7 @@ jobs:
   # .github/scripts/backstop-alarm.mjs.
   backstop-alarm:
     name: Backstop alarm
-    needs: [changes, preflight, integration-sqlserver, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
+    needs: [changes, preflight, integration-sqlserver-gate, integration-postgres, integration-live-model, cross-server-invalidation, codegen-drift, schema-mutating-rig, codegen-drift-ai]
     if: always() && !inputs.release && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next'
     runs-on: ubuntu-latest
     timeout-minutes: 5
