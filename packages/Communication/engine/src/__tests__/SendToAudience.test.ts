@@ -34,21 +34,27 @@ vi.mock('@memberjunction/core', () => {
     static Provider = undefined;
     EntityByName(name: string) {
       if (name === 'Contacts') {
+        const pk = { Name: 'ID', Type: 'uniqueidentifier', IsUniqueIdentifier: true };
         return {
           ID: '55555555-5555-4555-8555-555555555555',
-          PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', IsUniqueIdentifier: true }],
+          PrimaryKeys: [pk],
+          FirstPrimaryKey: pk,
         };
       }
       if (name === 'CaseSensitiveAccounts') {
+        const pk = { Name: 'AccountCode', Type: 'nvarchar', IsUniqueIdentifier: false };
         return {
           ID: '77777777-7777-4777-8777-777777777777',
-          PrimaryKeys: [{ Name: 'AccountCode', Type: 'nvarchar', IsUniqueIdentifier: false }],
+          PrimaryKeys: [pk],
+          FirstPrimaryKey: pk,
         };
       }
       if (name === 'Composites') {
+        const pkA = { Name: 'A', Type: 'nvarchar' };
         return {
           ID: '66666666-6666-4666-8666-666666666666',
-          PrimaryKeys: [{ Name: 'A', Type: 'nvarchar' }, { Name: 'B', Type: 'nvarchar' }],
+          PrimaryKeys: [pkA, { Name: 'B', Type: 'nvarchar' }],
+          FirstPrimaryKey: pkA,
         };
       }
       return undefined;

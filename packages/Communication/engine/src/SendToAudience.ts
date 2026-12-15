@@ -362,12 +362,13 @@ function isSingleUuidPrimaryKey(entityInfo: Pick<EntityInfo, 'PrimaryKeys'>): bo
   if (entityInfo.PrimaryKeys.length !== 1) {
     return false;
   }
-  const pkField = entityInfo.PrimaryKeys[0];
-  if (typeof pkField.IsUniqueIdentifier === 'boolean') {
-    return pkField.IsUniqueIdentifier;
-  }
-  const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
-  return typeName === 'uniqueidentifier' || typeName === 'uuid';
+  return entityInfo.PrimaryKeys.every((pkField) => {
+    if (typeof pkField.IsUniqueIdentifier === 'boolean') {
+      return pkField.IsUniqueIdentifier;
+    }
+    const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
+    return typeName === 'uniqueidentifier' || typeName === 'uuid';
+  });
 }
 
 function normalizeAudienceRecordId(recordId: string, isUuidPk: boolean): string {
