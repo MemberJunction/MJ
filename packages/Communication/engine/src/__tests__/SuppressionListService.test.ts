@@ -259,6 +259,122 @@ describe('SuppressionListService.SyncList', () => {
     expect(forced.AddedCount).toBe(1);
     expect(db.Rows(ENTITY.Suppressions)).toHaveLength(1);
   });
+
+  it('compensates and records Errors instead of throwing when audit log persistence fails on create or revoke', async () => {
+    // 1. Create path: first member's audit fails -> orphan suppression deleted, second member still succeeds
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-fail-audit', Status: 'Active' });
+    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-ok', Status: 'Active' });
+    db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Simulated audit create failure' });
+
+    const createRes = await SuppressionListService.Instance.SyncList(SUPP_LIST_A_ID, users.CallerUser, {
+      Now: new Date('2026-12-13T10:00:00Z'),
+    });
+
+    expect(createRes.Success).toBe(false);
+    expect(createRes.AddedCount).toBe(1);
+    expect(createRes.Errors).toHaveLength(1);
+    expect(createRes.Errors[0]).toContain('Simulated audit create failure');
+    const afterCreateSuppressions = db.Rows(ENTITY.Suppressions);
+    expect(afterCreateSuppressions).toHaveLength(1);
+    expect(afterCreateSuppressions[0].RecordID).toBe('contact-ok');
+
+    // 2. Revoke path: remove contact-ok from source list and fail audit save -> suppression restored to Active
+    const detailToDisable = db.Rows('MJ: List Details').find((d) => d.RecordID === 'contact-ok');
+    expect(detailToDisable).toBeDefined();
+    detailToDisable!.Status = 'Disabled';
+    const failAuditDetail = db.Rows('MJ: List Details').find((d) => d.RecordID === 'contact-fail-audit');
+    failAuditDetail!.Status = 'Disabled';
+
+    db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Simulated audit revoke failure' });
+
+    const revokeRes = await SuppressionListService.Instance.SyncList(SUPP_LIST_A_ID, users.CallerUser, {
+      Now: new Date('2026-12-13T11:00:00Z'),
+    });
+
+    expect(revokeRes.Success).toBe(false);
+    expect(revokeRes.RevokedCount).toBe(0);
+    expect(revokeRes.Errors).toHaveLength(1);
+    expect(revokeRes.Errors[0]).toContain('Simulated audit revoke failure');
+    const restoredRow = db.Rows(ENTITY.Suppressions).find((r) => r.RecordID === 'contact-ok');
+    expect(restoredRow?.Status).toBe('Active');
+    expect(restoredRow?.RevokedAt ?? null).toBeNull();
+  });
+
+  it('uses RunInEntityTransaction and rolls back on audit failure when the provider supports transactions', async () => {
+    const LIST_ID = 'aaaa9999-1111-4111-8111-111111111111';
+    const SUPP_LIST_ID = 'bbbb9999-2222-4222-8222-222222222222';
+    const ENTITY_ID = 'cccc9999-3333-4333-8333-333333333333';
+
+    const txOutcomes: string[] = [];
+    const listConfig = {
+      ID: SUPP_LIST_ID,
+      ListID: LIST_ID,
+      Name: 'TxList',
+      Status: 'Active',
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      LatestResult: null,
+      Save: vi.fn(async () => true),
+    };
+
+    const fakeRv = {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+        switch (p.EntityName) {
+          case 'MJ: Communication Suppression Lists':
+            return { Success: true, Results: [listConfig], TotalRowCount: 1 };
+          case 'MJ: Lists':
+            return { Success: true, Results: [{ ID: LIST_ID, EntityID: ENTITY_ID }], TotalRowCount: 1 };
+          case 'MJ: List Details':
+            return { Success: true, Results: [{ RecordID: 'rec-tx-1', Status: 'Active' }], TotalRowCount: 1 };
+          case 'MJ: Communication Suppressions':
+            return { Success: true, Results: [], TotalRowCount: 0 };
+          default:
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        }
+      }),
+    };
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(fakeRv as never);
+
+    try {
+      const txProvider = {
+        SupportsEntityTransactions: true,
+        BeginEntityTransaction: vi.fn(async () => ({
+          Commit: async () => {
+            txOutcomes.push('Committed');
+          },
+          Rollback: async () => {
+            txOutcomes.push('RolledBack');
+          },
+        })),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Communication Consent Audit Logs') {
+            return {
+              LatestResult: { CompleteMessage: 'tx audit failure' },
+              Save: vi.fn(async () => false),
+            };
+          }
+          return {
+            ID: 'supp-tx-1',
+            LatestResult: null,
+            Save: vi.fn(async () => true),
+            Delete: vi.fn(async () => true),
+          };
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const res = await SuppressionListService.Instance.SyncList(SUPP_LIST_ID, users.CallerUser, {
+        Provider: txProvider,
+      });
+      expect(res.Success).toBe(false);
+      expect(res.AddedCount).toBe(0);
+      expect(res.Errors[0]).toContain('tx audit failure');
+      expect(txOutcomes).toEqual(['RolledBack']);
+    } finally {
+      rvSpy.mockRestore();
+    }
+  });
 });
 
 describe('SuppressionListService.SyncList beyond default MaxRows', () => {

@@ -1,7 +1,9 @@
 import {
+  type IEntityDataProvider,
   type IMetadataProvider,
   LogError,
   Metadata,
+  RunInEntityTransaction,
   RunView,
   type UserInfo,
 } from '@memberjunction/core';
@@ -417,32 +419,49 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
     supp.CreatedByUserID = contextUser.ID ?? null;
     supp.Notes = `Synced from suppression list '${listConfig.Name}'`;
 
-    if (!(await supp.Save())) {
-      const msg = `Failed creating suppression for record '${recordID}': ${supp.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+    const txProvider = asTransactionalProvider(md);
+    const hasRealTransaction = Boolean(txProvider?.SupportsEntityTransactions);
+
+    try {
+      await RunInEntityTransaction(txProvider, async () => {
+        if (!(await supp.Save())) {
+          throw new Error(
+            `Failed creating suppression for record '${recordID}': ${supp.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+        try {
+          await this.appendSuppressionAudit(
+            md,
+            {
+              SuppressionID: supp.ID,
+              Action: 'Created',
+              PreviousValue: null,
+              NewValue: JSON.stringify({
+                Status: supp.Status,
+                Reason: supp.Reason,
+                CommunicationSuppressionListID: listConfig.ID,
+                EntityID: entityID,
+                RecordID: recordID,
+              }),
+              Source: source,
+              ChangedByUserID: contextUser.ID ?? null,
+              ChangedAt: now,
+            },
+            contextUser,
+          );
+        } catch (auditErr) {
+          if (!hasRealTransaction) {
+            await this.compensateCreatedSuppression(supp);
+          }
+          throw auditErr;
+        }
+      });
+      return { Success: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       LogError(`SuppressionListService: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
-
-    await this.appendSuppressionAudit(
-      md,
-      {
-        SuppressionID: supp.ID,
-        Action: 'Created',
-        PreviousValue: null,
-        NewValue: JSON.stringify({
-          Status: supp.Status,
-          Reason: supp.Reason,
-          CommunicationSuppressionListID: listConfig.ID,
-          EntityID: entityID,
-          RecordID: recordID,
-        }),
-        Source: source,
-        ChangedByUserID: contextUser.ID ?? null,
-        ChangedAt: now,
-      },
-      contextUser,
-    );
-    return { Success: true };
   }
 
   private async revokeOwnedSuppression(
@@ -452,6 +471,11 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
     now: Date,
     contextUser: UserInfo,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    const priorSnapshot = {
+      Status: row.Status,
+      RevokedAt: row.RevokedAt,
+      RevokedByUserID: row.RevokedByUserID,
+    };
     const prevValue = JSON.stringify({
       Status: row.Status,
       Reason: row.Reason,
@@ -460,35 +484,83 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
     });
     const source: MJCommunicationConsentAuditLogEntity['Source'] =
       listConfig.Reason === 'Policy' ? 'Policy' : 'Admin';
+    const txProvider = asTransactionalProvider(md);
+    const hasRealTransaction = Boolean(txProvider?.SupportsEntityTransactions);
 
-    row.Status = 'Revoked';
-    row.RevokedAt = now;
-    row.RevokedByUserID = contextUser.ID ?? null;
+    try {
+      await RunInEntityTransaction(txProvider, async () => {
+        row.Status = 'Revoked';
+        row.RevokedAt = now;
+        row.RevokedByUserID = contextUser.ID ?? null;
 
-    if (!(await row.Save())) {
-      const msg = `Failed revoking suppression '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`;
+        if (!(await row.Save())) {
+          row.Status = priorSnapshot.Status;
+          row.RevokedAt = priorSnapshot.RevokedAt;
+          row.RevokedByUserID = priorSnapshot.RevokedByUserID;
+          throw new Error(
+            `Failed revoking suppression '${row.ID}': ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+
+        try {
+          await this.appendSuppressionAudit(
+            md,
+            {
+              SuppressionID: row.ID,
+              Action: 'Revoked',
+              PreviousValue: prevValue,
+              NewValue: JSON.stringify({
+                Status: 'Revoked',
+                RevokedAt: now.toISOString(),
+                CommunicationSuppressionListID: listConfig.ID,
+              }),
+              Source: source,
+              ChangedByUserID: contextUser.ID ?? null,
+              ChangedAt: now,
+            },
+            contextUser,
+          );
+        } catch (auditErr) {
+          if (!hasRealTransaction) {
+            await this.compensateRevokedSuppression(row, priorSnapshot);
+          }
+          throw auditErr;
+        }
+      });
+      return { Success: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       LogError(`SuppressionListService: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
+  }
 
-    await this.appendSuppressionAudit(
-      md,
-      {
-        SuppressionID: row.ID,
-        Action: 'Revoked',
-        PreviousValue: prevValue,
-        NewValue: JSON.stringify({
-          Status: 'Revoked',
-          RevokedAt: now.toISOString(),
-          CommunicationSuppressionListID: listConfig.ID,
-        }),
-        Source: source,
-        ChangedByUserID: contextUser.ID ?? null,
-        ChangedAt: now,
-      },
-      contextUser,
-    );
-    return { Success: true };
+  private async compensateCreatedSuppression(supp: MJCommunicationSuppressionEntity): Promise<void> {
+    try {
+      if (typeof supp.Delete === 'function') {
+        await supp.Delete();
+      }
+    } catch (rollbackErr) {
+      LogError(
+        `SuppressionListService: compensating delete after audit failure failed: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+      );
+    }
+  }
+
+  private async compensateRevokedSuppression(
+    row: MJCommunicationSuppressionEntity,
+    priorSnapshot: Pick<MJCommunicationSuppressionEntity, 'Status' | 'RevokedAt' | 'RevokedByUserID'>,
+  ): Promise<void> {
+    try {
+      row.Status = priorSnapshot.Status;
+      row.RevokedAt = priorSnapshot.RevokedAt;
+      row.RevokedByUserID = priorSnapshot.RevokedByUserID;
+      await row.Save();
+    } catch (rollbackErr) {
+      LogError(
+        `SuppressionListService: compensating restore after audit failure failed: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+      );
+    }
   }
 
   private async appendSuppressionAudit(
@@ -522,6 +594,18 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       );
     }
   }
+}
+
+function asTransactionalProvider(
+  provider: IMetadataProvider,
+): Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> | undefined {
+  return isTransactionalProvider(provider) ? provider : undefined;
+}
+
+function isTransactionalProvider(
+  provider: object,
+): provider is Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> {
+  return 'BeginEntityTransaction' in provider && typeof provider.BeginEntityTransaction === 'function';
 }
 
 function resolveProvider(provider?: IMetadataProvider): IMetadataProvider {
