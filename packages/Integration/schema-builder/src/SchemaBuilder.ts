@@ -119,11 +119,12 @@ export class SchemaBuilder {
             if (diff.Warnings.length > 0) {
                 output.Warnings.push(...diff.Warnings);
             }
-            const hasIndexWork = (diff.AddedIndexes?.length ?? 0) > 0 && (
+            const hasDroppedIndexes = (diff.DroppedIndexes?.length ?? 0) > 0;
+            const hasIndexWork = hasDroppedIndexes || ((diff.AddedIndexes?.length ?? 0) > 0 && (
                 existing.Indexes !== undefined ||
                 diff.AddedColumns.length > 0 ||
                 diff.ModifiedColumns.length > 0
-            );
+            ));
             if (diff.AddedColumns.length === 0 && diff.ModifiedColumns.length === 0 && diff.RemovedColumns.length === 0 && !hasIndexWork) {
                 continue; // No changes
             }

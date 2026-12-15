@@ -7334,6 +7334,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     existingTables.push({
                         SchemaName: entityInfo.SchemaName,
                         TableName: entityInfo.BaseTable,
+                        PrimaryKeyFields: entityInfo.PrimaryKeys.map(pk => pk.Name),
                         Columns: entityInfo.Fields.map(f => ({
                             Name: f.Name,
                             SqlType: f.SQLFullType || f.Type,
@@ -7795,9 +7796,10 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         // schema-builder and schema-engine, so it cannot be loaded in a unit test at all.
         const plan = DecideFieldMapReconcile(
             activeFields.map(f => f.Name),
-            existingRows.map(fm => ({ SourceFieldName: fm.SourceFieldName, Status: fm.Status })),
+            existingRows.map(fm => ({ SourceFieldName: fm.SourceFieldName, Status: fm.Status, IsKeyField: fm.IsKeyField })),
             mapEnabled,
             autoEnableNewColumns,
+            activeFields.filter(f => f.IsPrimaryKey === true).map(f => f.Name),
         );
         const fieldByLower = new Map(activeFields.map(f => [f.Name.toLowerCase(), f] as const));
 
@@ -7807,6 +7809,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             existing.Status = 'Active';
             if (await existing.Save()) result.Added++; // counted as a change for reporting
             else LogError(`[IntegrationSchemaEvolution] Failed to re-enable field map '${name}' on ${em.ExternalObjectName}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+
+        for (const upd of plan.UpdateKeyFlags) {
+            const existing = existingByLower.get(upd.SourceFieldName.toLowerCase());
+            if (!existing) continue;
+            existing.IsKeyField = upd.IsKeyField;
+            if (await existing.Save()) result.Added++;
+            else LogError(`[IntegrationSchemaEvolution] Failed to update IsKeyField on '${upd.SourceFieldName}' for ${em.ExternalObjectName}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
 
         for (const toCreate of plan.Create) {

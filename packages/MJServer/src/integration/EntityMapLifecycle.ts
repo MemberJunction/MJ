@@ -264,6 +264,7 @@ export function selectFieldsToMap<T extends SelectableSourceField>(
 export interface ExistingFieldMapRead {
     SourceFieldName: string | null;
     Status: string | null;
+    IsKeyField?: boolean | null;
 }
 
 /** What a refresh should do to one entity map's field maps. Names are the SOURCE field names. */
@@ -274,6 +275,8 @@ export interface FieldMapReconcilePlan {
     Enable: string[];
     /** Field maps whose source field is no longer in the resolution → disable (never delete). */
     Disable: string[];
+    /** Existing field maps whose IsKeyField flag disagrees with the current primary key set. */
+    UpdateKeyFlags: Array<{ SourceFieldName: string; IsKeyField: boolean }>;
 }
 
 /**
@@ -305,22 +308,38 @@ export function DecideFieldMapReconcile(
     // Defaults to the CONTRACT (everything.txt): a refresh's new columns arrive disabled and
     // the user turns them on. An omitted argument must not silently adopt.
     autoEnableNewColumns = false,
+    primaryKeyFieldNames?: readonly string[],
 ): FieldMapReconcilePlan {
-    const plan: FieldMapReconcilePlan = { Create: [], Enable: [], Disable: [] };
+    const plan: FieldMapReconcilePlan = { Create: [], Enable: [], Disable: [], UpdateKeyFlags: [] };
     const existingByLower = new Map(
         existing.map(fm => [(fm.SourceFieldName ?? '').toLowerCase(), fm] as const)
     );
     const activeLower = new Set(activeFieldNames.map(n => n.toLowerCase()));
+    const pkLower = primaryKeyFieldNames
+        ? new Set(primaryKeyFieldNames.map(n => n.toLowerCase()))
+        : null;
 
     for (const name of activeFieldNames) {
-        const found = existingByLower.get(name.toLowerCase());
+        const lower = name.toLowerCase();
+        const found = existingByLower.get(lower);
         if (!found) {
             plan.Create.push({
                 SourceFieldName: name,
                 Status: mapEnabled && autoEnableNewColumns ? 'Active' : 'Inactive',
             });
-        } else if (found.Status !== 'Active' && mapEnabled) {
-            plan.Enable.push(found.SourceFieldName ?? name);
+        } else {
+            if (found.Status !== 'Active' && mapEnabled) {
+                plan.Enable.push(found.SourceFieldName ?? name);
+            }
+            if (pkLower !== null) {
+                const wantKey = pkLower.has(lower);
+                if (Boolean(found.IsKeyField) !== wantKey) {
+                    plan.UpdateKeyFlags.push({
+                        SourceFieldName: found.SourceFieldName ?? name,
+                        IsKeyField: wantKey,
+                    });
+                }
+            }
         }
     }
     for (const fm of existing) {
@@ -338,8 +357,9 @@ export function decideFieldMapReconcile(
     existing: readonly ExistingFieldMapRead[],
     mapEnabled: boolean,
     autoEnableNewColumns = false,
+    primaryKeyFieldNames?: readonly string[],
 ): FieldMapReconcilePlan {
-    return DecideFieldMapReconcile(activeFieldNames, existing, mapEnabled, autoEnableNewColumns);
+    return DecideFieldMapReconcile(activeFieldNames, existing, mapEnabled, autoEnableNewColumns, primaryKeyFieldNames);
 }
 
 // ── Re-keying: when a connector upgrade changes what identifies a row ────────────────────────

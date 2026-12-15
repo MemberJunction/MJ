@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RunView, type DatabaseProviderBase, type UserInfo } from '@memberjunction/core';
-import { CatalogIdentityKey, ClearRekeyedObjectData, DecideRekeyed, IdentityKeyFields } from '../integration/EntityMapLifecycle.js';
+import { CatalogIdentityKey, ClearRekeyedObjectData, DecideFieldMapReconcile, DecideRekeyed, IdentityKeyFields } from '../integration/EntityMapLifecycle.js';
 
 /**
  * A connector upgrade can change what identifies a row. PheedLoop 1.4.6 makes Attendees
@@ -248,5 +248,50 @@ describe('ClearRekeyedObjectData', () => {
 
         expect(cleared).toEqual([]);
         expect(log).toEqual([]);
+    });
+});
+
+describe('DecideFieldMapReconcile (re-key IsKeyField sync)', () => {
+    it('returns UpdateKeyFlags when a re-key changes which active field maps are key fields', () => {
+        const plan = DecideFieldMapReconcile(
+            ['accountid', 'versionnumber', 'name'],
+            [
+                { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: false },
+                { SourceFieldName: 'versionnumber', Status: 'Active', IsKeyField: true },
+                { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
+            ],
+            true,
+            false,
+            ['accountid'],
+        );
+
+        expect(plan.UpdateKeyFlags).toEqual([
+            { SourceFieldName: 'accountid', IsKeyField: true },
+            { SourceFieldName: 'versionnumber', IsKeyField: false },
+        ]);
+    });
+
+    it('returns empty UpdateKeyFlags when primaryKeyFieldNames is omitted or already matches', () => {
+        const omitted = DecideFieldMapReconcile(
+            ['accountid', 'name'],
+            [
+                { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: false },
+                { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
+            ],
+            true,
+        );
+        expect(omitted.UpdateKeyFlags).toEqual([]);
+
+        const matching = DecideFieldMapReconcile(
+            ['accountid', 'name'],
+            [
+                { SourceFieldName: 'accountid', Status: 'Active', IsKeyField: true },
+                { SourceFieldName: 'name', Status: 'Active', IsKeyField: false },
+            ],
+            true,
+            false,
+            ['AccountID'],
+        );
+        expect(matching.UpdateKeyFlags).toEqual([]);
     });
 });

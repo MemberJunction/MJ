@@ -106,6 +106,8 @@ export interface ExistingTableInfo {
     Columns: ExistingColumnInfo[];
     /** Existing index names on the table (optional; used to skip already-present indexes in diffs). */
     Indexes?: string[];
+    /** Current soft/physical primary key column names on the existing table (optional; used to detect re-keying). */
+    PrimaryKeyFields?: string[];
 }
 
 /** Describes an existing column in a target table. */
@@ -130,6 +132,8 @@ export interface SchemaDiff {
     Warnings: string[];
     /** Soft PK, Soft FK, and Organic Key indexes to ensure on the table. */
     AddedIndexes?: Array<{ IndexName: string; Columns: string[] }>;
+    /** Existing indexes that must be dropped before recreating or altering (e.g. stale soft-PK indexes on re-key). */
+    DroppedIndexes?: string[];
 }
 
 /** Describes a column type/nullability change. */

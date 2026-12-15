@@ -120,6 +120,7 @@ export class SchemaEvolution {
         added.push(...this.ensureStandardColumns(existing, platform));
 
         const addedIndexes = this.computeAddedIndexes(source, targetConfig, existing, modified);
+        const droppedIndexes = this.computeDroppedIndexesForRekey(targetConfig, existing);
 
         return {
             AddedColumns: added,
@@ -127,7 +128,32 @@ export class SchemaEvolution {
             RemovedColumns: removed,
             Warnings: warnings,
             AddedIndexes: addedIndexes,
+            ...(droppedIndexes.length > 0 ? { DroppedIndexes: droppedIndexes } : {}),
         };
+    }
+
+    /**
+     * Returns true when existing and target primary key lists differ (case-insensitive, order-sensitive).
+     */
+    private hasPrimaryKeyChanged(targetConfig: TargetTableConfig, existing: ExistingTableInfo): boolean {
+        if (!existing.PrimaryKeyFields || existing.PrimaryKeyFields.length === 0) return false;
+        const targetPKs = targetConfig.PrimaryKeyFields ?? [];
+        if (existing.PrimaryKeyFields.length !== targetPKs.length) return true;
+        return existing.PrimaryKeyFields.some(
+            (col, idx) => col.toLowerCase() !== (targetPKs[idx] ?? '').toLowerCase()
+        );
+    }
+
+    /**
+     * When a table's primary key changes, both the schema-builder PK index and CodeGen's soft-PK
+     * index still reference the previous key column(s) and must be dropped so they can be rebuilt.
+     */
+    private computeDroppedIndexesForRekey(targetConfig: TargetTableConfig, existing: ExistingTableInfo): string[] {
+        if (!this.hasPrimaryKeyChanged(targetConfig, existing)) return [];
+        return [
+            `IX_${targetConfig.SchemaName}_${targetConfig.TableName}_PK`,
+            `IDX_AUTO_MJ_SOFTPK_${targetConfig.TableName}`,
+        ];
     }
 
     private computeAddedIndexes(
@@ -137,6 +163,9 @@ export class SchemaEvolution {
         modified: ColumnModification[]
     ): Array<{ IndexName: string; Columns: string[] }> {
         const existingIndexSet = new Set((existing.Indexes ?? []).map(i => i.toLowerCase()));
+        if (this.hasPrimaryKeyChanged(targetConfig, existing)) {
+            existingIndexSet.delete(`ix_${targetConfig.SchemaName}_${targetConfig.TableName}_pk`.toLowerCase());
+        }
         const existingColByName = new Map(existing.Columns.map(c => [c.Name.toLowerCase(), c]));
         const targetColByName = new Map(targetConfig.Columns.map(c => [c.TargetColumnName.toLowerCase(), c]));
         const indexedTuples = new Set<string>();
@@ -260,6 +289,12 @@ export class SchemaEvolution {
         }
 
         const droppedIndexNames = new Set<string>();
+        for (const idxName of diff.DroppedIndexes ?? []) {
+            if (droppedIndexNames.has(idxName.toLowerCase())) continue;
+            droppedIndexNames.add(idxName.toLowerCase());
+            statements.push(d.DropIndexIfExists(schemaName, tableName, idxName));
+        }
+
         for (const mod of diff.ModifiedColumns) {
             let modToEmit = mod;
             if (indexedColSet.has(mod.ColumnName.toLowerCase())) {
@@ -276,6 +311,9 @@ export class SchemaEvolution {
                 if (capped !== mod.NewType) {
                     modToEmit = { ...mod, NewType: capped };
                 }
+            }
+            if (platform === 'sqlserver') {
+                statements.push(this.generateSqlServerDropDependentIndexes(schemaName, tableName, modToEmit.ColumnName));
             }
             statements.push(this.DDL.GenerateAlterTableAlterColumn(schemaName, tableName, modToEmit, platform));
         }
@@ -300,6 +338,32 @@ export class SchemaEvolution {
         }
 
         return statements.join('\n\n');
+    }
+
+    /**
+     * Emits an idempotent T-SQL block that drops any non-primary-key, non-unique-constraint
+     * index referencing the target column so SQL Server permits ALTER TABLE ALTER COLUMN.
+     */
+    private generateSqlServerDropDependentIndexes(schemaName: string, tableName: string, columnName: string): string {
+        ValidateIdentifier(schemaName, 'schema');
+        ValidateIdentifier(tableName, 'table');
+        ValidateIdentifier(columnName, 'column');
+        const safeVar = `@dropIdx_${`${tableName}_${columnName}`.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 110)}`;
+        const escapedCol = columnName.replace(/'/g, "''");
+        const qualifiedTable = `[${schemaName}].[${tableName}]`;
+        return [
+            `DECLARE ${safeVar} NVARCHAR(MAX) = N'';`,
+            `SELECT ${safeVar} = ${safeVar} + N'DROP INDEX ' + QUOTENAME(i.name) + N' ON ${qualifiedTable}; '`,
+            `FROM sys.indexes i`,
+            `JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id`,
+            `JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id`,
+            `WHERE i.object_id = OBJECT_ID(N'${qualifiedTable}')`,
+            `  AND i.is_primary_key = 0`,
+            `  AND i.is_unique_constraint = 0`,
+            `  AND i.type > 0`,
+            `  AND LOWER(c.name) = LOWER(N'${escapedCol}');`,
+            `IF LEN(${safeVar}) > 0 EXEC sp_executesql ${safeVar};`,
+        ].join('\n');
     }
 
     /**

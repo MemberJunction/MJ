@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { STANDARD_COLUMN_DESCRIPTIONS } from '../DDLGenerator.js';
+import { SchemaBuilder } from '../SchemaBuilder.js';
 import { SchemaEvolution } from '../SchemaEvolution.js';
 import type { SourceObjectInfo, TargetTableConfig, TargetColumnConfig, ExistingTableInfo } from '../interfaces.js';
 
@@ -333,10 +334,112 @@ describe('SchemaEvolution', () => {
                 AddedColumns: [],
                 ModifiedColumns: [],
                 RemovedColumns: ['OldField'],
+                Warnings: [],
             };
             const sql = evo.GenerateEvolutionMigration(diff, 'hubspot', 'Contact', 'sqlserver');
             expect(sql).toContain('DEPRECATED');
             expect(sql).toContain('OldField');
+        });
+
+        it('should drop dependent SQL Server indexes before ALTER COLUMN with unique batch variables', () => {
+            const diff = {
+                AddedColumns: [],
+                ModifiedColumns: [
+                    {
+                        ColumnName: 'versionnumber',
+                        OldType: 'NVARCHAR(450)',
+                        NewType: 'NVARCHAR(MAX)',
+                        OldNullable: false,
+                        NewNullable: true,
+                    },
+                    {
+                        ColumnName: 'address1_addressid',
+                        OldType: 'NVARCHAR(450)',
+                        NewType: 'NVARCHAR(812)',
+                        OldNullable: false,
+                        NewNullable: true,
+                    },
+                ],
+                RemovedColumns: [],
+                Warnings: [],
+            };
+            const sql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'sqlserver');
+
+            // Each ALTER COLUMN must be preceded by a dynamic drop of dependent non-PK indexes
+            const firstDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N'versionnumber')");
+            const firstAlterIdx = sql.indexOf('ALTER COLUMN [versionnumber] NVARCHAR(MAX) NULL');
+            expect(firstDropIdx).toBeGreaterThan(-1);
+            expect(firstAlterIdx).toBeGreaterThan(firstDropIdx);
+
+            const secondDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N'address1_addressid')");
+            const secondAlterIdx = sql.indexOf('ALTER COLUMN [address1_addressid] NVARCHAR(812) NULL');
+            expect(secondDropIdx).toBeGreaterThan(firstAlterIdx);
+            expect(secondAlterIdx).toBeGreaterThan(secondDropIdx);
+
+            // Unique T-SQL variable names scoped by table+column so multi-table batches never collide
+            expect(sql).toContain('DECLARE @dropIdx_account_versionnumber NVARCHAR(MAX)');
+            expect(sql).toContain('DECLARE @dropIdx_account_address1_addressid NVARCHAR(MAX)');
+
+            const contactSql = evo.GenerateEvolutionMigration({
+                AddedColumns: [],
+                ModifiedColumns: [
+                    {
+                        ColumnName: 'versionnumber',
+                        OldType: 'NVARCHAR(450)',
+                        NewType: 'NVARCHAR(MAX)',
+                        OldNullable: false,
+                        NewNullable: true,
+                    },
+                ],
+                RemovedColumns: [],
+                Warnings: [],
+            }, 'protech', 'contact', 'sqlserver');
+            expect(contactSql).toContain('DECLARE @dropIdx_contact_versionnumber NVARCHAR(MAX)');
+        });
+
+        it('should drop and recreate soft-PK indexes when a table is re-keyed even with no column changes', () => {
+            const target: TargetTableConfig = {
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'pa_name', TargetColumnName: 'pa_name', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_chapterid'],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: true },
+                    { Name: 'pa_name', SqlType: 'NVARCHAR(255)', IsNullable: true },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_name'],
+            };
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(diff.DroppedIndexes).toEqual(expect.arrayContaining([
+                'IX_protech_pa_chapter_PK',
+                'IDX_AUTO_MJ_SOFTPK_pa_chapter',
+            ]));
+            expect(diff.AddedIndexes).toEqual(expect.arrayContaining([
+                { IndexName: 'IX_protech_pa_chapter_PK', Columns: ['pa_chapterid'] },
+            ]));
+
+            const ssSql = evo.GenerateEvolutionMigration(diff, 'protech', 'pa_chapter', 'sqlserver');
+            const dropPkPos = ssSql.indexOf('IX_protech_pa_chapter_PK');
+            const dropSoftPkPos = ssSql.indexOf('IDX_AUTO_MJ_SOFTPK_pa_chapter');
+            const createPkPos = ssSql.indexOf('CREATE INDEX [IX_protech_pa_chapter_PK]');
+            expect(dropPkPos).toBeGreaterThan(-1);
+            expect(dropSoftPkPos).toBeGreaterThan(-1);
+            expect(createPkPos).toBeGreaterThan(dropPkPos);
+            expect(ssSql).toContain('([pa_chapterid])');
+
+            // PostgreSQL should emit PG DROP INDEX IF EXISTS, not T-SQL sys.indexes
+            const pgSql = evo.GenerateEvolutionMigration(diff, 'protech', 'pa_chapter', 'postgresql');
+            expect(pgSql).not.toContain('sys.indexes');
+            expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IX_protech_pa_chapter_PK"');
+            expect(pgSql).toContain('DROP INDEX IF EXISTS "protech"."IDX_AUTO_MJ_SOFTPK_pa_chapter"');
         });
     });
 
@@ -358,6 +461,63 @@ describe('SchemaEvolution', () => {
             const fks = evo.GenerateEvolutionSoftFKUpdates(diff, config);
             expect(fks).toHaveLength(1);
             expect(fks[0].FieldName).toBe('OwnerID');
+        });
+    });
+
+    describe('SchemaBuilder re-key migration emission', () => {
+        it('emits a migration and updated additionalSchemaInfo when only the soft PK changes on an existing table', () => {
+            const builder = new SchemaBuilder();
+            const sourceObj: SourceObjectInfo = {
+                ExternalName: 'pa_chapter',
+                ExternalLabel: 'Chapter',
+                Fields: [
+                    { Name: 'pa_chapterid', Label: 'Chapter ID', SourceType: 'string', IsRequired: true, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null, IsPrimaryKey: true, IsForeignKey: false, ForeignKeyTarget: null },
+                    { Name: 'pa_name', Label: 'Name', SourceType: 'string', IsRequired: false, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null, IsPrimaryKey: false, IsForeignKey: false, ForeignKeyTarget: null },
+                ],
+                PrimaryKeyFields: ['pa_chapterid'],
+                Relationships: [],
+            };
+            const target: TargetTableConfig = {
+                SourceObjectName: 'pa_chapter',
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                EntityName: 'Protech Chapters',
+                PrimaryKeyFields: ['pa_chapterid'],
+                Columns: [
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'pa_name', TargetColumnName: 'pa_name', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                ],
+                SoftForeignKeys: [],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: true },
+                    { Name: 'pa_name', SqlType: 'NVARCHAR(255)', IsNullable: true },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_name'],
+            };
+
+            const out = builder.BuildSchema({
+                SourceSchema: { Objects: [sourceObj] },
+                TargetConfigs: [target],
+                Platform: 'sqlserver',
+                MJVersion: '6.2.2',
+                SourceType: 'Protech',
+                AdditionalSchemaInfoPath: '/tmp/nonexistent-additionalSchemaInfo.json',
+                MigrationsDir: 'migrations/rsu',
+                MetadataDir: 'metadata',
+                ExistingTables: [existing],
+                EntitySettingsForTargets: {},
+            });
+
+            expect(out.Errors).toEqual([]);
+            expect(out.MigrationFiles).toHaveLength(1);
+            expect(out.MigrationFiles[0].Content).toContain('IX_protech_pa_chapter_PK');
+            expect(out.MigrationFiles[0].Content).toContain('IDX_AUTO_MJ_SOFTPK_pa_chapter');
+            expect(out.MigrationFiles[0].Content).toContain('([pa_chapterid])');
+            expect(out.AdditionalSchemaInfoUpdate?.Content).toContain('"FieldName": "pa_chapterid"');
         });
     });
 });
