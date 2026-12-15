@@ -722,9 +722,8 @@ jobs:
       # `test:types` = the spec type-check gate (tsc --noEmit -p tsconfig.spec.json in each
       # DOM-testing package). Vitest/esbuild is transpile-only — it strips types and silently
       # erases broken `import type` statements — so without this gate a spec can be
-      # vitest-green while carrying real type errors. Run it once per build. Full
-      # runs populate next's type-check cache here. The ESM worker checks filtered
-      # builds in parallel with the unit shards.
+      # vitest-green while carrying real type errors. Backstops populate the type-check
+      # cache here. PRs run the same check in the ESM job alongside the unit shards.
       - name: Build
         id: build
         env:
@@ -739,7 +738,9 @@ jobs:
             npx turbo run build --log-order=stream "$TURBO_FILTER"
           else
             pnpm run build
-            npx turbo run test:types
+            if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+              npx turbo run test:types
+            fi
           fi
 
       # Re-run leakage AFTER the build regenerated the manifests, and BEFORE the freshness
@@ -1279,6 +1280,13 @@ jobs:
       # another 185–213s after compilation (runs 49649539012 and 49651903997).
       # The ESM job always runs after a successful build, even with no unit shards,
       # and the required unit-tests gate consumes its result.
+      # Full PRs also have the root postbuild's generated manifests here.
+      - name: Type-check all tests
+        if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''
+        env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
+        run: npx turbo run test:types
+
       - name: Type-check affected tests
         if: needs.build.outputs.turbo_filter != ''
         env:
@@ -1332,7 +1340,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------
   # The single check humans (and any future branch-protection rule) read. Every lane above
-  # reports here; a skipped lane is a pass, anything else is not.
+  # reports here. A successful build always requires ESM and PR spec validation.
   # ---------------------------------------------------------------------------------------
   unit-tests:
     name: Run unit tests
@@ -1351,9 +1359,16 @@ jobs:
           LANES: ${{ toJSON(needs) }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
-          # `skipped` counts as success: the test matrix is legitimately skipped when no
-          # in-scope package has a test task. Anything else (failure, cancelled) is a red lane.
-          BAD="$(echo "$LANES" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')"
+          # Docs can skip the build, and an empty test matrix can skip the shards.
+          # After a build, skipping ESM would also silently drop the PR type check.
+          BAD="$(jq -r '
+            .build.result as $build |
+            [to_entries[] |
+              select(.value.result != "success") |
+              select(.value.result != "skipped" or (.key == "esm-guard" and $build == "success")) |
+              .key
+            ] | join(", ")
+          ' <<< "$LANES")"
           if [ -n "$BAD" ]; then
             echo "::error::Unit test lanes did not pass: $BAD"
             echo "failed=true" >> "$GITHUB_OUTPUT"

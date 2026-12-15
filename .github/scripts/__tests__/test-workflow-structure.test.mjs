@@ -43,6 +43,33 @@ describe('test.yml — job graph', () => {
         }
     });
 
+    it.each([
+        ['skipped', 'skipped', 'skipped', 0],
+        ['success', 'skipped', 'success', 0],
+        ['success', 'success', 'success', 0],
+        ['success', 'success', 'skipped', 1],
+        ['success', 'skipped', 'failure', 1],
+        ['success', 'success', 'cancelled', 1],
+        ['success', 'failure', 'success', 1],
+        ['failure', 'skipped', 'skipped', 1],
+    ])('checks the verdict for build %s, shards %s and ESM %s', (build, test, esm, expected) => {
+        const step = readJobSteps('unit-tests').find((s) => s.name === 'Collect lane results');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
+        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm } };
+        const dir = mkdtempSync(join(tmpdir(), 'unit-verdict-'));
+        try {
+            const output = join(dir, 'result');
+            const res = spawnSync('bash', ['-e', '-c', script], {
+                encoding: 'utf8',
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+            });
+            expect(res.status, res.stderr).toBe(expected);
+            expect(readFileSync(output, 'utf8').trim()).toBe('failed=' + (expected === 1));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('the gate keeps the check name humans and branch protection look for', () => {
         // Renaming this breaks any required-status-check rule pointing at it, and quietly:
         // a rule naming a check that no longer exists blocks nothing.
@@ -162,11 +189,18 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         expect(body).not.toMatch(/npx turbo run build --log-order=stream\s*$/m);
     });
 
-    it('keeps the full spec type check in build and the filtered one in the required ESM job', () => {
+    it('checks PR specs after ESM materialization and seeds backstop checks in build', () => {
         const build = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
         const steps = readJobSteps('esm-guard');
         const check = steps.find((s) => s.name === 'Type-check affected tests').body.join('\n');
-        expect(build).toMatch(/else\s+pnpm run build\s+npx turbo run test:types\s+fi/);
+        const full = steps.find((s) => s.name === 'Type-check all tests').body.join('\n');
+        expect(build).toMatch(/else\s+pnpm run build\s+if \[ "\$GITHUB_EVENT_NAME" != "pull_request" \]; then\s+npx turbo run test:types\s+fi\s+fi/);
+        expect(full).toContain("if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''");
+        expect(full).toMatch(/^        run: npx turbo run test:types$/m);
+        expect(full).not.toContain('continue-on-error');
+        expect(steps.findIndex((s) => s.name === 'Type-check all tests')).toBeGreaterThan(
+            steps.findIndex((s) => s.name === 'Materialize dist/ from the build cache')
+        );
         expect(build).not.toContain('test:types "$TURBO_FILTER"');
         expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
         expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
