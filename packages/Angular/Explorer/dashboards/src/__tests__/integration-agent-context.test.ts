@@ -30,6 +30,8 @@ import {
     BuildConnectionsAgentContext,
     BuildActivityAgentContext,
     BuildSchedulesAgentContext,
+    BuildConnectorAnalyticsAgentContext,
+    ConnectorAnalyticsAgentContextInput,
     IntegrationContextKPIs,
     NamedIntegrationRecord,
 } from '../Integration/integration-agent-context';
@@ -70,6 +72,12 @@ describe('resolveIntegrationSurface', () => {
         expect(ResolveIntegrationSurface('integrations')).toBe('Connections');
     });
 
+    it('resolves the connector analytics surface by name or by its nav label', () => {
+        expect(ResolveIntegrationSurface('ConnectorAnalytics')).toBe('ConnectorAnalytics');
+        expect(ResolveIntegrationSurface('Connector analytics')).toBe('ConnectorAnalytics');
+        expect(ResolveIntegrationSurface(' connector ANALYTICS ')).toBe('ConnectorAnalytics');
+    });
+
     it('returns null for unknown or non-string input', () => {
         expect(ResolveIntegrationSurface('Pipelines')).toBeNull();
         expect(ResolveIntegrationSurface('')).toBeNull();
@@ -87,6 +95,7 @@ describe('navLabelForSurface', () => {
         expect(NavLabelForSurface('Connections')).toBe('Integrations');
         expect(NavLabelForSurface('Activity')).toBe('Activity');
         expect(NavLabelForSurface('Schedules')).toBe('Schedules');
+        expect(NavLabelForSurface('ConnectorAnalytics')).toBe('Connector analytics');
     });
 });
 
@@ -318,5 +327,64 @@ describe('buildSchedulesAgentContext', () => {
         });
         expect(ctx).not.toHaveProperty('VisibleSchedules');
         expect(ctx['IsLoading']).toBe(true);
+    });
+});
+
+describe('BuildConnectorAnalyticsAgentContext', () => {
+    function input(overrides: Partial<ConnectorAnalyticsAgentContextInput> = {}): ConnectorAnalyticsAgentContextInput {
+        return {
+            KPIs: baseKPIs,
+            IsLoading: false,
+            HasAccess: true,
+            DateFilter: '30d',
+            ConnectorFilterName: 'PheedLoop (Acme)',
+            FilteredRunCount: 2,
+            TotalRunCount: 3,
+            FailedRunCount: 1,
+            ConnectorFailureCount: 1,
+            ConnectorSuccessRate: 50,
+            HTTPCallCount: 391,
+            VisibleRuns: [
+                { ID: 'R1', Name: 'PheedLoop · 30 Nov 02:00', Status: 'Failed', Cause: 'Credential', HTTPCalls: 3, When: '2026-11-30T02:00:00.000Z' },
+                { ID: 'R2', Name: 'PheedLoop · 29 Nov 02:00', Status: 'Success', Cause: '—', HTTPCalls: 388, When: '2026-11-29T02:00:00.000Z' },
+            ],
+            SelectedRunId: 'R1',
+            SelectedRunName: 'PheedLoop · 30 Nov 02:00',
+            AvailableConnectorNames: ['PheedLoop (Acme)', 'NetSuite (Acme)'],
+            ...overrides,
+        };
+    }
+
+    it('publishes the KPI strip, the filters, the totals and the visible runs', () => {
+        const ctx = BuildConnectorAnalyticsAgentContext(input());
+        expect(ctx['Surface']).toBe('ConnectorAnalytics');
+        expect(ctx['HasAccess']).toBe(true);
+        expectKPIs(ctx);
+        expect(ctx['ConnectorAnalyticsDateFilter']).toBe('30d');
+        expect(ctx['ConnectorAnalyticsConnectorFilter']).toBe('PheedLoop (Acme)');
+        expect(ctx['ConnectorAnalyticsFilteredRunCount']).toBe(2);
+        expect(ctx['ConnectorAnalyticsTotalRunCount']).toBe(3);
+        expect(ctx['ConnectorAnalyticsFailedRunCount']).toBe(1);
+        expect(ctx['ConnectorFailureCount']).toBe(1);
+        expect(ctx['ConnectorSuccessRate']).toBe(50);
+        expect(ctx['HTTPCallCount']).toBe(391);
+        expect(ctx['VisibleRuns']).toHaveLength(2);
+        expect(ctx['SelectedRunId']).toBe('R1');
+        expect(ctx['SelectedRunName']).toBe('PheedLoop · 30 Nov 02:00');
+        expect(ctx['AvailableConnectorNames']).toEqual(['PheedLoop (Acme)', 'NetSuite (Acme)']);
+    });
+
+    it('caps the visible runs and adds the full count', () => {
+        const many = Array.from({ length: INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP + 5 }, (_, i) => ({
+            ID: `R${i}`, Name: `Run ${i}`, Status: 'Success', Cause: '—', HTTPCalls: 1, When: '',
+        }));
+        const ctx = BuildConnectorAnalyticsAgentContext(input({ VisibleRuns: many }));
+        expect(ctx['VisibleRuns']).toHaveLength(INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP);
+        expect(ctx['VisibleRunCount']).toBe(INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP + 5);
+    });
+
+    it('publishes only the surface and the access flag when the user has no access', () => {
+        const ctx = BuildConnectorAnalyticsAgentContext(input({ HasAccess: false }));
+        expect(ctx).toEqual({ Surface: 'ConnectorAnalytics', IsLoading: false, HasAccess: false });
     });
 });

@@ -44,6 +44,7 @@ import {
     SetupProductionSensitiveRLSForTest,
     type ProductionRLSReconcileSession,
 } from './rls-test-reconcile-helper.js';
+import { AssertFixtureLoginCapability } from './rls-fixture-login.js';
 
 const UI_ROLE_ID = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
 const SYSTEM_ROLE_ID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1';
@@ -193,6 +194,9 @@ function assertNoFullTableScan(
 
 async function createPerfFixture(ctx: IntegrationCheckContext): Promise<PerfFixture> {
     const adminProvider = ctx.Provider as GenericDatabaseProvider;
+    if (isSQLServer(adminProvider)) {
+        await AssertFixtureLoginCapability(adminProvider.ConfigData.ConnectionPool, 'IT219');
+    }
     const isPG = isPostgreSQL(adminProvider);
     Assert(isPG || isSQLServer(adminProvider), 'IT219 requires SQLServerDataProvider or PostgreSQLDataProvider');
 

@@ -4,7 +4,7 @@
  * validation + id→name→contains resolution).
  *
  * The Integration "dashboard" is actually a set of sibling resource components
- * (Overview, Connections, Activity, Schedules) — each its own
+ * (Overview, Connections, Activity, Schedules, Connector analytics) — each its own
  * `BaseResourceComponent`, each registered as a separate nav item in the
  * Integrations application. Because the surfaces are NATURALLY SEPARATE (one
  * mounted component per nav item, not tabs in a single component), there is NO
@@ -46,7 +46,7 @@
  * `IntegrationConnections` driver class). We expose it under the clearer alias
  * "Connections" to the agent and translate to the real label at routing time.
  */
-export const INTEGRATION_SURFACES = ['Overview', 'Connections', 'Activity', 'Schedules'] as const;
+export const INTEGRATION_SURFACES = ['Overview', 'Connections', 'Activity', 'Schedules', 'ConnectorAnalytics'] as const;
 
 /** One of the agent-navigable Integration surfaces. */
 export type IntegrationSurface = (typeof INTEGRATION_SURFACES)[number];
@@ -60,12 +60,13 @@ const SURFACE_TO_NAV_LABEL: Readonly<Record<IntegrationSurface, string>> = {
     Connections: 'Integrations',
     Activity: 'Activity',
     Schedules: 'Schedules',
+    ConnectorAnalytics: 'Connector analytics',
 };
 
 /**
  * Type-guard / validator for a requested surface string. Tolerant of arbitrary
  * agent input and of the metadata alias ("Integrations" → "Connections"): only
- * the four known surfaces resolve. Case-insensitive.
+ * the known surfaces and their nav labels resolve. Case-insensitive.
  *
  * @param surface - candidate surface string (may be anything the agent passes)
  * @returns the canonical {@link IntegrationSurface} when recognized, else null
@@ -84,7 +85,9 @@ export function ResolveIntegrationSurface(surface: unknown): IntegrationSurface 
     if (normalized === 'integrations') {
         return 'Connections';
     }
-    return null;
+    // Allow any surface's real nav label (e.g. "Connector analytics").
+    const byLabel = INTEGRATION_SURFACES.find(s => SURFACE_TO_NAV_LABEL[s].toLowerCase() === normalized);
+    return byLabel ?? null;
 }
 
 /** @deprecated Use {@link ResolveIntegrationSurface}. */
@@ -454,6 +457,83 @@ export function BuildActivityAgentContext(input: ActivityAgentContextInput): Rec
 /** @deprecated Use {@link BuildActivityAgentContext}. */
 export function buildActivityAgentContext(input: ActivityAgentContextInput): Record<string, unknown> {
     return BuildActivityAgentContext(input);
+}
+
+// ============================================================================
+// CONNECTOR ANALYTICS context (deep)
+// ============================================================================
+
+/** One connector run summarized for the agent. */
+export interface ConnectorAnalyticsRunSummary {
+    ID: string;
+    /** Display label, e.g. "PheedLoop · 30 Nov 02:00". */
+    Name: string;
+    Status: string;
+    /** Failure cause label, or a dash when nothing failed. */
+    Cause: string;
+    HTTPCalls: number | null;
+    When: string;
+}
+
+/** Component-supplied snapshot for the Connector analytics surface. */
+export interface ConnectorAnalyticsAgentContextInput {
+    KPIs: IntegrationContextKPIs;
+    IsLoading: boolean;
+    /** False when the user is not allowed to see connector analytics. */
+    HasAccess: boolean;
+    /** Active date-range filter (7d/30d/90d/all). */
+    DateFilter: string;
+    /** Active connection filter (a company-integration name), or null. */
+    ConnectorFilterName: string | null;
+    FilteredRunCount: number;
+    TotalRunCount: number;
+    /** Filtered runs whose summary has a failure cause. */
+    FailedRunCount: number;
+    /** Filtered runs whose failure cause is `connector`. */
+    ConnectorFailureCount: number;
+    /** Percent of filtered runs the connector did not fail, or null when no run has a summary. */
+    ConnectorSuccessRate: number | null;
+    HTTPCallCount: number;
+    VisibleRuns: ConnectorAnalyticsRunSummary[];
+    SelectedRunId: string | null;
+    SelectedRunName: string | null;
+    AvailableConnectorNames: string[];
+}
+
+/**
+ * Build the agent context for the Connector analytics surface: the KPI strip, the active
+ * filters, the run totals by failure cause, the visible runs (bounded) and the selected run.
+ * When the user has no access, only the surface name and the access flag are published.
+ */
+export function BuildConnectorAnalyticsAgentContext(input: ConnectorAnalyticsAgentContextInput): Record<string, unknown> {
+    const context: Record<string, unknown> = { Surface: 'ConnectorAnalytics', IsLoading: input.IsLoading, HasAccess: input.HasAccess };
+    if (!input.HasAccess) {
+        return context;
+    }
+    appendKPIs(context, input.KPIs);
+    context['ConnectorAnalyticsDateFilter'] = input.DateFilter;
+    context['ConnectorAnalyticsConnectorFilter'] = input.ConnectorFilterName;
+    context['ConnectorAnalyticsFilteredRunCount'] = input.FilteredRunCount;
+    context['ConnectorAnalyticsTotalRunCount'] = input.TotalRunCount;
+    context['ConnectorAnalyticsFailedRunCount'] = input.FailedRunCount;
+    context['ConnectorFailureCount'] = input.ConnectorFailureCount;
+    context['ConnectorSuccessRate'] = input.ConnectorSuccessRate;
+    context['HTTPCallCount'] = input.HTTPCallCount;
+    context['SelectedRunId'] = input.SelectedRunId;
+    context['SelectedRunName'] = input.SelectedRunName;
+    if (input.VisibleRuns.length > 0) {
+        context['VisibleRuns'] = input.VisibleRuns.slice(0, INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP);
+        if (input.VisibleRuns.length > INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP) {
+            context['VisibleRunCount'] = input.VisibleRuns.length;
+        }
+    }
+    if (input.AvailableConnectorNames.length > 0) {
+        context['AvailableConnectorNames'] = CapIntegrationNames(input.AvailableConnectorNames);
+        if (input.AvailableConnectorNames.length > INTEGRATION_AGENT_CONTEXT_NAME_LIST_CAP) {
+            context['AvailableConnectorNameCount'] = input.AvailableConnectorNames.length;
+        }
+    }
+    return context;
 }
 
 // ============================================================================
