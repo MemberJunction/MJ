@@ -333,41 +333,70 @@ export function convertIdentifiers(sql: string): string {
   return ConvertIdentifiers(sql);
 }
 
+interface ParenContextIndex {
+  readonly masked: string;
+  readonly openToClose: Map<number, number>;
+  readonly parentOfOpen: Map<number, number>;
+  readonly hitParent: Map<number, number>;
+}
+
 /**
- * True when a `SWITCHOFFSET(expr, offset)` call at `[callStart, callEnd)` in `sql` is
- * directly enclosed in a wall-clock cast or date arithmetic/truncation context:
+ * Build an O(n) parenthesis nesting index over `masked` in a single forward pass so
+ * `isSwitchOffsetInWallClockContext` can resolve enclosing `(` / `)` bounds in O(1) per nesting
+ * level without re-masking or scanning backwards to index 0 for every call (#6479, #7675).
+ */
+function buildParenContextIndex(masked: string, hitStarts: readonly number[]): ParenContextIndex {
+  const openToClose = new Map<number, number>();
+  const parentOfOpen = new Map<number, number>();
+  const hitParent = new Map<number, number>();
+  const stack: number[] = [];
+  let hitIdx = 0;
+
+  for (let i = 0; i < masked.length; i++) {
+    while (hitIdx < hitStarts.length && hitStarts[hitIdx] === i) {
+      hitParent.set(hitStarts[hitIdx], stack.length > 0 ? stack[stack.length - 1] : -1);
+      hitIdx++;
+    }
+    const ch = masked[i];
+    if (ch === '(') {
+      parentOfOpen.set(i, stack.length > 0 ? stack[stack.length - 1] : -1);
+      stack.push(i);
+    } else if (ch === ')' && stack.length > 0) {
+      const open = stack.pop()!;
+      openToClose.set(open, i);
+    }
+  }
+
+  return { masked, openToClose, parentOfOpen, hitParent };
+}
+
+/**
+ * True when a `SWITCHOFFSET(expr, offset)` call at `[callStart, callEnd)` in original `origSql`
+ * is directly enclosed in a wall-clock cast or date arithmetic/truncation context:
  *   - `CAST(<switchoffset> AS DATETIME2|DATETIME|DATE|TIMESTAMP[(n)][WITHOUT TIME ZONE])`
  *   - `CONVERT(<non-tz-type>, <switchoffset>[, style])`
  *   - `DATEADD(...)` / `DATEDIFF(...)`
  *
  * Outside those contexts, rewriting `SWITCHOFFSET` to `(expr AT TIME ZONE 'UTC')` would
  * silently change a `TIMESTAMPTZ` expression into a naive `TIMESTAMP` (#7675).
+ *
+ * Uses the precomputed `ParenContextIndex` over `origSql` so checking every call in a file is
+ * strictly O(n) total rather than quadratic.
  */
-function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEnd: number): boolean {
-  const masked = maskNonCode(sql);
+function isSwitchOffsetInWallClockContext(
+  origSql: string,
+  index: ParenContextIndex,
+  callStart: number,
+  callEnd: number,
+): boolean {
+  const { masked, openToClose, parentOfOpen, hitParent } = index;
   let curStart = callStart;
   let curEnd = callEnd;
+  let openParen = hitParent.get(callStart) ?? -1;
 
-  while (true) {
-    // Walk backwards from curStart - 1 to find the immediately enclosing `(`
-    let depth = 0;
-    let openParen = -1;
-    for (let p = curStart - 1; p >= 0; p--) {
-      const ch = masked[p];
-      if (ch === ')') {
-        depth++;
-      } else if (ch === '(') {
-        if (depth === 0) {
-          openParen = p;
-          break;
-        }
-        depth--;
-      }
-    }
-    if (openParen === -1) return false;
-
-    const closeParen = FindMatchingParen(sql, openParen);
-    if (closeParen < curEnd) return false;
+  while (openParen !== -1) {
+    const closeParen = openToClose.get(openParen);
+    if (closeParen === undefined || closeParen < curEnd) return false;
 
     // Look for an identifier immediately preceding `openParen` (skipping whitespace)
     let nameEnd = openParen;
@@ -383,6 +412,7 @@ function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEn
       if (beforeInner.length === 0 && afterInner.length === 0) {
         curStart = openParen;
         curEnd = closeParen + 1;
+        openParen = parentOfOpen.get(openParen) ?? -1;
         continue;
       }
       return false;
@@ -391,16 +421,16 @@ function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEn
     if (fnName === 'CAST') {
       const beforeInner = masked.slice(openParen + 1, curStart).trim();
       if (beforeInner.length !== 0) return false;
-      const afterInner = sql.slice(curEnd, closeParen).trim();
+      const afterInner = origSql.slice(curEnd, closeParen).trim();
       return /^AS\s+"?(?:DATETIME2|DATETIME|DATE|TIMESTAMP)"?(?:\s*\(\s*\d+\s*\))?(?:\s+WITHOUT\s+TIME\s+ZONE)?$/i.test(afterInner);
     }
 
     if (fnName === 'CONVERT') {
-      const parsed = parseBalancedArgs(sql, openParen);
+      const parsed = parseBalancedArgs(origSql, openParen);
       if (!parsed || parsed.args.length < 2 || parsed.args.length > 3) return false;
       const targetType = parsed.args[0].trim();
       if (/^"?(?:DATETIMEOFFSET|TIMESTAMPTZ)"?\b/i.test(targetType)) return false;
-      const callText = sql.slice(curStart, curEnd).trim();
+      const callText = origSql.slice(curStart, curEnd).trim();
       return parsed.args[1].trim() === callText;
     }
 
@@ -410,6 +440,8 @@ function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEn
 
     return false;
   }
+
+  return false;
 }
 
 /**
@@ -427,37 +459,64 @@ function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEn
  *   - Standalone / outside a cast or truncation context
  *     → NeedsHandAuthoring('SWITCHOFFSET-OUTSIDE-CAST', ...) marker comment
  *
- * Runs on code only (skips string literals and comments) with balanced-paren argument parsing.
+ * Runs on code only (skips string literals and comments) with O(n) single-pass parenthesis
+ * indexing and balanced-paren argument parsing.
  */
 export function ConvertSwitchOffset(sql: string): string {
-  return rewriteCalls(sql, 'SWITCHOFFSET', (args, ctx) => {
-    if (args.length !== 2) return null;
+  if (!/\bSWITCHOFFSET\s*\(/i.test(sql)) return sql;
+  const masked = maskNonCode(sql);
+  const re = /(?<!\.)\bSWITCHOFFSET\s*\(/gi;
+  const hits: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(masked)) !== null) hits.push(m.index);
+  if (hits.length === 0) return sql;
+
+  const parenIndex = buildParenContextIndex(masked, hits);
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let idx = 0; idx < hits.length; idx++) {
+    const start = hits[idx];
+    // Skip any nested hit inside an already-consumed outer SWITCHOFFSET span
+    if (start < cursor) continue;
+    const origOpen = sql.indexOf('(', start);
+    if (origOpen < 0) continue;
+    const origClose = parenIndex.openToClose.get(origOpen);
+    if (origClose === undefined) continue;
+
+    // Split top-level arguments inside `( ... )` using the single-pass slice (O(arg length))
+    const args = splitTopLevelCommas(sql.slice(origOpen + 1, origClose));
+    if (args.length !== 2) continue;
+
     const expr = args[0].trim();
     const rawOffset = args[1].trim();
-    if (!expr || !rawOffset) return null;
+    if (!expr || !rawOffset) continue;
 
-    const parsed = parseSwitchOffsetLiteral(rawOffset);
-    if (parsed === 'dynamic') {
-      return NeedsHandAuthoring(
+    const offsetParsed = parseSwitchOffsetLiteral(rawOffset);
+    let replacement: string;
+    if (offsetParsed === 'dynamic') {
+      replacement = NeedsHandAuthoring(
         'SWITCHOFFSET-DYNAMIC',
         `dynamic offset ${rawOffset} requires manual conversion`,
         `SWITCHOFFSET(${expr}, ${rawOffset})`
       ).trimEnd();
-    }
-    if (!ctx || !isSwitchOffsetInWallClockContext(ctx.sql, ctx.start, ctx.end)) {
-      return NeedsHandAuthoring(
+    } else if (!isSwitchOffsetInWallClockContext(sql, parenIndex, start, origClose + 1)) {
+      replacement = NeedsHandAuthoring(
         'SWITCHOFFSET-OUTSIDE-CAST',
         `SWITCHOFFSET outside CAST/CONVERT/DATEADD/DATEDIFF changes TIMESTAMPTZ to naive TIMESTAMP and requires manual conversion`,
         `SWITCHOFFSET(${expr}, ${rawOffset})`
       ).trimEnd();
+    } else if (offsetParsed.totalMinutes === 0) {
+      replacement = `(${expr} AT TIME ZONE 'UTC')`;
+    } else {
+      const interval = formatOffsetInterval(offsetParsed.hours, offsetParsed.minutes);
+      replacement = `((${expr} AT TIME ZONE 'UTC') ${offsetParsed.sign} INTERVAL '${interval}')`;
     }
-    if (parsed.totalMinutes === 0) {
-      return `(${expr} AT TIME ZONE 'UTC')`;
-    }
-    const sign = parsed.sign;
-    const interval = formatOffsetInterval(parsed.hours, parsed.minutes);
-    return `((${expr} AT TIME ZONE 'UTC') ${sign} INTERVAL '${interval}')`;
-  });
+    chunks.push(sql.slice(cursor, start), replacement);
+    cursor = origClose + 1;
+  }
+  if (cursor === 0) return sql;
+  chunks.push(sql.slice(cursor));
+  return chunks.join('');
 }
 
 function parseSwitchOffsetLiteral(

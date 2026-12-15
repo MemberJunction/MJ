@@ -2274,6 +2274,40 @@ check(
     expect_unhandled=0,
 )
 
+# Round 2 blocking #1: DF_* default constraints live on PG columns, never in pg_constraint,
+# so unguarded DROP CONSTRAINT [DF_*] must stay idempotent IF EXISTS (not a strict DO block).
+check(
+    "unguarded DROP CONSTRAINT [DF_*] stays idempotent DROP CONSTRAINT IF EXISTS (#6252)",
+    """
+    ALTER TABLE [${flyway:defaultSchema}].[ProbeT] DROP CONSTRAINT [DF_ProbeT_Mode];
+    GO
+    ALTER TABLE [${flyway:defaultSchema}].[ProbeT] ADD CONSTRAINT [DF_ProbeT_Mode] DEFAULT ('B') FOR [Mode];
+    """,
+    must_contain=[
+        'DROP CONSTRAINT IF EXISTS "DF_ProbeT_Mode"',
+        'ALTER COLUMN "Mode" SET DEFAULT \'B\'',
+    ],
+    must_not_contain=["DO $$", "RAISE EXCEPTION", "pg_catalog.pg_constraint"],
+    expect_unhandled=0,
+)
+
+# Round 2 non-blocking #5: preserve leading comments on strict DROP CONSTRAINT DO $$ blocks.
+check(
+    "strict DROP CONSTRAINT DO $$ block preserves leading SQL comment (#6252)",
+    """
+    /* Update the CHECK constraint to include new Geo* ExtendedType values */
+    ALTER TABLE [${flyway:defaultSchema}].[EntityField] DROP CONSTRAINT [CK_EntityField_ExtendedType];
+    """,
+    must_contain=[
+        "/* Update the CHECK constraint to include new Geo* ExtendedType values */",
+        "DO $$",
+        "RAISE EXCEPTION",
+        "'CK_EntityField_ExtendedType'",
+        "'ck_entityfield_extendedtype'",
+    ],
+    expect_unhandled=0,
+)
+
 check_exp_attribute_references()
 
 

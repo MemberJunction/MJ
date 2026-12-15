@@ -1288,6 +1288,24 @@ describe('ConvertSwitchOffset (#7675)', () => {
     const lit = `SELECT 'SWITCHOFFSET(x, ''+00:00'')'`;
     expect(ConvertSwitchOffset(lit)).toBe(lit);
   });
+
+  it('scales linearly (< 50ms) on 50 KB+ inputs with many cast-wrapped and outside-cast SWITCHOFFSET calls (#6479)', () => {
+    const castChunk = `CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME2(7)), `;
+    const castSql = 'SELECT ' + castChunk.repeat(1100) + '1';
+    expect(castSql.length).toBeGreaterThan(50000);
+    const t0 = performance.now();
+    const castOut = ConvertSwitchOffset(castSql);
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(castOut).toContain(`AT TIME ZONE 'UTC'`);
+
+    const bareChunk = `SWITCHOFFSET(x, '+00:00'), `;
+    const bareSql = 'SELECT ' + bareChunk.repeat(2000) + '1';
+    expect(bareSql.length).toBeGreaterThan(50000);
+    const t1 = performance.now();
+    const bareOut = ConvertSwitchOffset(bareSql);
+    expect(performance.now() - t1).toBeLessThan(50);
+    expect(bareOut).toContain('SWITCHOFFSET-OUTSIDE-CAST');
+  });
 });
 
 describe('ConvertCastTypes — ReDoS resistance (#6479)', () => {

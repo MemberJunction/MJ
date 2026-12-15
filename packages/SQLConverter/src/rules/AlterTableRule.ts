@@ -599,7 +599,8 @@ export class AlterTableRule implements IConversionRule {
       const dropMatch = /^DROP\s+CONSTRAINT\s+(?!IF\s+EXISTS\b)(?:"([^"]+)"|([A-Za-z_]\w*))(?:\s+(CASCADE|RESTRICT))?$/i.exec(action);
       if (dropMatch) {
         const name = dropMatch[1] ?? dropMatch[2] ?? '';
-        if (name && name !== name.toLowerCase()) {
+        // Default constraints (DF_*) have no pg_constraint row on PG and stay idempotent IF EXISTS.
+        if (name && name !== name.toLowerCase() && !/^df_/i.test(name)) {
           doBlocks.push(this.buildDualCaseDropConstraintDoBlock(tableRef, onlyClause, name, dropMatch[3]));
           continue;
         }
@@ -609,11 +610,32 @@ export class AlterTableRule implements IConversionRule {
 
     if (doBlocks.length === 0) return updated;
 
+    const qualifiedTableRef = this.formatTableRefForPg(tableRef);
     const parts: string[] = [...doBlocks];
     if (remainingActions.length > 0) {
-      parts.push(`ALTER TABLE ${onlyClause}${tableRef} ${remainingActions.join(', ')};`);
+      parts.push(`ALTER TABLE ${onlyClause}${qualifiedTableRef} ${remainingActions.join(', ')};`);
     }
     return `${leadingPrefix}${parts.join('\n')}${trailingWs}`;
+  }
+
+  /**
+   * Normalize a `[schema.]table` reference for PostgreSQL `to_regclass(...)` and `ALTER TABLE`
+   * string literals: preserve explicitly quoted schemas (e.g. `"__mj_UDT"`), leave unquoted
+   * schemas unquoted so PG folds them identically to DDL (e.g. `__mj_BizAppsOrders` → lowercase,
+   * `${flyway:defaultSchema}` stays a placeholder), and always double-quote the table identifier
+   * so unbracketed mixed-case tables (`__mj.Action` → `__mj."Action"`) resolve instead of folding
+   * to lowercase (#6252).
+   */
+  private formatTableRefForPg(tableRef: string): string {
+    const trimmed = tableRef.trim();
+    const match = /^(?:("[^"]+"|[\w${}:-]+)\.)?("[^"]+"|[A-Za-z_]\w*)$/.exec(trimmed);
+    if (!match) return trimmed;
+    const schemaPart = match[1];
+    const tablePart = match[2];
+    const quotedTable = tablePart.startsWith('"')
+      ? tablePart
+      : `"${tablePart.replace(/"/g, '""')}"`;
+    return schemaPart ? `${schemaPart}.${quotedTable}` : quotedTable;
   }
 
   /**
@@ -626,9 +648,10 @@ export class AlterTableRule implements IConversionRule {
     constraintName: string,
     suffix?: string,
   ): string {
+    const qualifiedRef = this.formatTableRefForPg(tableRef);
     const lower = constraintName.toLowerCase();
     const esc = (s: string): string => `'${s.replace(/'/g, "''")}'`;
-    const fmtTable = `${onlyClause}${tableRef}`.replace(/'/g, "''").replace(/%/g, '%%');
+    const fmtTable = `${onlyClause}${qualifiedRef}`.replace(/'/g, "''").replace(/%/g, '%%');
     const suffixClause = suffix ? ` ${suffix.toUpperCase()}` : '';
 
     return [
@@ -640,14 +663,14 @@ export class AlterTableRule implements IConversionRule {
       '  FOR v_conname IN',
       '    SELECT conname',
       '    FROM pg_catalog.pg_constraint',
-      `    WHERE conrelid = to_regclass(${esc(tableRef)})`,
+      `    WHERE conrelid = to_regclass(${esc(qualifiedRef)})`,
       `      AND conname IN (${esc(constraintName)}, ${esc(lower)})`,
       '  LOOP',
       `    EXECUTE format('ALTER TABLE ${fmtTable} DROP CONSTRAINT %I${suffixClause}', v_conname);`,
       '    v_found := TRUE;',
       '  END LOOP;',
       '  IF NOT v_found THEN',
-      `    RAISE EXCEPTION 'constraint "%" (or "%") of relation % does not exist', ${esc(constraintName)}, ${esc(lower)}, ${esc(tableRef)};`,
+      `    RAISE EXCEPTION 'constraint "%" (or "%") of relation % does not exist', ${esc(constraintName)}, ${esc(lower)}, ${esc(qualifiedRef)};`,
       '  END IF;',
       'END $$;',
     ].join('\n');

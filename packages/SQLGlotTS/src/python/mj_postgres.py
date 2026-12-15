@@ -331,24 +331,6 @@ class MJPostgres(Postgres):
                     sql = f"{sql} ON TRUE"
             return sql
 
-        def join_sql(self, expression: exp.Join, *args, **kwargs) -> str:
-            # Explicit `LEFT/INNER JOIN LATERAL (...) AS alias` (cross_apply is None) without ON/USING
-            # requires `ON TRUE` in PostgreSQL; `CROSS JOIN LATERAL` and comma `, LATERAL` must NOT
-            # carry `ON TRUE` (#7675).
-            if (
-                isinstance(expression.this, exp.Lateral)
-                and expression.this.args.get("cross_apply") is None
-                and not expression.args.get("on")
-                and not expression.args.get("using")
-            ):
-                side = (expression.side or "").upper()
-                kind = (expression.kind or "").upper()
-                if kind != "CROSS" and (side in ("LEFT", "RIGHT", "FULL") or kind in ("INNER", "OUTER")):
-                    patched = expression.copy()
-                    patched.set("on", exp.true())
-                    return super().join_sql(patched, *args, **kwargs)
-            return super().join_sql(expression, *args, **kwargs)
-
 
 # Functions whose SS form maps to a PG builtin (name-only rewrite).
 _FUNC_REWRITES = {
@@ -724,13 +706,24 @@ def _drop_target_with_name(target: exp.Expression, new_name: str) -> exp.Express
     return clone
 
 
+def _is_default_constraint_name(name: str) -> bool:
+    """SQL Server default constraints (`DF_*`) have no `pg_constraint` row on PostgreSQL
+    (defaults live on column attributes), so they must stay idempotent `DROP CONSTRAINT IF EXISTS`."""
+    return name.lower().startswith("df_")
+
+
 def _is_unguarded_mixed_drop_constraint(action: exp.Expression) -> bool:
-    """True for an unguarded (`not exists`) `DROP CONSTRAINT` whose target has uppercase letters."""
+    """True for an unguarded (`not exists`) non-default `DROP CONSTRAINT` whose target has uppercase letters."""
     if not (isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "CONSTRAINT"):
         return False
     if action.args.get("exists"):
         return False
-    return any((t.name or "") and (t.name or "") != (t.name or "").lower() for t in _drop_targets(action))
+    return any(
+        (t.name or "")
+        and (t.name or "") != (t.name or "").lower()
+        and not _is_default_constraint_name(t.name or "")
+        for t in _drop_targets(action)
+    )
 
 
 def _unguarded_mixed_case_drop_constraint_block(
@@ -801,6 +794,7 @@ def _emit_alter_with_unguarded_mixed_case_drops(
         if not pending_actions:
             return
         sub = stmt.copy()
+        sub.comments = None
         sub.set("actions", list(pending_actions))
         pending_actions.clear()
         rendered = sub.sql(dialect=MJPostgres, pretty=pretty, identify=True)
@@ -815,7 +809,7 @@ def _emit_alter_with_unguarded_mixed_case_drops(
             restrict = bool(action.args.get("restrict"))
             for t in targets:
                 cname = t.name or ""
-                if cname and cname != cname.lower():
+                if cname and cname != cname.lower() and not _is_default_constraint_name(cname):
                     _flush_pending()
                     pieces.append(
                         _unguarded_mixed_case_drop_constraint_block(
@@ -832,12 +826,21 @@ def _emit_alter_with_unguarded_mixed_case_drops(
                         d.set("this", t.copy())
                     else:
                         d.set("tables", [t.copy()])
+                    if _is_default_constraint_name(cname):
+                        d.set("exists", True)
                     pending_actions.append(d)
         else:
             pending_actions.append(action)
 
     _flush_pending()
-    return ";\n".join(pieces) if pieces else None
+    if not pieces:
+        return None
+    body = ";\n".join(pieces)
+    if stmt.comments:
+        formatted = [f"/* {c.strip().replace('*/', '* /')} */" for c in stmt.comments if c and c.strip()]
+        if formatted:
+            return "\n".join(formatted) + "\n" + body
+    return body
 
 
 def _rewrite_dual_case_drop_constraint(
@@ -850,7 +853,9 @@ def _rewrite_dual_case_drop_constraint(
     (`DROP CONSTRAINT IF EXISTS "Name", DROP CONSTRAINT IF EXISTS "name"`) so baseline lowercase
     PG constraints are dropped cleanly alongside mixed-case ones (#6252 item 4).
 
-    Unguarded mixed-case `DROP CONSTRAINT` actions are intentionally left unexpanded here so
+    Default constraints (`DF_*`) always become single `DROP CONSTRAINT IF EXISTS` because
+    PostgreSQL stores column defaults inline rather than in `pg_constraint`.
+    Other unguarded mixed-case `DROP CONSTRAINT` actions are intentionally left unexpanded here so
     `_emit_alter_with_unguarded_mixed_case_drops` can emit a strict `DO $$` block that raises
     if neither spelling exists."""
     if not isinstance(node, exp.Alter):
@@ -860,11 +865,20 @@ def _rewrite_dual_case_drop_constraint(
     changed = False
     for action in actions:
         if isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "CONSTRAINT":
+            targets = _drop_targets(action)
+            if targets and all(_is_default_constraint_name(t.name or "") for t in targets):
+                if not action.args.get("exists"):
+                    patched = action.copy()
+                    patched.set("exists", True)
+                    new_actions.append(patched)
+                    changed = True
+                else:
+                    new_actions.append(action)
+                continue
             is_guarded = bool(action.args.get("exists")) or in_if_exists_guard
             if not is_guarded:
                 new_actions.append(action)
                 continue
-            targets = _drop_targets(action)
             uses_this = action.this is not None
             expanded: list[exp.Expression] = []
             any_upper = False

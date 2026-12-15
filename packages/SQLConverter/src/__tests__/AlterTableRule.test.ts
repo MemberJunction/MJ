@@ -383,6 +383,27 @@ describe('AlterTableRule', () => {
       expect(lower).not.toContain(', DROP CONSTRAINT');
       expect(lower).not.toContain('DO $$');
     });
+
+    it('should keep unguarded DROP CONSTRAINT [DF_*] as idempotent IF EXISTS rather than strict DO block (#6252)', () => {
+      const dfDrop = convert('ALTER TABLE [__mj].[ProbeT] DROP CONSTRAINT [DF_ProbeT_Mode];');
+      expect(dfDrop).toContain('DROP CONSTRAINT IF EXISTS "DF_ProbeT_Mode"');
+      expect(dfDrop).not.toContain('DO $$');
+      expect(dfDrop).not.toContain('RAISE EXCEPTION');
+    });
+
+    it('should quote unbracketed mixed-case table references inside strict DROP CONSTRAINT DO blocks (#6252)', () => {
+      const unbracketed = convert('ALTER TABLE __mj.ProbeAction DROP CONSTRAINT CHK_ProbeAction_Type;');
+      expect(unbracketed).toContain('DO $$');
+      expect(unbracketed).toContain(`WHERE conrelid = to_regclass('__mj."ProbeAction"')`);
+      expect(unbracketed).toContain(`EXECUTE format('ALTER TABLE __mj."ProbeAction" DROP CONSTRAINT %I', v_conname);`);
+      expect(unbracketed).toContain(
+        `RAISE EXCEPTION 'constraint "%" (or "%") of relation % does not exist', 'CHK_ProbeAction_Type', 'chk_probeaction_type', '__mj."ProbeAction"';`
+      );
+
+      const withMacro = convert('ALTER TABLE ${flyway:defaultSchema}.ProbeAction DROP CONSTRAINT CHK_ProbeAction_Type;');
+      expect(withMacro).toContain(`WHERE conrelid = to_regclass('\${flyway:defaultSchema}."ProbeAction"')`);
+      expect(withMacro).toContain(`EXECUTE format('ALTER TABLE \${flyway:defaultSchema}."ProbeAction" DROP CONSTRAINT %I', v_conname);`);
+    });
   });
 
   describe('string literal preservation (#5567 item 3)', () => {

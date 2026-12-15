@@ -1581,4 +1581,85 @@ GO
       expect(liveSql).not.toMatch(/\bTHROW\b/i);
     }, 30000);
   });
+
+  // =========================================================================
+  // 14. Round 2 Blocking #1 — DF_* default constraint drop + re-add on BOTH paths
+  // =========================================================================
+  describe('14. #6252 — Dropping and replacing a DF_* default constraint succeeds on BOTH paths', () => {
+    const DF_DROP_REPLACE_TSQL = `
+CREATE TABLE [\${flyway:defaultSchema}].[ProbeT] (
+    [ID] INT PRIMARY KEY,
+    [Mode] NVARCHAR(10) NOT NULL CONSTRAINT [DF_ProbeT_Mode] DEFAULT ('A')
+);
+GO
+ALTER TABLE [\${flyway:defaultSchema}].[ProbeT] DROP CONSTRAINT [DF_ProbeT_Mode];
+GO
+ALTER TABLE [\${flyway:defaultSchema}].[ProbeT] ADD CONSTRAINT [DF_ProbeT_Mode] DEFAULT ('B') FOR [Mode];
+GO
+`;
+
+    it('legacy path: drops DF_* default idempotently and sets new default to B', async () => {
+      const schema = 'edge_r2_df_legacy';
+      await resetSchema(schema);
+      const pgSql = convertLegacy(DF_DROP_REPLACE_TSQL, schema);
+      await client.query(pgSql);
+      await client.query(`INSERT INTO ${schema}."ProbeT" ("ID") VALUES (1)`);
+      const res = await client.query<{ Mode: string }>(`SELECT "Mode" FROM ${schema}."ProbeT" WHERE "ID" = 1`);
+      expect(res.rows).toEqual([{ Mode: 'B' }]);
+    }, 30000);
+
+    it('split/AST path: drops DF_* default idempotently and sets new default to B', async () => {
+      const schema = 'edge_r2_df_ast';
+      await resetSchema(schema);
+      const pgSql = await convertSplitAst(
+        DF_DROP_REPLACE_TSQL,
+        'V202612150014__df_drop_replace.sql',
+        transpiler,
+        schema,
+      );
+      await client.query(pgSql);
+      await client.query(`INSERT INTO ${schema}."ProbeT" ("ID") VALUES (1)`);
+      const res = await client.query<{ Mode: string }>(`SELECT "Mode" FROM ${schema}."ProbeT" WHERE "ID" = 1`);
+      expect(res.rows).toEqual([{ Mode: 'B' }]);
+    }, 30000);
+  });
+
+  // =========================================================================
+  // 15. Round 2 Blocking #2 — Legacy unbracketed mixed-case table in strict DROP CONSTRAINT
+  // =========================================================================
+  describe('15. #6252 — Legacy unbracketed mixed-case table in unguarded DROP CONSTRAINT', () => {
+    it('legacy path: drops exact mixed-case, drops lowercase-folded, and raises P0001 when absent on unbracketed table', async () => {
+      const schema = 'edge_r2_unbracketed_legacy';
+      await resetSchema(schema);
+
+      const tsql = `ALTER TABLE ${schema}.ProbeAction DROP CONSTRAINT CHK_ProbeAction_Type;\nGO\n`;
+      const pgSql = convertLegacy(tsql, schema);
+
+      // (a) Exact mixed-case constraint exists on unbracketed table
+      await client.query(`
+        CREATE TABLE ${schema}."ProbeAction" (
+          "ID" INT PRIMARY KEY,
+          "Type" VARCHAR(20) NOT NULL,
+          CONSTRAINT "CHK_ProbeAction_Type" CHECK ("Type" IN ('A', 'B'))
+        );
+      `);
+      await client.query(pgSql);
+      await client.query(`INSERT INTO ${schema}."ProbeAction" ("ID", "Type") VALUES (1, 'Z')`);
+
+      // (b) Folded lowercase baseline constraint exists
+      await client.query(`
+        DROP TABLE ${schema}."ProbeAction";
+        CREATE TABLE ${schema}."ProbeAction" (
+          "ID" INT PRIMARY KEY,
+          "Type" VARCHAR(20) NOT NULL,
+          CONSTRAINT chk_probeaction_type CHECK ("Type" IN ('A', 'B'))
+        );
+      `);
+      await client.query(pgSql);
+      await client.query(`INSERT INTO ${schema}."ProbeAction" ("ID", "Type") VALUES (2, 'Z')`);
+
+      // (c) Neither spelling exists -> raises P0001
+      await expectPgErrorCode(() => client.query(pgSql), 'P0001', /does not exist/i);
+    }, 30000);
+  });
 });
