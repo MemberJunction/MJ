@@ -191,6 +191,11 @@ function computeThompsonShares(
  * Strictly enforces `MinSampleSizePerVariant` burn-in floors: while any active
  * variant has `ExposedCount < MinSampleSizePerVariant`, weights remain untouched
  * and `InBurnIn` is returned as `true`.
+ *
+ * On bandit tests, the persisted `TrafficWeight` values produced here are
+ * advisory allocation targets for dashboards, reporting, and downstream weighted
+ * consumers; online serving in {@link SelectBanditArm} evaluates latest snapshot
+ * arm counts directly rather than sampling from persisted `TrafficWeight`.
  */
 export function ComputeBanditWeights(
   arms: readonly BanditArmState[],
@@ -336,9 +341,12 @@ function selectThompsonArm(
  *
  * During burn-in (`ExposedCount < MinSampleSizePerVariant`), prioritizes
  * under-sampled arms evenly so every arm crosses the burn-in floor deterministically.
- * After burn-in, mixes a uniform exploration floor of `MinWeightFloor` per active arm
- * (probability `effectiveFloor * armCount`) with the strategy's greedy/posterior pick
- * so losing arms retain at least `MinWeightFloor` traffic share.
+ * After burn-in, evaluates the arms' snapshot exposure/conversion counts directly
+ * (persisted `TrafficWeight` on bandit tests is advisory) and mixes a uniform
+ * exploration floor of `MinWeightFloor` per active arm (probability
+ * `effectiveFloor * armCount`) with the strategy pick: `'Thompson Sampling'` draws
+ * Beta posterior samples per subject, whereas `'Upper Confidence Bound'` serves
+ * greedily (deterministic UCB1 argmax) between snapshot refreshes.
  */
 export function SelectBanditArm(
   arms: readonly BanditArmState[],
