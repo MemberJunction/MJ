@@ -16,6 +16,7 @@ import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/chec
 import { runLiveKitRoomRegistryCheck } from '../packages/IntegrationTests/checks/livekit-room-registry.check.mjs';
 import { runMeetingChatRlsAndCaptionsCheck } from '../packages/IntegrationTests/checks/meeting-chat-rls-and-captions.check.mjs';
 import { runGuestWaitingRoomAndRlsCheck } from '../packages/IntegrationTests/checks/guest-waiting-room-and-rls.check.mjs';
+import { runBrowserExtensionContextCheck } from '../packages/IntegrationTests/checks/browser-extension-context.check.mjs';
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
 
@@ -28,6 +29,7 @@ const CHECKS = {
     'livekit-room-registry': runLiveKitRoomRegistryCheck,
     'meeting-chat-rls-and-captions': runMeetingChatRlsAndCaptionsCheck,
     'guest-waiting-room-and-rls': runGuestWaitingRoomAndRlsCheck,
+    'browser-extension-context': runBrowserExtensionContextCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
     'public-edge-security': runPublicEdgeSecurityDbCheck,
 };

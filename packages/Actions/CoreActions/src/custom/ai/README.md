@@ -22,13 +22,13 @@ The largest branch in `@memberjunction/core-actions` (40 source files, 50+ actio
 | Action Name | Class Name | Key Parameters | Returns / Result Codes | Notes |
 |---|---|---|---|---|
 | `Execute AI Prompt` | `ExecuteAIPromptAction` | `PromptName`, `Variables`, `ModelOverride`, `TemperatureOverride`, `MaxTokensOverride`, `SystemPromptOverride`, `IncludeMetadata` | `PROMPT_EXECUTED`, `PROMPT_NOT_FOUND`, `PROMPT_NOT_ACTIVE`, `PROMPT_EXECUTION_FAILED` | Delegates to `AIPromptRunner` |
-| `Execute Agent` | `ExecuteAgentAction` | `AgentID` or `AgentName`, `ConversationMessages`, `Data`, `ConversationDetailID`, `LastRunID`, `MaxExecutionTimeMs` | `SUCCESS`, `AGENT_EXECUTION_FAILED`, `AGENT_IS_SUB_AGENT`, `AGENT_NOT_EXPOSED` | Runs an exposed top-level AI agent |
+| `Execute Agent` | `ExecuteAgentAction` | `AgentID` or `AgentName`, `ConversationMessages`, `Data`, `ConversationDetailID`, `LastRunID`, `MaxExecutionTimeMs` | `SUCCESS`, `AGENT_EXECUTION_FAILED`, `AGENT_IS_SUB_AGENT`, `AGENT_NOT_EXPOSED`, `AGENT_NOT_ACTIVE` | Runs an active, exposed top-level AI agent |
 | `Run Decision` | `RunDecisionAction` | `State`, `Questions`, `DecisionPromptName` | Outputs `Answers`, `ModelName`, `ResolvedModel`, `PromptRunID` | Structured multi-question LLM decision evaluator |
 | `Run Cluster Analysis` | `RunClusterAnalysisAction` | Entity / EntityDocument vector source, algorithm (`KMeans`/`DBSCAN`), projection dims | `SUCCESS`, `NO_VECTORS`, `MISSING_PARAMETER` | Wraps `ClusteringEngine.RunPipeline` |
 | `SummarizeContentAction` | `SummarizeContentAction` | `URL` or `Content`, `SummaryWords`, `IncludeCitations`, `MaxCitations`, `Format`, `Instructions` | Outputs `summary`, `wordCount`, `citations`, `keyPoints`, `metadata` | Fetches URL or summarizes supplied text |
 | `Generate Image` | `GenerateImageAction` | `Prompt`, `Model`, `Size`, `OutputFormat`, `NegativePrompt`, `SourceImage`, `Mask`, `Quality`, `Style` | `IMAGES_GENERATED`, `NO_IMAGES`, `GENERATION_FAILED` | Text-to-image & image editing via AI models |
 | `Generate Video` | `GenerateVideoAction` | `Prompt`, `Mode`, `DurationSeconds`, `AspectRatio`, `Quality`, `WantAudio`, `Model`, `ReferenceImageFileIDs`, `Keyframes`, `SourceVideoFileID` | Outputs `FileID`, `Videos`, `DurationSeconds`, `ModelUsed`, `PromptRunID`, `Cost`, `Provenance` | Extends `BaseFileHandlerAction`; delegates to `AIVideoRunner` |
-| `BettyAction` | `BettyAction` | `UserPrompt`, `ConversationMessages` | `SUCCESS`, `MISSING_API_KEY`, `BETTY_ERROR`, `EMPTY_RESPONSE` | Queries organization Betty Bot knowledge base |
+| `BettyAction` *(Deprecated)* | `BettyAction` | `UserPrompt`, `ConversationMessages` | `SUCCESS`, `MISSING_API_KEY`, `BETTY_ERROR`, `EMPTY_RESPONSE` | **Deprecated (removal in MJ 7.x):** use the standalone Betty Local Open App (`https://github.com/BlueCypress/betty-open-app`) |
 
 ### Discovery & Runtime Action Authoring
 
