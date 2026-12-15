@@ -44,6 +44,8 @@ export interface CapturedEntitySQL {
   sql: string;
   /** Consolidated GRANTs (a duplicate of the inline grants in `sql`; the baker bakes `sql`). */
   permissionsSQL: string;
+  /** True when the entity was not found in working-DB metadata after refresh and could not be captured. */
+  Missing?: boolean;
 }
 
 /**
@@ -190,6 +192,8 @@ export interface BakedMigrationResult {
   handProcedural: string[];
   /** Named, non-blocking warnings from the conversion (never a reason not to bake). */
   warnings: string[];
+  /** Entities whose CodeGen capture reported `Missing: true` (absent from working-DB metadata after refresh). */
+  MissingEntities?: string[];
   /**
    * `'baked'` — native CodeGen captured + assembled into `pgSQL`.
    * `'preserved'` — a transpile gap (unhandled statement / hand-procedural) made an auto-bake
@@ -340,8 +344,12 @@ export class IncrementalBaker {
           // it) and replace only the CodeGen section. Gaps in the fresh transpile no longer matter,
           // because the transpile is not used (#3345 item 4, #6348).
           if (entities.length === 0) return { ...base, pgSQL: committedPgSql, mode: 'preserved' };
-          const captured = await this.captureEntities(entities);
-          return { ...base, pgSQL: this.withCodeGenSection(regions.handRegion, captured), mode: 'baked' };
+          const { captured, missingEntities } = await this.captureEntities(entities);
+          return this.buildBakedResult(
+            base,
+            this.withCodeGenSection(regions.handRegion, captured, missingEntities),
+            missingEntities,
+          );
         }
         // A 100% hand-authored `.pg.sql` carries neither the baker header nor any legacy
         // converter marker: preserve it untouched rather than clobbering it with a fresh
@@ -354,8 +362,12 @@ export class IncrementalBaker {
         if (conv.status === 'needs-hand-authoring' || conv.unhandled.length > 0) {
           return { ...base, pgSQL: committedPgSql, mode: 'preserved' };
         }
-        const captured = await this.captureEntities(entities);
-        return { ...base, pgSQL: this.assemble(fileName, handBody, captured), mode: 'baked' };
+        const { captured, missingEntities } = await this.captureEntities(entities);
+        return this.buildBakedResult(
+          base,
+          this.assemble(fileName, handBody, captured, missingEntities),
+          missingEntities,
+        );
       });
     }
 
@@ -363,8 +375,13 @@ export class IncrementalBaker {
       return this.applyAndCapture(fileName, transpiledArtifact, async () => {
         await this.opts.db.refreshMetadata(); // read the pre-seeded metadata
         const allEntities = await this.opts.db.listBakeableEntities(this.schema);
-        const captured = await this.captureEntities(allEntities);
-        return { ...base, affectedEntities: allEntities, pgSQL: this.assemble(fileName, handBody, captured), mode: 'baked' };
+        const { captured, missingEntities } = await this.captureEntities(allEntities);
+        return this.buildBakedResult(
+          base,
+          this.assemble(fileName, handBody, captured, missingEntities),
+          missingEntities,
+          allEntities,
+        );
       });
     }
 
@@ -392,9 +409,13 @@ export class IncrementalBaker {
           ? await this.opts.db.syncFieldDefaults(entities)
           : [];
         await this.opts.db.refreshMetadata();
-        const captured = await this.captureEntities(entities);
+        const { captured, missingEntities } = await this.captureEntities(entities);
         const body = [handBody, FieldDefaultUpdatesSQL(defaults, this.coreSchema)].filter((p) => p).join('\n\n');
-        return { ...base, pgSQL: this.assemble(fileName, body, captured), mode: 'baked' };
+        return this.buildBakedResult(
+          base,
+          this.assemble(fileName, body, captured, missingEntities),
+          missingEntities,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         throw new BakeApplyError(
@@ -438,20 +459,61 @@ export class IncrementalBaker {
   }
 
   /** Capture native CodeGen for each entity in order; strip volatile headers for determinism. */
-  private async captureEntities(entities: string[]): Promise<string[]> {
+  private async captureEntities(entities: string[]): Promise<{ captured: string[]; missingEntities: string[] }> {
     const captured: string[] = [];
+    const missingEntities: string[] = [];
     for (const entity of entities) {
       const result = await this.opts.db.captureEntity(entity);
+      if (result.Missing === true) {
+        missingEntities.push(entity);
+        continue;
+      }
       const trimmed = StripVolatileHeaders(result.sql).trim();
       if (trimmed) captured.push(trimmed);
     }
-    return captured;
+    return { captured, missingEntities };
   }
 
-  /** Build the standalone baked `.pg.sql`: baked header, hand body, then native CodeGen. */
-  private assemble(fileName: string, handBody: string, captured: string[]): string {
+  /** Build a `mode: 'baked'` result, surfacing any missing entities as counted gaps. */
+  private buildBakedResult(
+    base: Omit<BakedMigrationResult, 'pgSQL' | 'mode'>,
+    pgSQL: string,
+    missingEntities: string[],
+    affectedEntitiesOverride?: string[],
+  ): BakedMigrationResult {
+    const missingGaps: UnhandledStatement[] = missingEntities.map((name) => ({
+      kind: 'BAKE-ENTITY-NOT-FOUND',
+      snippet: `Entity "${name}" not found in working-DB metadata after refresh`,
+    }));
+    return {
+      ...base,
+      ...(affectedEntitiesOverride ? { affectedEntities: affectedEntitiesOverride } : {}),
+      unhandled: missingGaps.length > 0 ? [...base.unhandled, ...missingGaps] : base.unhandled,
+      ...(missingEntities.length > 0 ? { MissingEntities: missingEntities } : {}),
+      pgSQL,
+      mode: 'baked',
+    };
+  }
+
+  /** Format missing-entity gap comments embedded into assembled `.pg.sql` output. */
+  private missingEntityComments(missingEntities: string[]): string {
+    return missingEntities
+      .map((name) => `-- UNHANDLED (BAKE-ENTITY-NOT-FOUND): Entity "${name}" not found in working-DB metadata after refresh`)
+      .join('\n');
+  }
+
+  /** Build the standalone baked `.pg.sql`: baked header, gap comments, hand body, then native CodeGen. */
+  private assemble(
+    fileName: string,
+    handBody: string,
+    captured: string[],
+    missingEntities: string[] = [],
+  ): string {
     // The header is built from everything it precedes, so it emits only the extensions used.
     const parts: string[] = [this.bakedHeader(fileName, [handBody, ...captured].join('\n'))];
+    if (missingEntities.length > 0) {
+      parts.push(this.missingEntityComments(missingEntities));
+    }
     if (handBody) {
       parts.push(handBody);
     }
@@ -470,9 +532,16 @@ export class IncrementalBaker {
       .replaceAll('__mj_flyway_mjschema__', () => this.coreSchema) + '\n';
   }
 
-  /** A committed hand region followed by a freshly captured CodeGen section. */
-  private withCodeGenSection(handRegion: string, captured: string[]): string {
+  /** A committed hand region followed by any missing-entity gap comments and freshly captured CodeGen. */
+  private withCodeGenSection(
+    handRegion: string,
+    captured: string[],
+    missingEntities: string[] = [],
+  ): string {
     const parts = [handRegion.trimEnd()];
+    if (missingEntities.length > 0) {
+      parts.push(this.missingEntityComments(missingEntities));
+    }
     if (captured.length > 0) {
       parts.push(CODEGEN_SECTION_HEADER);
       parts.push(captured.join('\n\n'));

@@ -334,20 +334,103 @@ export function convertIdentifiers(sql: string): string {
 }
 
 /**
+ * True when a `SWITCHOFFSET(expr, offset)` call at `[callStart, callEnd)` in `sql` is
+ * directly enclosed in a wall-clock cast or date arithmetic/truncation context:
+ *   - `CAST(<switchoffset> AS DATETIME2|DATETIME|DATE|TIMESTAMP[(n)][WITHOUT TIME ZONE])`
+ *   - `CONVERT(<non-tz-type>, <switchoffset>[, style])`
+ *   - `DATEADD(...)` / `DATEDIFF(...)`
+ *
+ * Outside those contexts, rewriting `SWITCHOFFSET` to `(expr AT TIME ZONE 'UTC')` would
+ * silently change a `TIMESTAMPTZ` expression into a naive `TIMESTAMP` (#7675).
+ */
+function isSwitchOffsetInWallClockContext(sql: string, callStart: number, callEnd: number): boolean {
+  const masked = maskNonCode(sql);
+  let curStart = callStart;
+  let curEnd = callEnd;
+
+  while (true) {
+    // Walk backwards from curStart - 1 to find the immediately enclosing `(`
+    let depth = 0;
+    let openParen = -1;
+    for (let p = curStart - 1; p >= 0; p--) {
+      const ch = masked[p];
+      if (ch === ')') {
+        depth++;
+      } else if (ch === '(') {
+        if (depth === 0) {
+          openParen = p;
+          break;
+        }
+        depth--;
+      }
+    }
+    if (openParen === -1) return false;
+
+    const closeParen = FindMatchingParen(sql, openParen);
+    if (closeParen < curEnd) return false;
+
+    // Look for an identifier immediately preceding `openParen` (skipping whitespace)
+    let nameEnd = openParen;
+    while (nameEnd > 0 && isAsciiWhitespace(masked.charCodeAt(nameEnd - 1))) nameEnd--;
+    let nameStart = nameEnd;
+    while (nameStart > 0 && /[A-Za-z0-9_]/.test(masked[nameStart - 1])) nameStart--;
+    const fnName = masked.slice(nameStart, nameEnd).toUpperCase();
+
+    if (!fnName) {
+      // Bare grouping parentheses: only unwrap when nothing else sits inside `( ... )`
+      const beforeInner = masked.slice(openParen + 1, curStart).trim();
+      const afterInner = masked.slice(curEnd, closeParen).trim();
+      if (beforeInner.length === 0 && afterInner.length === 0) {
+        curStart = openParen;
+        curEnd = closeParen + 1;
+        continue;
+      }
+      return false;
+    }
+
+    if (fnName === 'CAST') {
+      const beforeInner = masked.slice(openParen + 1, curStart).trim();
+      if (beforeInner.length !== 0) return false;
+      const afterInner = sql.slice(curEnd, closeParen).trim();
+      return /^AS\s+"?(?:DATETIME2|DATETIME|DATE|TIMESTAMP)"?(?:\s*\(\s*\d+\s*\))?(?:\s+WITHOUT\s+TIME\s+ZONE)?$/i.test(afterInner);
+    }
+
+    if (fnName === 'CONVERT') {
+      const parsed = parseBalancedArgs(sql, openParen);
+      if (!parsed || parsed.args.length < 2 || parsed.args.length > 3) return false;
+      const targetType = parsed.args[0].trim();
+      if (/^"?(?:DATETIMEOFFSET|TIMESTAMPTZ)"?\b/i.test(targetType)) return false;
+      const callText = sql.slice(curStart, curEnd).trim();
+      return parsed.args[1].trim() === callText;
+    }
+
+    if (fnName === 'DATEADD' || fnName === 'DATEDIFF') {
+      return true;
+    }
+
+    return false;
+  }
+}
+
+/**
  * Convert T-SQL SWITCHOFFSET(datetimeoffset_expr, offset) to PostgreSQL (#7675):
- *   - UTC literal offsets ('+00:00', '-00:00', '00:00', '+0:00', '-0:00', 'UTC', 0)
- *     → (expr AT TIME ZONE 'UTC')
- *   - Non-zero literal '±HH:MM' or integer minutes
- *     → ((expr AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')
- *     / ((expr AT TIME ZONE 'UTC') - INTERVAL '7 hours')
- *     (avoids PostgreSQL's inverted POSIX sign convention for numeric AT TIME ZONE offsets)
+ *   - Inside wall-clock contexts (`CAST(... AS DATETIME2|DATETIME|DATE|TIMESTAMP)`,
+ *     `CONVERT(...)`, `DATEADD`, `DATEDIFF`):
+ *     - UTC literal offsets ('+00:00', '-00:00', '00:00', '+0:00', '-0:00', 'UTC', 0)
+ *       → (expr AT TIME ZONE 'UTC')
+ *     - Non-zero literal '±HH:MM' or integer minutes
+ *       → ((expr AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')
+ *       / ((expr AT TIME ZONE 'UTC') - INTERVAL '7 hours')
+ *       (avoids PostgreSQL's inverted POSIX sign convention for numeric AT TIME ZONE offsets)
  *   - Dynamic / non-literal offsets
  *     → NeedsHandAuthoring('SWITCHOFFSET-DYNAMIC', ...) marker comment
+ *   - Standalone / outside a cast or truncation context
+ *     → NeedsHandAuthoring('SWITCHOFFSET-OUTSIDE-CAST', ...) marker comment
  *
  * Runs on code only (skips string literals and comments) with balanced-paren argument parsing.
  */
 export function ConvertSwitchOffset(sql: string): string {
-  return rewriteCalls(sql, 'SWITCHOFFSET', (args) => {
+  return rewriteCalls(sql, 'SWITCHOFFSET', (args, ctx) => {
     if (args.length !== 2) return null;
     const expr = args[0].trim();
     const rawOffset = args[1].trim();
@@ -358,6 +441,13 @@ export function ConvertSwitchOffset(sql: string): string {
       return NeedsHandAuthoring(
         'SWITCHOFFSET-DYNAMIC',
         `dynamic offset ${rawOffset} requires manual conversion`,
+        `SWITCHOFFSET(${expr}, ${rawOffset})`
+      ).trimEnd();
+    }
+    if (!ctx || !isSwitchOffsetInWallClockContext(ctx.sql, ctx.start, ctx.end)) {
+      return NeedsHandAuthoring(
+        'SWITCHOFFSET-OUTSIDE-CAST',
+        `SWITCHOFFSET outside CAST/CONVERT/DATEADD/DATEDIFF changes TIMESTAMPTZ to naive TIMESTAMP and requires manual conversion`,
         `SWITCHOFFSET(${expr}, ${rawOffset})`
       ).trimEnd();
     }
@@ -416,6 +506,96 @@ function formatOffsetInterval(hours: number, minutes: number): string {
   return parts.join(' ');
 }
 
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+const DATE_ONLY_TYPES: ReadonlySet<string> = new Set(['DATE']);
+const TIMESTAMP_ONLY_TYPES: ReadonlySet<string> = new Set(['TIMESTAMP']);
+const FIXED_DATE_CAST_TYPES: ReadonlySet<string> = new Set([
+  'DATETIME2', 'DATETIME', 'DATE', 'TIMESTAMPTZ', 'TIMESTAMP',
+]);
+
+/**
+ * Linear-time O(n) suffix matcher for `<expr> AS <type>[(precision)]`.
+ * Avoids polynomial regex backtracking on `/^([\s\S]+?)\s+AS\s+...$/i`.
+ */
+function stripAsTypeSuffix(
+  body: string,
+  allowedTypes: ReadonlySet<string>,
+  allowPrecision: boolean,
+): string | null {
+  let end = body.length;
+  while (end > 0 && isAsciiWhitespace(body.charCodeAt(end - 1))) end--;
+
+  if (allowPrecision && end > 0 && body.charCodeAt(end - 1) === 41 /* ')' */) {
+    let p = end - 2;
+    while (p >= 0 && isAsciiWhitespace(body.charCodeAt(p))) p--;
+    const digitsEnd = p;
+    while (p >= 0 && body.charCodeAt(p) >= 48 && body.charCodeAt(p) <= 57) p--;
+    if (p === digitsEnd) return null;
+    while (p >= 0 && isAsciiWhitespace(body.charCodeAt(p))) p--;
+    if (p < 0 || body.charCodeAt(p) !== 40 /* '(' */) return null;
+    end = p;
+    while (end > 0 && isAsciiWhitespace(body.charCodeAt(end - 1))) end--;
+  }
+
+  const typeEnd = end;
+  while (end > 0) {
+    const c = body.charCodeAt(end - 1);
+    const isWord = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+    if (!isWord) break;
+    end--;
+  }
+  const typeWord = body.slice(end, typeEnd).toUpperCase();
+  if (!allowedTypes.has(typeWord)) return null;
+
+  const beforeTypeWs = end;
+  while (end > 0 && isAsciiWhitespace(body.charCodeAt(end - 1))) end--;
+  if (end === beforeTypeWs) return null;
+
+  if (end < 2 || body.slice(end - 2, end).toUpperCase() !== 'AS') return null;
+  end -= 2;
+
+  const beforeAsWs = end;
+  while (end > 0 && isAsciiWhitespace(body.charCodeAt(end - 1))) end--;
+  if (end === beforeAsWs) return null;
+
+  const expr = body.slice(0, end).trim();
+  return expr.length > 0 ? expr : null;
+}
+
+/**
+ * Linear-time O(n) check that `expr` ends with `AT TIME ZONE 'UTC')`.
+ */
+function endsWithAtTimeZoneUtcParen(expr: string): boolean {
+  let end = expr.length;
+  while (end > 0 && isAsciiWhitespace(expr.charCodeAt(end - 1))) end--;
+  if (end === 0 || expr.charCodeAt(end - 1) !== 41 /* ')' */) return false;
+  end--;
+  while (end > 0 && isAsciiWhitespace(expr.charCodeAt(end - 1))) end--;
+
+  if (end < 5 || expr.slice(end - 5, end).toUpperCase() !== "'UTC'") return false;
+  end -= 5;
+
+  const expectKeyword = (kw: string): boolean => {
+    const beforeWs = end;
+    while (end > 0 && isAsciiWhitespace(expr.charCodeAt(end - 1))) end--;
+    if (end === beforeWs) return false;
+    if (end < kw.length || expr.slice(end - kw.length, end).toUpperCase() !== kw) return false;
+    end -= kw.length;
+    return true;
+  };
+
+  if (!expectKeyword('ZONE') || !expectKeyword('TIME') || !expectKeyword('AT')) return false;
+  if (end > 0) {
+    const prev = expr.charCodeAt(end - 1);
+    const isWord = (prev >= 65 && prev <= 90) || (prev >= 97 && prev <= 122) || (prev >= 48 && prev <= 57) || prev === 95;
+    if (isWord) return false;
+  }
+  return true;
+}
+
 /**
  * Simplify redundant `CAST(CAST((<expr> AT TIME ZONE 'UTC') AS TIMESTAMP[(n)]) AS DATE)`
  * to `CAST((<expr> AT TIME ZONE 'UTC') AS DATE)`. Both evaluate to the exact UTC calendar
@@ -425,23 +605,18 @@ function simplifyCastUtcTimestampToDate(sql: string): string {
   if (!/AT\s+TIME\s+ZONE/i.test(sql)) return sql;
   return rewriteCalls(sql, 'CAST', (args) => {
     if (args.length !== 1) return null;
-    const outerBody = args[0].trim();
-    const asDateMatch = outerBody.match(/^([\s\S]+?)\s+AS\s+DATE$/i);
-    if (!asDateMatch) return null;
+    const innerExpr = stripAsTypeSuffix(args[0], DATE_ONLY_TYPES, false);
+    if (!innerExpr) return null;
 
-    const innerExpr = asDateMatch[1].trim();
     const innerCastHead = /^CAST\s*\(/i.exec(innerExpr);
     if (!innerCastHead) return null;
     const openIdx = innerExpr.indexOf('(', innerCastHead.index);
     const closeIdx = FindMatchingParen(innerExpr, openIdx);
     if (closeIdx !== innerExpr.length - 1) return null;
 
-    const innerBody = innerExpr.slice(openIdx + 1, closeIdx).trim();
-    const asTsMatch = innerBody.match(/^([\s\S]+?)\s+AS\s+TIMESTAMP(?:\s*\(\s*\d+\s*\))?$/i);
-    if (!asTsMatch) return null;
-
-    const utcExpr = asTsMatch[1].trim();
-    if (!/AT\s+TIME\s+ZONE\s+'UTC'\s*\)$/i.test(utcExpr)) return null;
+    const innerBody = innerExpr.slice(openIdx + 1, closeIdx);
+    const utcExpr = stripAsTypeSuffix(innerBody, TIMESTAMP_ONLY_TYPES, true);
+    if (!utcExpr || !endsWithAtTimeZoneUtcParen(utcExpr)) return null;
     return `CAST(${utcExpr} AS DATE)`;
   });
 }
@@ -474,22 +649,21 @@ function canonicalizeFixedDateBase(rawExpr: string, truncUnit: string): string |
     const openIdx = expr.indexOf('(');
     const closeIdx = FindMatchingParen(expr, openIdx);
     if (closeIdx === expr.length - 1) {
-      const inner = expr.slice(openIdx + 1, closeIdx).trim();
-      const asMatch = inner.match(
-        /^([\s\S]+?)\s+AS\s+(?:DATETIME2|DATETIME|DATE|TIMESTAMPTZ|TIMESTAMP)(?:\s*\(\s*\d+\s*\))?$/i
-      );
-      if (asMatch) {
-        return canonicalizeFixedDateBase(asMatch[1], truncUnit);
+      const inner = expr.slice(openIdx + 1, closeIdx);
+      const unwrapped = stripAsTypeSuffix(inner, FIXED_DATE_CAST_TYPES, true);
+      if (unwrapped) {
+        return canonicalizeFixedDateBase(unwrapped, truncUnit);
       }
     }
   }
 
   // Unwrap PostgreSQL <inner>::DATE / ::TIMESTAMP[(n)] / ::TIMESTAMPTZ[(n)]
-  const pgCastMatch = expr.match(
-    /^([\s\S]+?)::(?:DATE|TIMESTAMPTZ|TIMESTAMP)(?:\s*\(\s*\d+\s*\))?$/i
-  );
-  if (pgCastMatch) {
-    return canonicalizeFixedDateBase(pgCastMatch[1], truncUnit);
+  const dblColon = expr.lastIndexOf('::');
+  if (dblColon > 0) {
+    const pgType = expr.slice(dblColon + 2).trim();
+    if (/^(?:DATE|TIMESTAMPTZ|TIMESTAMP)(?:\s*\(\s*\d+\s*\))?$/i.test(pgType)) {
+      return canonicalizeFixedDateBase(expr.slice(0, dblColon), truncUnit);
+    }
   }
 
   // Integer 0 in T-SQL is the epoch 1900-01-01 00:00:00
@@ -1129,7 +1303,7 @@ export function ConvertCastTypes(sql: string): string {
       'TINYINT', 'IMAGE', 'MONEY', 'INT', 'INTEGER',
     ];
     for (const t of quotedTypes) {
-      code = code.replace(new RegExp(`\\bAS\\s+"${t}"`, 'gi'), `AS ${t}`);
+      code = code.replace(new RegExp(`\\bAS\\s+"${t}"`, 'gi'), (_m) => `AS ${t}`);
     }
 
     code = code.replace(/\bAS\s+UNIQUEIDENTIFIER\b/gi, 'AS UUID');
@@ -1143,11 +1317,13 @@ export function ConvertCastTypes(sql: string): string {
       `AS TIMESTAMPTZ(${Math.min(parseInt(n, 10), 6)})`
     );
     code = code.replace(/\bAS\s+DATETIMEOFFSET\b/gi, 'AS TIMESTAMPTZ');
-    // DATETIME2(n) / DATETIME2 inside CAST(...) → naive TIMESTAMP(min(n, 6)) / TIMESTAMP (#7675)
-    // (preserves timezone-less semantics in expressions like CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME2(7)))
-    code = code.replace(/\bAS\s+DATETIME2\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) =>
-      `AS TIMESTAMP(${Math.min(parseInt(n, 10), 6)})`
-    );
+    // DATETIME2(n) / DATETIME2 inside CAST(...) → naive TIMESTAMP(n) (for n < 6) or bare
+    // TIMESTAMP (for n >= 6 / omitted, PG's native 6-digit microsecond precision without a
+    // distinct typmod so CREATE OR REPLACE VIEW stays compatible with existing timestamp views) (#7675)
+    code = code.replace(/\bAS\s+DATETIME2\s*\(\s*(\d+)\s*\)/gi, (_m, n: string) => {
+      const prec = parseInt(n, 10);
+      return prec >= 6 ? 'AS TIMESTAMP' : `AS TIMESTAMP(${prec})`;
+    });
     code = code.replace(/\bAS\s+DATETIME2\b/gi, 'AS TIMESTAMP');
     code = code.replace(/\bAS\s+DATETIME\b/gi, 'AS TIMESTAMPTZ');
     // Clamp explicit TIMESTAMP(n) / TIMESTAMPTZ(n) precision > 6 to 6
@@ -1375,7 +1551,11 @@ const HASHBYTES_FUNCTIONS: Record<string, (arg: string) => string> = {
  * Rewrite every call `NAME(…)` in the code of `sql` (outside literals and comments) through
  * `rewrite`, innermost-last. `rewrite` returns null to leave a call unchanged.
  */
-function rewriteCalls(sql: string, name: string, rewrite: (args: string[]) => string | null): string {
+function rewriteCalls(
+  sql: string,
+  name: string,
+  rewrite: (args: string[], context?: { sql: string; start: number; end: number }) => string | null,
+): string {
   if (!new RegExp(`\\b${name}\\s*\\(`, 'i').test(sql)) return sql;
   const masked = maskNonCode(sql);
   const re = new RegExp(`(?<!\\.)\\b${name}\\s*\\(`, 'gi');
@@ -1387,7 +1567,7 @@ function rewriteCalls(sql: string, name: string, rewrite: (args: string[]) => st
     const open = out.indexOf('(', start);
     const parsed = parseBalancedArgs(out, open);
     if (!parsed) continue;
-    const replacement = rewrite(parsed.args);
+    const replacement = rewrite(parsed.args, { sql: out, start, end: parsed.endIdx });
     if (replacement !== null) out = out.slice(0, start) + replacement + out.slice(parsed.endIdx);
   }
   return out;

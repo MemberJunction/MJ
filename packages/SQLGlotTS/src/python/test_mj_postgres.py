@@ -1815,25 +1815,28 @@ check_7618(
 
 for _utc_lit in ("'+00:00'", "'-00:00'", "'00:00'", "'+0:00'", "'-0:00'", "'UTC'", "0"):
     check(
-        f"issue #7675: SWITCHOFFSET(x, {_utc_lit}) → (x AT TIME ZONE 'UTC')",
-        f"SELECT SWITCHOFFSET(p.RunAt, {_utc_lit}) AS UtcAt FROM ${{flyway:defaultSchema}}.T p;",
-        must_contain=['("p"."RunAt" AT TIME ZONE \'UTC\')'],
+        f"issue #7675: CAST(SWITCHOFFSET(x, {_utc_lit}) AS DATETIME2(0)) → CAST((x AT TIME ZONE 'UTC') AS TIMESTAMP(0))",
+        f"SELECT CAST(SWITCHOFFSET(p.RunAt, {_utc_lit}) AS DATETIME2(0)) AS UtcAt FROM ${{flyway:defaultSchema}}.T p;",
+        must_contain=['CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(0))'],
         must_not_contain=["SWITCHOFFSET"],
     )
 
 check(
-    "issue #7675: SWITCHOFFSET non-zero literal offsets use AT TIME ZONE 'UTC' ± INTERVAL (no POSIX sign trap)",
-    "SELECT SWITCHOFFSET(p.RunAt, '+05:30') AS A, SWITCHOFFSET(p.RunAt, '-07:00') AS B, "
-    "SWITCHOFFSET(p.RunAt, 330) AS C, SWITCHOFFSET(p.RunAt, -420) AS D, "
-    "SWITCHOFFSET(p.RunAt, '+00:30') AS E, SWITCHOFFSET(p.RunAt, -30) AS F "
+    "issue #7675: SWITCHOFFSET non-zero literal offsets inside CAST/CONVERT/DATEADD/DATEDIFF use AT TIME ZONE 'UTC' ± INTERVAL",
+    "SELECT CAST(SWITCHOFFSET(p.RunAt, '+05:30') AS DATETIME2(0)) AS A, "
+    "CAST(SWITCHOFFSET(p.RunAt, '-07:00') AS DATETIME2(0)) AS B, "
+    "CONVERT(DATETIME2(0), SWITCHOFFSET(p.RunAt, 330)) AS C, "
+    "CAST(SWITCHOFFSET(p.RunAt, -420) AS DATE) AS D, "
+    "DATEADD(hour, 1, SWITCHOFFSET(p.RunAt, '+00:30')) AS E, "
+    "DATEDIFF(day, '2026-01-01', SWITCHOFFSET(p.RunAt, -30)) AS F "
     "FROM ${flyway:defaultSchema}.T p;",
     must_contain=[
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS "A"',
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS "B"',
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS "C"',
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS "D"',
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'30 minutes\') AS "E"',
-        '(("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'30 minutes\') AS "F"',
+        'CAST((("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS TIMESTAMP(0)) AS "A"',
+        'CAST((("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS TIMESTAMP(0)) AS "B"',
+        'CAST((("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'5 hours 30 minutes\') AS TIMESTAMP(0)) AS "C"',
+        'CAST((("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'7 hours\') AS DATE) AS "D"',
+        '(("p"."RunAt" AT TIME ZONE \'UTC\') + INTERVAL \'30 minutes\') + INTERVAL \'1 HOUR\' AS "E"',
+        '(CAST((("p"."RunAt" AT TIME ZONE \'UTC\') - INTERVAL \'30 minutes\') AS DATE) - CAST(\'2026-01-01\' AS DATE)) AS "F"',
     ],
     must_not_contain=["SWITCHOFFSET"],
 )
@@ -1841,6 +1844,7 @@ check(
 for _dyn_label, _dyn_sql in (
     ("column offset", "SELECT SWITCHOFFSET(p.RunAt, p.TzOffset) FROM ${flyway:defaultSchema}.T p;"),
     ("parameter offset", "SELECT SWITCHOFFSET(p.RunAt, @tz) FROM ${flyway:defaultSchema}.T p;"),
+    ("dynamic inside CAST", "SELECT CAST(SWITCHOFFSET(p.RunAt, p.TzOffset) AS DATETIME2(0)) FROM ${flyway:defaultSchema}.T p;"),
 ):
     _dyn_res = mj_transpile(_dyn_sql)
     if (
@@ -1853,16 +1857,62 @@ for _dyn_label, _dyn_sql in (
     else:
         print(f"ok   issue #7675: SWITCHOFFSET dynamic ({_dyn_label}) → SWITCHOFFSET-DYNAMIC gap")
 
+for _bare_label, _bare_sql in (
+    ("bare SELECT", "SELECT SWITCHOFFSET(p.RunAt, '+00:00') AS UtcAt FROM ${flyway:defaultSchema}.T p;"),
+    ("WHERE comparison", "SELECT p.ID FROM ${flyway:defaultSchema}.T p WHERE SWITCHOFFSET(p.RunAt, '+00:00') = p.RunAt;"),
+    ("CAST to VARCHAR", "SELECT CAST(SWITCHOFFSET(p.RunAt, '+00:00') AS VARCHAR(30)) FROM ${flyway:defaultSchema}.T p;"),
+    ("CAST to DATETIMEOFFSET", "SELECT CAST(SWITCHOFFSET(p.RunAt, '+05:30') AS DATETIMEOFFSET) FROM ${flyway:defaultSchema}.T p;"),
+):
+    _bare_res = mj_transpile(_bare_sql)
+    if (
+        len(_bare_res["unhandled"]) != 1
+        or _bare_res["unhandled"][0]["kind"] != "SWITCHOFFSET-OUTSIDE-CAST"
+        or _bare_res["sql"]
+    ):
+        _failures += 1
+        print(f"FAIL issue #7675: SWITCHOFFSET outside cast ({_bare_label}) → SWITCHOFFSET-OUTSIDE-CAST gap: {_bare_res}")
+    else:
+        print(f"ok   issue #7675: SWITCHOFFSET outside cast ({_bare_label}) → SWITCHOFFSET-OUTSIDE-CAST gap")
+
+# --- Issue #7675: OUTER APPLY / CROSS APPLY / LATERAL ON TRUE parity across sqlglot 27.x & 30.x ---
+check(
+    "issue #7675: OUTER APPLY emits LEFT JOIN LATERAL (...) AS alias ON TRUE (no double ON TRUE)",
+    "SELECT a.ID, s0.Val FROM ${flyway:defaultSchema}.T a "
+    "OUTER APPLY (SELECT TOP 1 x.Val FROM ${flyway:defaultSchema}.X x WHERE x.ID = a.ID ORDER BY x.ID) s0;",
+    must_contain=['LEFT JOIN LATERAL (', ') AS "s0" ON TRUE'],
+    must_not_contain=["OUTER APPLY", "ON TRUE ON TRUE"],
+    expect_unhandled=0,
+)
+check(
+    "issue #7675: CROSS APPLY emits INNER JOIN LATERAL (...) AS alias ON TRUE (no double ON TRUE)",
+    "SELECT a.ID, ar.Val FROM ${flyway:defaultSchema}.T a "
+    "CROSS APPLY (SELECT x.Val FROM ${flyway:defaultSchema}.X x WHERE x.ID = a.ID) ar;",
+    must_contain=['INNER JOIN LATERAL (', ') AS "ar" ON TRUE'],
+    must_not_contain=["CROSS APPLY", "ON TRUE ON TRUE"],
+    expect_unhandled=0,
+)
+check(
+    "issue #7675: explicit CROSS JOIN LATERAL does NOT emit ON TRUE; explicit LEFT JOIN LATERAL keeps single ON TRUE",
+    "SELECT a.ID, b.Val FROM ${flyway:defaultSchema}.T a "
+    "CROSS JOIN LATERAL (SELECT x.Val FROM ${flyway:defaultSchema}.X x WHERE x.ID = a.ID) AS b;\nGO\n"
+    "SELECT a.ID, c.Val FROM ${flyway:defaultSchema}.T a "
+    "LEFT JOIN LATERAL (SELECT x.Val FROM ${flyway:defaultSchema}.X x WHERE x.ID = a.ID) AS c ON TRUE;",
+    must_contain=['CROSS JOIN LATERAL (', ') AS "b"', 'LEFT JOIN LATERAL (', ') AS "c" ON TRUE'],
+    must_not_contain=[') AS "b" ON TRUE', "ON TRUE ON TRUE"],
+    expect_unhandled=0,
+)
+
 check(
     "issue #7675: DATETIME2 in CAST maps to TIMESTAMP[(min(n,6))], while DDL keeps TIMESTAMPTZ[(min(n,6))]",
     "CREATE TABLE ${flyway:defaultSchema}.DtTest (A DATETIME2 NULL, B DATETIME2(7) NULL, C DATETIMEOFFSET(7) NULL, D DATETIME2(3) NULL);\nGO\n"
-    "SELECT CAST(x AS DATETIME2(7)) AS C7, CAST(x AS DATETIME2(0)) AS C0, CAST(x AS DATETIME2) AS CBare FROM ${flyway:defaultSchema}.DtTest;",
+    "SELECT CAST(x AS DATETIME2(7)) AS C7, CAST(x AS DATETIME2(3)) AS C3, CAST(x AS DATETIME2(0)) AS C0, CAST(x AS DATETIME2) AS CBare FROM ${flyway:defaultSchema}.DtTest;",
     must_contain=[
         '"A" TIMESTAMPTZ NULL',
         '"B" TIMESTAMPTZ(6) NULL',
         '"C" TIMESTAMPTZ(6) NULL',
         '"D" TIMESTAMPTZ(3) NULL',
-        'CAST("x" AS TIMESTAMP(6)) AS "C7"',
+        'CAST("x" AS TIMESTAMP) AS "C7"',
+        'CAST("x" AS TIMESTAMP(3)) AS "C3"',
         'CAST("x" AS TIMESTAMP(0)) AS "C0"',
         'CAST("x" AS TIMESTAMP) AS "CBare"',
     ],
@@ -1919,8 +1969,8 @@ check(
     "issue #7675: V202609291625 vwAIUsageFacts transpiles cleanly with zero gaps",
     _v625_view,
     must_contain=[
-        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6)) AS "RunAtUTC"',
-        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6))) AS "HourBucket"',
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP) AS "RunAtUTC"',
+        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP)) AS "HourBucket"',
         'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS DATE) AS "DayBucket"',
     ],
     must_not_contain=["SWITCHOFFSET", "TIMESTAMPTZ(7)", "TIMESTAMP(7)"],
@@ -1931,15 +1981,19 @@ with open(str(Path(__file__).parents[4] / "migrations" / "v6"
                / "V202612132100__v6.3.x__AIUsageFacts_Read_Entity_Base_Views.sql")) as _f:
     _v630_txt = _f.read()
 check(
-    "issue #7675: V202612132100 vwAIUsageFacts migration transpiles cleanly with zero gaps",
+    "issue #7675: V202612132100 vwAIUsageFacts migration transpiles cleanly with zero gaps and ON TRUE on every LATERAL join",
     _v630_txt,
     must_contain=[
         'CREATE OR REPLACE VIEW ${flyway:defaultSchema}."vwAIUsageFacts"',
-        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6)) AS "RunAtUTC"',
-        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP(6))) AS "HourBucket"',
+        'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP) AS "RunAtUTC"',
+        'DATE_TRUNC(\'hour\', CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS TIMESTAMP)) AS "HourBucket"',
         'CAST(("p"."RunAt" AT TIME ZONE \'UTC\') AS DATE) AS "DayBucket"',
+        ') AS "s0" ON TRUE',
+        ') AS "s1" ON TRUE',
+        ') AS "s2" ON TRUE',
+        ') AS "ar" ON TRUE',
     ],
-    must_not_contain=["SWITCHOFFSET", "TIMESTAMPTZ(7)", "TIMESTAMP(7)"],
+    must_not_contain=["SWITCHOFFSET", "TIMESTAMPTZ(7)", "TIMESTAMP(7)", "ON TRUE ON TRUE"],
     expect_unhandled=0,
 )
 
@@ -1997,11 +2051,104 @@ check(
 )
 
 check(
-    "issue #6252: already-lowercase DROP CONSTRAINT is not duplicated",
+    "issue #6252: unguarded mixed-case DROP CONSTRAINT emits strict DO $$ block raising if neither spelling exists",
+    "ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT [CK_Mixed_Case];",
+    must_contain=[
+        "DO $$",
+        "v_rel regclass := to_regclass('${flyway:defaultSchema}.\"Foo\"')",
+        "FROM pg_catalog.pg_constraint",
+        "conname IN ('CK_Mixed_Case', 'ck_mixed_case')",
+        "ORDER BY CASE WHEN conname = 'CK_Mixed_Case' THEN 0 ELSE 1 END",
+        "IF v_con IS NULL THEN",
+        "RAISE EXCEPTION 'constraint \"%\" (or \"%\") of relation % does not exist', 'CK_Mixed_Case', 'ck_mixed_case'",
+        "EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', v_rel, v_con)",
+    ],
+    must_not_contain=["DROP CONSTRAINT IF EXISTS", "__mj_flyway_"],
+    expect_unhandled=0,
+)
+
+check_7618(
+    "issue #6252: unguarded mixed-case DROP CONSTRAINT preserves ${mjSchema} and literal mixed-case schemas",
+    "ALTER TABLE ${mjSchema}.Entity DROP CONSTRAINT [CK_Entity_Status];\nGO\n"
+    "ALTER TABLE [__mj_UDT].[Widget] DROP CONSTRAINT [FK_Widget_Parent];",
+    must_contain=[
+        "to_regclass('${mjSchema}.\"Entity\"')",
+        "conname IN ('CK_Entity_Status', 'ck_entity_status')",
+        'to_regclass(\'"__mj_UDT"."Widget"\')',
+        "conname IN ('FK_Widget_Parent', 'fk_widget_parent')",
+    ],
+    must_not_contain=["DROP CONSTRAINT IF EXISTS"],
+    expect_unhandled=0,
+)
+
+check(
+    "issue #6252: already-guarded DROP CONSTRAINT IF EXISTS keeps idempotent dual-case IF EXISTS",
+    "ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT IF EXISTS [CK_Mixed_Case];",
+    must_contain=[
+        'ALTER TABLE ${flyway:defaultSchema}."Foo" DROP CONSTRAINT IF EXISTS "CK_Mixed_Case", DROP CONSTRAINT IF EXISTS "ck_mixed_case"',
+    ],
+    must_not_contain=["DO $$", "RAISE EXCEPTION"],
+    expect_unhandled=0,
+)
+
+check(
+    "issue #6252: multi-action ALTER TABLE with unguarded mixed-case DROP CONSTRAINT handles each action cleanly",
+    "ALTER TABLE [__mj].[Foo] DROP CONSTRAINT CK_First, DROP CONSTRAINT IF EXISTS CK_Second;",
+    must_contain=[
+        "DO $$",
+        "conname IN ('CK_First', 'ck_first')",
+        "RAISE EXCEPTION",
+        'ALTER TABLE "__mj"."Foo" DROP CONSTRAINT IF EXISTS "CK_Second", DROP CONSTRAINT IF EXISTS "ck_second"',
+    ],
+    expect_unhandled=0,
+)
+
+check_accounting(
+    "issue #6252: unguarded mixed-case DROP CONSTRAINT reconciles with no leak",
+    "ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT [CK_Mixed_Case];",
+)
+
+check(
+    "issue #6252: already-lowercase unguarded DROP CONSTRAINT is unchanged (PG natively raises if missing)",
     "ALTER TABLE ${flyway:defaultSchema}.Foo DROP CONSTRAINT ck_already_lower;",
     must_contain=['ALTER TABLE ${flyway:defaultSchema}."Foo" DROP CONSTRAINT "ck_already_lower"'],
-    must_not_contain=[", DROP CONSTRAINT"],
+    must_not_contain=[", DROP CONSTRAINT", "DO $$", "IF EXISTS"],
 )
+
+# ==============================================================================
+# Issue #5567 item 5: DECLARE @v = (SELECT ...) + IF @v IS NULL THROW ...
+# Never emit a detached bare (SELECT ...); or raw THROW with 0 gaps.
+# ==============================================================================
+
+_t5567_sql = (
+    "DECLARE @ParentID UNIQUEIDENTIFIER = (SELECT ID FROM [__mj].[Application] WHERE Name = N'Orders');\n"
+    "IF @ParentID IS NULL THROW 50000, 'Parent application not found', 1;\n"
+    "IF NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationEntity] WHERE ApplicationID = @ParentID)\n"
+    "INSERT INTO [__mj].[ApplicationEntity] (ApplicationID, EntityID) VALUES (@ParentID, '00000000-0000-0000-0000-000000000001');"
+)
+_t5567_res = mj_transpile(_t5567_sql)
+_t5567_kinds = [u["kind"] for u in _t5567_res["unhandled"]]
+if _t5567_res["sql"] or "DECLARE" not in _t5567_kinds or "THROW" not in _t5567_kinds or len(_t5567_res["unhandled"]) < 3:
+    _failures += 1
+    print(f"FAIL issue #5567: DECLARE = (SELECT) + IF ... THROW + @var INSERT emits 0 SQL and counted DECLARE/THROW gaps: {_t5567_res}")
+else:
+    print("ok   issue #5567: DECLARE = (SELECT) + IF ... THROW + @var INSERT emits 0 SQL and counted DECLARE/THROW gaps")
+
+check_accounting("issue #5567: DECLARE = (SELECT) + IF ... THROW reconciles with no leak", _t5567_sql)
+
+for _th_label, _th_sql, _expect_min in (
+    ("THROW 50000, msg, 1", "THROW 50000, 'Parent application not found', 1;", 1),
+    ("bare THROW;", "THROW;", 1),
+    ("IF @x IS NULL THROW;", "IF @ParentID IS NULL THROW;", 1),
+    ("IF EXISTS (...) THROW;", "IF EXISTS (SELECT 1 FROM [__mj].[Application]) THROW;", 2),
+):
+    _th_res = mj_transpile(_th_sql)
+    _th_kinds = [u["kind"] for u in _th_res["unhandled"]]
+    if _th_res["sql"] or "THROW" not in _th_kinds or len(_th_res["unhandled"]) < _expect_min:
+        _failures += 1
+        print(f"FAIL issue #5567: {_th_label} emits 0 SQL and counted THROW gap: {_th_res}")
+    else:
+        print(f"ok   issue #5567: {_th_label} emits 0 SQL and counted THROW gap")
 
 # ==============================================================================
 # Issue #6538 item 2: DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE gap

@@ -1106,3 +1106,133 @@ describe('ProcedureToFunctionRule — ReDoS resistance (#6479)', () => {
     }
   });
 });
+
+describe('ProcedureToFunctionRule — multi-line CodeGen IF/ELSE/BEGIN and DML semicolons (#6479)', () => {
+  it('converts multi-line CodeGen spCreateEntity IF/BEGIN/END/ELSE/BEGIN layout without stray BEGIN', () => {
+    const input = `CREATE PROCEDURE [__mj].[spCreateEntity]
+    @ID uniqueidentifier = NULL,
+    @Name nvarchar(255),
+    @AllowMultipleSubtypes bit = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [__mj].[Entity]
+            (
+                [ID],
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default
+        INSERT INTO [__mj].[Entity]
+            (
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    -- return the new record from the base view
+    SELECT * FROM [__mj].[vwEntities] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END`;
+
+    const result = convert(input);
+    expect(result).toContain('IF p_ID IS NOT NULL THEN');
+    expect(result).not.toMatch(/IF p_ID IS NOT NULL\s*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bELSE\s*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bEND\s*\n\s*ELSE\b/i);
+    expect(result).toContain('ELSE');
+    expect(result).toContain('END IF;');
+    // Both INSERT ... VALUES (...) statements must be terminated before ELSE / END IF
+    expect(result).toMatch(/\);\s*\n\s*ELSE\b/);
+    expect(result).toMatch(/\);\s*\n\s*END IF;/);
+    expect(result).toContain('RETURN QUERY SELECT * FROM __mj."vwEntities" WHERE "ID" = p_ID;');
+  });
+
+  it('adds trailing semicolon after multi-line DELETE ... WHERE\\n"ID" = p_ID before GET DIAGNOSTICS (spDeleteEntity)', () => {
+    const input = `CREATE PROCEDURE [__mj].[spDeleteEntity]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [__mj].[Entity]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END`;
+
+    const result = convert(input);
+    expect(result).toMatch(/WHERE\s*\n\s*"ID" = p_ID;\s*\n\s*\n\s*GET DIAGNOSTICS _v_row_count = ROW_COUNT;/);
+    expect(result).toContain('IF _v_row_count = 0 THEN');
+    expect(result).toContain('RETURN QUERY SELECT NULL::UUID AS "_result_id";');
+    expect(result).toContain('RETURN QUERY SELECT p_ID::UUID AS "_result_id";');
+  });
+
+  it('handles multi-line ELSE IF ... BEGIN, same-line END ELSE BEGIN, and multi-line DML before IF/RETURN', () => {
+    const input = `CREATE PROCEDURE [__mj].[spMultiBranch]
+    @ID uniqueidentifier,
+    @Mode int
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF @Mode = 1
+    BEGIN
+        UPDATE
+            [__mj].[Entity]
+        SET
+            [Name] = 'A'
+        WHERE
+            [ID] = @ID
+    END
+    ELSE IF @Mode = 2
+    BEGIN
+        DELETE FROM
+            [__mj].[Entity]
+        WHERE
+            [ID] = @ID
+    END ELSE BEGIN
+        UPDATE [__mj].[Entity]
+        SET [Name] = 'C'
+        WHERE [ID] = @ID
+    END
+END`;
+
+    const result = convert(input);
+    expect(result).toContain('IF p_Mode = 1 THEN');
+    expect(result).toContain('ELSIF p_Mode = 2 THEN');
+    expect(result).toContain('ELSE');
+    expect(result).toContain('END IF;');
+    expect(result).not.toMatch(/(?:IF|ELSIF|ELSE)[^\n]*\n\s*BEGIN\b/i);
+    expect(result).not.toMatch(/\bELSE\s+BEGIN\b/i);
+    expect(result).toMatch(/"ID" = p_ID;\s*\n\s*ELSIF p_Mode = 2 THEN/);
+    expect(result).toMatch(/"ID" = p_ID;\s*\n\s*ELSE\b/);
+    expect(result).toMatch(/WHERE "ID" = p_ID;\s*\n\s*END IF;/);
+  });
+});

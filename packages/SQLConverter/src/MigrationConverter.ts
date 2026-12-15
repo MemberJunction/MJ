@@ -819,7 +819,7 @@ function extractUpdateTargetTable(snippet: string): string | null {
   // Bare name may be a FROM-clause alias (e.g. `UPDATE t SET ... FROM [s].[MyTable] t LEFT JOIN ...`)
   const aliasFrom = code.match(
     new RegExp(
-      `\\bFROM\\s+(?:(?:\\[[^\\]]+\\]|"[^"]+"|[\\w\${}:.-]+)\\.)?(?:\\[([^\\]]+)\\]|"([^"]+)"|(\\w+))\\s+(?:AS\\s+)?${escapedAlias}\\b`,
+      `\\bFROM\\s+(?:(?:\\[[^\\]]+\\]|"[^"]+"|[\\w{}$:.-]+)\\.)?(?:\\[([^\\]]+)\\]|"([^"]+)"|(\\w+))\\s+(?:AS\\s+)?${escapedAlias}\\b`,
       'i',
     ),
   );

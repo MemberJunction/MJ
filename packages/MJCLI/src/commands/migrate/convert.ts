@@ -46,18 +46,46 @@ const MJ_CORE_SCHEMA = '__mj';
 type ConvertedShape = Pick<MigrationConversionResult, 'status' | 'pgSQL' | 'unhandled' | 'handProcedural' | 'warnings'> & {
   mode?: BakedMigrationResult['mode'];
   reconciliation?: MigrationConversionResult['reconciliation'];
+  MissingEntities?: string[];
 };
+
+/** Unhandled gap kind recorded by `IncrementalBaker` when a bake entity is missing from metadata. */
+export const BAKE_ENTITY_NOT_FOUND_KIND = 'BAKE-ENTITY-NOT-FOUND';
+
+/** Native PG CodeGen captured for one entity, optionally marked when missing in working-DB metadata. */
+export type CapturedEntityBakeResult = CapturedEntitySQL & {
+  Missing?: boolean;
+};
+
+/**
+ * Extract missing entity names from a bake result, checking `MissingEntities` first and falling
+ * back to any `BAKE-ENTITY-NOT-FOUND` entries in `unhandled`. Pure.
+ */
+export function CollectMissingBakeEntities(
+  result: Pick<ConvertedShape, 'unhandled' | 'MissingEntities'>,
+): string[] {
+  const fromField = (result.MissingEntities ?? []).map((name) => name.trim()).filter((name) => name.length > 0);
+  if (fromField.length > 0) {
+    return [...new Set(fromField)];
+  }
+  const fromUnhandled = result.unhandled
+    .filter((u) => u.kind === BAKE_ENTITY_NOT_FOUND_KIND)
+    .map((u) => u.snippet.trim())
+    .filter((snippet) => snippet.length > 0);
+  return [...new Set(fromUnhandled)];
+}
 
 /**
  * Decide how to write and gate one per-migration conversion result (issue #3252 Phase 4d).
  * Pure — no I/O — so the write/halt policy is unit-testable apart from the oclif command.
  *
- * - `writeAsNeedsHand`: a needs-hand-authoring file OR any bake-mode `gap-no-bake` result is
- *   written `<name>.pg.sql.needs-hand` (never a discoverable `.pg.sql`), so an incomplete
+ * - `writeAsNeedsHand`: a needs-hand-authoring file, any bake-mode `gap-no-bake` result, OR a
+ *   bake-mode result with missing CodeGen entities (`BAKE-ENTITY-NOT-FOUND` / `MissingEntities`)
+ *   is written `<name>.pg.sql.needs-hand` (never a discoverable `.pg.sql`), so an incomplete
  *   migration stays visibly unconverted. A non-bake `converted`+unhandled file keeps the
  *   existing behavior (a discoverable `.pg.sql` with embedded gap comments).
- * - `isGap`: needs-hand, any unhandled statement, or a bake `gap-no-bake` — anything that must
- *   fail the run unless `--allow-gaps` (which is disallowed in bake mode, 4f).
+ * - `isGap`: needs-hand, any unhandled statement, missing bake entities, or a bake `gap-no-bake` —
+ *   anything that must fail the run unless `--allow-gaps` (which is disallowed in bake mode, 4f).
  * - `haltBake`: gated on the baker's `mode`, NOT on `isGap`. Only `mode === 'gap-no-bake'` means the
  *   working DB was NOT advanced past this migration (a gappy FORWARD migration the baker refused to
  *   apply); halting there stops later bakes from running against a stale schema. A baseline the baker
@@ -70,12 +98,15 @@ export function DecideConvertWrite(
   // Strongly typed via ConvertedShape — `status` is MigrationConversionResult['status'] and `mode`
   // is BakedMigrationResult['mode'], NOT `string`. Widening either to `string` would let an invalid
   // state compile and bypass the write/halt policy below (issue #3252 code review — Standards 2).
-  result: Pick<ConvertedShape, 'status' | 'unhandled' | 'mode'>,
+  result: Pick<ConvertedShape, 'status' | 'unhandled' | 'mode' | 'MissingEntities'>,
   bakeCodegen: boolean,
 ): { isGap: boolean; writeAsNeedsHand: boolean; haltBake: boolean } {
   const isNoBakeGate = result.mode === 'gap-no-bake';
-  const writeAsNeedsHand = result.status === 'needs-hand-authoring' || isNoBakeGate;
-  const isGap = writeAsNeedsHand || result.unhandled.length > 0;
+  const hasMissingBakeEntity =
+    (result.MissingEntities?.length ?? 0) > 0 ||
+    result.unhandled.some((u) => u.kind === BAKE_ENTITY_NOT_FOUND_KIND);
+  const writeAsNeedsHand = result.status === 'needs-hand-authoring' || isNoBakeGate || (bakeCodegen && hasMissingBakeEntity);
+  const isGap = writeAsNeedsHand || result.unhandled.length > 0 || hasMissingBakeEntity;
   return { isGap, writeAsNeedsHand, haltBake: bakeCodegen && isNoBakeGate };
 }
 
@@ -84,7 +115,7 @@ export function decideConvertWrite(
   // Strongly typed via ConvertedShape — `status` is MigrationConversionResult['status'] and `mode`
   // is BakedMigrationResult['mode'], NOT `string`. Widening either to `string` would let an invalid
   // state compile and bypass the write/halt policy below (issue #3252 code review — Standards 2).
-  result: Pick<ConvertedShape, 'status' | 'unhandled' | 'mode'>,
+  result: Pick<ConvertedShape, 'status' | 'unhandled' | 'mode' | 'MissingEntities'>,
   bakeCodegen: boolean,
 ): { isGap: boolean; writeAsNeedsHand: boolean; haltBake: boolean } {
   return DecideConvertWrite(result, bakeCodegen);
@@ -212,10 +243,10 @@ export function FilterPreBaselineMigrations(
 
 /** A discovered T-SQL baseline migration and its containing directory. */
 export interface DiscoveredBaseline {
-  dir: string;
-  file: string;
-  fullPath: string;
-  version: string;
+  Dir: string;
+  File: string;
+  FullPath: string;
+  Version: string;
 }
 
 /**
@@ -250,14 +281,14 @@ export function DiscoverSiblingBaselines(sourceDir: string): DiscoveredBaseline[
     for (const file of fs.readdirSync(dir)) {
       if (!isBaselineSource(file)) continue;
       found.push({
-        dir,
-        file,
-        fullPath: path.join(dir, file),
-        version: migrationVersion(file),
+        Dir: dir,
+        File: file,
+        FullPath: path.join(dir, file),
+        Version: migrationVersion(file),
       });
     }
   }
-  return found.sort((a, b) => a.version.localeCompare(b.version) || a.file.localeCompare(b.file));
+  return found.sort((a, b) => a.Version.localeCompare(b.Version) || a.File.localeCompare(b.File));
 }
 
 /**
@@ -287,7 +318,8 @@ export function ValidateTranspileTimeout(timeoutMs: number | undefined): string 
  * 2. On a miss, refresh metadata once and retry — handles entities newly registered by the
  *    just-applied migration.
  * 3. If still missing (for example, entity registration rides a later migration), emit a clear
- *    warning and return `undefined` so the caller can skip capturing it without halting the chain.
+ *    warning and return `undefined` so the caller can mark the entity as missing and record a
+ *    counted bake gap without crashing mid-capture.
  */
 export async function ResolveEntityForBake<TEntity>(args: {
   name: string;
@@ -304,15 +336,16 @@ export async function ResolveEntityForBake<TEntity>(args: {
   if (entity != null) return entity;
 
   args.warn(
-    `${args.context}: entity "${args.name}" not found in working-DB metadata after refresh — skipping CodeGen capture for this entity.`,
+    `${args.context}: entity "${args.name}" not found in working-DB metadata after refresh — skipping CodeGen capture and recording a bake gap.`,
   );
   return undefined;
 }
 
 /**
  * Resolve an entity (with one metadata-refresh retry) and capture its native PG CodeGen SQL
- * (#6252 item 3). Returns an empty `CapturedEntitySQL` with a warning when the entity is still
- * missing after refresh, rather than throwing and halting the entire bake chain.
+ * (#6252 item 3). When the entity is still missing after refresh, emits a warning naming the
+ * entity and returns `{ sql: '', permissionsSQL: '', Missing: true }` so `IncrementalBaker` and
+ * the CLI surface a counted `BAKE-ENTITY-NOT-FOUND` gap instead of silently reporting a clean bake.
  */
 export async function CaptureEntityForBake<TEntity>(args: {
   name: string;
@@ -321,9 +354,9 @@ export async function CaptureEntityForBake<TEntity>(args: {
   capture: (entity: TEntity) => Promise<CapturedEntitySQL>;
   warn: (message: string) => void;
   context: string;
-}): Promise<CapturedEntitySQL> {
+}): Promise<CapturedEntityBakeResult> {
   const entity = await ResolveEntityForBake(args);
-  if (!entity) return { sql: '', permissionsSQL: '' };
+  if (!entity) return { sql: '', permissionsSQL: '', Missing: true };
   return args.capture(entity);
 }
 
@@ -683,6 +716,7 @@ export default class MigrateConvert extends Command {
     const regenReseed: string[] = [];
     const needsHand: { file: string; routines: string[] }[] = [];
     const withUnhandled: { file: string; count: number }[] = [];
+    const missingBakeEntities: Array<{ File: string; Entities: string[] }> = [];
     const warnings: string[] = [];
     const gapReport: {
       sourceFile: string;
@@ -731,6 +765,21 @@ export default class MigrateConvert extends Command {
       }
 
       warnings.push(...result.warnings);
+      const missingEntities = CollectMissingBakeEntities(result);
+      if (missingEntities.length > 0) {
+        missingBakeEntities.push({ File: m.SourceFile, Entities: missingEntities });
+      }
+      const hasBakeNotFoundInUnhandled = result.unhandled.some((u) => u.kind === BAKE_ENTITY_NOT_FOUND_KIND);
+      const effectiveUnhandled: ConvertedShape['unhandled'] =
+        missingEntities.length > 0 && !hasBakeNotFoundInUnhandled
+          ? [
+              ...result.unhandled,
+              ...missingEntities.map((entityName) => ({
+                kind: BAKE_ENTITY_NOT_FOUND_KIND,
+                snippet: entityName,
+              })),
+            ]
+          : result.unhandled;
       const decision = DecideConvertWrite(result, bakeCodegen);
       // The working DB advanced past this file: pick up the boolean columns it added (#6348).
       if (bakeDriver && !decision.haltBake) await bakeDriver.refreshBitColumns();
@@ -748,18 +797,22 @@ export default class MigrateConvert extends Command {
         }
       }
 
-      // Bucket by the WRITE decision, not the raw status: a bake-mode `gap-no-bake` file can
-      // carry status 'converted' yet is written .needs-hand and halts, so it must be summarized
-      // as a gap, never counted as a clean transpile (issue #3252 — summary honesty).
+      // Bucket by the WRITE decision, not the raw status: a bake-mode `gap-no-bake` or missing-entity
+      // file can carry status 'converted' yet is written .needs-hand, so it must be summarized as a
+      // gap and never counted as a clean transpile (issue #3252).
       if (decision.writeAsNeedsHand) {
-        needsHand.push({ file: m.SourceFile, routines: result.handProcedural });
+        const routines =
+          result.handProcedural.length > 0
+            ? result.handProcedural
+            : missingEntities.map((entityName) => `missing entity: ${entityName}`);
+        needsHand.push({ file: m.SourceFile, routines });
       } else if (result.status === 'reseed-or-regen-only') {
         regenReseed.push(m.SourceFile);
       } else {
         converted.push(m.SourceFile);
       }
-      if (result.unhandled.length > 0) {
-        withUnhandled.push({ file: m.SourceFile, count: result.unhandled.length });
+      if (effectiveUnhandled.length > 0) {
+        withUnhandled.push({ file: m.SourceFile, count: effectiveUnhandled.length });
       }
       if (decision.isGap) {
         gapReport.push({
@@ -767,7 +820,7 @@ export default class MigrateConvert extends Command {
           outputFile: outName,
           status: result.status,
           handProcedural: result.handProcedural,
-          unhandled: result.unhandled,
+          unhandled: effectiveUnhandled,
         });
       }
 
@@ -811,10 +864,16 @@ export default class MigrateConvert extends Command {
     const gapCount = needsHand.length + withUnhandled.length;
     if (gapCount > 0 && !flags['allow-gaps']) {
       // In bake mode the working DB pools are open; this.error → oclif force-exits anyway.
+      const missingNote =
+        missingBakeEntities.length > 0
+          ? ` Missing CodeGen entities: ${missingBakeEntities.map((entry) => `${entry.File} (${entry.Entities.join(', ')})`).join('; ')}.`
+          : '';
+      const resolution = bakeCodegen
+        ? 'Resolve the gaps (see conversion-gaps.report.json and the .needs-hand file(s)), then re-run.'
+        : 'Resolve the gaps (conversion-gaps.report.json + comments in the output files), or pass --allow-gaps to accept them for now.';
       this.error(
         `${needsHand.length} migration(s) need hand-authoring and ${withUnhandled.length} have ` +
-          'unhandled statements. Resolve the gaps (conversion-gaps.report.json + comments in the ' +
-          'output files), or pass --allow-gaps to accept them for now.',
+          `unhandled statements.${missingNote} ${resolution}`,
       );
     }
 
@@ -833,7 +892,7 @@ export default class MigrateConvert extends Command {
   private buildLegacyColumnRegistry(sourceDir: string): TableColumnRegistry {
     const latest = FindLatestBaselineAcrossEras(sourceDir);
     if (!latest) return new Map();
-    return CollectTSQLBitColumns(fs.readFileSync(latest.fullPath, 'utf8'));
+    return CollectTSQLBitColumns(fs.readFileSync(latest.FullPath, 'utf8'));
   }
 
   /**
@@ -864,12 +923,12 @@ export default class MigrateConvert extends Command {
     const bitColumns: BitColumnRef[] = [];
     if (latestBaseline) {
       try {
-        const cols = await probe.collectBitColumns(fs.readFileSync(latestBaseline.fullPath, 'utf8'));
+        const cols = await probe.collectBitColumns(fs.readFileSync(latestBaseline.FullPath, 'utf8'));
         bitColumns.push(...cols);
       } catch (err) {
         // A baseline that fails bit-column collection degrades 1/0→TRUE/FALSE
         // coercion for tables it declares — warn loudly, don't proceed silently.
-        this.warn(`Bit-column collection failed for ${latestBaseline.file}: ${err instanceof Error ? err.message : String(err)}`);
+        this.warn(`Bit-column collection failed for ${latestBaseline.File}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
     return new MJPostgresTranspiler({ extraBitColumns: bitColumns, timeoutMs });
@@ -1130,7 +1189,7 @@ export default class MigrateConvert extends Command {
     const latestBaseline = specificFile ? undefined : FindLatestBaselineAcrossEras(sourceDir);
     const { kept, skipped } = specificFile
       ? { kept: allSourceFiles, skipped: [] as string[] }
-      : FilterPreBaselineMigrations(allSourceFiles, latestBaseline?.version);
+      : FilterPreBaselineMigrations(allSourceFiles, latestBaseline?.Version);
     if (skipped.length > 0) {
       this.log(`Skipped ${skipped.length} migration(s) at or older than the latest baseline (already inside it).`);
     }

@@ -593,7 +593,7 @@ describe('convertCastTypes', () => {
     expect(ConvertCastTypes('CAST(col AS DATETIME2)'))
       .toBe('CAST(col AS TIMESTAMP)');
     expect(ConvertCastTypes('CAST(col AS DATETIME2(7))'))
-      .toBe('CAST(col AS TIMESTAMP(6))');
+      .toBe('CAST(col AS TIMESTAMP)');
     expect(ConvertCastTypes('CAST(col AS DATETIME2(3))'))
       .toBe('CAST(col AS TIMESTAMP(3))');
   });
@@ -1227,40 +1227,84 @@ describe('AddNullsNotDistinct (#5194)', () => {
 // ConvertSwitchOffset & date_trunc idioms (#7675)
 // ---------------------------------------------------------------------------
 describe('ConvertSwitchOffset (#7675)', () => {
-  it('converts UTC literal offsets to (x AT TIME ZONE \'UTC\')', () => {
+  it('converts UTC literal offsets inside CAST(... AS DATETIME2(0)) to (x AT TIME ZONE \'UTC\')', () => {
     for (const off of ["'+00:00'", "'-00:00'", "'00:00'", "'+0:00'", "'-0:00'", "'UTC'", '0']) {
-      expect(ConvertSwitchOffset(`SWITCHOFFSET(t."CreatedAt", ${off})`))
-        .toBe(`(t."CreatedAt" AT TIME ZONE 'UTC')`);
+      expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(t."CreatedAt", ${off}) AS DATETIME2(0))`))
+        .toBe(`CAST((t."CreatedAt" AT TIME ZONE 'UTC') AS DATETIME2(0))`);
     }
   });
 
-  it('converts non-zero literal ±HH:MM offsets with POSIX-safe INTERVAL arithmetic', () => {
-    expect(ConvertSwitchOffset(`SWITCHOFFSET(x, '+05:30')`))
-      .toBe(`((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')`);
-    expect(ConvertSwitchOffset(`SWITCHOFFSET(x, '-07:00')`))
-      .toBe(`((x AT TIME ZONE 'UTC') - INTERVAL '7 hours')`);
-    expect(ConvertSwitchOffset(`SWITCHOFFSET(x, '+01:00')`))
-      .toBe(`((x AT TIME ZONE 'UTC') + INTERVAL '1 hour')`);
+  it('converts non-zero literal ±HH:MM offsets inside CAST(... AS DATETIME2(0)) with POSIX-safe INTERVAL arithmetic', () => {
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+05:30') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '-07:00') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') - INTERVAL '7 hours') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+01:00') AS DATETIME2(0))`))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '1 hour') AS DATETIME2(0))`);
   });
 
-  it('converts non-zero integer minute offsets with POSIX-safe INTERVAL arithmetic', () => {
-    expect(ConvertSwitchOffset('SWITCHOFFSET(x, 330)'))
-      .toBe(`((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes')`);
-    expect(ConvertSwitchOffset('SWITCHOFFSET(x, -420)'))
-      .toBe(`((x AT TIME ZONE 'UTC') - INTERVAL '7 hours')`);
+  it('converts non-zero integer minute offsets inside CAST(... AS DATETIME2(0)) with POSIX-safe INTERVAL arithmetic', () => {
+    expect(ConvertSwitchOffset('CAST(SWITCHOFFSET(x, 330) AS DATETIME2(0))'))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') + INTERVAL '5 hours 30 minutes') AS DATETIME2(0))`);
+    expect(ConvertSwitchOffset('CAST(SWITCHOFFSET(x, -420) AS DATETIME2(0))'))
+      .toBe(`CAST(((x AT TIME ZONE 'UTC') - INTERVAL '7 hours') AS DATETIME2(0))`);
+  });
+
+  it('converts SWITCHOFFSET inside CONVERT, DATEADD, DATEDIFF, and CAST AS DATE/DATETIME/TIMESTAMP', () => {
+    expect(ConvertSwitchOffset(`CONVERT(DATETIME2(0), SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`CONVERT(DATETIME2(0), (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`DATEADD(day, 1, SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`DATEADD(day, 1, (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`DATEDIFF(hour, 0, SWITCHOFFSET(x, '+00:00'))`))
+      .toBe(`DATEDIFF(hour, 0, (x AT TIME ZONE 'UTC'))`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATE)`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS DATE)`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATETIME)`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS DATETIME)`);
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS TIMESTAMP(6))`))
+      .toBe(`CAST((x AT TIME ZONE 'UTC') AS TIMESTAMP(6))`);
+  });
+
+  it('emits NeedsHandAuthoring SWITCHOFFSET-OUTSIDE-CAST when SWITCHOFFSET appears standalone outside a cast/truncation context', () => {
+    const bareSelect = ConvertSwitchOffset(`SELECT SWITCHOFFSET(x, '+00:00')`);
+    expect(bareSelect).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
+
+    const whereCmp = ConvertSwitchOffset(`SELECT * FROM t WHERE SWITCHOFFSET(x, '+00:00') = x`);
+    expect(whereCmp).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
+
+    const tzCast = ConvertSwitchOffset(`CAST(SWITCHOFFSET(x, '+00:00') AS DATETIMEOFFSET(7))`);
+    expect(tzCast).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-OUTSIDE-CAST');
   });
 
   it('emits NeedsHandAuthoring marker for dynamic/non-literal offsets', () => {
-    const out = ConvertSwitchOffset('SWITCHOFFSET(x, @tzOffset)');
+    const out = ConvertSwitchOffset('CAST(SWITCHOFFSET(x, @tzOffset) AS DATETIME2(0))');
     expect(out).toContain('-- NEEDS HAND AUTHORING: SWITCHOFFSET-DYNAMIC');
-    expect(out).not.toMatch(/^SWITCHOFFSET\(/);
+    expect(out).not.toMatch(/CAST\(SWITCHOFFSET\(/);
   });
 
-  it('handles nested expressions and leaves string literals untouched', () => {
-    expect(ConvertSwitchOffset(`SWITCHOFFSET(COALESCE(a."At", NOW()), '+00:00')`))
-      .toBe(`(COALESCE(a."At", NOW()) AT TIME ZONE 'UTC')`);
+  it('handles nested expressions inside CAST and leaves string literals untouched', () => {
+    expect(ConvertSwitchOffset(`CAST(SWITCHOFFSET(COALESCE(a."At", NOW()), '+00:00') AS DATETIME2(0))`))
+      .toBe(`CAST((COALESCE(a."At", NOW()) AT TIME ZONE 'UTC') AS DATETIME2(0))`);
     const lit = `SELECT 'SWITCHOFFSET(x, ''+00:00'')'`;
     expect(ConvertSwitchOffset(lit)).toBe(lit);
+  });
+});
+
+describe('ConvertCastTypes — ReDoS resistance (#6479)', () => {
+  it('handles 50 KB+ adversarial whitespace inside CAST(... AT TIME ZONE ...) in under 50ms', () => {
+    const pad = ' '.repeat(50000);
+    const inputs = [
+      `SELECT CAST(x AT TIME ZONE 'UTC'${pad} AS NOTADATE)`,
+      `SELECT CAST(x AT TIME ZONE 'UTC'${pad} DATE)`,
+      `SELECT CAST(CAST(x AT TIME ZONE 'UTC'${pad} AS TIMESTAMP(6))${pad} AS NOTADATE)`,
+      `SELECT CAST(CAST(x AT TIME ZONE 'UTC'${pad} TIMESTAMP(6)) AS DATE)`,
+    ];
+    for (const sql of inputs) {
+      expect(sql.length).toBeGreaterThan(50000);
+      const start = performance.now();
+      ConvertCastTypes(sql);
+      expect(performance.now() - start).toBeLessThan(50);
+    }
   });
 });
 
@@ -1308,7 +1352,7 @@ describe('DATEADD/DATEDIFF date_trunc & CAST UTC simplification (#7675)', () => 
 
   it('simplifies CAST(CAST(SWITCHOFFSET(x, \'+00:00\') AS DATETIME2(7)) AS DATE) to clean UTC DATE cast', () => {
     const afterCast = ConvertCastTypes(`CAST(CAST(SWITCHOFFSET(t."RunAt", '+00:00') AS DATETIME2(7)) AS DATE)`);
-    expect(afterCast).toBe(`CAST(CAST(SWITCHOFFSET(t."RunAt", '+00:00') AS TIMESTAMP(6)) AS DATE)`);
+    expect(afterCast).toBe(`CAST(CAST(SWITCHOFFSET(t."RunAt", '+00:00') AS TIMESTAMP) AS DATE)`);
     const afterDate = ConvertDateFunctions(afterCast);
     expect(afterDate).toBe(`CAST((t."RunAt" AT TIME ZONE 'UTC') AS DATE)`);
   });

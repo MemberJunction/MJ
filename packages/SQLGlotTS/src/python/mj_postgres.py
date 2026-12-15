@@ -304,11 +304,50 @@ class MJPostgres(Postgres):
                 if expression.this == exp.DataType.Type.DATETIME2:
                     in_cast = isinstance(expression.parent, (exp.Cast, exp.TryCast, exp.Convert))
                     base_type = "TIMESTAMP" if in_cast else "TIMESTAMPTZ"
+                    # PostgreSQL's unbounded TIMESTAMP is already 6-digit microsecond precision
+                    # (typmod -1). Omitting redundant `(6)` on casts preserves exact microsecond
+                    # precision while keeping CREATE OR REPLACE VIEW compatible with existing
+                    # `timestamp without time zone` view columns such as vwAIUsageFacts (#7675).
+                    if in_cast and (prec is None or prec >= 6):
+                        return base_type
                     return f"{base_type}({prec})" if prec is not None else base_type
                 if prec is not None:
                     base_type = "TIMESTAMPTZ" if expression.this == exp.DataType.Type.TIMESTAMPTZ else "TIMESTAMP"
                     return f"{base_type}({prec})"
             return super().datatype_sql(expression)
+
+        def lateral_sql(self, expression: exp.Lateral) -> str:
+            # sqlglot 30.x appends `ON TRUE` for T-SQL OUTER/CROSS APPLY (cross_apply is not None),
+            # while the pinned 27.18.0 omits it, emitting invalid PG `LEFT/INNER JOIN LATERAL (...) AS a`
+            # without an ON clause (#7675). Append `ON TRUE` only when absent so 27.18 and 30.x emit
+            # identical valid PostgreSQL without duplicating `ON TRUE`.
+            sql = super().lateral_sql(expression)
+            if expression.args.get("cross_apply") is not None:
+                parent = expression.parent
+                has_join_cond = isinstance(parent, exp.Join) and bool(
+                    parent.args.get("on") or parent.args.get("using")
+                )
+                if not has_join_cond and not _re.search(r"\bON\s+TRUE\s*$", sql, _re.IGNORECASE):
+                    sql = f"{sql} ON TRUE"
+            return sql
+
+        def join_sql(self, expression: exp.Join, *args, **kwargs) -> str:
+            # Explicit `LEFT/INNER JOIN LATERAL (...) AS alias` (cross_apply is None) without ON/USING
+            # requires `ON TRUE` in PostgreSQL; `CROSS JOIN LATERAL` and comma `, LATERAL` must NOT
+            # carry `ON TRUE` (#7675).
+            if (
+                isinstance(expression.this, exp.Lateral)
+                and expression.this.args.get("cross_apply") is None
+                and not expression.args.get("on")
+                and not expression.args.get("using")
+            ):
+                side = (expression.side or "").upper()
+                kind = (expression.kind or "").upper()
+                if kind != "CROSS" and (side in ("LEFT", "RIGHT", "FULL") or kind in ("INNER", "OUTER")):
+                    patched = expression.copy()
+                    patched.set("on", exp.true())
+                    return super().join_sql(patched, *args, **kwargs)
+            return super().join_sql(expression, *args, **kwargs)
 
 
 # Functions whose SS form maps to a PG builtin (name-only rewrite).
@@ -500,6 +539,44 @@ def _parse_switchoffset_minutes(expr: exp.Expression) -> int | None:
     return None
 
 
+_SWITCHOFFSET_CAST_DTYPES = (
+    exp.DataType.Type.DATETIME2,
+    exp.DataType.Type.DATETIME,
+    exp.DataType.Type.DATE,
+    exp.DataType.Type.SMALLDATETIME,
+    exp.DataType.Type.TIMESTAMP,
+)
+
+
+def _is_switchoffset_in_cast_context(node: exp.Expression) -> bool:
+    """True when `SWITCHOFFSET(...)` is directly consumed by a wall-clock cast or date
+    truncation/arithmetic operation (`CAST/TRY_CAST(... AS DATETIME2|DATETIME|DATE|TIMESTAMP)`,
+    `CONVERT(DATETIME2|DATETIME|DATE|TIMESTAMP, ...)`, `DATEADD`, or `DATEDIFF`), where
+    returning naive PostgreSQL `TIMESTAMP` matches T-SQL's wall-clock value (#7675)."""
+    child = node
+    parent = node.parent
+    while isinstance(parent, (exp.Paren, exp.TimeStrToTime)):
+        child = parent
+        parent = parent.parent
+    if isinstance(parent, (exp.Cast, exp.TryCast)):
+        return (
+            child.arg_key == "this"
+            and parent.to is not None
+            and parent.to.this in _SWITCHOFFSET_CAST_DTYPES
+        )
+    if isinstance(parent, exp.Convert):
+        return (
+            child.arg_key == "expression"
+            and isinstance(parent.this, exp.DataType)
+            and parent.this.this in _SWITCHOFFSET_CAST_DTYPES
+        )
+    if isinstance(parent, exp.DateAdd):
+        return child.arg_key == "this"
+    if isinstance(parent, exp.DateDiff):
+        return child.arg_key in ("this", "expression")
+    return False
+
+
 def _has_dynamic_switchoffset(stmt: exp.Expression) -> bool:
     """True if `stmt` calls SWITCHOFFSET with a non-literal / unsupported offset (#7675)."""
     for node in stmt.find_all(exp.Anonymous):
@@ -507,6 +584,20 @@ def _has_dynamic_switchoffset(stmt: exp.Expression) -> bool:
             args = node.expressions or []
             if len(args) != 2 or _parse_switchoffset_minutes(args[1]) is None:
                 return True
+    return False
+
+
+def _has_switchoffset_outside_cast(stmt: exp.Expression) -> bool:
+    """True if `stmt` calls literal-offset SWITCHOFFSET outside a wall-clock cast/truncation
+    context (`CAST`/`CONVERT` to DATETIME2/DATETIME/DATE/TIMESTAMP, `DATEADD`, `DATEDIFF`),
+    where returning naive PostgreSQL `TIMESTAMP` diverges from SQL Server's offset-preserving
+    `DATETIMEOFFSET` (#7675)."""
+    for node in stmt.find_all(exp.Anonymous):
+        if _is_switchoffset(node):
+            args = node.expressions or []
+            if len(args) == 2 and _parse_switchoffset_minutes(args[1]) is not None:
+                if not _is_switchoffset_in_cast_context(node):
+                    return True
     return False
 
 
@@ -633,11 +724,135 @@ def _drop_target_with_name(target: exp.Expression, new_name: str) -> exp.Express
     return clone
 
 
-def _rewrite_dual_case_drop_constraint(node: exp.Expression) -> exp.Expression:
-    """For `ALTER TABLE t DROP CONSTRAINT [IF EXISTS] <Name>` where `<Name>` has uppercase
-    letters, emit an idempotent dual-case drop (`DROP CONSTRAINT IF EXISTS "Name",
-    DROP CONSTRAINT IF EXISTS "name"`) so baseline lowercase PG constraints are dropped cleanly
-    alongside mixed-case ones (#6252 item 4)."""
+def _is_unguarded_mixed_drop_constraint(action: exp.Expression) -> bool:
+    """True for an unguarded (`not exists`) `DROP CONSTRAINT` whose target has uppercase letters."""
+    if not (isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "CONSTRAINT"):
+        return False
+    if action.args.get("exists"):
+        return False
+    return any((t.name or "") and (t.name or "") != (t.name or "").lower() for t in _drop_targets(action))
+
+
+def _unguarded_mixed_case_drop_constraint_block(
+    tbl: exp.Table,
+    cname: str,
+    *,
+    cascade: bool = False,
+    restrict: bool = False,
+    in_do_block: bool = False,
+) -> str:
+    """Emit a PG DO block (or PL/pgSQL sub-block when already inside a DO block) for an
+    unguarded mixed-case `ALTER TABLE tbl DROP CONSTRAINT [CK_Mixed_Case]`. Looks up
+    `pg_catalog.pg_constraint` on `to_regclass(...)` for both exact and lowercased spellings
+    (preferring exact), drops the matching constraint, and raises an exception if neither
+    spelling exists — preserving SQL Server's fail-loudly behavior instead of silently passing
+    with `DROP CONSTRAINT IF EXISTS` (#6252)."""
+    raw_tbl = tbl.name or ""
+    raw_sch = tbl.db or ""
+    if raw_sch:
+        regclass_arg = _guard_regclass_arg(raw_sch, raw_tbl)
+    else:
+        regclass_arg = ('"' + raw_tbl.replace('"', '""') + '"').replace("'", "''")
+    exact_lit = cname.replace("'", "''")
+    lower_lit = cname.lower().replace("'", "''")
+    suffix = " CASCADE" if cascade else (" RESTRICT" if restrict else "")
+    body = (
+        "DECLARE\n"
+        f"  v_rel regclass := to_regclass('{regclass_arg}');\n"
+        "  v_con name;\n"
+        "BEGIN\n"
+        "  SELECT conname INTO v_con\n"
+        "  FROM pg_catalog.pg_constraint\n"
+        "  WHERE conrelid = v_rel\n"
+        f"    AND conname IN ('{exact_lit}', '{lower_lit}')\n"
+        f"  ORDER BY CASE WHEN conname = '{exact_lit}' THEN 0 ELSE 1 END\n"
+        "  LIMIT 1;\n"
+        "  IF v_con IS NULL THEN\n"
+        f"    RAISE EXCEPTION 'constraint \"%\" (or \"%\") of relation % does not exist', "
+        f"'{exact_lit}', '{lower_lit}', COALESCE(v_rel::text, '{regclass_arg}');\n"
+        "  END IF;\n"
+        f"  EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I{suffix}', v_rel, v_con);\n"
+        "END"
+    )
+    return body if in_do_block else f"DO $$\n{body} $$"
+
+
+def _emit_alter_with_unguarded_mixed_case_drops(
+    stmt: exp.Alter,
+    *,
+    pretty: bool = False,
+    in_if_exists_guard: bool = False,
+    in_do_block: bool = False,
+) -> str | None:
+    """When an `ALTER TABLE` outside an `IF EXISTS` guard contains one or more unguarded
+    mixed-case `DROP CONSTRAINT` actions, emit strict `DO $$` lookup+drop blocks (raising if
+    neither exact nor lowercased spelling exists) interleaved with any remaining actions in order.
+    Returns None when no unguarded mixed-case `DROP CONSTRAINT` is present."""
+    if in_if_exists_guard or not isinstance(stmt.this, exp.Table):
+        return None
+    actions = stmt.args.get("actions") or []
+    if not any(_is_unguarded_mixed_drop_constraint(a) for a in actions):
+        return None
+
+    pieces: list[str] = []
+    pending_actions: list[exp.Expression] = []
+
+    def _flush_pending() -> None:
+        if not pending_actions:
+            return
+        sub = stmt.copy()
+        sub.set("actions", list(pending_actions))
+        pending_actions.clear()
+        rendered = sub.sql(dialect=MJPostgres, pretty=pretty, identify=True)
+        prelude = _drop_column_prelude(sub)
+        pieces.append(f"{prelude}\n{rendered}" if prelude else rendered)
+
+    for action in actions:
+        if _is_unguarded_mixed_drop_constraint(action):
+            targets = _drop_targets(action)
+            uses_this = action.this is not None
+            cascade = bool(action.args.get("cascade"))
+            restrict = bool(action.args.get("restrict"))
+            for t in targets:
+                cname = t.name or ""
+                if cname and cname != cname.lower():
+                    _flush_pending()
+                    pieces.append(
+                        _unguarded_mixed_case_drop_constraint_block(
+                            stmt.this,
+                            cname,
+                            cascade=cascade,
+                            restrict=restrict,
+                            in_do_block=in_do_block,
+                        )
+                    )
+                else:
+                    d = action.copy()
+                    if uses_this:
+                        d.set("this", t.copy())
+                    else:
+                        d.set("tables", [t.copy()])
+                    pending_actions.append(d)
+        else:
+            pending_actions.append(action)
+
+    _flush_pending()
+    return ";\n".join(pieces) if pieces else None
+
+
+def _rewrite_dual_case_drop_constraint(
+    node: exp.Expression,
+    *,
+    in_if_exists_guard: bool = False,
+) -> exp.Expression:
+    """For already-guarded `ALTER TABLE t DROP CONSTRAINT IF EXISTS <Name>` (or drops inside an
+    `IF EXISTS` guard) where `<Name>` has uppercase letters, emit an idempotent dual-case drop
+    (`DROP CONSTRAINT IF EXISTS "Name", DROP CONSTRAINT IF EXISTS "name"`) so baseline lowercase
+    PG constraints are dropped cleanly alongside mixed-case ones (#6252 item 4).
+
+    Unguarded mixed-case `DROP CONSTRAINT` actions are intentionally left unexpanded here so
+    `_emit_alter_with_unguarded_mixed_case_drops` can emit a strict `DO $$` block that raises
+    if neither spelling exists."""
     if not isinstance(node, exp.Alter):
         return node
     actions = node.args.get("actions") or []
@@ -645,6 +860,10 @@ def _rewrite_dual_case_drop_constraint(node: exp.Expression) -> exp.Expression:
     changed = False
     for action in actions:
         if isinstance(action, exp.Drop) and (action.args.get("kind") or "").upper() == "CONSTRAINT":
+            is_guarded = bool(action.args.get("exists")) or in_if_exists_guard
+            if not is_guarded:
+                new_actions.append(action)
+                continue
             targets = _drop_targets(action)
             uses_this = action.this is not None
             expanded: list[exp.Expression] = []
@@ -2597,7 +2816,13 @@ def _ast_alter_sets_not_null(stmt: exp.Alter) -> bool:
     return False
 
 
-def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], list[dict]]:
+def _transpile_plain(
+    sql: str,
+    pretty: bool = False,
+    *,
+    in_if_exists_guard: bool = False,
+    in_do_block: bool = False,
+) -> tuple[str, list[dict], list[dict]]:
     """Transpile a chunk of regular SQL via the AST dialect; report unparseable bits.
 
     Returns (sql, unhandled, dropped). `dropped` records every INTENTIONAL drop (batch-control
@@ -2638,6 +2863,15 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
                 out.append(di)
                 continue
             _record_unhandled_update(None, raw)
+            cleaned_raw = _strip_leading_sql_comments(raw)
+            if _re.match(r"^DECLARE\b", cleaned_raw, _re.IGNORECASE):
+                unhandled.append({"kind": "DECLARE", "snippet": _gap_snippet(cleaned_raw)})
+                continue
+            if _re.match(r"^THROW\b", cleaned_raw, _re.IGNORECASE) or (
+                _re.match(r"^IF\b", cleaned_raw, _re.IGNORECASE) and _has_code_word(cleaned_raw, "THROW")
+            ):
+                unhandled.append({"kind": "THROW", "snippet": _gap_snippet(cleaned_raw)})
+                continue
             unhandled.append({"kind": "parse-error", "snippet": _gap_snippet(raw.strip())})
             continue
         # A T-SQL `IF …` statement that the IF-EXISTS envelope did NOT capture (e.g. a
@@ -2645,8 +2879,18 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
         # PG generator emits an EMPTY string for these, which is a SILENT DROP (the six bare
         # `;` of the original bug). Report it as a gap; never let it emit nothing.
         if isinstance(stmt, _IF_NODE_TYPES):
-            txt = stmt.sql(dialect="tsql")
-            unhandled.append({"kind": "IF-BLOCK", "snippet": _gap_snippet(txt)})
+            txt = _strip_leading_sql_comments(raw or stmt.sql(dialect="tsql"))
+            kind = "THROW" if _has_code_word(txt, "THROW") else "IF-BLOCK"
+            unhandled.append({"kind": kind, "snippet": _gap_snippet(txt)})
+            continue
+        # Bare T-SQL `THROW;` (rethrow) parses as a lone Column/Identifier `"THROW"` and would
+        # emit invalid `"THROW";` with zero gaps (#5567). Report it as an unhandled THROW gap.
+        if (
+            (isinstance(stmt, exp.Column) and not stmt.table and (stmt.name or "").upper() == "THROW")
+            or (isinstance(stmt, exp.Identifier) and (stmt.name or "").upper() == "THROW")
+        ):
+            txt = _strip_leading_sql_comments(raw or stmt.sql(dialect="tsql"))
+            unhandled.append({"kind": "THROW", "snippet": _gap_snippet(txt)})
             continue
         # Standalone seed of schema-derived metadata → drop; CodeGen regenerates it.
         # (The _METADATA_TABLES matcher is intentionally disabled today; instrumented for
@@ -2710,6 +2954,14 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             txt = stmt.sql(dialect="tsql")
             _record_unhandled_update(stmt, txt)
             unhandled.append({"kind": "SWITCHOFFSET-DYNAMIC", "snippet": _gap_snippet(txt)})
+            continue
+        # Literal-offset SWITCHOFFSET outside a wall-clock cast/truncation context (CAST/CONVERT
+        # to DATETIME2/DATETIME/DATE/TIMESTAMP, DATEADD, DATEDIFF) would silently return naive PG
+        # TIMESTAMP where SQL Server returns offset-preserving DATETIMEOFFSET (#7675).
+        if _has_switchoffset_outside_cast(stmt):
+            txt = stmt.sql(dialect="tsql")
+            _record_unhandled_update(stmt, txt)
+            unhandled.append({"kind": "SWITCHOFFSET-OUTSIDE-CAST", "snippet": _gap_snippet(txt)})
             continue
         # T-SQL procedural glue with no standalone PG equivalent — DECLARE @v / SET @v /
         # SELECT @v = ... / IF @v ... EXEC('...'). In Category-B (regular DDL/DML) these
@@ -2801,12 +3053,18 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             if rv is not None:
                 dropped.append({"kind": "SP-REFRESHVIEW", "snippet": rv})
                 continue
-            # SQL Server batch-control noise — not needed on PG, drop silently.
-            if _re.match(r"^\s*(BEGIN\s+TRY|END\s+TRY|BEGIN\s+CATCH|END\s+CATCH|SET\s+NOEXEC|GO)\b", txt, _re.IGNORECASE):
+            # SQL Server batch-control noise — not needed on PG, drop silently (only standalone
+            # batch-control directives; never swallow a Command carrying a glued THROW/DML body).
+            if _re.match(
+                r"^\s*(?:BEGIN\s+TRY|END\s+TRY|BEGIN\s+CATCH|END\s+CATCH|SET\s+NOEXEC(?:\s+(?:ON|OFF))?|GO)\s*(?:;\s*)?$",
+                txt,
+                _re.IGNORECASE,
+            ):
                 dropped.append({"kind": "BATCH-CONTROL", "snippet": _gap_snippet(txt)})
                 continue
             _record_unhandled_update(stmt, txt)
-            unhandled.append({"kind": _first_keyword(txt), "snippet": _gap_snippet(txt)})
+            cmd_kind = "THROW" if _has_code_word(txt, "THROW") else _first_keyword(txt)
+            unhandled.append({"kind": cmd_kind, "snippet": _gap_snippet(txt)})
             continue
         # T-SQL `SET IDENTITY_INSERT t ON/OFF` — no PG equivalent (PG uses OVERRIDING SYSTEM
         # VALUE per-INSERT). `…ON` lands as an unhandled Command; `…OFF` parses to exp.Set and
@@ -2898,7 +3156,10 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             .transform(_fold_clustered_constraints, copy=False)
             .transform(_strip_nulls_ordering, copy=False)
             .transform(_column_fk_to_reference, copy=False)
-            .transform(_rewrite_dual_case_drop_constraint, copy=False)  # dual-case DROP CONSTRAINT (#6252)
+            .transform(
+                lambda n: _rewrite_dual_case_drop_constraint(n, in_if_exists_guard=in_if_exists_guard),
+                copy=False,
+            )  # dual-case DROP CONSTRAINT for guarded drops (#6252)
             .transform(_split_multi_add_constraint, copy=False)  # PG needs ADD per constraint; run last
             .transform(_sanitize_nested_comments, copy=False)  # break /* */ in comments (pin version-skew)
         )
@@ -2923,6 +3184,18 @@ def _transpile_plain(sql: str, pretty: bool = False) -> tuple[str, list[dict], l
             _record_unhandled_update(stmt)
             unhandled.append({"kind": "BOOL-INT-RESIDUAL", "snippet": _gap_snippet("; ".join(residual), limit=120)})
             continue
+        # Unguarded mixed-case `ALTER TABLE tbl DROP CONSTRAINT [CK_Mixed_Case]`: emit strict
+        # `DO $$` lookup+drop block(s) that raise if neither spelling exists (#6252).
+        if isinstance(stmt, exp.Alter):
+            strict_drop = _emit_alter_with_unguarded_mixed_case_drops(
+                stmt,
+                pretty=pretty,
+                in_if_exists_guard=in_if_exists_guard,
+                in_do_block=in_do_block,
+            )
+            if strict_drop is not None:
+                out.append(strict_drop)
+                continue
         # EMPTY-EMISSION postcondition (issue #3252 1b): sqlglot's generator treats an
         # unsupported node as a WARNING and returns "" — which would append a bare `;` and
         # vanish the source statement silently. Any non-empty source statement that renders
@@ -3056,7 +3329,13 @@ def _raiserror_has_siblings(body: str) -> bool:
 _METADATA_TABLES = _re.compile(r"(?!x)x")
 
 
-def _transpile_extprop_segment(text: str, pretty: bool = False) -> tuple[str, list[dict], list[dict]]:
+def _transpile_extprop_segment(
+    text: str,
+    pretty: bool = False,
+    *,
+    in_if_exists_guard: bool = False,
+    in_do_block: bool = False,
+) -> tuple[str, list[dict], list[dict]]:
     """Transpile a text segment that may interleave sp_add/dropextendedproperty envelopes
     with plain SQL — used for IF…BEGIN bodies, where a guarded INSERT can sit next to an
     extprop EXEC (the top-level batch walker handles the same mix outside blocks).
@@ -3071,7 +3350,12 @@ def _transpile_extprop_segment(text: str, pretty: bool = False) -> tuple[str, li
         nxt = min([x for x in (ext, dxp) if x], key=lambda x: x.start(), default=None)
         gap = text[pos:] if nxt is None else text[pos:nxt.start()]
         if gap.strip():
-            s, u, d = _transpile_plain(gap, pretty)
+            s, u, d = _transpile_plain(
+                gap,
+                pretty,
+                in_if_exists_guard=in_if_exists_guard,
+                in_do_block=in_do_block,
+            )
             if s.strip():
                 out.append(s)
             unhandled.extend(u)
@@ -3409,7 +3693,11 @@ def _transpile_if_exists_begin(m: _IfExistsMatch) -> tuple[str, list[dict], list
         msg = _pg_string(_unquote_tsql_string(msg)) if msg.lstrip("Nn").startswith("'") else "'migration guard failed'"
         body_sql, u2, d2 = f"RAISE EXCEPTION {msg};", [], []
     else:
-        body_sql, u2, d2 = _transpile_extprop_segment(raw_body)
+        body_sql, u2, d2 = _transpile_extprop_segment(
+            raw_body,
+            in_if_exists_guard=not bool(m.group("neg")),
+            in_do_block=True,
+        )
     if not cond_full or not body_sql.strip():
         return "", (u1 + u2 + [{"kind": "IF-EXISTS-BEGIN", "snippet": _gap_snippet(m.group(0))}]), (d1 + d2)
     # PostgreSQL refuses CREATE INDEX on a table carrying pending (deferred) trigger events:

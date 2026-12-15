@@ -3,12 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { IncrementalBaker, SelectBakeableEntities } from '@memberjunction/sql-converter';
-import type { BakerWorkingDB } from '@memberjunction/sql-converter';
+import type { BakedMigrationResult, BakerWorkingDB } from '@memberjunction/sql-converter';
 import { MJPostgresTranspiler } from '@memberjunction/sqlglot-ts';
 import type { BitColumnRef } from '@memberjunction/sqlglot-ts';
 // Type-only: erased at runtime so a non-bake CLI invocation never loads the heavy codegen graph.
 import type { DataSourceResult } from '@memberjunction/codegen-lib';
-import { CaptureEntityForBake, FindLatestBaselineAcrossEras, ValidateTranspileTimeout } from './convert.js';
+import {
+  CaptureEntityForBake,
+  CollectMissingBakeEntities,
+  FindLatestBaselineAcrossEras,
+  ValidateTranspileTimeout,
+} from './convert.js';
 
 /**
  * Re-bake the post-baseline PG migration set with INLINE NATIVE CodeGen (Path C), so the set
@@ -31,6 +36,29 @@ import { CaptureEntityForBake, FindLatestBaselineAcrossEras, ValidateTranspileTi
 export function DecideRebakeWrites(args: { file?: string; write: boolean; dryRun: boolean }): boolean {
   if (args.dryRun) return false;
   return Boolean(args.file) || args.write;
+}
+
+/** Outcome of evaluating one rebaked migration result for write and gap reporting. */
+export interface RebakeOutcome {
+  Action: 'write' | 'preserve-gap' | 'preserve-missing-entities';
+  MissingEntities: string[];
+}
+
+/**
+ * Decide whether a rebaked migration result should overwrite the committed `.pg.sql` or preserve
+ * it because of a transpile gap or missing CodeGen entities (#6252 item 3). Pure.
+ */
+export function DecideRebakeOutcome(
+  result: Pick<BakedMigrationResult, 'mode' | 'unhandled'> & { MissingEntities?: string[] },
+): RebakeOutcome {
+  const missingEntities = CollectMissingBakeEntities(result);
+  if (missingEntities.length > 0) {
+    return { Action: 'preserve-missing-entities', MissingEntities: missingEntities };
+  }
+  if (result.mode === 'baked') {
+    return { Action: 'write', MissingEntities: [] };
+  }
+  return { Action: 'preserve-gap', MissingEntities: [] };
 }
 
 /**
@@ -146,7 +174,12 @@ export default class MigrateRebake extends Command {
     const transpiler = await this.buildTranspiler(sourceDir, flags['transpile-timeout']);
     const { baker, dispose } = await this.buildBaker(transpiler, flags.schema, flags['core-schema']);
 
-    const summary = { baked: [] as string[], preserved: [] as string[], skipped: [] as string[] };
+    const summary = {
+      baked: [] as string[],
+      preserved: [] as string[],
+      skipped: [] as string[],
+      gaps: [] as Array<{ File: string; MissingEntities: string[] }>,
+    };
     try {
       for (const m of migrations) {
         const ssSql = fs.readFileSync(path.join(sourceDir, m.source), 'utf8');
@@ -164,11 +197,24 @@ export default class MigrateRebake extends Command {
         }
         const committed = fs.readFileSync(committedPath, 'utf8');
         try {
-          const result = await baker.bakeMigration(ssSql, m.source, committed, { CaptureOnly: flags['capture-only'] });
-          if (result.mode === 'baked') {
+          const result: BakedMigrationResult & { MissingEntities?: string[] } = await baker.bakeMigration(
+            ssSql,
+            m.source,
+            committed,
+            { CaptureOnly: flags['capture-only'] },
+          );
+          const outcome = DecideRebakeOutcome(result);
+          if (outcome.Action === 'write') {
             if (!dryRun) fs.writeFileSync(committedPath, result.pgSQL);
             summary.baked.push(m.source);
             this.log(`  baked   ${m.source}  (E(M)=${result.affectedEntities.length})`);
+          } else if (outcome.Action === 'preserve-missing-entities') {
+            summary.preserved.push(m.source);
+            summary.gaps.push({ File: m.source, MissingEntities: outcome.MissingEntities });
+            this.warn(
+              `${m.source}: missing CodeGen entity metadata (${outcome.MissingEntities.join(', ')}) — committed file preserved (not overwritten with incomplete bake).`,
+            );
+            this.log(`  gap     ${m.source}  (missing entities: ${outcome.MissingEntities.join(', ')} — committed preserved)`);
           } else {
             summary.preserved.push(m.source); // transpile gap — committed left in place
             this.log(`  kept    ${m.source}  (transpile gap — committed preserved)`);
@@ -189,7 +235,25 @@ export default class MigrateRebake extends Command {
     this.log(`  baked native:        ${summary.baked.length}`);
     this.log(`  preserved committed: ${summary.preserved.length}`);
     this.log(`  skipped (no PG):     ${summary.skipped.length}`);
+    if (summary.gaps.length > 0) {
+      this.log(`  missing-entity gaps: ${summary.gaps.length}`);
+      for (const gap of summary.gaps) {
+        this.logToStderr(`    ${gap.File}: ${gap.MissingEntities.join(', ')}`);
+      }
+    }
     if (dryRun) this.log('  (dry run — no files written)');
+
+    if (summary.gaps.length > 0) {
+      const details = summary.gaps
+        .map((gap) => `${gap.File} (${gap.MissingEntities.join(', ')})`)
+        .join('; ');
+      this.error(
+        `Re-bake completed with missing CodeGen entities in ${summary.gaps.length} migration(s): ${details}. ` +
+          'Committed files were preserved rather than overwritten with incomplete CodeGen. ' +
+          'Ensure entity metadata is present in the working DB and re-run.',
+      );
+    }
+
     this.log('\nDeploy: mj migrate  +  mj sync push   (no mj codegen step)');
 
     // setupDataSource opened pg pools that keep the event loop alive; mirror `mj codegen`.
@@ -234,9 +298,9 @@ export default class MigrateRebake extends Command {
     const bitColumns: BitColumnRef[] = [];
     if (latestBaseline) {
       try {
-        bitColumns.push(...(await probe.collectBitColumns(fs.readFileSync(latestBaseline.fullPath, 'utf8'))));
+        bitColumns.push(...(await probe.collectBitColumns(fs.readFileSync(latestBaseline.FullPath, 'utf8'))));
       } catch (err) {
-        this.warn(`Bit-column collection failed for ${latestBaseline.file}: ${err instanceof Error ? err.message : String(err)}`);
+        this.warn(`Bit-column collection failed for ${latestBaseline.File}: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
     return new MJPostgresTranspiler({ extraBitColumns: bitColumns, timeoutMs });

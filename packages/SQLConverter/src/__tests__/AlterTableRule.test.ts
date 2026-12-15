@@ -356,15 +356,32 @@ describe('AlterTableRule', () => {
       expect(result).not.toContain('IF EXISTS IF EXISTS');
     });
 
-    it('should emit dual-case DROP CONSTRAINT IF EXISTS for mixed-case constraints and single drop for lowercase (#6252 item 4)', () => {
+    it('should emit DO $$ block with RAISE EXCEPTION for unguarded mixed-case DROP CONSTRAINT (#6252 item 4)', () => {
       const mixed = convert('ALTER TABLE [__mj].[Foo] DROP CONSTRAINT [CK_Foo_Bar];');
+      expect(mixed).toContain('DO $$');
+      expect(mixed).toContain('FROM pg_catalog.pg_constraint');
+      expect(mixed).toContain(`WHERE conrelid = to_regclass('__mj."Foo"')`);
+      expect(mixed).toContain(`AND conname IN ('CK_Foo_Bar', 'ck_foo_bar')`);
+      expect(mixed).toContain(`EXECUTE format('ALTER TABLE __mj."Foo" DROP CONSTRAINT %I', v_conname);`);
       expect(mixed).toContain(
+        `RAISE EXCEPTION 'constraint "%" (or "%") of relation % does not exist', 'CK_Foo_Bar', 'ck_foo_bar', '__mj."Foo"';`
+      );
+      expect(mixed).not.toContain('DROP CONSTRAINT IF EXISTS');
+    });
+
+    it('should emit dual-case DROP CONSTRAINT IF EXISTS for already-guarded mixed-case DROP CONSTRAINT (#6252 item 4)', () => {
+      const guarded = convert('ALTER TABLE [__mj].[Foo] DROP CONSTRAINT IF EXISTS [CK_Foo_Bar];');
+      expect(guarded).toContain(
         'ALTER TABLE __mj."Foo" DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar;'
       );
+      expect(guarded).not.toContain('DO $$');
+    });
 
+    it('should emit a single DROP CONSTRAINT for already-lowercase constraint names (#6252 item 4)', () => {
       const lower = convert('ALTER TABLE [__mj].[Foo] DROP CONSTRAINT [ck_foo_bar];');
-      expect(lower).toContain('DROP CONSTRAINT "ck_foo_bar";');
+      expect(lower).toContain('ALTER TABLE __mj."Foo" DROP CONSTRAINT "ck_foo_bar";');
       expect(lower).not.toContain(', DROP CONSTRAINT');
+      expect(lower).not.toContain('DO $$');
     });
   });
 

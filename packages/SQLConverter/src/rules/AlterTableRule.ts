@@ -522,17 +522,29 @@ export class AlterTableRule implements IConversionRule {
   }
 
   /**
-   * Expand mixed-case `DROP CONSTRAINT` into a dual-case idempotent drop (#6252 item 4):
-   *   `DROP CONSTRAINT "CK_Foo_Bar"` →
-   *   `DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar`
-   * Baseline-era PostgreSQL migrations created unquoted constraints folded to lowercase;
-   * dropping both casings ensures clean removal regardless of which era created it.
-   * Already-lowercase constraint names are left as a single drop.
+   * Expand mixed-case `DROP CONSTRAINT` so baseline-era lowercase PostgreSQL constraints
+   * are removed cleanly too (#6252 item 4):
+   * - Already-guarded `DROP CONSTRAINT IF EXISTS "CK_Foo_Bar"` (including `DF_*` defaults
+   *   rewritten by {@link MakeDropDefaultConstraintIdempotent}) expands to an idempotent
+   *   dual-case drop: `DROP CONSTRAINT IF EXISTS "CK_Foo_Bar", DROP CONSTRAINT IF EXISTS ck_foo_bar`.
+   * - Unguarded mixed-case `DROP CONSTRAINT "CK_Foo_Bar"` (no `IF EXISTS`) emits a `DO $$`
+   *   block that queries `pg_catalog.pg_constraint` on `to_regclass(...)` for either the exact
+   *   or folded lowercase name, drops whichever exists, and runs `RAISE EXCEPTION` if neither
+   *   exists — preserving fail-if-missing semantics.
+   * - Already-lowercase constraint names are left as a single drop.
    */
   private expandDualCaseDropConstraint(sql: string): string {
-    return TransformCodeOnly(sql, (code) =>
+    const statements = this.splitTopLevelStatements(sql);
+    return statements
+      .map((stmt) => this.expandDualCaseDropConstraintStatement(stmt))
+      .join('');
+  }
+
+  private expandDualCaseDropConstraintStatement(stmt: string): string {
+    // 1. Guarded `DROP CONSTRAINT IF EXISTS <MixedCase>` → dual-case `DROP CONSTRAINT IF EXISTS`
+    const updated = TransformCodeOnly(stmt, (code) =>
       code.replace(
-        /\bDROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?(?:"([^"]+)"|([A-Za-z_]\w*))(\s+(?:CASCADE|RESTRICT))?(?!\s*,\s*DROP\s+CONSTRAINT\s+IF\s+EXISTS\b)/gi,
+        /\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\s+(?:"([^"]+)"|([A-Za-z_]\w*))(\s+(?:CASCADE|RESTRICT))?(?!\s*,\s*DROP\s+CONSTRAINT\s+IF\s+EXISTS\b)/gi,
         (match, quotedName: string | undefined, bareName: string | undefined, suffix: string | undefined) => {
           const name = quotedName ?? bareName ?? '';
           const lower = name.toLowerCase();
@@ -542,6 +554,103 @@ export class AlterTableRule implements IConversionRule {
         }
       )
     );
+
+    // 2. Unguarded `DROP CONSTRAINT <MixedCase>` (no `IF EXISTS`) → `DO $$` block with `RAISE EXCEPTION`
+    if (!/\bDROP\s+CONSTRAINT\s+(?!IF\s+EXISTS\b)/i.test(updated)) {
+      return updated;
+    }
+
+    // Skip leading whitespace and SQL comments before matching `ALTER TABLE`
+    let codeStart = 0;
+    while (codeStart < updated.length) {
+      const ch = updated[codeStart];
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+        codeStart++;
+      } else if (updated.startsWith('--', codeStart)) {
+        const nl = updated.indexOf('\n', codeStart);
+        codeStart = nl === -1 ? updated.length : nl + 1;
+      } else if (updated.startsWith('/*', codeStart)) {
+        const close = updated.indexOf('*/', codeStart + 2);
+        codeStart = close === -1 ? updated.length : close + 2;
+      } else {
+        break;
+      }
+    }
+
+    const leadingPrefix = updated.slice(0, codeStart);
+    const body = updated.slice(codeStart);
+    const trailingWs = body.match(/(\s*)$/)?.[1] ?? '';
+    const trimmedBody = body.slice(0, body.length - trailingWs.length);
+
+    const headerMatch = /^ALTER\s+TABLE\s+(ONLY\s+)?((?:(?:"[^"]+"|[\w${}:]+)\.)?(?:"[^"]+"|[A-Za-z_]\w*))\s+([\s\S]+)$/i.exec(trimmedBody);
+    if (!headerMatch) return updated;
+
+    const onlyClause = headerMatch[1] ? 'ONLY ' : '';
+    const tableRef = headerMatch[2];
+    const actionsStr = headerMatch[3].replace(/;\s*$/, '').trim();
+    const actions = this.splitTopLevelCommas(actionsStr);
+    if (actions.length === 0) return updated;
+
+    const doBlocks: string[] = [];
+    const remainingActions: string[] = [];
+
+    for (const rawAction of actions) {
+      const action = rawAction.trim();
+      const dropMatch = /^DROP\s+CONSTRAINT\s+(?!IF\s+EXISTS\b)(?:"([^"]+)"|([A-Za-z_]\w*))(?:\s+(CASCADE|RESTRICT))?$/i.exec(action);
+      if (dropMatch) {
+        const name = dropMatch[1] ?? dropMatch[2] ?? '';
+        if (name && name !== name.toLowerCase()) {
+          doBlocks.push(this.buildDualCaseDropConstraintDoBlock(tableRef, onlyClause, name, dropMatch[3]));
+          continue;
+        }
+      }
+      remainingActions.push(action);
+    }
+
+    if (doBlocks.length === 0) return updated;
+
+    const parts: string[] = [...doBlocks];
+    if (remainingActions.length > 0) {
+      parts.push(`ALTER TABLE ${onlyClause}${tableRef} ${remainingActions.join(', ')};`);
+    }
+    return `${leadingPrefix}${parts.join('\n')}${trailingWs}`;
+  }
+
+  /**
+   * Build a `DO $$` block that drops a mixed-case constraint under either its exact or
+   * lowercase-folded name on `tableRef`, raising an exception if neither exists.
+   */
+  private buildDualCaseDropConstraintDoBlock(
+    tableRef: string,
+    onlyClause: string,
+    constraintName: string,
+    suffix?: string,
+  ): string {
+    const lower = constraintName.toLowerCase();
+    const esc = (s: string): string => `'${s.replace(/'/g, "''")}'`;
+    const fmtTable = `${onlyClause}${tableRef}`.replace(/'/g, "''").replace(/%/g, '%%');
+    const suffixClause = suffix ? ` ${suffix.toUpperCase()}` : '';
+
+    return [
+      'DO $$',
+      'DECLARE',
+      '  v_conname TEXT;',
+      '  v_found BOOLEAN := FALSE;',
+      'BEGIN',
+      '  FOR v_conname IN',
+      '    SELECT conname',
+      '    FROM pg_catalog.pg_constraint',
+      `    WHERE conrelid = to_regclass(${esc(tableRef)})`,
+      `      AND conname IN (${esc(constraintName)}, ${esc(lower)})`,
+      '  LOOP',
+      `    EXECUTE format('ALTER TABLE ${fmtTable} DROP CONSTRAINT %I${suffixClause}', v_conname);`,
+      '    v_found := TRUE;',
+      '  END LOOP;',
+      '  IF NOT v_found THEN',
+      `    RAISE EXCEPTION 'constraint "%" (or "%") of relation % does not exist', ${esc(constraintName)}, ${esc(lower)}, ${esc(tableRef)};`,
+      '  END IF;',
+      'END $$;',
+    ].join('\n');
   }
 
   /**

@@ -1024,6 +1024,30 @@ describe('convertMigration — dependent SET NOT NULL after unhandled UPDATE (#6
     expect(r.pgSQL).toContain('DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE');
   });
 
+  it('detects unhandled aliased UPDATE with unbracketed Flyway schema placeholder followed by SET NOT NULL', async () => {
+    const stub: TSQLToPGTranspiler = {
+      async transpile() {
+        return {
+          sql: [
+            'ALTER TABLE __mj."Widget" ADD COLUMN "Status" VARCHAR(50) NULL',
+            'ALTER TABLE __mj."Widget" ALTER COLUMN "Status" SET NOT NULL',
+          ],
+          unhandled: [
+            {
+              kind: 'UPDATE-OUTER-JOIN',
+              snippet: 'UPDATE w SET w.[Status] = COALESCE(o.[Val], \'Active\') FROM ${flyway:defaultSchema}.[Widget] w LEFT OUTER JOIN ${flyway:defaultSchema}.[Other] o ON w.[ID] = o.[WidgetID]',
+            },
+          ],
+        };
+      },
+    };
+    const tsql = 'ALTER TABLE ${flyway:defaultSchema}.[Widget] ADD [Status] NVARCHAR(50) NULL;';
+    const r = await ConvertMigration(tsql, 'V8b__BackfillUnbracketedPlaceholder.sql', { transpiler: stub });
+    expect(r.status).toBe('needs-hand-authoring');
+    expect(r.unhandled.some((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')).toBe(true);
+    expect(r.pgSQL).toContain('DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE');
+  });
+
   it('does NOT false-positive when unhandled UPDATE and SET NOT NULL target different tables', async () => {
     const stub: TSQLToPGTranspiler = {
       async transpile() {

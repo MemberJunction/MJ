@@ -106,9 +106,18 @@ function getPgErrorCode(err: unknown): string | undefined {
   return undefined;
 }
 
+function getPgErrorMessage(err: unknown): string {
+  if (typeof err === 'object' && err !== null && 'message' in err) {
+    const message = (err as PgDatabaseError).message;
+    return typeof message === 'string' ? message : '';
+  }
+  return '';
+}
+
 async function expectPgErrorCode(
   fn: () => Promise<unknown>,
   expectedCode: string,
+  messagePattern?: RegExp,
 ): Promise<void> {
   let caught: unknown;
   try {
@@ -118,6 +127,9 @@ async function expectPgErrorCode(
   }
   expect(caught, `Expected PostgreSQL SQLSTATE ${expectedCode} but query succeeded`).toBeDefined();
   expect(getPgErrorCode(caught)).toBe(expectedCode);
+  if (messagePattern) {
+    expect(getPgErrorMessage(caught)).toMatch(messagePattern);
+  }
 }
 
 function convertLegacy(tsql: string, schema: string): string {
@@ -467,8 +479,8 @@ describe.skipIf(!PG_URL)('Live PostgreSQL 17 Edge-Case Execution Suite', () => {
       const tsql = `
 CREATE OR ALTER VIEW [\${flyway:defaultSchema}].[vwOffsetCheck] AS
 SELECT
-    CAST(SWITCHOFFSET([Ts], '+05:30') AS DATETIME2(6)) AS [Plus0530],
-    CAST(SWITCHOFFSET([Ts], '-07:00') AS DATETIME2(6)) AS [Minus0700]
+    CAST(SWITCHOFFSET([Ts], '+05:30') AS DATETIME2(0)) AS [Plus0530],
+    CAST(SWITCHOFFSET([Ts], '-07:00') AS DATETIME2(0)) AS [Minus0700]
 FROM [\${flyway:defaultSchema}].[OffsetSource];
 GO
 `;
@@ -503,6 +515,33 @@ GO
           await client.query(`RESET TIME ZONE`);
         }
       }
+    }, 30000);
+
+    it('standalone SWITCHOFFSET outside a wall-clock cast emits SWITCHOFFSET-OUTSIDE-CAST gap on BOTH paths', async () => {
+      const tsql = `
+CREATE OR ALTER VIEW [\${flyway:defaultSchema}].[vwStandaloneSwitchOffset] AS
+SELECT [ts]
+FROM [\${flyway:defaultSchema}].[OffsetSource]
+WHERE SWITCHOFFSET([ts], '+00:00') = [ts];
+GO
+`;
+      // Legacy path emits NEEDS HAND AUTHORING marker for SWITCHOFFSET-OUTSIDE-CAST
+      const legacySql = convertLegacy(tsql, 'edge_7675_outside_legacy');
+      expect(legacySql).toContain('NEEDS HAND AUTHORING');
+      expect(legacySql).toContain('SWITCHOFFSET-OUTSIDE-CAST');
+
+      // Split/AST path reports explicit SWITCHOFFSET-OUTSIDE-CAST unhandled gap
+      const astResult = await ConvertMigration(
+        tsql,
+        'V202612150001__switchoffset_outside_cast.sql',
+        {
+          transpiler,
+          schema: 'edge_7675_outside_ast',
+          coreSchema: 'edge_7675_outside_ast',
+          includeHeader: false,
+        },
+      );
+      expect(astResult.unhandled.some((u) => u.kind === 'SWITCHOFFSET-OUTSIDE-CAST')).toBe(true);
     }, 30000);
 
     it('DATEDIFF(day, ...) crosses calendar midnight boundary and returns 1 on BOTH paths', async () => {
@@ -867,6 +906,90 @@ GO
   });
 
   // =========================================================================
+  // 5b. #6252 Item 4 — Unguarded mixed-case DROP CONSTRAINT raises when neither spelling exists
+  // =========================================================================
+  describe('5b. #6252 item 4 — Unguarded mixed-case DROP CONSTRAINT raises when neither spelling exists', () => {
+    const UNGUARDED_DROP_TSQL = `
+ALTER TABLE [\${flyway:defaultSchema}].[T] DROP CONSTRAINT [CK_Test_Status];
+GO
+`;
+
+    async function runUnguardedMixedCaseDropTest(mode: 'legacy' | 'ast'): Promise<void> {
+      const schema = `edge_6252_4b_${mode}`;
+      await resetSchema(schema);
+
+      const pgSql =
+        mode === 'legacy'
+          ? convertLegacy(UNGUARDED_DROP_TSQL, schema)
+          : await convertSplitAst(
+              UNGUARDED_DROP_TSQL,
+              `V202612150005__unguarded_drop_ck_${mode}.sql`,
+              transpiler,
+              schema,
+            );
+
+      // (a) Table has exact mixed-case "CK_Test_Status" -> drops cleanly
+      await client.query(`
+        CREATE TABLE ${schema}."T" (
+          "ID" INTEGER PRIMARY KEY,
+          "Status" VARCHAR(20) NOT NULL,
+          CONSTRAINT "CK_Test_Status" CHECK ("Status" IN ('A', 'B'))
+        );
+      `);
+      await client.query(pgSql);
+      const afterExact = await client.query<ConstraintRow>(
+        `SELECT conname FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'c'`,
+        [`${schema}."T"`],
+      );
+      expect(afterExact.rows).toEqual([]);
+      await client.query(`INSERT INTO ${schema}."T" ("ID", "Status") VALUES (1, 'C')`);
+
+      // (b) Table has folded lowercase ck_test_status -> drops cleanly
+      await client.query(`
+        DROP TABLE ${schema}."T";
+        CREATE TABLE ${schema}."T" (
+          "ID" INTEGER PRIMARY KEY,
+          "Status" VARCHAR(20) NOT NULL,
+          CONSTRAINT ck_test_status CHECK ("Status" IN ('A', 'B'))
+        );
+      `);
+      await client.query(pgSql);
+      const afterLower = await client.query<ConstraintRow>(
+        `SELECT conname FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'c'`,
+        [`${schema}."T"`],
+      );
+      expect(afterLower.rows).toEqual([]);
+      await client.query(`INSERT INTO ${schema}."T" ("ID", "Status") VALUES (1, 'C')`);
+
+      // (c) Table has a THIRD constraint name "ck_third_name" (neither spelling exists) -> raises P0001
+      await client.query(`
+        DROP TABLE ${schema}."T";
+        CREATE TABLE ${schema}."T" (
+          "ID" INTEGER PRIMARY KEY,
+          "Status" VARCHAR(20) NOT NULL,
+          CONSTRAINT "ck_third_name" CHECK ("Status" IN ('A', 'B'))
+        );
+      `);
+      await expectPgErrorCode(() => client.query(pgSql), 'P0001', /does not exist/i);
+
+      // The unrelated third constraint remains intact
+      const afterThird = await client.query<ConstraintRow>(
+        `SELECT conname FROM pg_catalog.pg_constraint WHERE conrelid = to_regclass($1) AND contype = 'c'`,
+        [`${schema}."T"`],
+      );
+      expect(afterThird.rows).toEqual([{ conname: 'ck_third_name' }]);
+    }
+
+    it('legacy path: drops exact or folded spelling and raises P0001 when neither exists', async () => {
+      await runUnguardedMixedCaseDropTest('legacy');
+    }, 30000);
+
+    it('split/AST path: drops exact or folded spelling and raises P0001 when neither exists', async () => {
+      await runUnguardedMixedCaseDropTest('ast');
+    }, 30000);
+  });
+
+  // =========================================================================
   // 6. #6538 — UPDATE ... FROM LEFT JOIN on populated rows (split/AST)
   // =========================================================================
   describe('6. #6538 — UPDATE ... FROM LEFT JOIN on populated rows', () => {
@@ -1219,6 +1342,243 @@ GO
       );
       // SHA-256('alpha') = 8ed3f6ad685b959ead7022518e1af76cd816f8e8ec7ccdda1ed4018e8f2223f8
       expect(res.rows).toEqual([{ Name: 'Alpha', HashPrefix: '8ED3F6AD' }]);
+    }, 30000);
+  });
+
+  // =========================================================================
+  // 12. #6479 — Multi-line CodeGen spCreateEntity and spDeleteEntity on live PG 17 (legacy)
+  // =========================================================================
+  describe('12. #6479 — Real multi-line CodeGen spCreateEntity and spDeleteEntity execute on live PG 17', () => {
+    it('legacy path: converts multi-line IF/ELSE/BEGIN and DELETE/@@ROWCOUNT layouts and executes both functions on PG 17', async () => {
+      const schema = 'edge_6479_codegen_procs';
+      await resetSchema(schema);
+
+      await client.query(`
+        CREATE TABLE ${schema}."Entity" (
+          "ID" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          "Name" VARCHAR(255) NOT NULL,
+          "AllowMultipleSubtypes" BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE VIEW ${schema}."vwEntities" AS
+          SELECT "ID", "Name", "AllowMultipleSubtypes" FROM ${schema}."Entity";
+      `);
+
+      // Mirrors the exact multi-line CodeGen layout in:
+      // - migrations/v5/V202602141421__v5.0.x__Add_AllowMultipleSubtypes_to_Entity.sql (spCreateEntity)
+      // - migrations/v5/V202602131500__v5.0.x__Entity_Name_Normalization_And_ClassName_Prefix_Fix.sql (spDeleteEntity)
+      const tsql = `
+CREATE OR ALTER VIEW [\${flyway:defaultSchema}].[vwEntities] AS
+SELECT [ID], [Name], [AllowMultipleSubtypes] FROM [\${flyway:defaultSchema}].[Entity];
+GO
+
+CREATE PROCEDURE [\${flyway:defaultSchema}].[spCreateEntity]
+    @ID uniqueidentifier = NULL,
+    @Name nvarchar(255),
+    @AllowMultipleSubtypes bit = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @InsertedRow TABLE ([ID] UNIQUEIDENTIFIER)
+
+    IF @ID IS NOT NULL
+    BEGIN
+        -- User provided a value, use it
+        INSERT INTO [\${flyway:defaultSchema}].[Entity]
+            (
+                [ID],
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @ID,
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    ELSE
+    BEGIN
+        -- No value provided, let database use its default (e.g., NEWSEQUENTIALID())
+        INSERT INTO [\${flyway:defaultSchema}].[Entity]
+            (
+                [Name],
+                [AllowMultipleSubtypes]
+            )
+        OUTPUT INSERTED.[ID] INTO @InsertedRow
+        VALUES
+            (
+                @Name,
+                ISNULL(@AllowMultipleSubtypes, 0)
+            )
+    END
+    -- return the new record from the base view, which might have some calculated fields
+    SELECT * FROM [\${flyway:defaultSchema}].[vwEntities] WHERE [ID] = (SELECT [ID] FROM @InsertedRow)
+END
+GO
+
+CREATE PROCEDURE [\${flyway:defaultSchema}].[spDeleteEntity]
+    @ID uniqueidentifier
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DELETE FROM
+        [\${flyway:defaultSchema}].[Entity]
+    WHERE
+        [ID] = @ID
+
+
+    -- Check if the delete was successful
+    IF @@ROWCOUNT = 0
+        SELECT NULL AS [ID] -- Return NULL for all primary key fields to indicate no record was deleted
+    ELSE
+        SELECT @ID AS [ID] -- Return the primary key values to indicate we successfully deleted the record
+END
+GO
+`;
+
+      const pgSql = convertLegacy(tsql, schema);
+
+      // Structural assertions on generated PL/pgSQL
+      expect(pgSql).toContain('CREATE OR REPLACE FUNCTION');
+      expect(pgSql).toContain('IF p_ID IS NOT NULL THEN');
+      expect(pgSql).not.toMatch(/\bIF\b[^\n]*\n\s*BEGIN\b/i);
+      expect(pgSql).not.toMatch(/\bELSE\s*\n\s*BEGIN\b/i);
+      expect(pgSql).not.toMatch(/\bEND\s*\n\s*ELSE\b/i);
+      expect(pgSql).toMatch(/WHERE\s*\n\s*"ID" = p_ID;\s*\n+\s*GET DIAGNOSTICS _v_row_count = ROW_COUNT;/);
+
+      // Execute generated DDL (view + both CREATE OR REPLACE FUNCTION statements) on live PG 17
+      await client.query(pgSql);
+
+      // Invoke spCreateEntity with explicit ID (IF branch)
+      const explicitId = '44444444-4444-4444-4444-444444444401';
+      const createdExplicit = await client.query<{ ID: string; Name: string; AllowMultipleSubtypes: boolean }>(
+        `SELECT "ID"::text AS "ID", "Name", "AllowMultipleSubtypes"
+         FROM ${schema}."spCreateEntity"($1::uuid, $2::varchar, $3::boolean)`,
+        [explicitId, 'ExplicitEntity', true],
+      );
+      expect(createdExplicit.rows).toEqual([
+        { ID: explicitId, Name: 'ExplicitEntity', AllowMultipleSubtypes: true },
+      ]);
+
+      // Invoke spCreateEntity with NULL ID (ELSE branch — DB default UUID & default boolean)
+      await client.query(
+        `SELECT * FROM ${schema}."spCreateEntity"(NULL::uuid, $1::varchar, NULL::boolean)`,
+        ['GeneratedEntity'],
+      );
+      const insertedDefault = await client.query<{ ID: string; Name: string; AllowMultipleSubtypes: boolean }>(
+        `SELECT "ID"::text AS "ID", "Name", "AllowMultipleSubtypes"
+         FROM ${schema}."Entity"
+         WHERE "Name" = 'GeneratedEntity'`,
+      );
+      expect(insertedDefault.rows).toHaveLength(1);
+      expect(insertedDefault.rows[0].ID).toMatch(/^[0-9a-f-]{36}$/i);
+      expect(insertedDefault.rows[0].Name).toBe('GeneratedEntity');
+      expect(insertedDefault.rows[0].AllowMultipleSubtypes).toBe(false);
+
+      // Invoke spDeleteEntity on existing row -> returns deleted ID
+      const deletedExisting = await client.query<{ _result_id: string | null }>(
+        `SELECT "_result_id"::text AS "_result_id" FROM ${schema}."spDeleteEntity"($1::uuid)`,
+        [explicitId],
+      );
+      expect(deletedExisting.rows).toEqual([{ _result_id: explicitId }]);
+
+      // Invoke spDeleteEntity on already-deleted row -> @@ROWCOUNT = 0 branch returns NULL
+      const deletedMissing = await client.query<{ _result_id: string | null }>(
+        `SELECT "_result_id"::text AS "_result_id" FROM ${schema}."spDeleteEntity"($1::uuid)`,
+        [explicitId],
+      );
+      expect(deletedMissing.rows).toEqual([{ _result_id: null }]);
+    }, 30000);
+  });
+
+  // =========================================================================
+  // 13. #5567 Item 5 — DECLARE @ParentID = (SELECT ...) + IF ... THROW + bare IF NOT EXISTS INSERT
+  // =========================================================================
+  describe('13. #5567 item 5 — Scalar-subquery DECLARE + IF IS NULL THROW + bare IF NOT EXISTS INSERT', () => {
+    const DECLARE_THROW_INSERT_TSQL = `
+DECLARE @ParentID UNIQUEIDENTIFIER = (SELECT ID FROM [\${flyway:defaultSchema}].[Application] WHERE Name = N'Orders');
+IF @ParentID IS NULL THROW 50000, 'Parent application not found', 1;
+IF NOT EXISTS (SELECT 1 FROM [\${flyway:defaultSchema}].[ApplicationEntity] WHERE ApplicationID = @ParentID)
+INSERT INTO [\${flyway:defaultSchema}].[ApplicationEntity] (ApplicationID, EntityID) VALUES (@ParentID, '00000000-0000-0000-0000-000000000001');
+GO
+`;
+
+    it('legacy path: raises when parent row is missing and inserts idempotently when parent row exists', async () => {
+      const schema = 'edge_5567_5_throw_legacy';
+      await resetSchema(schema);
+
+      await client.query(`
+        CREATE TABLE ${schema}."Application" (
+          "ID" UUID PRIMARY KEY,
+          "Name" VARCHAR(100) NOT NULL
+        );
+        CREATE TABLE ${schema}."ApplicationEntity" (
+          "ID" SERIAL PRIMARY KEY,
+          "ApplicationID" UUID NOT NULL,
+          "EntityID" UUID NOT NULL
+        );
+      `);
+
+      const pgSql = convertLegacy(DECLARE_THROW_INSERT_TSQL, schema);
+
+      // Missing parent row -> THROW 50000 raises PG exception 'Parent application not found'
+      await expectPgErrorCode(() => client.query(pgSql), 'P0001', /Parent application not found/);
+
+      const beforeInsertCount = await client.query<CountRow>(
+        `SELECT COUNT(*)::text AS cnt FROM ${schema}."ApplicationEntity"`,
+      );
+      expect(Number(beforeInsertCount.rows[0].cnt)).toBe(0);
+
+      // Insert parent row -> first run inserts child row cleanly
+      const parentId = '55555555-5555-5555-5555-555555555501';
+      await client.query(
+        `INSERT INTO ${schema}."Application" ("ID", "Name") VALUES ($1::uuid, 'Orders')`,
+        [parentId],
+      );
+
+      await client.query(pgSql);
+      const firstRun = await client.query<{ ApplicationID: string; EntityID: string }>(
+        `SELECT "ApplicationID"::text AS "ApplicationID", "EntityID"::text AS "EntityID"
+         FROM ${schema}."ApplicationEntity"`,
+      );
+      expect(firstRun.rows).toEqual([
+        { ApplicationID: parentId, EntityID: '00000000-0000-0000-0000-000000000001' },
+      ]);
+
+      // Second run -> idempotent, still exactly 1 row
+      await client.query(pgSql);
+      const secondRun = await client.query<CountRow>(
+        `SELECT COUNT(*)::text AS cnt FROM ${schema}."ApplicationEntity"`,
+      );
+      expect(Number(secondRun.rows[0].cnt)).toBe(1);
+    }, 30000);
+
+    it('split/AST path: reports explicit DECLARE/THROW gaps and emits zero bare (SELECT ...) or raw THROW', async () => {
+      const schema = 'edge_5567_5_throw_ast';
+      const result = await ConvertMigration(
+        DECLARE_THROW_INSERT_TSQL,
+        'V202612150013__declare_throw_insert.sql',
+        {
+          transpiler,
+          schema,
+          coreSchema: schema,
+          includeHeader: false,
+        },
+      );
+
+      expect(result.unhandled.length).toBeGreaterThan(0);
+      const kinds = new Set(result.unhandled.map((u) => u.kind));
+      expect(kinds.has('DECLARE') || kinds.has('THROW')).toBe(true);
+
+      // Non-comment SQL lines must never contain an invalid bare `(SELECT ...);` or raw `THROW`
+      const liveSql = result.pgSQL
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('--'))
+        .join('\n');
+      expect(liveSql).not.toMatch(/^\s*\(SELECT\b/im);
+      expect(liveSql).not.toMatch(/\bTHROW\b/i);
     }, 30000);
   });
 });

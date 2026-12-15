@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DeclareDmlBlockRule } from '../rules/DeclareDmlBlockRule.js';
-import { CreateConversionContext } from '../rules/types.js';
+import { CreateConversionContext, GAP_MARKER_NEEDS_HAND_AUTHORING } from '../rules/types.js';
 
 const rule = new DeclareDmlBlockRule();
 const context = CreateConversionContext('tsql', 'postgres');
@@ -265,18 +265,19 @@ END`;
       expect(result).toMatch(/END \$mj\$;/);
     });
 
-    it('converts SELECT TOP inside a DECLARE initializer, on one line', () => {
-      // The initializer is an expression no other pass in this rule sees — while the whole item
-      // was being dropped, that did not matter. Preserved verbatim, `SELECT TOP 1` reaches PG as
-      // `syntax error at or near "1"`. convertTopToLimit puts LIMIT on its own line, which would
-      // split the declaration and break the line-based DECLARE-section assembly, so it is folded
-      // back to one line. Verified live on PG 17: the block applies and seeds its row.
+    it('converts SELECT TOP inside a scalar-subquery DECLARE initializer into a BEGIN assignment on one line', () => {
+      // Scalar-subquery initializers declare the variable in DECLARE and assign it in BEGIN
+      // so execution order matches T-SQL, while `SELECT TOP 1` converts to `LIMIT 1` folded onto one line.
       const sql = `DECLARE @PersonID UNIQUEIDENTIFIER = (SELECT TOP 1 [ID] FROM [__mj].[Person]);
 INSERT INTO [__mj].[Log] ([ID], [PersonID]) VALUES (NEWID(), @PersonID);`;
       const result = convert(sql);
-      expect(result).toContain('v_PersonID UUID := (SELECT "ID" FROM __mj."Person" LIMIT 1);');
+      const declareSection = result.slice(result.indexOf('DECLARE'), result.indexOf('BEGIN'));
+      const beginSection = result.slice(result.indexOf('BEGIN'));
+      expect(declareSection).toContain('v_PersonID UUID;');
+      expect(declareSection).not.toContain('SELECT');
+      expect(beginSection).toContain('v_PersonID := (SELECT "ID" FROM __mj."Person" LIMIT 1);');
       expect(result).not.toContain('TOP 1');
-      // The declaration stays a single line inside the DECLARE section.
+      // The assignment stays a single line inside the BEGIN section.
       expect(result).not.toMatch(/^\s*LIMIT 1/m);
     });
   });
@@ -409,5 +410,105 @@ IF @c2 IS NOT NULL
     expect(result).toContain("LOWER(con.conname) LIKE LOWER('CK_Task_Priority%')");
     expect(result).toContain('INTO v_c1');
     expect(result).toContain('INTO v_c2');
+  });
+});
+
+describe('DeclareDmlBlockRule — scalar subquery DECLARE initializers and THROW (#5567 item 5)', () => {
+  it('converts DECLARE @ParentID = (SELECT ...) + bare IF THROW + IF NOT EXISTS INSERT', () => {
+    const sql = `DECLARE @ParentID UNIQUEIDENTIFIER = (SELECT ID FROM [__mj].[Application] WHERE Name = N'Orders');
+IF @ParentID IS NULL THROW 50000, 'Parent application not found', 1;
+IF NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationEntity] WHERE ApplicationID = @ParentID)
+INSERT INTO [__mj].[ApplicationEntity] (ApplicationID, EntityID) VALUES (@ParentID, '00000000-0000-0000-0000-000000000001');`;
+
+    const result = convert(sql);
+    const declareSection = result.slice(result.indexOf('DECLARE'), result.indexOf('BEGIN'));
+    const beginSection = result.slice(result.indexOf('BEGIN'));
+
+    // Declaration stays in DECLARE without inline subquery
+    expect(declareSection).toContain('v_ParentID UUID;');
+    expect(declareSection).not.toContain('SELECT');
+
+    // Assignment runs in BEGIN with converted identifiers and removed N' prefix
+    expect(beginSection).toContain(`v_ParentID := (SELECT "ID" FROM __mj."Application" WHERE "Name" = 'Orders');`);
+    // Never leaves a bare `(SELECT ...);`
+    expect(beginSection).not.toMatch(/^\s*\(SELECT\b/m);
+
+    // Bare IF THROW becomes IF ... THEN RAISE EXCEPTION '%', ...; END IF;
+    expect(beginSection).toContain('IF v_ParentID IS NULL THEN');
+    expect(beginSection).toContain(`RAISE EXCEPTION '%', 'Parent application not found';`);
+
+    // Bare IF NOT EXISTS INSERT becomes IF ... THEN INSERT ...; END IF;
+    expect(beginSection).toContain('IF NOT EXISTS (SELECT 1 FROM __mj."ApplicationEntity" WHERE "ApplicationID" = v_ParentID) THEN');
+    expect(beginSection).toContain(`INSERT INTO __mj."ApplicationEntity" ("ApplicationID", "EntityID") VALUES (v_ParentID, '00000000-0000-0000-0000-000000000001');`);
+    expect((beginSection.match(/\bEND IF;/g) ?? []).length).toBe(2);
+
+    // No raw T-SQL syntax leaks
+    expect(result).not.toMatch(/\bTHROW\b/i);
+    expect(result).not.toContain('@ParentID');
+    expect(result).not.toContain("N'Orders'");
+    expect(result).not.toContain(GAP_MARKER_NEEDS_HAND_AUTHORING);
+  });
+
+  it('handles multi-line scalar subquery initializers and chained DECLARE variables referencing earlier vars', () => {
+    const sql = `DECLARE @ParentID UNIQUEIDENTIFIER =
+    (SELECT ID FROM [__mj].[Application] WHERE Name = N'Orders');
+DECLARE @ChildID UNIQUEIDENTIFIER = (
+    SELECT ID FROM [__mj].[Application] WHERE ParentID = @ParentID
+);
+IF @ChildID IS NULL
+BEGIN
+    THROW 50001, 'Child application missing', 1;
+END
+IF NOT EXISTS (SELECT 1 FROM [__mj].[ApplicationEntity] WHERE ApplicationID = @ChildID)
+INSERT INTO [__mj].[ApplicationEntity] (ApplicationID) VALUES (@ChildID);`;
+
+    const result = convert(sql);
+    const declareSection = result.slice(result.indexOf('DECLARE'), result.indexOf('BEGIN'));
+    const beginSection = result.slice(result.indexOf('BEGIN'));
+
+    expect(declareSection).toContain('v_ParentID UUID;');
+    expect(declareSection).toContain('v_ChildID UUID;');
+    expect(beginSection).toContain(`v_ParentID := (SELECT "ID" FROM __mj."Application" WHERE "Name" = 'Orders');`);
+    expect(beginSection).toContain(`v_ChildID := ( SELECT "ID" FROM __mj."Application" WHERE "ParentID" = v_ParentID );`);
+    expect(beginSection).toContain('IF v_ChildID IS NULL THEN');
+    expect(beginSection).toContain(`RAISE EXCEPTION '%', 'Child application missing';`);
+    expect((beginSection.match(/\bEND IF;/g) ?? []).length).toBe(2);
+    expect(result).not.toMatch(/\bTHROW\b/i);
+  });
+
+  it('converts standalone THROW, single-line IF BEGIN THROW END, and string-concatenated THROW messages while ignoring THROW in strings/comments', () => {
+    const sql = `DECLARE @Name NVARCHAR(50) = N'Orders';
+-- THROW 50000, 'commented out', 1;
+IF @Name IS NULL BEGIN THROW 50000, 'Missing ' + @Name, 1; END
+PRINT 'Do not THROW away';
+THROW 50002, 'Explicit failure', 1;`;
+
+    const result = convert(sql);
+    expect(result).toContain(`RAISE EXCEPTION '%', 'Missing ' || v_Name;`);
+    expect(result).toContain(`RAISE EXCEPTION '%', 'Explicit failure';`);
+    expect(result).toContain(`RAISE NOTICE '%', 'Do not THROW away';`);
+    expect(result).toContain(`-- THROW 50000, 'commented out', 1;`);
+    expect(result).toContain('END IF;');
+    expect(result).not.toContain(GAP_MARKER_NEEDS_HAND_AUTHORING);
+  });
+
+  it('emits NeedsHandAuthoring gap marker for bare THROW; rethrow and unconvertible THROW shapes', () => {
+    const bareRethrow = `DECLARE @X INT = 1;
+IF @X = 1
+BEGIN
+    THROW;
+END`;
+    const bareResult = convert(bareRethrow);
+    expect(bareResult).toContain(`${GAP_MARKER_NEEDS_HAND_AUTHORING}: THROW`);
+    // Raw THROW must only appear inside comment lines, never as live SQL
+    const liveLines = bareResult.split('\n').filter((l) => !l.trim().startsWith('--'));
+    expect(liveLines.join('\n')).not.toMatch(/\bTHROW\b/i);
+
+    const unconvertible = `DECLARE @Name NVARCHAR(50) = N'Orders';
+IF @Name IS NULL THROW 50000, FORMATMESSAGE('Missing %s', @Name), 1;`;
+    const unconvResult = convert(unconvertible);
+    expect(unconvResult).toContain(`${GAP_MARKER_NEEDS_HAND_AUTHORING}: THROW`);
+    const unconvLiveLines = unconvResult.split('\n').filter((l) => !l.trim().startsWith('--'));
+    expect(unconvLiveLines.join('\n')).not.toMatch(/\bTHROW\b/i);
   });
 });

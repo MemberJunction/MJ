@@ -1204,31 +1204,150 @@ function replaceTwoArgCastCalls(
 }
 
 /**
- * Add missing trailing semicolons to standalone DELETE / WHERE / UPDATE / RETURN QUERY
- * statements and lines preceding ELSE / END IF / END; in strictly linear O(n) time (issue #6479).
+ * Find the byte index of the first `--` line comment outside single-quoted strings,
+ * or `-1` if the line has no `--` comment. Strictly O(n).
+ */
+function findLineCommentStart(line: string): number {
+  let inStr = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inStr) {
+      if (ch === "'" && line[i + 1] === "'") {
+        i++;
+      } else if (ch === "'") {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inStr = true;
+    } else if (ch === '-' && line[i + 1] === '-') {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Append a `;` to the end of the SQL code on `line` (before any trailing `--` comment).
+ */
+function appendSemicolonToLine(line: string): string {
+  const commentIdx = findLineCommentStart(line);
+  if (commentIdx === -1) {
+    return line.trimEnd() + ';';
+  }
+  const codePart = line.slice(0, commentIdx).trimEnd();
+  const gap = line.slice(codePart.length, commentIdx);
+  return `${codePart};${gap}${line.slice(commentIdx)}`;
+}
+
+/**
+ * Update running parenthesis and CASE expression nesting depth for a single line
+ * (outside single-quoted strings and `--` comments) in strictly O(n) time.
+ */
+function updateLineDepths(line: string, state: { parenDepth: number; caseDepth: number }): void {
+  const commentIdx = findLineCommentStart(line);
+  const limit = commentIdx === -1 ? line.length : commentIdx;
+  let inStr = false;
+  let i = 0;
+  while (i < limit) {
+    const ch = line[i];
+    if (inStr) {
+      if (ch === "'" && i + 1 < limit && line[i + 1] === "'") {
+        i += 2;
+      } else {
+        if (ch === "'") inStr = false;
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      inStr = true;
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      state.parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (state.parenDepth > 0) state.parenDepth--;
+      i++;
+      continue;
+    }
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_') {
+      const start = i;
+      i++;
+      while (i < limit && /[\w$]/.test(line[i])) i++;
+      const word = line.slice(start, i).toUpperCase();
+      if (word === 'CASE') {
+        state.caseDepth++;
+      } else if (word === 'END' && state.caseDepth > 0) {
+        // Peek at the next word on this line to distinguish `END IF` / `END LOOP` from `CASE ... END`
+        let j = i;
+        while (j < limit && (line[j] === ' ' || line[j] === '\t')) j++;
+        const nextStart = j;
+        while (j < limit && /[\w$]/.test(line[j])) j++;
+        const nextWord = line.slice(nextStart, j).toUpperCase();
+        if (nextWord !== 'IF' && nextWord !== 'LOOP') {
+          state.caseDepth--;
+        }
+      }
+      continue;
+    }
+    i++;
+  }
+}
+
+/**
+ * Precompute the index of the next non-blank line (and optionally next non-comment code line)
+ * after every line `i`, in a single O(n) reverse pass.
+ */
+function buildNextLineIndex(lines: string[], skipComments: boolean): Int32Array {
+  const next = new Int32Array(lines.length);
+  let lastSeen = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    next[i] = lastSeen;
+    const trimmed = lines[i].trim();
+    if (trimmed.length > 0 && (!skipComments || !trimmed.startsWith('--'))) {
+      lastSeen = i;
+    }
+  }
+  return next;
+}
+
+/**
+ * Add missing trailing semicolons to single-line and multi-line DELETE / UPDATE / INSERT /
+ * SELECT / RETURN QUERY statements and lines preceding PL/pgSQL statement or block boundaries
+ * in strictly linear O(n) time (issue #6479).
  */
 function addMissingSemicolons(sql: string): string {
   const lines = sql.split('\n');
+  const nextNonBlank = buildNextLineIndex(lines, false);
+  const nextCodeLine = buildNextLineIndex(lines, true);
 
   // Pass 1: single-line statement endings
   for (let i = 0; i < lines.length; i++) {
-    const trimmedEnd = lines[i].trimEnd();
-    if (!trimmedEnd || trimmedEnd.endsWith(';')) continue;
-    const trimmed = trimmedEnd.trimStart();
+    const commentIdx = findLineCommentStart(lines[i]);
+    const codeEnd = (commentIdx === -1 ? lines[i] : lines[i].slice(0, commentIdx)).trimEnd();
+    if (!codeEnd || codeEnd.endsWith(';')) continue;
+    const trimmed = codeEnd.trimStart();
 
     // Standalone DELETE FROM __mj."T" WHERE ... (or DELETE FROM with subquery ending in `)`)
     if (/^DELETE\s+FROM\s+__mj\."?\w+"?\s+WHERE\s+\S/i.test(trimmed)) {
-      if (!trimmedEnd.includes(';') || trimmedEnd.endsWith(')')) {
-        lines[i] = trimmedEnd + ';';
+      if (!codeEnd.includes(';') || codeEnd.endsWith(')')) {
+        lines[i] = appendSemicolonToLine(lines[i]);
         continue;
       }
     }
 
-    // Standalone WHERE line ending with p_var, unless next line continues with AND/OR
-    if (/^WHERE\s+/i.test(trimmed) && !trimmedEnd.includes(';') && /\bp_\w+$/.test(trimmedEnd)) {
-      const nextTrimmed = i + 1 < lines.length ? lines[i + 1].trimStart() : '';
+    // Standalone WHERE line ending with p_var, unless next non-blank line continues with AND/OR
+    if (/^WHERE\s+/i.test(trimmed) && !codeEnd.includes(';') && /\bp_\w+$/.test(codeEnd)) {
+      const nextIdx = nextNonBlank[i];
+      const nextTrimmed = nextIdx >= 0 ? lines[nextIdx].trimStart() : '';
       if (!/^(?:AND|OR)\b/i.test(nextTrimmed)) {
-        lines[i] = trimmedEnd + ';';
+        lines[i] = appendSemicolonToLine(lines[i]);
         continue;
       }
     }
@@ -1236,33 +1355,90 @@ function addMissingSemicolons(sql: string): string {
     // Standalone single-line UPDATE __mj."T" SET ... WHERE ...
     if (
       /^UPDATE\s+__mj\."?\w+"?\s+SET\s+/i.test(trimmed) &&
-      !trimmedEnd.includes(';') &&
+      !codeEnd.includes(';') &&
       /\bWHERE\s+\S/i.test(trimmed)
     ) {
-      lines[i] = trimmedEnd + ';';
+      lines[i] = appendSemicolonToLine(lines[i]);
       continue;
     }
 
     // RETURN QUERY SELECT * FROM __mj."T" WHERE ...
     if (
-      /\bRETURN\s+QUERY\s+SELECT\s+\*\s+FROM\s+__mj\."\w+"\s+WHERE\s+\S/i.test(trimmedEnd) &&
-      !trimmedEnd.includes(';')
+      /\bRETURN\s+QUERY\s+SELECT\s+\*\s+FROM\s+__mj\."\w+"\s+WHERE\s+\S/i.test(codeEnd) &&
+      !codeEnd.includes(';')
     ) {
-      lines[i] = trimmedEnd + ';';
+      lines[i] = appendSemicolonToLine(lines[i]);
     }
   }
 
-  // Pass 2: lines ending with `)` before ELSE/END IF/--/RETURN/GET, and lines immediately before END;
-  for (let i = 0; i + 1 < lines.length; i++) {
-    const trimmedEnd = lines[i].trimEnd();
-    if (!trimmedEnd) continue;
-    const nextTrimmed = lines[i + 1].trimStart();
-    if (trimmedEnd.endsWith(')') && /^(?:ELSE|END IF|--|RETURN|GET)/i.test(nextTrimmed)) {
-      lines[i] = trimmedEnd + ';';
+  // Pass 2: multi-line DML/query statements and lines immediately before PL/pgSQL boundaries
+  const depthState = { parenDepth: 0, caseDepth: 0 };
+  let inDmlOrQuery = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const commentIdx = findLineCommentStart(lines[i]);
+    const codeEnd = (commentIdx === -1 ? lines[i] : lines[i].slice(0, commentIdx)).trimEnd();
+    const trimmed = codeEnd.trimStart();
+
+    if (!trimmed) continue;
+
+    if (
+      depthState.parenDepth === 0 &&
+      depthState.caseDepth === 0 &&
+      /^(?:DELETE|UPDATE|INSERT|RETURN\s+QUERY|SELECT|PERFORM)\b/i.test(trimmed)
+    ) {
+      inDmlOrQuery = true;
+    }
+
+    updateLineDepths(lines[i], depthState);
+
+    if (codeEnd.endsWith(';')) {
+      inDmlOrQuery = false;
       continue;
     }
-    if (!lines[i].includes(';') && /^END;/.test(nextTrimmed)) {
-      lines[i] = trimmedEnd + ';';
+
+    if (depthState.parenDepth !== 0 || depthState.caseDepth !== 0) {
+      continue;
+    }
+
+    // Control-flow / block headers and incomplete clause starters must never receive a semicolon
+    if (
+      /^(?:BEGIN|DECLARE|EXCEPTION|ELSE|ELSIF|IF|FOR|WHILE|LOOP|THEN|WHEN|END(?:\s+IF|\s+LOOP)?)\b/i.test(trimmed) ||
+      /^(?:DELETE(?:\s+FROM)?|UPDATE|INSERT(?:\s+INTO)?|SET|FROM|WHERE|VALUES|INTO|AND|OR|SELECT|UNION(?:\s+ALL)?)$/i.test(trimmed) ||
+      codeEnd.endsWith(',') ||
+      codeEnd.endsWith('(')
+    ) {
+      continue;
+    }
+
+    const nextNbIdx = nextNonBlank[i];
+    const nextNbTrimmed = nextNbIdx >= 0 ? lines[nextNbIdx].trimStart() : '';
+    const nextCodeIdx = nextCodeLine[i];
+    const nextCodeTrimmed = nextCodeIdx >= 0 ? lines[nextCodeIdx].trimStart() : '';
+
+    // Closing `)` before ELSE / END IF / comment / RETURN / GET
+    if (codeEnd.endsWith(')') && /^(?:ELSE|END\s+IF|--|RETURN|GET)\b/i.test(nextNbTrimmed)) {
+      lines[i] = appendSemicolonToLine(lines[i]);
+      inDmlOrQuery = false;
+      continue;
+    }
+
+    // Line immediately before `END;`
+    if (!codeEnd.includes(';') && /^END;/.test(nextNbTrimmed)) {
+      lines[i] = appendSemicolonToLine(lines[i]);
+      inDmlOrQuery = false;
+      continue;
+    }
+
+    // Active multi-line DELETE / UPDATE / INSERT / SELECT / RETURN QUERY / PERFORM ending before
+    // a new PL/pgSQL statement or block boundary (or end of procedure body)
+    if (
+      inDmlOrQuery &&
+      (nextCodeIdx === -1 ||
+        /^(?:GET\s+DIAGNOSTICS|IF|ELSIF|ELSE|END(?:\s+IF|\s+LOOP|;|$)|RETURN|PERFORM|RAISE|DELETE|UPDATE|INSERT|FOR|WHILE|BEGIN|EXCEPTION)\b/i.test(nextCodeTrimmed))
+    ) {
+      lines[i] = appendSemicolonToLine(lines[i]);
+      inDmlOrQuery = false;
     }
   }
 
@@ -1311,49 +1487,143 @@ function hasSelectAsId(body: string): boolean {
 // =============================================================================
 
 /**
- * Convert IF...BEGIN...END blocks to IF...THEN...END IF in linear time (issue #6479).
+ * Convert IF...BEGIN...END blocks to IF...THEN...END IF in strictly linear O(n) time (issue #6479).
+ * Handles both same-line and multi-line `IF`/`ELSE IF`/`ELSE`/`END ELSE` followed by `BEGIN`.
  * Ported from Python convert_if_blocks().
  */
 function convertIfBlocks(sql: string): string {
-  // Line-by-line IF ... BEGIN → IF ... THEN (avoids polynomial `\bIF\s+(.*?)\s+BEGIN\b`)
   const lines = sql.split('\n');
+  const nextNonBlank = buildNextLineIndex(lines, false);
+  const consumed = new Uint8Array(lines.length);
+
+  const findNextActiveNonBlank = (idx: number): number => {
+    let j = nextNonBlank[idx];
+    while (j >= 0 && consumed[j]) {
+      j = nextNonBlank[j];
+    }
+    return j;
+  };
+
+  const consumeFollowingBegin = (nextIdx: number): boolean => {
+    if (nextIdx < 0) return false;
+    const nextLine = lines[nextIdx];
+    const nextTrimmed = nextLine.trim();
+    if (!/^BEGIN(?:\b|$)/i.test(nextTrimmed)) return false;
+    const afterBegin = nextTrimmed.slice(5).trimStart();
+    if (afterBegin.length === 0) {
+      consumed[nextIdx] = 1;
+    } else {
+      const nextIndent = nextLine.slice(0, nextLine.length - nextLine.trimStart().length);
+      lines[nextIdx] = nextIndent + afterBegin;
+    }
+    return true;
+  };
+
+  const appendThenBeforeComment = (prefix: string, rest: string): string => {
+    const commentIdx = findLineCommentStart(rest);
+    if (commentIdx === -1) {
+      return `${prefix}${rest.trimEnd()} THEN`;
+    }
+    const condPart = rest.slice(0, commentIdx).trimEnd();
+    const gap = rest.slice(condPart.length, commentIdx);
+    return `${prefix}${condPart} THEN${gap}${rest.slice(commentIdx)}`;
+  };
+
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    const ifMatch = /\bIF\s+/i.exec(line);
-    if (ifMatch) {
-      const afterIf = ifMatch.index + ifMatch[0].length;
-      const beginMatch = /\sBEGIN\b/i.exec(line.slice(afterIf));
-      if (beginMatch) {
-        const cond = line.slice(afterIf, afterIf + beginMatch.index).trim();
-        const tail = line.slice(afterIf + beginMatch.index + beginMatch[0].length);
-        line = `${line.slice(0, ifMatch.index)}IF ${cond} THEN${tail}`;
+    if (consumed[i]) continue;
+    const line = lines[i];
+    const leadLen = line.length - line.trimStart().length;
+    const indent = line.slice(0, leadLen);
+    let trimmed = line.slice(leadLen).trimEnd();
+    if (!trimmed || trimmed.startsWith('--')) continue;
+
+    // Same-line `END ELSE ...` or `END ELSIF ...` → drop leading `END`
+    const endElseMatch = /^END[ \t]+((?:ELSE|ELSIF)\b.*)$/i.exec(trimmed);
+    if (endElseMatch) {
+      trimmed = endElseMatch[1];
+    }
+
+    // Same-line `ELSE IF ...` → `ELSIF ...`
+    const elseIfMatch = /^ELSE[ \t]+IF([ \t]+.*)$/i.exec(trimmed);
+    if (elseIfMatch) {
+      trimmed = `ELSIF${elseIfMatch[1]}`;
+    }
+
+    // Same-line `ELSE BEGIN ...` → `ELSE ...`
+    const elseBeginMatch = /^ELSE[ \t]+BEGIN(?:\b(.*))?$/i.exec(trimmed);
+    if (elseBeginMatch) {
+      lines[i] = `${indent}ELSE${elseBeginMatch[1] ?? ''}`;
+      continue;
+    }
+
+    // Standalone `ELSE` (with optional trailing `--` comment)
+    const elseCommentIdx = findLineCommentStart(trimmed);
+    const elseCode = (elseCommentIdx === -1 ? trimmed : trimmed.slice(0, elseCommentIdx)).trimEnd();
+    if (/^ELSE$/i.test(elseCode)) {
+      const nextIdx = findNextActiveNonBlank(i);
+      if (!consumeFollowingBegin(nextIdx) && nextIdx >= 0) {
+        // `ELSE` followed by `IF <cond>` on next non-blank line → `ELSIF <cond>`
+        const nextLine = lines[nextIdx];
+        const nextTrimmed = nextLine.trim();
+        const nextIfMatch = /^IF([ \t]+.*)$/i.exec(nextTrimmed);
+        if (nextIfMatch && elseCommentIdx === -1) {
+          consumed[i] = 1;
+          lines[nextIdx] = `${indent}ELSIF${nextIfMatch[1]}`;
+          continue;
+        }
       }
+      lines[i] = `${indent}${trimmed}`;
+      continue;
     }
-    line = line.replace(/\bELSE\s+IF\b/gi, 'ELSIF');
-    line = line.replace(/\bELSE\s+BEGIN\b/gi, 'ELSE');
-    lines[i] = line;
+
+    // `IF <cond>` or `ELSIF <cond>` with same-line `BEGIN`, next-non-blank-line `BEGIN`,
+    // or single-line `IF <cond>\n    [RETURN QUERY ]SELECT`
+    const condHead = /^(ELSIF|IF)[ \t]+/i.exec(trimmed);
+    if (condHead) {
+      const kw = condHead[1].toUpperCase();
+      const rest = trimmed.slice(condHead[0].length);
+      const restCommentIdx = findLineCommentStart(rest);
+      const restCode = (restCommentIdx === -1 ? rest : rest.slice(0, restCommentIdx)).trimEnd();
+      const beginMatch = /[ \t]BEGIN\b/i.exec(restCode);
+      if (beginMatch) {
+        const cond = restCode.slice(0, beginMatch.index).trim();
+        const afterBegin = restCode.slice(beginMatch.index + beginMatch[0].length);
+        const commentTail = restCommentIdx === -1 ? '' : rest.slice(restCommentIdx);
+        lines[i] = `${indent}${kw} ${cond} THEN${afterBegin}${commentTail}`;
+      } else if (restCode.length > 0 && !/\bTHEN$/i.test(restCode)) {
+        const nextIdx = findNextActiveNonBlank(i);
+        if (consumeFollowingBegin(nextIdx)) {
+          lines[i] = appendThenBeforeComment(`${indent}${kw} `, rest);
+        } else if (i + 1 < lines.length && /^[ \t]+(?:RETURN QUERY\s+SELECT|SELECT)\b/i.test(lines[i + 1])) {
+          lines[i] = appendThenBeforeComment(`${indent}${kw} `, rest);
+        } else {
+          lines[i] = `${indent}${kw} ${rest}`;
+        }
+      } else {
+        lines[i] = `${indent}${kw} ${rest}`;
+      }
+      continue;
+    }
+
+    // Standalone `END` line
+    if (/^END$/i.test(trimmed)) {
+      const nextIdx = findNextActiveNonBlank(i);
+      if (nextIdx >= 0 && /^(?:ELSE|ELSIF)\b/i.test(lines[nextIdx].trim())) {
+        consumed[i] = 1;
+      } else if (indent.length > 0) {
+        lines[i] = `${indent}END IF;`;
+      }
+      continue;
+    }
+
+    lines[i] = `${indent}${trimmed}`;
   }
 
-  // Handle single-line IF without BEGIN: `IF condition\n    [RETURN QUERY ]SELECT`
-  for (let i = 0; i + 1 < lines.length; i++) {
-    if (!/^[ \t]+(?:RETURN QUERY\s+SELECT|SELECT)\b/i.test(lines[i + 1])) continue;
-    const ifMatch = /\bIF\s+/i.exec(lines[i]);
-    if (!ifMatch) continue;
-    const cond = lines[i].slice(ifMatch.index + ifMatch[0].length).trimEnd();
-    if (cond.length > 0 && !/\bTHEN$/i.test(cond)) {
-      lines[i] = `${lines[i].slice(0, ifMatch.index)}IF ${cond} THEN`;
-    }
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!consumed[i]) out.push(lines[i]);
   }
-
-  let out = lines.join('\n');
-
-  // END that's followed by ELSE or ELSIF → just remove the END (disjoint `[ \t]*\n[ \t]*`)
-  out = out.replace(/\bEND[ \t]*\n[ \t]*(ELSE|ELSIF)\b/gi, '$1');
-
-  // Lines with just END → END IF;
-  out = out.replace(/^([ \t]+)END[ \t]*$/gim, '$1END IF;');
-
-  return out;
+  return out.join('\n');
 }
 
 /**
@@ -1686,6 +1956,7 @@ function convertRowcountIfBlock(sql: string): string {
       const rest = lines.slice(i + 1);
       const found = findBaseTableReturnSelect(rest);
       if (found && isUnbracedEmptyResultIfElse(rest, found.Index)) {
+        ensureTrailingSemicolon(result);
         result.push(...BuildRowcountReturnBlock(found.Select));
         i = i + 1 + found.Index + 1;
         continue;
@@ -1713,6 +1984,8 @@ function convertRowcountIfBlock(sql: string): string {
       const viewMatch = blockText.match(/FROM\s+(__mj\."(vw\w+)")/i);
       const viewRef = viewMatch ? viewMatch[1] : null;
       const baseReturn = opType !== 'delete' && !viewRef ? findBaseTableReturnSelect(blockLines) : null;
+
+      ensureTrailingSemicolon(result);
 
       if (opType === 'delete') {
         // Delete pattern: SELECT NULL/p_ID AS "ID"

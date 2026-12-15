@@ -19,7 +19,7 @@ import type { IConversionRule, ConversionContext, StatementType } from './types.
 import { GAP_MARKER_UNPARSED } from './types.js';
 import {
   ConvertIdentifiers, RemoveNPrefix, ConvertCommonFunctions, QuotePascalCaseIdentifiers,
-  ConvertTopToLimit, TransformCodeOnly,
+  ConvertTopToLimit, TransformCodeOnly, NeedsHandAuthoring,
   CastBooleanInsertValues, ConvertBooleanLiteralComparisons,
 } from './ExpressionHelpers.js';
 import { ResolveType } from './TypeResolver.js';
@@ -85,6 +85,11 @@ export class DeclareDmlBlockRule implements IConversionRule {
       /\bRAISERROR\s*\(\s*N?'([^']*)'\s*,\s*\d+\s*,\s*\d+\s*\)\s*;?/gi,
       "RAISE EXCEPTION '$1';"
     );
+
+    // Convert T-SQL THROW → RAISE EXCEPTION (or gap marker for bare/unconvertible THROW)
+    // BEFORE PascalCase quoting and single-statement IF conversion so `IF cond THROW ...;`
+    // becomes `IF cond RAISE EXCEPTION ...;` and then `IF cond THEN RAISE EXCEPTION ...; END IF;`.
+    result = this.convertThrow(result);
 
     // Convert PRINT → RAISE NOTICE. PL/pgSQL has no PRINT statement; left alone it
     // would be mangled into a quoted identifier ("PRINT") by the PascalCase pass below.
@@ -199,8 +204,22 @@ export class DeclareDmlBlockRule implements IConversionRule {
           const rawVarList = sql.slice(bodyStart, consumedSemi ? endPos - 1 : endPos);
           const cleanedVarList = this.stripCommentsOutsideStrings(rawVarList).trim();
           const vars = this.splitTopLevel(cleanedVarList, ',').map(v => v.trim()).filter(Boolean);
-          const converted = vars.map(v => this.convertDeclareItem(v, indent));
-          out += `${indent}DECLARE\n${converted.join('\n')}`;
+          const declLines: string[] = [];
+          const bodyAssignments: string[] = [];
+          for (const v of vars) {
+            const { declLine, bodyAssignment } = this.convertDeclareItem(v, indent);
+            declLines.push(declLine);
+            if (bodyAssignment) bodyAssignments.push(bodyAssignment);
+          }
+          out += `${indent}DECLARE\n${declLines.join('\n')}`;
+          if (bodyAssignments.length > 0) {
+            out += `\n${bodyAssignments.join('\n')}`;
+          }
+          // If another statement follows on the same line after `;`, start it on a new line
+          // so downstream line-anchored passes (`convertSingleStatementIf`, `wrapInDoBlock`) see it.
+          if (consumedSemi && endPos < sql.length && !/^[ \t]*(?:--|\r?\n|$)/.test(sql.slice(endPos))) {
+            out += '\n';
+          }
           i = endPos;
           continue;
         }
@@ -215,7 +234,8 @@ export class DeclareDmlBlockRule implements IConversionRule {
   /**
    * Find the end of a T-SQL `DECLARE ...` statement starting right after `DECLARE`.
    * Terminates at a top-level `;`, or at a newline when paren depth is 0, not inside a string,
-   * the line does not end with a trailing comma, and the next non-blank line does not start with `@`.
+   * the line does not end with a trailing comma or `=`, and the next non-blank line does not
+   * start with `@` or `=`.
    */
   private findDeclareStatementEnd(sql: string, start: number): { endPos: number; consumedSemi: boolean } {
     let depth = 0;
@@ -257,7 +277,11 @@ export class DeclareDmlBlockRule implements IConversionRule {
       }
       if (c === '\n' && depth === 0) {
         const trimmedLine = lineCode.trim();
-        const continues = trimmedLine === '' || trimmedLine.endsWith(',') || this.nextNonBlankStartsWithAt(sql, i + 1);
+        const continues =
+          trimmedLine === '' ||
+          trimmedLine.endsWith(',') ||
+          trimmedLine.endsWith('=') ||
+          this.nextNonBlankContinuesDeclare(sql, i + 1);
         if (!continues) {
           return { endPos: i, consumedSemi: false };
         }
@@ -271,8 +295,11 @@ export class DeclareDmlBlockRule implements IConversionRule {
     return { endPos: sql.length, consumedSemi: false };
   }
 
-  /** True when the next non-blank, non-comment line after `from` begins with `@` (multi-line DECLARE). */
-  private nextNonBlankStartsWithAt(sql: string, from: number): boolean {
+  /**
+   * True when the next non-blank, non-comment line after `from` begins with `@` (multi-line
+   * variable list) or `=` (initializer placed on the next line).
+   */
+  private nextNonBlankContinuesDeclare(sql: string, from: number): boolean {
     let i = from;
     while (i < sql.length) {
       if (sql[i] === ' ' || sql[i] === '\t' || sql[i] === '\r' || sql[i] === '\n') { i++; continue; }
@@ -286,7 +313,7 @@ export class DeclareDmlBlockRule implements IConversionRule {
         i = close < 0 ? sql.length : close + 2;
         continue;
       }
-      return sql[i] === '@';
+      return sql[i] === '@' || sql[i] === '=';
     }
     return false;
   }
@@ -325,8 +352,17 @@ export class DeclareDmlBlockRule implements IConversionRule {
     return out;
   }
 
-  /** Convert one `@var TYPE[ = expr]` DECLARE item to its PL/pgSQL declaration line. */
-  private convertDeclareItem(item: string, indent: string): string {
+  /**
+   * Convert one `@var TYPE[ = expr]` DECLARE item to its PL/pgSQL declaration line plus an
+   * optional body assignment when the initializer is a parenthesized scalar subquery.
+   *
+   * Scalar-subquery initializers (`DECLARE @ParentID UNIQUEIDENTIFIER = (SELECT ...);`) are
+   * split into `v_ParentID UUID;` in the `DECLARE` section and `v_ParentID := (SELECT ...);`
+   * in the `BEGIN` body so execution order matches T-SQL (after any preceding DML or temp-table
+   * setup) and the subquery passes cleanly through all downstream identifier/variable passes
+   * (#5567 item 5).
+   */
+  private convertDeclareItem(item: string, indent: string): { declLine: string; bodyAssignment: string | null } {
     const eq = this.indexOfTopLevelEquals(item);
     const decl = eq >= 0 ? item.slice(0, eq).trim() : item;
     const init = eq >= 0 ? item.slice(eq + 1).trim() : null;
@@ -335,18 +371,37 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // The declaration is dropped and a marker left in its place. Emitted via the shared
     // GAP_MARKER_UNPARSED (identical text) so `convertFile`'s gap scan and this emitter
     // cannot drift — a drifted marker is an uncounted gap, i.e. issue #3857 again.
-    if (!m) return `${indent}  ${GAP_MARKER_UNPARSED}: ${item}`;
+    if (!m || (eq >= 0 && !init)) {
+      return { declLine: `${indent}  ${GAP_MARKER_UNPARSED}: ${item}`, bodyAssignment: null };
+    }
 
     const pgType = ResolveType(m[2].replace(/"/g, '').trim());
-    if (!init) return `${indent}v_${m[1]} ${pgType};`;
+    if (!init) {
+      return { declLine: `${indent}v_${m[1]} ${pgType};`, bodyAssignment: null };
+    }
 
-    // The initializer is an expression the block's other passes never see — the whole item used
-    // to be dropped, so nothing downstream had to handle it. `SELECT TOP n` is the case that bites:
-    // left verbatim it reaches PG as `syntax error at or near "n"`. convertTopToLimit puts LIMIT on
-    // its own line, which would split this declaration across lines and break the line-based
-    // DECLARE-section split below, so the result is folded back onto one line.
-    const pgInit = ConvertTopToLimit(init).replace(/\s*\n\s*/g, ' ');
-    return `${indent}v_${m[1]} ${pgType} := ${pgInit};`;
+    // `SELECT TOP n` inside an initializer must become `LIMIT n`, and newlines outside strings
+    // are folded onto one line so declarations and assignments stay intact in wrapInDoBlock.
+    const pgInit = TransformCodeOnly(ConvertTopToLimit(init), (code) => code.replace(/\s*\n\s*/g, ' ')).trim();
+
+    if (this.isScalarSubquery(init)) {
+      return {
+        declLine: `${indent}v_${m[1]} ${pgType};`,
+        bodyAssignment: `${indent}v_${m[1]} := ${pgInit};`,
+      };
+    }
+
+    return { declLine: `${indent}v_${m[1]} ${pgType} := ${pgInit};`, bodyAssignment: null };
+  }
+
+  /** True when `init` is a parenthesized scalar subquery such as `(SELECT ...)` or `(WITH ... SELECT ...)`. */
+  private isScalarSubquery(init: string): boolean {
+    const trimmed = init.trim();
+    if (!trimmed.startsWith('(') || !trimmed.endsWith(')')) return false;
+    const close = DeclareDmlBlockRule.findCloseParen(trimmed, 0);
+    if (close !== trimmed.length - 1) return false;
+    const inner = DeclareDmlBlockRule.stripBalancedOuterParens(trimmed);
+    return /^(?:SELECT|WITH)\b/i.test(inner);
   }
 
   /**
@@ -408,6 +463,231 @@ export class DeclareDmlBlockRule implements IConversionRule {
    */
   private convertVariableRefs(sql: string): string {
     return TransformCodeOnly(sql, (code) => code.replace(/@(\w+)/g, 'v_$1'));
+  }
+
+  /**
+   * Convert T-SQL `THROW <error_number>, <message>, <state>` to PL/pgSQL
+   * `RAISE EXCEPTION '%', <message>;` (code only; strings, double-quoted identifiers,
+   * and comments are untouched).
+   *
+   * Bare rethrow (`THROW;`) and any unconvertible `THROW` shape emit
+   * `NeedsHandAuthoring('THROW', ...)` so raw T-SQL `THROW` never leaks into
+   * PostgreSQL output with 0 gaps (#5567 item 5).
+   */
+  private convertThrow(sql: string): string {
+    if (!/\bTHROW\b/i.test(sql)) return sql;
+
+    let out = '';
+    let i = 0;
+
+    while (i < sql.length) {
+      // Skip -- line comments verbatim
+      if (sql[i] === '-' && sql[i + 1] === '-') {
+        const end = sql.indexOf('\n', i);
+        const stop = end < 0 ? sql.length : end + 1;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
+      }
+      // Skip /* block comments */ verbatim
+      if (sql[i] === '/' && sql[i + 1] === '*') {
+        const end = sql.indexOf('*/', i + 2);
+        const stop = end < 0 ? sql.length : end + 2;
+        out += sql.slice(i, stop);
+        i = stop;
+        continue;
+      }
+      // Skip single-quoted strings verbatim
+      if (sql[i] === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === "'") {
+            if (sql[j + 1] === "'") { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+      // Skip double-quoted identifiers verbatim
+      if (sql[i] === '"') {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === '"') {
+            if (sql[j + 1] === '"') { j += 2; continue; }
+            j++;
+            break;
+          }
+          j++;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      // Match keyword THROW at a statement position (not part of an identifier, column ref, or function call)
+      if (this.isThrowStatementAt(sql, i)) {
+        const argStart = i + 5;
+        const { endPos, consumedSemi } = this.findThrowStatementEnd(sql, argStart);
+        const rawStmt = sql.slice(i, endPos).trimEnd();
+        const rawArgs = sql.slice(argStart, consumedSemi ? endPos - 1 : endPos);
+        const cleanedArgs = this.stripCommentsOutsideStrings(rawArgs).trim();
+
+        const converted = this.convertThrowStatement(cleanedArgs);
+        if (converted) {
+          out += converted;
+        } else {
+          const reason = cleanedArgs === ''
+            ? 'bare THROW (rethrow) has no direct PL/pgSQL equivalent outside an EXCEPTION handler'
+            : 'unconvertible T-SQL THROW shape requires manual PL/pgSQL RAISE EXCEPTION authoring';
+          const needsNewline = out.length > 0 && !out.endsWith('\n') && !/^[ \t]*$/.test(out.slice(out.lastIndexOf('\n') + 1));
+          out += (needsNewline ? '\n' : '') + NeedsHandAuthoring('THROW', reason, rawStmt).trimEnd();
+        }
+        i = endPos;
+        continue;
+      }
+
+      out += sql[i++];
+    }
+
+    return out;
+  }
+
+  /** True when `sql` has a standalone `THROW` statement keyword starting at index `i`. */
+  private isThrowStatementAt(sql: string, i: number): boolean {
+    if (!/^THROW(?![\w"])/i.test(sql.slice(i, i + 6))) return false;
+    if (i > 0 && /[\w."]/.test(sql[i - 1])) return false;
+
+    // Look back past horizontal whitespace to ensure THROW is not an operand or qualified identifier
+    let p = i - 1;
+    while (p >= 0 && (sql[p] === ' ' || sql[p] === '\t')) p--;
+    if (p >= 0 && /[.,(=+\-*/<>]/.test(sql[p])) return false;
+
+    // Look ahead past horizontal whitespace to ensure THROW is not a column/function call (e.g. THROW(...) or THROW = ...)
+    let n = i + 5;
+    while (n < sql.length && (sql[n] === ' ' || sql[n] === '\t')) n++;
+    if (n < sql.length && (sql[n] === '(' || sql[n] === '=' || sql[n] === '.')) return false;
+
+    return true;
+  }
+
+  /**
+   * Find the end of a T-SQL `THROW ...` statement starting right after `THROW`.
+   * Terminates at `;` (depth 0), `\n` (depth 0, unless line ends with `,`), `END`/`ELSE` (depth 0), or EOF.
+   */
+  private findThrowStatementEnd(sql: string, start: number): { endPos: number; consumedSemi: boolean } {
+    let depth = 0;
+    let inStr = false;
+    let i = start;
+    let lineCode = '';
+
+    while (i < sql.length) {
+      const c = sql[i];
+      if (inStr) {
+        lineCode += c;
+        if (c === "'") {
+          if (sql[i + 1] === "'") { lineCode += sql[++i]; }
+          else { inStr = false; }
+        }
+        i++;
+        continue;
+      }
+      if (c === '-' && sql[i + 1] === '-') {
+        const nl = sql.indexOf('\n', i);
+        i = nl < 0 ? sql.length : nl;
+        continue;
+      }
+      if (c === '/' && sql[i + 1] === '*') {
+        const close = sql.indexOf('*/', i + 2);
+        i = close < 0 ? sql.length : close + 2;
+        continue;
+      }
+      if (c === "'") {
+        inStr = true;
+        lineCode += c;
+        i++;
+        continue;
+      }
+      if (c === '(') { depth++; lineCode += c; i++; continue; }
+      if (c === ')') { depth--; lineCode += c; i++; continue; }
+      if (c === ';' && depth === 0) {
+        return { endPos: i + 1, consumedSemi: true };
+      }
+      if (c === '\n' && depth === 0) {
+        const trimmedLine = lineCode.trim();
+        if (trimmedLine.endsWith(',')) {
+          lineCode = '';
+          i++;
+          continue;
+        }
+        return { endPos: i, consumedSemi: false };
+      }
+      if (depth === 0) {
+        const prevIsWord = i > start && /\w/.test(sql[i - 1]);
+        if (!prevIsWord && /^(?:END|ELSE)\b/i.test(sql.slice(i))) {
+          // Backtrack before preceding whitespace so spacing before END/ELSE is preserved
+          let endPos = i;
+          while (endPos > start && (sql[endPos - 1] === ' ' || sql[endPos - 1] === '\t')) endPos--;
+          return { endPos, consumedSemi: false };
+        }
+      }
+      if (c !== '\r') lineCode += c;
+      i++;
+    }
+    return { endPos: sql.length, consumedSemi: false };
+  }
+
+  /**
+   * Convert the argument list of a 3-arg `THROW <err_num>, <msg>, <state>` to
+   * `RAISE EXCEPTION '%', <msg>;`, or return `null` when bare or unconvertible.
+   */
+  private convertThrowStatement(cleanedArgs: string): string | null {
+    if (!cleanedArgs) return null;
+    const args = this.splitTopLevel(cleanedArgs, ',').map(a => a.trim());
+    if (args.length !== 3) return null;
+
+    const [errNum, msg, state] = args;
+    const validIntOrVar = /^(?:\d+|v_\w+)$/i;
+    if (!validIntOrVar.test(errNum) || !validIntOrVar.test(state)) return null;
+    if (!msg) return null;
+
+    // Reject T-SQL-only error/formatting functions that have no direct PG equivalent in a DO block
+    const codeOnly = TransformCodeOnly(msg, (code) => code);
+    if (/\b(?:FORMATMESSAGE|ERROR_MESSAGE|ERROR_NUMBER|ERROR_SEVERITY|ERROR_STATE|ERROR_LINE|ERROR_PROCEDURE)\s*\(/i.test(
+      this.stripSingleQuotedStrings(codeOnly)
+    )) {
+      return null;
+    }
+
+    const pgMsg = TransformCodeOnly(msg, (code) => code.replace(/\+/g, '||')).trim();
+    if (!pgMsg) return null;
+    return `RAISE EXCEPTION '%', ${pgMsg};`;
+  }
+
+  /** Replace single-quoted string contents with empty quotes so keyword checks ignore string text. */
+  private stripSingleQuotedStrings(sql: string): string {
+    let out = '';
+    let i = 0;
+    while (i < sql.length) {
+      if (sql[i] === "'") {
+        i++;
+        while (i < sql.length) {
+          if (sql[i] === "'") {
+            if (sql[i + 1] === "'") { i += 2; continue; }
+            i++;
+            break;
+          }
+          i++;
+        }
+        out += "''";
+        continue;
+      }
+      out += sql[i++];
+    }
+    return out;
   }
 
   /**
@@ -727,7 +1007,10 @@ export class DeclareDmlBlockRule implements IConversionRule {
     // This is tricky — need to be careful not to break nested blocks. The trailing
     // `\s*$` alternative catches an END that closes the whole block (no newline after
     // it) — common when the IF block is the last statement of the batch.
-    result = result.replace(/\bEND\b\s*(?=\s*\n\s*(?:--|UPDATE|DELETE|INSERT|$)|\s*$)/gi, 'END IF;');
+    result = result.replace(
+      /\bEND\b[ \t]*;?(?=[ \t]*\r?\n\s*(?:--|UPDATE|DELETE|INSERT|IF|SELECT|RAISE|EXECUTE|RETURN|DECLARE|CREATE|DROP|ALTER|MERGE|END|v_|$)|\s*$)/gi,
+      'END IF;',
+    );
     return result;
   }
 
@@ -737,30 +1020,36 @@ export class DeclareDmlBlockRule implements IConversionRule {
     const declareLines: string[] = [];
     const bodyLines: string[] = [];
     let inDeclare = false;
-    let pastDeclare = false;
+    let seenBody = false;
 
     for (const line of lines) {
       const trimmed = line.trim();
-      if (!pastDeclare && /^DECLARE\b/i.test(trimmed)) {
+      if (/^DECLARE$/i.test(trimmed)) {
         inDeclare = true;
-        // Don't add the DECLARE keyword, it's part of the DO $$ structure
+        // Don't add the DECLARE keyword, it's part of the DO $mj$ structure
         continue;
       }
-      if (inDeclare && !pastDeclare) {
+      if (inDeclare) {
         // A declaration is `v_name TYPE[ := default];` — the token after the name is a
-        // type. `v_name := expr;` is a body assignment (from T-SQL `SET @name = expr`)
-        // and must NOT be pulled into the DECLARE section, where it has no type and
-        // would be a syntax error.
-        if (trimmed.match(/^v_\w+\s+(?!:=)/i) || trimmed.startsWith('--')) {
+        // type. `v_name := expr;` is a body assignment (from T-SQL `SET @name = expr` or
+        // a scalar-subquery DECLARE initializer) and must NOT be pulled into the DECLARE
+        // section, where it has no type and would be a syntax error.
+        if (trimmed.match(/^v_\w+\s+(?!:=)/i) || trimmed.startsWith(GAP_MARKER_UNPARSED)) {
+          declareLines.push('  ' + trimmed);
+          continue;
+        }
+        // Preserve comments inside the leading DECLARE section before any body statement.
+        if (!seenBody && trimmed.startsWith('--')) {
           declareLines.push('  ' + trimmed);
           continue;
         }
         // A blank line inside the DECLARE section is formatting, not its end.
         if (!trimmed) continue;
-        // End of DECLARE section
-        pastDeclare = true;
+        // End of this DECLARE section; fall through to emit the line into the body.
+        inDeclare = false;
       }
       if (trimmed) {
+        seenBody = true;
         bodyLines.push('  ' + trimmed);
       }
     }

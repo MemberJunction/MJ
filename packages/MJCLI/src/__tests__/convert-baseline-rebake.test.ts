@@ -3,7 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import MigrateConvert, {
+  BAKE_ENTITY_NOT_FOUND_KIND,
   CaptureEntityForBake,
+  CollectMissingBakeEntities,
+  DecideConvertWrite,
   DiscoverSiblingBaselines,
   FilterPreBaselineMigrations,
   FindLatestBaselineAcrossEras,
@@ -11,6 +14,7 @@ import MigrateConvert, {
   ValidateTranspileTimeout,
 } from '../commands/migrate/convert.js';
 import MigrateRebake, {
+  DecideRebakeOutcome,
   DecideRebakeWrites,
   FindLatestPgBaselineFloor,
 } from '../commands/migrate/rebake.js';
@@ -100,15 +104,16 @@ describe('Multi-era baseline discovery (#3345 item 1)', () => {
       fs.writeFileSync(path.join(v6, 'V202608041347__v6.1.x__Feature.sql'), '-- v6');
 
       const all = DiscoverSiblingBaselines(v6);
-      expect(all.map((b) => b.file)).toEqual([
+      expect(all.map((b) => b.File)).toEqual([
         'B202602151200__v5.0__Baseline.sql',
         'B202607091514__v5.46.x__Baseline.sql',
       ]);
 
       const latest = FindLatestBaselineAcrossEras(v6);
-      expect(latest?.file).toBe('B202607091514__v5.46.x__Baseline.sql');
-      expect(latest?.fullPath).toBe(path.join(v5, 'B202607091514__v5.46.x__Baseline.sql'));
-      expect(latest?.version).toBe('202607091514');
+      expect(latest?.Dir).toBe(v5);
+      expect(latest?.File).toBe('B202607091514__v5.46.x__Baseline.sql');
+      expect(latest?.FullPath).toBe(path.join(v5, 'B202607091514__v5.46.x__Baseline.sql'));
+      expect(latest?.Version).toBe('202607091514');
     });
   });
 
@@ -125,8 +130,10 @@ describe('Multi-era baseline discovery (#3345 item 1)', () => {
       fs.writeFileSync(path.join(v10, 'B202701011200__v10.0__Baseline.sql'), '-- v10');
 
       const latestFromV5 = FindLatestBaselineAcrossEras(v5);
-      expect(latestFromV5?.file).toBe('B202701011200__v10.0__Baseline.sql');
-      expect(latestFromV5?.dir).toBe(v10);
+      expect(latestFromV5?.File).toBe('B202701011200__v10.0__Baseline.sql');
+      expect(latestFromV5?.Dir).toBe(v10);
+      expect(latestFromV5?.FullPath).toBe(path.join(v10, 'B202701011200__v10.0__Baseline.sql'));
+      expect(latestFromV5?.Version).toBe('202701011200');
     });
   });
 
@@ -243,7 +250,7 @@ describe('CaptureEntityForBake (#6252 item 3)', () => {
     expect(result.sql).toContain('vwNewTables');
   });
 
-  it('(c) miss -> refresh -> still missing: warns and returns empty CapturedEntitySQL without throwing', async () => {
+  it('(c) miss -> refresh -> still missing: warns and returns Missing: true without throwing', async () => {
     const refreshMetadata = vi.fn(async () => {});
     const warn = vi.fn();
     const capture = vi.fn(async () => ({
@@ -265,7 +272,83 @@ describe('CaptureEntityForBake (#6252 item 3)', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toContain('MJ: Deferred Entity');
     expect(warn.mock.calls[0][0]).toContain('migrate rebake');
-    expect(result).toEqual({ sql: '', permissionsSQL: '' });
+    expect(result).toEqual({ sql: '', permissionsSQL: '', Missing: true });
+  });
+});
+
+describe('Missing-entity bake gap surfacing (#6252 item 3)', () => {
+  it('DecideConvertWrite treats a baked migration with BAKE-ENTITY-NOT-FOUND as a gap and writes .needs-hand', () => {
+    const decision = DecideConvertWrite(
+      {
+        status: 'converted',
+        mode: 'baked',
+        unhandled: [{ kind: BAKE_ENTITY_NOT_FOUND_KIND, snippet: 'MJ: Deferred Entity' }],
+      },
+      true,
+    );
+    expect(decision).toEqual({ isGap: true, writeAsNeedsHand: true, haltBake: false });
+  });
+
+  it('DecideConvertWrite treats a baked migration with MissingEntities as a gap even without unhandled entries', () => {
+    const decision = DecideConvertWrite(
+      {
+        status: 'converted',
+        mode: 'baked',
+        unhandled: [],
+        MissingEntities: ['MJ: Deferred Entity'],
+      },
+      true,
+    );
+    expect(decision).toEqual({ isGap: true, writeAsNeedsHand: true, haltBake: false });
+  });
+
+  it('CollectMissingBakeEntities prefers MissingEntities and falls back to BAKE-ENTITY-NOT-FOUND unhandled entries', () => {
+    expect(
+      CollectMissingBakeEntities({
+        unhandled: [{ kind: BAKE_ENTITY_NOT_FOUND_KIND, snippet: 'Entity "MJ: Deferred" missing' }],
+        MissingEntities: ['MJ: Deferred', 'MJ: Deferred'],
+      }),
+    ).toEqual(['MJ: Deferred']);
+
+    expect(
+      CollectMissingBakeEntities({
+        unhandled: [
+          { kind: 'OTHER', snippet: 'ignore me' },
+          { kind: BAKE_ENTITY_NOT_FOUND_KIND, snippet: 'MJ: Missing Widget' },
+        ],
+      }),
+    ).toEqual(['MJ: Missing Widget']);
+  });
+
+  it('DecideRebakeOutcome preserves committed file and reports missing entities instead of writing an incomplete bake', () => {
+    const fromField = DecideRebakeOutcome({
+      mode: 'baked',
+      unhandled: [{ kind: BAKE_ENTITY_NOT_FOUND_KIND, snippet: 'MJ: Deferred Entity' }],
+      MissingEntities: ['MJ: Deferred Entity'],
+    });
+    expect(fromField).toEqual({
+      Action: 'preserve-missing-entities',
+      MissingEntities: ['MJ: Deferred Entity'],
+    });
+
+    const fromUnhandledOnly = DecideRebakeOutcome({
+      mode: 'baked',
+      unhandled: [{ kind: BAKE_ENTITY_NOT_FOUND_KIND, snippet: 'MJ: Orphan Entity' }],
+    });
+    expect(fromUnhandledOnly).toEqual({
+      Action: 'preserve-missing-entities',
+      MissingEntities: ['MJ: Orphan Entity'],
+    });
+
+    expect(DecideRebakeOutcome({ mode: 'baked', unhandled: [] })).toEqual({
+      Action: 'write',
+      MissingEntities: [],
+    });
+
+    expect(DecideRebakeOutcome({ mode: 'preserved', unhandled: [] })).toEqual({
+      Action: 'preserve-gap',
+      MissingEntities: [],
+    });
   });
 });
 
