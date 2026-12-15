@@ -659,13 +659,14 @@ describe('dependency security in this repository', () => {
         const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'renovate.yml'), 'utf8');
         const steps = workflow.slice(workflow.indexOf('\n    steps:\n')).split(/\n {6}- name: /).slice(1);
         const named = (name) => steps.findIndex((step) => step.startsWith(`${name}\n`));
+        const bucket = named("Name this week's package cache");
         const restore = named("Restore Renovate's package cache");
         const handOver = named('Hand the cache folder to the Renovate container');
         const run = named('Run Renovate');
         const takeBack = named('Take the cache folder back');
         const save = named("Save Renovate's package cache");
-        expect([restore, handOver, run, takeBack, save].every((index) => index >= 0), 'all five steps exist').toBe(true);
-        expect([restore, handOver, run, takeBack, save]).toEqual([restore, restore + 1, restore + 2, restore + 3, restore + 4]);
+        expect([bucket, restore, handOver, run, takeBack, save].every((index) => index >= 0), 'all six steps exist').toBe(true);
+        expect([bucket, restore, handOver, run, takeBack, save]).toEqual([0, 1, 2, 3, 4, 5].map((offset) => bucket + offset));
         // Only the package cache: the rest of /tmp/renovate holds the clone, .npmrc files and
         // package manager stores, which must not reach a cache other workflows can read.
         const folder = '/tmp/renovate/cache/renovate/renovate-cache-v1';
@@ -676,19 +677,30 @@ describe('dependency security in this repository', () => {
         // The Renovate image runs as user 12021 and gets /tmp from the runner.
         expect(steps[handOver]).toContain('sudo chown -R 12021:0 /tmp/renovate');
         expect(steps[takeBack]).toContain(`sudo chown -R "$(id -u):$(id -g)" ${folder}`);
+        // The folder does not exist when a step before the hand-over failed.
+        expect(steps[takeBack]).toContain(`if [ -d ${folder} ]; then`);
         // A cache key cannot be overwritten, so every run saves under its own key and restores
         // the newest earlier one by prefix. The save runs after a failed Renovate step too: what
         // that run did fetch spares the next one.
-        const key = 'key: renovate-package-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}';
+        //
+        // The prefix carries the ISO week, and the restore falls back only within it. Each run
+        // hands its whole folder to the next, so without a reset whatever a killed run left
+        // behind would be carried forward for good. A fallback to the bare
+        // "renovate-package-cache-v1-" prefix would reach last week's cache and undo the reset.
+        expect(steps[bucket]).toContain('id: package-cache');
+        expect(steps[bucket]).toContain('echo "prefix=renovate-package-cache-v1-$(date -u +%G-W%V)-" >> "$GITHUB_OUTPUT"');
+        const key = 'key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}';
         expect(steps[restore]).toContain(key);
         expect(steps[save]).toContain(key);
-        expect(steps[restore]).toMatch(/restore-keys: \|\n {12}renovate-package-cache-v1-\n/);
+        expect(steps[restore]).toMatch(/restore-keys: \|\n {12}\$\{\{ steps\.package-cache\.outputs\.prefix \}\}\n/);
+        expect(steps[restore].match(/renovate-package-cache/g)).toBeNull();
         expect(steps[save]).not.toContain('restore-keys');
         const condition = 'if: ${{ !cancelled() }}';
         expect(steps[takeBack]).toContain(condition);
         expect(steps[save]).toContain(condition);
-        // A cache problem must never stop Renovate from running.
+        // A cache problem must never stop Renovate from running, or turn a good run red.
         expect(steps[restore]).toContain('continue-on-error: true');
+        expect(steps[takeBack]).toContain('continue-on-error: true');
         expect(steps[save]).toContain('continue-on-error: true');
     });
 

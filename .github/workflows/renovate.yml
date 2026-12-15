@@ -26,6 +26,10 @@
 #         NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # optional read-only token for private npm scopes
 #
 # Pass only the needed secrets by name rather than using `secrets: inherit`.
+#
+# A caller also gets the package cache steps below, kept in its own repository's Actions cache.
+# The longer registry timeout is not part of this workflow: it is a hostRules entry in each
+# repository's renovate.json.
 
 name: Renovate
 
@@ -111,14 +115,24 @@ jobs:
       # A cache key cannot be overwritten, so each run saves under its own key and restores the
       # newest earlier one. The folder is small (about 20 MB for this repository), and GitHub
       # drops a cache nobody has read for seven days.
+      #
+      # The key carries the ISO week, so the first run of each week starts from nothing. Renovate
+      # removes expired entries and unused files when it exits normally, but a run that is killed
+      # skips that, and each run hands the whole folder to the next; the weekly reset bounds what
+      # can pile up. It costs little: an entry Renovate has not refreshed in seven days has
+      # expired anyway.
+      - name: Name this week's package cache
+        id: package-cache
+        run: echo "prefix=renovate-package-cache-v1-$(date -u +%G-W%V)-" >> "$GITHUB_OUTPUT"
+
       - name: Restore Renovate's package cache
         continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: /tmp/renovate/cache/renovate/renovate-cache-v1
-          key: renovate-package-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            renovate-package-cache-v1-
+            ${{ steps.package-cache.outputs.prefix }}
 
       # The action mounts /tmp into the container, and Renovate runs there as user 12021. A folder
       # this job created belongs to the runner's user, so Renovate could not write to it.
@@ -140,10 +154,15 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       # Saved even when Renovate failed or gave up part-way: what it did fetch spares the next
-      # run.
+      # run. The folder is missing when a step before the hand-over failed, and neither that nor
+      # a chown error may turn the job red: the cache is a convenience.
       - name: Take the cache folder back
         if: ${{ !cancelled() }}
-        run: sudo chown -R "$(id -u):$(id -g)" /tmp/renovate/cache/renovate/renovate-cache-v1
+        continue-on-error: true
+        run: |
+          if [ -d /tmp/renovate/cache/renovate/renovate-cache-v1 ]; then
+            sudo chown -R "$(id -u):$(id -g)" /tmp/renovate/cache/renovate/renovate-cache-v1
+          fi
 
       - name: Save Renovate's package cache
         if: ${{ !cancelled() }}
@@ -151,4 +170,4 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: /tmp/renovate/cache/renovate/renovate-cache-v1
-          key: renovate-package-cache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
