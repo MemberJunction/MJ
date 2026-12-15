@@ -504,3 +504,9 @@
 
 <!-- Generic User Impersonation Dialog ("View As User...") -->
 <mj-user-impersonation-dialog></mj-user-impersonation-dialog>
+
+<!-- Persistent Explorer-wide Floating PiP overlay for an active MJ Meet call -->
+<mj-meet-floating-pip
+  [Hidden]="IsViewingMeetCallTab"
+  (ReturnRequested)="OnReturnToMeetCall()">
+</mj-meet-floating-pip>

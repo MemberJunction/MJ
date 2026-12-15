@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T168 - Data Explorer Lists Management Operations and View Rehydration",
+    "Description": "Verifies the Data Explorer Lists tab (ListsBrowseResource): viewing lists with item counts and categories, creating a new list, opening a list detail view to add/remove records, filtering/searching/toggling Table, Card, and Hierarchy views, and checking list operations and view-linked list refresh controls.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Data Explorer -> Lists (http://localhost:4200/app/data-explorer/Lists). Wait patiently for Lists to load. Verify the Lists Command Studio header ('Lists', stat badge, '+ New List' button) and toolbar (search, Filters popover, Table/Card/Hierarchy view toggle). Click '+ New List' to create a new list named 'Regression Demo AI Models' targeting entity 'MJ: AI Models', save it, and verify it appears in the Lists hub with its entity badge and item count. Test searching for the list, opening the Filters popover, and toggling between Table, Card, and Hierarchy layouts. Open 'Regression Demo AI Models' (or an existing populated list if present) to inspect its list detail surface, verify adding or removing a record works cleanly, and verify any view-linked list refresh or list operations controls render without errors. Clean up by deleting the temporary 'Regression Demo AI Models' list if convenient, or leave the list detail view in a clean state. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Lists\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 40,\n  \"judgeValidationCriteria\": [\n    \"Data Explorer Lists tab renders with the Lists header, search box, Filters popover, and Table/Card/Hierarchy view toggle showing existing or newly created lists with entity badges and item counts\",\n    \"Creating a new list via '+ New List' succeeds and displays the list in the Lists hub\",\n    \"Switching between Table, Card, and Hierarchy view modes and filtering/searching updates the displayed lists cleanly\",\n    \"Opening a list renders its detail records and management/refresh controls cleanly with no error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 40,
+      "maxExecutionTime": 480000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 40
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,data-explorer,lists,crud,view-sync",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "9B9FB395-F603-4709-BD00-B9A39D6CB374"
+  }
+}

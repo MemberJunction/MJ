@@ -1,10 +1,12 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
-import type { LiveKitParticipantView } from '@memberjunction/livekit-room-core';
+import { SortRaisedHandsFIFO, type LiveKitParticipantView, type LiveKitRaisedHandEntry } from '@memberjunction/livekit-room-core';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 
-/** A side panel listing all participants with mic/video/role/quality indicators. Presentational. */
+/** A side panel listing participants and the chronological FIFO raise-hand queue. */
 @Component({
   selector: 'mj-livekit-participants-panel',
   standalone: true,
+  imports: [MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="lk-roster">
@@ -12,6 +14,45 @@ import type { LiveKitParticipantView } from '@memberjunction/livekit-room-core';
         <span><i class="fa-solid fa-users"></i> Participants ({{ Participants.length }})</span>
         <button type="button" class="lk-roster__close" aria-label="Close participants panel" title="Close participants panel" (click)="Close.emit()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       </header>
+      @if (RaisedHands.length > 0) {
+        <section class="lk-roster__hands" data-testid="raise-hand-queue">
+          <div class="lk-roster__hands-head">
+            <span><i class="fa-solid fa-hand" aria-hidden="true"></i> Raised Hands ({{ RaisedHands.length }})</span>
+            @if (IsHost) {
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="lower-all-hands"
+                (click)="LowerAllHands.emit()"
+              >
+                Lower All
+              </button>
+            }
+          </div>
+          <ol class="lk-roster__hands-list">
+            @for (hand of SortedRaisedHands; track hand.Identity; let idx = $index) {
+              <li class="lk-roster__hand-item" data-testid="raised-hand-entry">
+                <span class="lk-roster__hand-order">#{{ idx + 1 }}</span>
+                <span class="lk-roster__hand-name">{{ hand.DisplayName || hand.Identity }}</span>
+                @if (IsHost || hand.Identity === LocalIdentity) {
+                  <button
+                    type="button"
+                    mjButton
+                    Variant="flat"
+                    Size="sm"
+                    data-testid="lower-hand-btn"
+                    (click)="LowerHand.emit(hand.Identity)"
+                  >
+                    Lower
+                  </button>
+                }
+              </li>
+            }
+          </ol>
+        </section>
+      }
       <ul class="lk-roster__list">
         @for (p of Participants; track p.Identity) {
           <li class="lk-roster__item" [class.lk-roster__item--speaking]="p.IsSpeaking">
@@ -131,12 +172,62 @@ import type { LiveKitParticipantView } from '@memberjunction/livekit-room-core';
       .lk-roster__muted {
         color: var(--mj-status-error, #ef4444);
       }
+      .lk-roster__hands {
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--mj-border-subtle);
+        background: var(--mj-bg-surface-card);
+      }
+      .lk-roster__hands-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        margin-bottom: 6px;
+      }
+      .lk-roster__hands-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .lk-roster__hand-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.8rem;
+        color: var(--mj-text-primary);
+      }
+      .lk-roster__hand-order {
+        font-weight: 700;
+        color: var(--mj-brand-primary);
+      }
+      .lk-roster__hand-name {
+        flex: 1;
+      }
     `,
   ],
 })
 export class LiveKitParticipantsPanelComponent {
   /** The participants to list (typically local + remote). */
   @Input() public Participants: LiveKitParticipantView[] = [];
+  /** Chronological FIFO raise-hand queue (`mj.handRaised`). */
+  @Input() public RaisedHands: LiveKitRaisedHandEntry[] = [];
+  /** Chronological FIFO view of raised hands. */
+  public get SortedRaisedHands(): LiveKitRaisedHandEntry[] {
+    return SortRaisedHandsFIFO(this.RaisedHands);
+  }
+  /** Identity of the local participant (permitted to lower their own hand). */
+  @Input() public LocalIdentity: string | null = null;
+  /** Whether the local participant holds host moderation privileges. */
+  @Input() public IsHost = false;
+  /** Emits when lowering one hand (own or host-moderated). */
+  @Output() public LowerHand = new EventEmitter<string>();
+  /** Emits when host clears all raised hands. */
+  @Output() public LowerAllHands = new EventEmitter<void>();
   /** Emits when the user closes the panel. */
   @Output() public Close = new EventEmitter<void>();
 

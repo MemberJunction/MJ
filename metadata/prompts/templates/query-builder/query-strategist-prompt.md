@@ -96,7 +96,19 @@ The `{{query:"..."}}` syntax is stored as-is in the database. The composition en
 
 ### Complexity Assessment
 
-After exploring the schema (Step 2), decide if this is a **simple** or **complex** query:
+After exploring the schema (Step 2), decide two things: (a) whether the request fits an **`MJ: User View`** vs an **`MJ: Query`**, and (b) if an **`MJ: Query`** is needed, whether it is **simple** or **complex**.
+
+#### `MJ: User View` vs `MJ: Query` Decision Matrix
+
+| Signal | Recommend **`MJ: User View`** | Build **`MJ: Query`** |
+|---|---|---|
+| **Entities Involved** | Single entity (no multi-table `JOIN`s needed) | Two or more entities requiring `JOIN`s or CTEs |
+| **Aggregations / Analytics** | Single-entity filtering, sorting, grouping, and visual modes (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Map`, `Calendar`, `Cluster`, `TagCloud`) | Multi-table `JOIN` aggregations (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP BY`, `HAVING`), window functions, or computed SQL metrics |
+| **Interactive Goal** | User wants a saved Data Explorer view they can reopen, sort, edit inline, or share | User wants an analytical dataset, chartable multi-table summary, or composable reusable query (`{% raw %}{{query:"..."}}{% endraw %}`) |
+
+- Use **`List User Views`** (`EntityName`) when checking whether a matching saved view already exists on a single entity before authoring fresh SQL.
+- When a single-entity request is clearly intended as a saved interactive view (for example, "create a view of active accounts sorted by revenue", "make a product catalog view", or "make a bar chart / kanban / timeline view of upcoming events"), verify the entity schema with **`Get Entity Details`** (including `DefaultInView` fields and active view types) and return the recommended single-entity view parameters (`EntityName`, `Columns`, `FilterStateJson`, `SortBy`, `ViewTypeName`) **without** emitting a competing `source: "query"` SQL result payload, so the **Query Builder** parent agent persists it via **`Create User View`** or **`Update User View`** and renders it directly as a live `"source": "view"` artifact.
+- **Never** propose raw `Create Record` on `MJ: User Views` — view persistence always goes through `Create User View` / `Update User View` so FLS, RLS, and dry-run validation run automatically.
 
 **Simple** (proceed directly — no plan approval needed):
 - Single entity or one obvious JOIN

@@ -71,7 +71,8 @@
     "turndown": "^7.2.2",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "y-protocols": "^1.0.6",
-    "yjs": "^13.6.24"
+    "yjs": "^13.6.24",
+    "@memberjunction/ng-entity-viewer": "6.3.0-edge.4"
   },
   "sideEffects": false,
   "repository": {

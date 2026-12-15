@@ -34,6 +34,7 @@ graph TD
 - **Authentication integration**: Works with any `MJAuthBase` provider (MSAL, Auth0, etc.)
 - **Workspace initialization**: Delegates GraphQL setup, metadata loading, and user validation to `WorkspaceInitializerService`
 - **OAuth callback handling**: Conditional rendering for OAuth callback routes
+- **Standalone guest & unauthenticated routes (`STANDALONE_ROUTE_PATHS`)**: Bypass the full Explorer shell and login gate for `/oauth/callback`, `/office/connect`, `/guest/artifact`, `/meet` (`/meet/:code`), and `/guest/meet`, forwarding runtime `environment.GRAPHQL_URI` via `GUEST_MEETING_ENDPOINT_CONFIG` for separate-origin and subpath deployments
 - **Error classification**: Handles no-roles, no-access, token-expired, and network errors with user-friendly messages
 - **Auth retry**: Automatic one-time retry for expired tokens
 - **System validation banner**: Displays startup configuration warnings

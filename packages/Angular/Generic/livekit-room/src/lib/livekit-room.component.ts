@@ -5,6 +5,7 @@ import {
   Component,
   ElementRef,
   EventEmitter,
+  HostListener,
   Input,
   NgZone,
   OnChanges,
@@ -17,27 +18,48 @@ import {
   InjectionToken,
 } from '@angular/core';
 import {
+  DEFAULT_GALLERY_PAGE_SIZE,
+  GALLERY_PAGE_SIZES,
+  IsAgentStateTopic,
+  IsChatTopic,
+  IsReactionTopic,
+  IsWhiteboardSyncReqTopic,
+  IsWhiteboardTopic,
   LiveKitRoomController,
+  MUTED_SPEECH_ALERT_MESSAGE,
+  SortAndPaginateGalleryTiles,
+  SortRaisedHandsFIFO,
+  UpsertCaptionSegment,
+  type GalleryPageSize,
+  type GallerySortResult,
   type ILiveKitRoomController,
   type LiveKitActiveSpeakersEvent,
+  type LiveKitBackgroundEffect,
   type LiveKitBeforeConnectEvent,
   type LiveKitBeforeDeviceSwitchEvent,
   type LiveKitBeforeDisconnectEvent,
   type LiveKitBeforeMediaToggleEvent,
   type LiveKitBeforeSendDataEvent,
+  type LiveKitCaptionSegment,
+  type LiveKitConnectionStats,
   type LiveKitDataMessage,
+  type LiveKitDeviceHotSwapEvent,
   type LiveKitDisconnectedEvent,
   type LiveKitE2EEOptions,
   type LiveKitLocalMediaState,
   type LiveKitParticipantJoinedEvent,
   type LiveKitParticipantLeftEvent,
   type LiveKitParticipantView,
+  type LiveKitRaisedHandEntry,
+  type LiveKitReactionMessage,
   type LiveKitRoomError,
   type LiveKitRoomState,
+  type LiveKitTextStreamEvent,
   ToLiveKitDeviceKind,
   ToMediaDevice,
   ToMediaParticipant,
 } from '@memberjunction/livekit-room-core';
+import { FormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
 import type { Subscription } from 'rxjs';
 import {
@@ -87,21 +109,29 @@ import {
 import type { RoomOptions } from 'livekit-client';
 import { LiveKitControlBarComponent } from './components/livekit-control-bar.component';
 import { LiveKitChatPanelComponent } from './components/livekit-chat-panel.component';
+import { LiveKitCaptionsPanelComponent } from './components/livekit-captions-panel.component';
 import { LiveKitParticipantsPanelComponent } from './components/livekit-participants-panel.component';
 import { LiveKitParticipantAudioComponent } from './components/livekit-participant-audio.component';
 import type { LiveKitPreJoinChoices } from './components/livekit-prejoin.component';
 import type { LiveKitAgentVisualState } from './components/livekit-agent-state.component';
 import { LiveKitWhiteboardSurfaceComponent } from './components/livekit-whiteboard-surface.component';
+import { LiveKitDiagnosticsDrawerComponent } from './diagnostics/livekit-diagnostics-drawer.component';
+import { LiveKitShortcutsOverlayComponent } from './shortcuts/livekit-shortcuts-overlay.component';
+import { ResolveMeetingShortcut } from './shortcuts/meeting-shortcuts';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { LiveKitRoomTileDirective, type LiveKitTilePlace } from './livekit-room-tile.directive';
 import { DeriveAgentState, IsAgentVisualState, SelectAllParticipants } from './livekit-room-logic';
 import {
   LIVEKIT_CHAT_TOPIC,
   LIVEKIT_AGENT_STATE_TOPIC,
+  LIVEKIT_HAND_RAISED_TOPIC,
   LIVEKIT_WHITEBOARD_TOPIC,
+  type LiveKitChatAttachment,
+  type LiveKitChatComposeRequest,
   type LiveKitChatMessage,
   type LiveKitDeviceLists,
   type LiveKitDeviceSelection,
+  type LiveKitWhiteboardArtifactSaveRequest,
   LIVEKIT_METER_SETTINGS,
 } from './models';
 
@@ -154,6 +184,7 @@ export interface LiveKitLayoutOption {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    FormsModule,
     NgTemplateOutlet,
     MediaTileComponent,
     MediaMoveMenuComponent,
@@ -171,9 +202,12 @@ export interface LiveKitLayoutOption {
     LiveKitParticipantAudioComponent,
     LiveKitControlBarComponent,
     LiveKitChatPanelComponent,
+    LiveKitCaptionsPanelComponent,
     LiveKitParticipantsPanelComponent,
     CameraCheckComponent,
     LiveKitWhiteboardSurfaceComponent,
+    LiveKitDiagnosticsDrawerComponent,
+    LiveKitShortcutsOverlayComponent,
     MJEmptyStateComponent,
   ],
   templateUrl: './livekit-room.component.html',
@@ -224,6 +258,14 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public StartWithMicrophone = true;
   /** Start with the camera enabled. */
   @Input() public StartWithCamera = false;
+  /** Preferred microphone device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredMicrophoneDeviceId: string | null = null;
+  /** Preferred camera device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredCameraDeviceId: string | null = null;
+  /** Preferred speaker (`audiooutput`) device id applied on connect (e.g., from Green Room). */
+  @Input() public PreferredSpeakerDeviceId: string | null = null;
+  /** Initial camera background effect applied on connect (e.g., from Green Room). */
+  @Input() public InitialBackgroundEffect: LiveKitBackgroundEffect | null = null;
 
   // ── Layout & chrome gates ──────────────────────────────────────────────────────
   /** The stage layout mode. */
@@ -280,10 +322,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public ShowParticipantsPanel = true;
   /** Allow pinning a participant to the spotlight (hover pin button on tiles). */
   @Input() public EnablePinning = true;
-  /** Expose the Krisp noise-filter toggle in the settings menu (LiveKit Cloud). */
-  @Input() public EnableNoiseFilter = false;
-  /** Expose the background-blur toggle in the settings menu. */
-  @Input() public EnableBackgroundEffects = false;
+  /** Expose the noise-filter toggle in the settings menu (auto-selects Krisp on Cloud or RNNoise on self-hosted). */
+  @Input() public EnableNoiseFilter = true;
+  /** Expose the background-blur / virtual-background toggle in the settings menu. */
+  @Input() public EnableBackgroundEffects = true;
+  /** Render the E2EE disclosure warning banner in end-to-end encrypted rooms. */
+  @Input() public ShowE2EEBanner = true;
+  /** Show the collapsible WebRTC connection diagnostics drawer while connected. */
+  @Input() public ShowDiagnostics = true;
+  /** Enable focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
+  @Input() public EnableShortcuts = true;
   /** Show the agent-state visualizer (listening/thinking/speaking) for the agent participant. */
   @Input() public ShowAgentState = false;
   /** Enable the collaborative whiteboard surface (data-channel-synced; agent co-authoring supported). */
@@ -294,6 +342,40 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   @Input() public IsRecording = false;
   /** Show the layout switcher (gallery / active speaker / split / audio-only). */
   @Input() public EnableLayoutSwitcher = true;
+  /** Show the paginated gallery toolbar (9/16/25, Prev/Next, view filters) in grid layout. */
+  @Input() public EnableGalleryToolbar = true;
+  /** Gallery page size (`9`, `16`, or `25` tiles per page). */
+  @Input() public GalleryPageSize: GalleryPageSize = DEFAULT_GALLERY_PAGE_SIZE;
+  /** Zero-based gallery page index. */
+  @Input() public GalleryPageIndex = 0;
+  /** Hide participants without active video in the gallery grid. */
+  @Input() public HideNonVideo = false;
+  /** True when the local user is host/co-host and may pin Host Spotlight via `mj.roomState`. */
+  @Input() public IsHost = false;
+  /** Show the live captions dock and control-bar button. */
+  @Input() public ShowCaptions = true;
+  /** Show floating emoji reaction tray in the control bar. */
+  @Input() public ShowReactions = true;
+  /** Show the dedicated Raise Hand toggle button in the control bar. */
+  @Input() public ShowHandRaiseControl = true;
+  /** Enable file drop/picker uploads in the chat panel. */
+  @Input() public EnableFileUploads = false;
+  /** Meeting-level chat policy enforced in the chat composer. */
+  @Input() public ChatPolicy: 'Everyone' | 'HostOnly' | 'Disabled' = 'Everyone';
+  /** Whether the local participant is currently allowed to compose messages. */
+  @Input() public CanSendChat = true;
+  /** Whether server-backed live captions are currently active. */
+  @Input() public CaptionsEnabled = false;
+  /** Whether captions WebVTT finalization is currently in progress. */
+  @Input() public CaptionsFinalizing = false;
+  /** Persisted `MJ: Transcripts` ID linked to this meeting when available. */
+  @Input() public TranscriptID: string | null = null;
+  /** Persisted WebVTT `MJ: Files` ID linked to this meeting when available. */
+  @Input() public CaptionsFileID: string | null = null;
+  /** True while the host saves a whiteboard snapshot as an MJ Artifact. */
+  @Input() public SavingWhiteboardArtifact = false;
+  /** Staged `MJ: Files` attachments queued for the next outbound chat message. */
+  @Input() public PendingChatAttachments: LiveKitChatAttachment[] = [];
 
   // ── Behavior ──────────────────────────────────────────────────────────────────
   /** Open the chat panel by default on connect. */
@@ -378,6 +460,41 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
    * layout (`false`), for the host to save and give back through {@link SelfViewHidden}.
    */
   @Output() public SelfViewHiddenChange = new EventEmitter<boolean>();
+  /** Fired when a Bluetooth/USB audio or video device hot-swaps and recovery completes. */
+  @Output() public DeviceHotSwap = new EventEmitter<LiveKitDeviceHotSwapEvent>();
+  /** Fired when the user toggles hand-raise via the `H` keyboard shortcut or room controls. */
+  @Output() public HandRaiseToggled = new EventEmitter<boolean>();
+  /** Fired when the gallery page size (`9 | 16 | 25`) changes. */
+  @Output() public GalleryPageSizeChange = new EventEmitter<GalleryPageSize>();
+  /** Fired when the gallery page index changes. */
+  @Output() public GalleryPageIndexChange = new EventEmitter<number>();
+  /** Fired when the Hide Non-Video gallery filter changes. */
+  @Output() public HideNonVideoChange = new EventEmitter<boolean>();
+  /** Fired when Host Spotlight (`mj.roomState`) changes. */
+  @Output() public HostSpotlightChange = new EventEmitter<string | null>();
+  /** Fired when the user toggles server-backed live captions on or off. */
+  @Output() public CaptionsToggled = new EventEmitter<boolean>();
+  /** Fired when a structured public/DM/reply/attachment chat message is composed. */
+  @Output() public ChatComposed = new EventEmitter<LiveKitChatComposeRequest>();
+  /** Fired when the user toggles an emoji reaction on a persisted chat message. */
+  @Output() public ChatReact = new EventEmitter<{ Message: LiveKitChatMessage; Emoji: string }>();
+  /** Fired when a user picks a file to upload into `MJ: Files` for persistent chat. */
+  @Output() public ChatFileSelected = new EventEmitter<File>();
+  /** Fired when a user requests opening/downloading a chat file attachment. */
+  @Output() public ChatAttachmentDownload = new EventEmitter<LiveKitChatAttachment>();
+  /** Fired when the user clicks Save to MJ Artifact on the whiteboard toolbar. */
+  @Output() public SaveWhiteboardArtifact = new EventEmitter<LiveKitWhiteboardArtifactSaveRequest>();
+  /** Fired when a host lowers a participant's raised hand from the queue. */
+  @Output() public HandLowered = new EventEmitter<string>();
+  /** Fired when a host clears the entire FIFO raise-hand queue. */
+  @Output() public AllHandsLowered = new EventEmitter<void>();
+  /** Fired when an ephemeral emoji burst reaction is sent. */
+  @Output() public ReactionSent = new EventEmitter<string>();
+  /** Fired when an ephemeral `mj.vision.attachment` byte stream upload is sent for the AI agent. */
+  @Output() public VisionAttachmentUploaded = new EventEmitter<File>();
+
+  /** Available gallery page sizes (`9 | 16 | 25`). */
+  public readonly GalleryPageSizeOptions = GALLERY_PAGE_SIZES;
 
   /**
    * Where the user moved participants' tiles, as {@link TileMovesChange} gave them to the host: oldest first, one per
@@ -423,6 +540,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public WhiteboardActive = false;
   /** A whiteboard snapshot received before the surface was rendered, applied once it mounts. */
   private pendingWhiteboardSnapshot: string | null = null;
+  /** Most recent local or remote whiteboard snapshot, used to answer `mj.whiteboard.syncReq`. */
+  private lastWhiteboardSnapshot: string | null = null;
+  /** Active floating reaction removal timers cleared when unsubscribing. */
+  private reactionTimers: Array<ReturnType<typeof setTimeout>> = [];
+  /** Live caption segments streamed from `LiveKitRoomController.Captions$`. */
+  public CaptionSegments: LiveKitCaptionSegment[] = [];
+  /** Ephemeral floating emoji reaction bursts shown on stage. */
+  public FloatingReactions: LiveKitReactionMessage[] = [];
+  /** Whether the live captions panel dock is visible. */
+  public CaptionsOpen = false;
   @ViewChild(LiveKitWhiteboardSurfaceComponent) private whiteboardSurface?: LiveKitWhiteboardSurfaceComponent;
   /** The split-view ratio (left/screen pane fraction, 0.2–0.8). */
   public SplitRatio = 0.62;
@@ -448,6 +575,28 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public SelectedSpeakerId: string | null = null;
   /** The last room error message, surfaced in the overlay. */
   public LastErrorMessage: string | null = null;
+  /** Latest sampled WebRTC connection statistics for the diagnostics drawer. */
+  public ConnectionStats: LiveKitConnectionStats | null = null;
+  /** Whether the diagnostics drawer panel is currently expanded. */
+  public DiagnosticsOpen = false;
+  /** User-facing toast message surfaced after a BT/USB device hot-swap recovery. */
+  public HotSwapToast: string | null = null;
+  /** Whether the user dismissed the E2EE disclosure warning banner for this session. */
+  public E2EEBannerDismissed = false;
+  /** Whether the keyboard shortcuts overlay (`?`) is open. */
+  public ShortcutHelpOpen = false;
+  /** Whether the local participant's hand is raised via shortcut toggle. */
+  public LocalHandRaised = false;
+  /** True while hold-`Space` push-to-talk is actively unmuting the microphone. */
+  public PushToTalkActive = false;
+  /** Canonical muted-speech alert text shown when RMS energy is detected while muted. */
+  public readonly MutedSpeechAlertMessage = MUTED_SPEECH_ALERT_MESSAGE;
+
+  private hotSwapToastTimer: ReturnType<typeof setTimeout> | null = null;
+  private diagnosticsPollTimer: ReturnType<typeof setInterval> | null = null;
+  private static readonly DIAGNOSTICS_POLL_INTERVAL_MS = 2000; // Refresh WebRTC stats every 2s while diagnostics drawer is open
+  private static readonly HOTSWAP_TOAST_DURATION_MS = 6000; // Auto-dismiss BT/USB device hot-swap notice after 6s
+  private static readonly REACTION_BURST_TTL_MS = 4500; // Floating reaction burst lifetime on stage (ms)
   /**
    * The participant the user put in the spotlight (the pin), or `null`: their tile was moved to the stage
    * ({@link MoveTile}), pinning is on, and they are in the room. Setting it moves that participant's tile there; `null`
@@ -508,6 +657,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
 
   public ngOnDestroy(): void {
     this.closeLobby();
+    this.stopDiagnosticsPolling();
+    if (this.hotSwapToastTimer) {
+      clearTimeout(this.hotSwapToastTimer);
+      this.hotSwapToastTimer = null;
+    }
     this.unsubscribers.forEach((u) => u());
     this.unsubscribers = [];
     if (this.agentStateTimer) {
@@ -531,8 +685,11 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       DisplayName: choices?.DisplayName ?? this.DisplayName ?? undefined,
       EnableMicrophone: choices?.MicrophoneEnabled ?? this.StartWithMicrophone,
       EnableCamera: choices?.CameraEnabled ?? this.StartWithCamera,
-      MicrophoneDeviceId: choices?.MicrophoneDeviceId,
-      CameraDeviceId: choices?.CameraDeviceId,
+      MicrophoneDeviceId: choices?.MicrophoneDeviceId ?? this.PreferredMicrophoneDeviceId ?? undefined,
+      CameraDeviceId: choices?.CameraDeviceId ?? this.PreferredCameraDeviceId ?? undefined,
+      SpeakerDeviceId: this.PreferredSpeakerDeviceId ?? undefined,
+      NoiseFilterEnabled: this.EnableNoiseFilter,
+      BackgroundEffect: this.InitialBackgroundEffect ?? undefined,
       E2EE: this.buildE2EEOptions(),
       RoomOptions: this.RoomOptions,
     });
@@ -926,18 +1083,314 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public onToggleRecording(): void {
     return this.OnToggleRecording();
   }
-  /** Toggles the collaborative whiteboard surface. */
+  /** Toggles the collaborative whiteboard surface and requests late-joiner sync via `mj.whiteboard.syncReq`. */
   public OnToggleWhiteboard(): void {
     this.WhiteboardActive = !this.WhiteboardActive;
+    if (this.WhiteboardActive) {
+      void this.controller.RequestWhiteboardSync?.();
+    }
+  }
+
+  /** Toggles the local participant's raised hand (`H` shortcut or control bar) via chronological FIFO queue. */
+  public OnToggleHandRaise(): void {
+    this.LocalHandRaised = !this.LocalHandRaised;
+    this.HandRaiseToggled.emit(this.LocalHandRaised);
+    if (this.LocalHandRaised && this.controller.RaiseHand) {
+      void this.controller.RaiseHand();
+      return;
+    }
+    if (!this.LocalHandRaised && this.controller.LowerHand) {
+      void this.controller.LowerHand(this.State.Local?.Identity);
+      return;
+    }
+    const local = this.State.Local;
+    if (local) {
+      const payload = JSON.stringify({
+        participantId: local.Identity,
+        displayName: local.DisplayName,
+        raised: this.LocalHandRaised,
+        raisedAt: Date.now(),
+      });
+      void this.controller.SendData(payload, LIVEKIT_HAND_RAISED_TOPIC);
+    }
+  }
+
+  /** Chronological FIFO raised-hand entries for the Participants panel and control badge. */
+  public get RaisedHandsQueue(): LiveKitRaisedHandEntry[] {
+    return SortRaisedHandsFIFO(this.State.RaisedHands ?? []);
+  }
+
+  /** Host or participant lowers a single raised hand from the FIFO queue. */
+  public OnLowerHand(identity: string): void {
+    if (this.State.Local?.Identity === identity) {
+      this.LocalHandRaised = false;
+    }
+    void this.controller.LowerHand?.(identity);
+    this.HandLowered.emit(identity);
+  }
+
+  /** Host clears every entry in the FIFO raise-hand queue. */
+  public OnLowerAllHands(): void {
+    this.LocalHandRaised = false;
+    void this.controller.LowerAllHands?.();
+    this.AllHandsLowered.emit();
+  }
+
+  /** Broadcasts an ephemeral emoji burst over `mj.reaction` and renders it locally. */
+  public OnSendReaction(emoji: string): void {
+    void this.controller.SendReaction?.(emoji);
+    this.ReactionSent.emit(emoji);
+    const localIdentity = this.State.Local?.Identity ?? 'local';
+    this.pushFloatingReaction({
+      Kind: 'mj.reaction',
+      EventId: `${localIdentity}-${Date.now()}`,
+      Emoji: emoji,
+      SenderIdentity: localIdentity,
+      SenderDisplayName: this.DisplayName ?? this.State.Local?.DisplayName ?? localIdentity,
+      SentAt: Date.now(),
+    });
+  }
+
+  /** Requests starting or stopping server-backed live captions. */
+  public OnToggleCaptions(enabled: boolean): void {
+    this.CaptionsEnabled = enabled;
+    if (enabled) {
+      this.CaptionsOpen = true;
+    }
+    this.CaptionsToggled.emit(enabled);
+    this.cdr.markForCheck();
+  }
+
+  /** Hydrates or replaces chat history from persisted DB records. */
+  public SetArchivedChatMessages(messages: LiveKitChatMessage[]): void {
+    const byKey = new Map<string, LiveKitChatMessage>();
+    for (const msg of [...messages, ...this.ChatMessages]) {
+      const key = msg.ID ?? `${msg.SenderIdentity ?? msg.Sender}:${msg.Timestamp}:${msg.Text}`;
+      const prev = byKey.get(key);
+      byKey.set(key, prev ? { ...prev, ...msg } : msg);
+    }
+    this.ChatMessages = Array.from(byKey.values()).sort((a, b) => a.Timestamp - b.Timestamp);
+    this.cdr.markForCheck();
+  }
+
+  /** Sends a composed public/DM/reply/file chat message over `mj.chat` Text Streams (plus DB via `ChatComposed`). */
+  public OnSendComposedChat(req: LiveKitChatComposeRequest): void {
+    const trimmed = req.Text.trim();
+    const attachments = req.Attachments ?? [];
+    if (!trimmed && attachments.length === 0) {
+      return;
+    }
+    const id = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const localIdentity = this.State.Local?.Identity;
+    const message: LiveKitChatMessage = {
+      ID: id,
+      Sender: this.DisplayName ?? this.State.Local?.DisplayName ?? 'You',
+      SenderIdentity: localIdentity,
+      Text: trimmed || `Shared ${attachments.length} file(s)`,
+      Timestamp: Date.now(),
+      IsLocal: true,
+      Scope: req.Scope,
+      RecipientIdentity: req.RecipientIdentity,
+      ParentMessageID: req.ParentMessageID,
+      Attachments: attachments,
+      Reactions: [],
+    };
+    this.ChatMessages = [...this.ChatMessages, message];
+    this.cdr.markForCheck();
+    this.ChatComposed.emit(req);
+
+    // Broadcast non-DM chat over chunk-free LiveKit Text Streams; target DM explicitly when recipient identity is set
+    const wirePayload = JSON.stringify({
+      Kind: 'mj.chat',
+      ID: id,
+      Scope: req.Scope,
+      RecipientIdentity: req.RecipientIdentity,
+      ParentMessageID: req.ParentMessageID,
+      Text: message.Text,
+      Attachments: attachments,
+    });
+    const destinationIdentities = req.Scope === 'DM' && req.RecipientIdentity ? [req.RecipientIdentity] : undefined;
+    const isSimplePublicText = (!req.Scope || req.Scope === 'Everyone') && !req.ParentMessageID && attachments.length === 0;
+    if (!isSimplePublicText && typeof this.controller.SendText === 'function') {
+      void this.controller
+        .SendText(wirePayload, {
+          Topic: LIVEKIT_CHAT_TOPIC,
+          DestinationIdentities: destinationIdentities,
+        })
+        .then((sent: boolean) => {
+          this.runInZone(() => {
+            if (sent) {
+              this.ChatMessage.emit(message);
+            } else if (req.Scope !== 'DM') {
+              this.markChatMessageNotSent(message);
+            }
+          });
+        });
+    } else if (req.Scope !== 'DM') {
+      void this.sendChatMessage(message);
+    }
+  }
+
+  /** Emits a message reaction toggle upward for persistent DB storage. */
+  public OnChatReact(evt: { Message: LiveKitChatMessage; Emoji: string }): void {
+    this.ChatReact.emit(evt);
+  }
+
+  /** Sends an ephemeral image/document byte stream over `mj.vision.attachment` to the room's AI agents. */
+  public OnUploadVisionAttachment(file: File): void {
+    this.VisionAttachmentUploaded.emit(file);
+    void this.controller.SendVisionAttachment?.(file, { FileName: file.name, MimeType: file.type });
+  }
+
+  /** Opens or collapses the WebRTC diagnostics drawer and starts/stops live stats polling. */
+  public OnDiagnosticsExpandedChange(expanded: boolean): void {
+    this.DiagnosticsOpen = expanded;
+    if (expanded) {
+      void this.RefreshConnectionStats();
+      this.startDiagnosticsPolling();
+    } else {
+      this.stopDiagnosticsPolling();
+    }
+  }
+
+  /** Samples WebRTC connection stats from the controller immediately. */
+  public async RefreshConnectionStats(): Promise<void> {
+    const stats = await this.controller.GetConnectionStats();
+    this.runInZone(() => {
+      this.ConnectionStats = stats;
+    });
+  }
+
+  /** Dismisses the BT/USB hot-swap recovery toast notification. */
+  public OnDismissHotSwapToast(): void {
+    this.HotSwapToast = null;
+    if (this.hotSwapToastTimer) {
+      clearTimeout(this.hotSwapToastTimer);
+      this.hotSwapToastTimer = null;
+    }
+  }
+
+  /** Dismisses the local muted-speech RMS alert banner. */
+  public OnDismissMutedSpeechAlert(): void {
+    this.controller.DismissMutedSpeechAlert?.();
+  }
+
+  /** Toggles the keyboard shortcuts overlay (`?`). */
+  public OnToggleShortcutsHelp(): void {
+    this.ShortcutHelpOpen = !this.ShortcutHelpOpen;
+  }
+
+  /** Handles focus-guarded meeting keyboard shortcuts (`M`, `V`, hold-`Space` PTT, `H`, `S`, `C`, `?`). */
+  @HostListener('window:keydown', ['$event'])
+  public OnWindowKeyDown(event: KeyboardEvent): void {
+    if (!this.EnableShortcuts) {
+      return;
+    }
+    if (event.key === 'Escape' && this.ShortcutHelpOpen) {
+      this.ShortcutHelpOpen = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    const action = ResolveMeetingShortcut(event);
+    if (!action) {
+      return;
+    }
+    if (action === 'push-to-talk') {
+      this.handlePushToTalkKeyDown(event);
+      return;
+    }
+    event.preventDefault();
+    this.executeShortcutAction(action);
+  }
+
+  /** Releases hold-`Space` push-to-talk when `Space` is released. */
+  @HostListener('window:keyup', ['$event'])
+  public OnWindowKeyUp(event: KeyboardEvent): void {
+    if (this.PushToTalkActive && (event.code === 'Space' || event.key === ' ')) {
+      this.releasePushToTalk();
+    }
+  }
+
+  /** Releases hold-`Space` push-to-talk if the window loses focus so the microphone does not stay open. */
+  @HostListener('window:blur')
+  public OnWindowBlur(): void {
+    if (this.PushToTalkActive) {
+      this.releasePushToTalk();
+    }
+  }
+
+  private executeShortcutAction(action: 'toggle-mic' | 'toggle-camera' | 'toggle-hand' | 'toggle-screen-share' | 'toggle-chat' | 'toggle-help'): void {
+    switch (action) {
+      case 'toggle-mic':
+        this.OnToggleMicrophone();
+        break;
+      case 'toggle-camera':
+        this.OnToggleCamera();
+        break;
+      case 'toggle-hand':
+        this.OnToggleHandRaise();
+        break;
+      case 'toggle-screen-share':
+        this.OnToggleScreenShare();
+        break;
+      case 'toggle-chat':
+        if (this.ShowChat) {
+          this.OnToggleChat();
+        }
+        break;
+      case 'toggle-help':
+        this.OnToggleShortcutsHelp();
+        break;
+    }
+    this.cdr.markForCheck();
+  }
+
+  private handlePushToTalkKeyDown(event: KeyboardEvent): void {
+    if (event.repeat || !this.IsConnected || this.State.LocalMedia.MicrophoneEnabled) {
+      return;
+    }
+    event.preventDefault();
+    this.PushToTalkActive = true;
+    void this.controller.SetMicrophoneEnabled(true);
+    this.cdr.markForCheck();
+  }
+
+  private releasePushToTalk(): void {
+    this.PushToTalkActive = false;
+    void this.controller.SetMicrophoneEnabled(false);
+    this.cdr.markForCheck();
+  }
+
+  private startDiagnosticsPolling(): void {
+    this.stopDiagnosticsPolling();
+    this.diagnosticsPollTimer = setInterval(() => {
+      if (this.DiagnosticsOpen && this.IsConnected) {
+        void this.RefreshConnectionStats();
+      }
+    }, LiveKitRoomComponent.DIAGNOSTICS_POLL_INTERVAL_MS);
+  }
+
+  private stopDiagnosticsPolling(): void {
+    if (this.diagnosticsPollTimer) {
+      clearInterval(this.diagnosticsPollTimer);
+      this.diagnosticsPollTimer = null;
+    }
   }
 
   /** @deprecated Use {@link OnToggleWhiteboard}. */
   public onToggleWhiteboard(): void {
     return this.OnToggleWhiteboard();
   }
-  /** Broadcasts a local whiteboard snapshot to the room over the data channel. */
+  /** Broadcasts a full whiteboard snapshot without manual chunking over `mj.whiteboard` Text Streams. */
   public OnWhiteboardChanged(json: string): void {
-    void this.controller.SendData(json, LIVEKIT_WHITEBOARD_TOPIC);
+    this.lastWhiteboardSnapshot = json;
+    if (this.controller.SendWhiteboardSnapshot) {
+      void this.controller.SendWhiteboardSnapshot(json);
+    } else {
+      void this.controller.SendData(json, LIVEKIT_WHITEBOARD_TOPIC);
+    }
   }
 
   /** @deprecated Use {@link OnWhiteboardChanged}. */
@@ -1021,6 +1474,86 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   public get DisplayParticipants(): LiveKitParticipantView[] {
     const stage = this.stage;
     return stage.Shown.map((p) => stage.ViewOf(p.Identity));
+  }
+
+  /** Resolved paginated & speaker-bubbled gallery state for `Layout === 'grid'`. */
+  public get GalleryResult(): GallerySortResult<LiveKitParticipantView> {
+    return SortAndPaginateGalleryTiles({
+      Participants: this.DisplayParticipants,
+      ActiveSpeakerIdentities: this.State.ActiveSpeakerIdentities,
+      LastSpokeAtByIdentity: this.State.LastSpokeAtByIdentity,
+      HostSpotlightIdentity: this.State.HostSpotlightIdentity ?? null,
+      LocalPinnedIdentity: this.PinnedIdentity,
+      HideSelfView: !this.ShowSelfView || this.SelfViewHidden,
+      HideNonVideo: this.HideNonVideo,
+      PageSize: this.GalleryPageSize,
+      PageIndex: this.GalleryPageIndex,
+    });
+  }
+
+  /** Participants visible on the current paginated gallery page. */
+  public get PaginatedGridParticipants(): LiveKitParticipantView[] {
+    const displayed = this.DisplayParticipants;
+    const spotlightActive = Boolean(this.State.HostSpotlightIdentity ?? this.PinnedIdentity);
+    if (
+      displayed.length <= this.GalleryPageSize &&
+      !this.HideNonVideo &&
+      !spotlightActive &&
+      this.GalleryPageIndex === 0
+    ) {
+      return displayed;
+    }
+    return this.GalleryResult.PageItems;
+  }
+
+  /** Updates gallery page size (`9 | 16 | 25`) and resets to page 0. */
+  public OnGalleryPageSizeChange(size: GalleryPageSize): void {
+    this.GalleryPageSize = size;
+    this.GalleryPageIndex = 0;
+    this.GalleryPageSizeChange.emit(size);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the previous gallery page. */
+  public OnGalleryPrevPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasPrev) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex - 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Navigates to the next gallery page. */
+  public OnGalleryNextPage(): void {
+    const res = this.GalleryResult;
+    if (!res.HasNext) {
+      return;
+    }
+    this.GalleryPageIndex = res.PageIndex + 1;
+    this.GalleryPageIndexChange.emit(this.GalleryPageIndex);
+    this.cdr.markForCheck();
+  }
+
+  /** Toggles Hide Non-Video gallery filter and resets to page 0. */
+  public OnToggleHideNonVideo(): void {
+    this.HideNonVideo = !this.HideNonVideo;
+    this.GalleryPageIndex = 0;
+    this.HideNonVideoChange.emit(this.HideNonVideo);
+    this.GalleryPageIndexChange.emit(0);
+    this.cdr.markForCheck();
+  }
+
+  /** Sets or clears Host Spotlight via `mj.roomState` when permitted. */
+  public async OnSetHostSpotlight(identity: string | null): Promise<void> {
+    if (!this.IsHost) {
+      return;
+    }
+    await this.controller.SetHostSpotlight?.(identity);
+    this.HostSpotlightChange.emit(identity);
+    this.cdr.markForCheck();
   }
 
   /** Whether the "Self-view hidden" chip shows: the host allows a self-view and the user hid theirs. */
@@ -1180,7 +1713,30 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     this.unsubscribers.push(e.On('activeSpeakersChanged', (evt) => this.runInZone(() => this.ActiveSpeakersChanged.emit(evt))));
     this.unsubscribers.push(e.On('localMediaChanged', (m) => this.runInZone(() => this.LocalMediaChanged.emit(m))));
     this.unsubscribers.push(e.On('dataReceived', (msg) => this.handleData(msg)));
+    this.unsubscribers.push(e.On('deviceHotSwap', (evt) => this.handleDeviceHotSwap(evt)));
     this.unsubscribers.push(e.On('error', (err) => this.handleError(err)));
+    if (this.controller.TextStreams$) {
+      const textSub = this.controller.TextStreams$.subscribe((ev) => this.handleInboundTextStream(ev));
+      this.unsubscribers.push(() => textSub.unsubscribe());
+    }
+    if (this.controller.Captions$) {
+      const capSub = this.controller.Captions$.subscribe((seg) => {
+        this.runInZone(() => {
+          this.CaptionSegments = UpsertCaptionSegment(this.CaptionSegments, seg);
+          if (this.ShowCaptions) {
+            this.CaptionsOpen = true;
+          }
+        });
+      });
+      this.unsubscribers.push(() => capSub.unsubscribe());
+    }
+    if (this.controller.Reactions$) {
+      const rxSub = this.controller.Reactions$.subscribe((rx) => {
+        this.runInZone(() => this.pushFloatingReaction(rx));
+      });
+      this.unsubscribers.push(() => rxSub.unsubscribe());
+    }
+    this.unsubscribers.push(() => this.clearReactionTimers());
     this.wireSharePanels();
   }
 
@@ -1210,8 +1766,32 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
       if (this.State.LocalMedia.ScreenShareEnabled && !state.LocalMedia.ScreenShareEnabled) {
         this.sharedPanelKey = null;
       }
+      if (state.Status !== 'connected') {
+        this.stopDiagnosticsPolling();
+        if (this.PushToTalkActive) {
+          this.PushToTalkActive = false;
+        }
+      }
       this.State = state;
       this.StateChanged.emit(state);
+    });
+  }
+
+  private handleDeviceHotSwap(evt: LiveKitDeviceHotSwapEvent): void {
+    this.runInZone(() => {
+      this.HotSwapToast = evt.Message;
+      this.DeviceHotSwap.emit(evt);
+      if (this.hotSwapToastTimer) {
+        clearTimeout(this.hotSwapToastTimer);
+      }
+      this.hotSwapToastTimer = setTimeout(() => {
+        this.runInZone(() => {
+          this.HotSwapToast = null;
+        });
+      }, LiveKitRoomComponent.HOTSWAP_TOAST_DURATION_MS);
+      if (this.DeviceMenuOpen) {
+        void this.loadDevices();
+      }
     });
   }
 
@@ -1219,24 +1799,111 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
   private handleData(msg: LiveKitDataMessage): void {
     this.runInZone(() => {
       this.DataReceived.emit(msg);
-      if (msg.Topic === LIVEKIT_AGENT_STATE_TOPIC) {
+      if (IsAgentStateTopic(msg.Topic)) {
         this.applyAgentStateSignal(msg.Text);
         return;
       }
-      if (msg.Topic === LIVEKIT_WHITEBOARD_TOPIC) {
+      if (IsWhiteboardTopic(msg.Topic)) {
+        this.lastWhiteboardSnapshot = msg.Text;
         this.applyWhiteboardSnapshot(msg.Text);
         return;
       }
-      if (msg.Topic === LIVEKIT_CHAT_TOPIC) {
-        this.addChatMessage({
-          Sender: msg.FromDisplayName ?? msg.FromIdentity ?? 'Participant',
-          SenderIdentity: msg.FromIdentity,
-          Text: msg.Text,
-          Timestamp: msg.ReceivedAt,
-          IsLocal: false,
-        });
+      if (IsChatTopic(msg.Topic)) {
+        this.addChatMessage(this.parseInboundChatPayload(msg.Text, msg.FromDisplayName ?? msg.FromIdentity ?? 'Participant', msg.FromIdentity, msg.ReceivedAt));
       }
     });
+  }
+
+  private handleInboundTextStream(ev: LiveKitTextStreamEvent): void {
+    this.runInZone(() => {
+      if (IsWhiteboardSyncReqTopic(ev.Topic)) {
+        if (this.lastWhiteboardSnapshot && this.controller.SendWhiteboardSnapshot) {
+          void this.controller.SendWhiteboardSnapshot(this.lastWhiteboardSnapshot);
+        }
+        return;
+      }
+      if (IsWhiteboardTopic(ev.Topic)) {
+        this.lastWhiteboardSnapshot = ev.Text;
+        this.applyWhiteboardSnapshot(ev.Text);
+        return;
+      }
+      if (IsChatTopic(ev.Topic)) {
+        this.addChatMessage(this.parseInboundChatPayload(ev.Text, ev.FromIdentity || 'Participant', ev.FromIdentity, ev.ReceivedAt));
+        return;
+      }
+      if (IsReactionTopic(ev.Topic)) {
+        try {
+          const parsed = JSON.parse(ev.Text) as Partial<LiveKitReactionMessage>;
+          if (parsed && typeof parsed.Emoji === 'string') {
+            this.pushFloatingReaction({
+              Kind: 'mj.reaction',
+              EventId: parsed.EventId ?? `${ev.FromIdentity}-${ev.ReceivedAt}`,
+              Emoji: parsed.Emoji,
+              SenderIdentity: parsed.SenderIdentity ?? (ev.FromIdentity || 'remote'),
+              SenderDisplayName: parsed.SenderDisplayName ?? ev.FromIdentity,
+              SentAt: parsed.SentAt ?? ev.ReceivedAt,
+            });
+          }
+        } catch {
+          // Ignore malformed reaction stream payloads
+        }
+      }
+    });
+  }
+
+  private parseInboundChatPayload(rawText: string, sender: string, senderIdentity: string | undefined, timestamp: number): LiveKitChatMessage {
+    try {
+      const parsed = JSON.parse(rawText) as Partial<{
+        Kind: string;
+        ID: string;
+        Scope: 'Everyone' | 'DM';
+        RecipientIdentity: string;
+        ParentMessageID: string;
+        Text: string;
+        Attachments: LiveKitChatAttachment[];
+      }>;
+      if (parsed && parsed.Kind === 'mj.chat' && typeof parsed.Text === 'string') {
+        return {
+          ID: parsed.ID,
+          Sender: sender,
+          SenderIdentity: senderIdentity,
+          Text: parsed.Text,
+          Timestamp: timestamp,
+          IsLocal: false,
+          Scope: parsed.Scope ?? 'Everyone',
+          RecipientIdentity: parsed.RecipientIdentity,
+          ParentMessageID: parsed.ParentMessageID,
+          Attachments: Array.isArray(parsed.Attachments) ? parsed.Attachments : undefined,
+        };
+      }
+    } catch {
+      // Plain-text legacy lk-chat or simple mj.chat payload
+    }
+    return {
+      Sender: sender,
+      SenderIdentity: senderIdentity,
+      Text: rawText,
+      Timestamp: timestamp,
+      IsLocal: false,
+    };
+  }
+
+  private pushFloatingReaction(rx: LiveKitReactionMessage): void {
+    this.FloatingReactions = [...this.FloatingReactions.filter((item) => item.EventId !== rx.EventId), rx];
+    const timer = setTimeout(() => {
+      this.runInZone(() => {
+        this.FloatingReactions = this.FloatingReactions.filter((item) => item.EventId !== rx.EventId);
+      });
+    }, LiveKitRoomComponent.REACTION_BURST_TTL_MS);
+    this.reactionTimers.push(timer);
+    this.cdr.markForCheck();
+  }
+
+  private clearReactionTimers(): void {
+    for (const timer of this.reactionTimers) {
+      clearTimeout(timer);
+    }
+    this.reactionTimers = [];
   }
 
   /** Applies an inbound whiteboard snapshot — auto-opens the surface, applying once it has mounted. */
@@ -1254,10 +1921,12 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
 
   /** Applies an explicit agent-state signal from the data channel, auto-clearing after a short idle. */
   private applyAgentStateSignal(raw: string): void {
-    if (!IsAgentVisualState(raw)) {
+    const trimmed = raw.trim();
+    const mapped = trimmed === 'initializing' ? 'idle' : trimmed;
+    if (!IsAgentVisualState(mapped)) {
       return;
     }
-    this.agentStateSignal = raw;
+    this.agentStateSignal = mapped;
     if (this.agentStateTimer) {
       clearTimeout(this.agentStateTimer);
     }
@@ -1309,8 +1978,16 @@ export class LiveKitRoomComponent implements OnInit, OnChanges, OnDestroy, After
     }
   }
 
-  /** Appends a received chat message, bumps the unread count when the panel is closed, and emits {@link ChatMessage}. */
+  /** Appends a received chat message (deduped by ID), bumps unread count when closed, and emits {@link ChatMessage}. */
   private addChatMessage(message: LiveKitChatMessage): void {
+    if (message.ID) {
+      const existingIds = new Set(
+        this.ChatMessages.map((m) => m.ID?.toLowerCase()).filter((id): id is string => Boolean(id)),
+      );
+      if (existingIds.has(message.ID.toLowerCase())) {
+        return;
+      }
+    }
     this.ChatMessages = [...this.ChatMessages, message];
     if (this.SidePanel !== 'chat') {
       this.UnreadChatCount++;

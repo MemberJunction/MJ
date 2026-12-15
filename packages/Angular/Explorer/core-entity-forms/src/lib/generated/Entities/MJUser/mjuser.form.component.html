@@ -4345,6 +4345,106 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Live Kit Room Registries Section -->
+    <mj-collapsible-panel
+        SectionKey="mJLiveKitRoomRegistries"
+        SectionName="Live Kit Room Registries"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJLiveKitRoomRegistries')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Live Kit Room Registries','OwnerUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Live Kit Room Registries','OwnerUserID')"
+                [AllowLoad]="IsSectionExpanded('mJLiveKitRoomRegistries')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJLiveKitRoomRegistries', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Chat Messages (Sender User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingChatMessagesSenderUserID"
+        SectionName="Meeting Chat Messages (Sender User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingChatMessagesSenderUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Chat Messages','SenderUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Chat Messages','SenderUserID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingChatMessagesSenderUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingChatMessagesSenderUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Chat Messages (Recipient User ID) Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingChatMessagesRecipientUserID"
+        SectionName="Meeting Chat Messages (Recipient User ID)"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingChatMessagesRecipientUserID')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Chat Messages','RecipientUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Chat Messages','RecipientUserID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingChatMessagesRecipientUserID')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingChatMessagesRecipientUserID', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Waiting Room Entries Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingWaitingRoomEntries"
+        SectionName="Meeting Waiting Room Entries"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingWaitingRoomEntries')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Waiting Room Entries','DecidedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Waiting Room Entries','DecidedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingWaitingRoomEntries')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingWaitingRoomEntries', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

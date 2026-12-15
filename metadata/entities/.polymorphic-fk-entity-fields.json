@@ -2067,5 +2067,34 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Record Access Grants"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration(s) on MJ: Meetings: SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Meetings"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Meetings&Name=SourceRecordID"
+          },
+          "sync": {
+            "lastModified": "2026-12-13T10:14:56.361Z",
+            "checksum": "7c1fb13d70f9b476470f6546b04278252ad89099eddb035a1b46b14a49bbb883"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meetings"
+    }
   }
 ]

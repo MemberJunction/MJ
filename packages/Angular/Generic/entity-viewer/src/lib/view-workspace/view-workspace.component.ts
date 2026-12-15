@@ -1,17 +1,24 @@
 import {
   Component,
+  ComponentRef,
   Input,
   Output,
   EventEmitter,
+  OnDestroy,
   OnInit,
   ChangeDetectorRef,
-  ViewChild
+  Type,
+  ViewChild,
+  ViewContainerRef
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { EntityFieldInfo, EntityInfo, LogError, ToPlainJSON } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EntityAlternateBaseViewInfo, EntityFieldInfo, EntityInfo, LogError, RunView, ToPlainJSON, CompositeKey } from '@memberjunction/core';
+import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { Subscription } from 'rxjs';
 import {
+  MJResourcePermissionEntity,
   MJUserViewEntityExtended,
+  ResourcePermissionEngine,
   UserInfoEngine,
   ViewGridState,
   MJUserViewEntity_IGridState,
@@ -24,8 +31,10 @@ import { FilterFieldInfo } from '@memberjunction/ng-filter-builder';
 import type { CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportDialogConfig, ExportDialogResult } from '@memberjunction/ng-export-service';
 import { ExportColumn } from '@memberjunction/export-engine';
-import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
+import { BuildPkString, ColumnLayoutCore, ExportColumnTypeForSQLType, WorkspaceDraftState, type ExtendedCompositeFilterDescriptor } from '@memberjunction/viewing-core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
+import type { AiFilterPreviewGeneratedEvent } from './ai-filter-bar/ai-filter-bar.component';
+import type { StagedViewPermissionGrant } from '../view-config-panel/view-sharing-panel/view-sharing-panel.component';
 
 import {
   RecordSelectedEvent,
@@ -39,12 +48,38 @@ import {
   SortState,
   SortDirection
 } from '../types';
-import { EntityViewerComponent } from '../entity-viewer/entity-viewer.component';
-import { ViewRelatedRecordNavigation } from '../view-types';
+import { EntityViewerComponent, ViewTypeConfigChangeEventArgs } from '../entity-viewer/entity-viewer.component';
+import { ViewRelatedRecordNavigation, ViewDrilldownFilterRequest } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
 import { DuplicateViewEvent } from '../duplicate-view-dialog/duplicate-view-dialog.component';
+import {
+  BaseRecordDrawerDriver,
+  RECORD_DRAWER_DRIVER_KEY,
+} from '../entity-record-detail-panel/record-drawer-driver';
+import {
+  NavigateToRelatedEvent,
+  OpenForeignKeyRecordEvent,
+  OpenRelatedRecordEvent,
+} from '../entity-record-detail-panel/entity-record-detail-panel.component';
+import {
+  DataExplorerLayoutPrefsV1,
+  DEFAULT_DETAIL_DRAWER_WIDTH,
+  FlushDataExplorerLayoutPrefs,
+  GRID_DENSITY_ROW_HEIGHT,
+  GridDensityMode,
+  ReadDataExplorerLayoutPrefs,
+  WriteDataExplorerLayoutPrefsDebounced,
+} from '@memberjunction/viewing-core';
+import {
+  ReadFavoriteViewIdsFromUserSettings,
+  SaveFavoriteViewIdsToUserSettings,
+} from './pinned-views.helper';
+
+const PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY = 'mj.view.autoSavePersonalViews';
+const PERSONAL_VIEW_AUTO_SAVE_DEBOUNCE_MS = 1200;
+const PERSONAL_VIEW_AUTO_SAVE_SAVED_BADGE_MS = 2500;
 
 /**
  * Generic cancelable event payload used by the workspace's `Before…` lifecycle outputs.
@@ -82,6 +117,17 @@ export interface ViewDeleteOperation {
   ViewID: string;
   /** The name of the deleted view (captured before deletion). */
   ViewName: string;
+}
+
+/**
+ * Payload emitted via {@link ViewWorkspaceComponent.FavoriteViewToggled} when the user stars or
+ * unstars the active saved view from the workspace toolbar.
+ */
+export interface WorkspaceFavoriteViewToggledEvent {
+  /** The `MJ: User Views` row ID that was favorited or unfavorited. */
+  ViewID: string;
+  /** True when the view was added to favorites; false when it was removed. */
+  IsFavorited: boolean;
 }
 
 /**
@@ -132,7 +178,7 @@ export interface ViewDeleteOperation {
   templateUrl: './view-workspace.component.html',
   styleUrls: ['./view-workspace.component.css']
 })
-export class ViewWorkspaceComponent extends BaseAngularComponent implements OnInit {
+export class ViewWorkspaceComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   // ========================================
   // INPUTS
   // ========================================
@@ -151,6 +197,18 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   set Entity(value: EntityInfo | null) {
     const previous = this._entity;
     this._entity = value;
+    if (value && this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.EntityID, value.ID)) {
+      // SelectedView was bound before Entity (or alongside it) for the same entity — preserve it
+      // and re-parse its GridState now that Entity metadata is available.
+      this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
+      this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      this.syncCurrentViewFavoriteState();
+      if (this._initialized) {
+        this.resetDraftState();
+        this.cdr.markForCheck();
+      }
+      return;
+    }
     if (this._initialized && value && (!previous || !UUIDsEqual(value.ID, previous.ID))) {
       this.resetForEntityChange();
     }
@@ -205,9 +263,24 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.CurrentViewEntity;
   }
   set SelectedView(value: MJUserViewEntityExtended | null) {
+    const previous = this.CurrentViewEntity;
+    const sameIdentity =
+      previous === value &&
+      (value ? UUIDsEqual(this.SelectedViewId, value.ID) : this.SelectedViewId === null);
+    if (sameIdentity && this._initialized) {
+      return;
+    }
+
+    this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = value;
+    this.SelectedViewId = value?.ID ?? null;
+    this.syncCurrentViewFavoriteState();
     this.CurrentGridState = value ? this.parseViewGridState(value) : this.loadUserDefaultGridState();
     this.ViewModified = false;
+    this.PersonalAutoSaveStatus = 'idle';
+    this.FilterDialogState = null;
+    this.resetDraftState();
+    this.cdr.markForCheck();
   }
 
   // ----- Host-driven passthrough inputs (forwarded to the inner entity-viewer) -----
@@ -266,6 +339,66 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   public get EffectiveAlternateBaseView(): string | null {
     return this._alternateBaseView ?? this.CurrentViewEntity?.AlternateBaseView ?? null;
   }
+
+  /** Enables the integrated right-side record detail drawer inside `<mj-split-pane>`. */
+  @Input() EnableDetailDrawer: boolean = true;
+
+  private _detailPanelOpen: boolean = false;
+  private _selectedRecord: Record<string, unknown> | null = null;
+
+  /** Controls open/collapsed state of the integrated right-side record detail drawer. */
+  @Input()
+  get DetailPanelOpen(): boolean {
+    return this._detailPanelOpen;
+  }
+  set DetailPanelOpen(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._detailPanelOpen) {
+      return;
+    }
+    this._detailPanelOpen = next;
+    this.syncDrawerDriver();
+  }
+
+  /** Currently inspected record payload displayed in the record drawer. */
+  @Input()
+  get SelectedRecord(): Record<string, unknown> | null {
+    return this._selectedRecord;
+  }
+  set SelectedRecord(value: Record<string, unknown> | null) {
+    if (value === this._selectedRecord) {
+      return;
+    }
+    this._selectedRecord = value;
+    this.syncDrawerDriver();
+  }
+
+  /** Current grid density mode forwarded to Grid view renderers via {@link InnerViewerConfig}. */
+  @Input() Density: GridDensityMode = 'comfortable';
+
+  /** Width of the right-side record detail drawer in pixels. */
+  @Input() DetailWidth: number = DEFAULT_DETAIL_DRAWER_WIDTH;
+
+  /** Controls whether Grid view renderers display the Compact/Comfortable/Spacious density selector in the grid toolbar. */
+  @Input() ShowDensitySelector: boolean = true;
+
+  /** Shows a Favorite / Unfavorite star button next to the view selector whenever a saved view is active. */
+  @Input() ShowFavoriteButton: boolean = true;
+
+  /** Shows a "Save as List" button in the workspace toolbar when a saved view is active. */
+  @Input() ShowSaveAsListButton: boolean = false;
+
+  /** Shows a "New in Form" action button in the workspace toolbar. */
+  @Input() ShowNewInStandardFormButton: boolean = false;
+
+  /** Enables cell focus ring and keyboard navigation inside the grid renderer. */
+  @Input() AllowCellFocus: boolean = true;
+
+  /** Enables FLS-gated inline cell editing inside the grid renderer. */
+  @Input() EnableInlineEdit: boolean = true;
+
+  /** Controls visibility of the floating multi-select bulk action bar inside the grid renderer. */
+  @Input() ShowBulkActionBar: boolean = true;
 
   // ========================================
   // OUTPUTS — routing / host concerns (this component never routes)
@@ -383,6 +516,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   @Output() SaveDefaultsRequested = new EventEmitter<ViewSaveEvent>();
 
+  /** Emitted when the detail drawer opens or collapses. */
+  @Output() DetailPanelOpenChange = new EventEmitter<boolean>();
+
+  /** Emitted when the user switches the grid density mode. */
+  @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Emitted when the user toggles the Favorite star button on an active saved view. */
+  @Output() FavoriteViewToggled = new EventEmitter<WorkspaceFavoriteViewToggledEvent>();
+
+  /** Emitted when the right record detail drawer width changes. */
+  @Output() DetailWidthChange = new EventEmitter<number>();
+
+  /** Emitted when the user clicks "Save as List" in the workspace toolbar. */
+  @Output() SaveAsListRequested = new EventEmitter<void>();
+
+  /** Emitted when the user clicks "New in Form" in the workspace toolbar. */
+  @Output() CreateNewRecordInStandardFormRequested = new EventEmitter<EntityInfo>();
+
+  /** Emitted when a user clicks a foreign key jump link inside the record detail drawer. */
+  @Output() OpenForeignKeyRecordRequested = new EventEmitter<OpenForeignKeyRecordEvent>();
+
+  /** Emitted when a user navigates to a related entity list from inside the record detail drawer. */
+  @Output() NavigateToRelatedRequested = new EventEmitter<NavigateToRelatedEvent>();
+
+  /** Emitted when the inner entity viewer resolves or switches the active view type. */
+  @Output() ActiveViewTypeResolved = new EventEmitter<void>();
+
   // ========================================
   // CHILD COMPONENT REFERENCES
   // ========================================
@@ -393,8 +553,41 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Reference to the entity viewer (for flushing pending grid changes + reloading data). */
   @ViewChild(EntityViewerComponent) protected entityViewerRef?: EntityViewerComponent;
 
+  /** Public read accessor exposing the hosted `<mj-entity-viewer>` instance to Explorer wrappers. */
+  public get InnerEntityViewerRef(): EntityViewerComponent | undefined {
+    return this.entityViewerRef;
+  }
+
   /** Reference to the config panel (for building summaries + canEdit checks). */
   @ViewChild(ViewConfigPanelComponent) protected viewConfigPanelRef?: ViewConfigPanelComponent;
+
+  private recordDrawerHostVcr?: ViewContainerRef;
+  private customDrawerRef: ComponentRef<BaseRecordDrawerDriver> | null = null;
+  private customDrawerSubs: Subscription[] = [];
+  private loadedLayoutPrefs: DataExplorerLayoutPrefsV1 | null = null;
+
+  @ViewChild('recordDrawerHost', { read: ViewContainerRef })
+  protected set RecordDrawerHostRef(vcr: ViewContainerRef | undefined) {
+    if (this.recordDrawerHostVcr === vcr) {
+      return;
+    }
+    this.recordDrawerHostVcr = vcr;
+    queueMicrotask(() => {
+      this.syncDrawerDriver();
+      this.cdr.markForCheck();
+    });
+  }
+
+  /** Whether the currently selected saved view is in the user's favorited / pinned views setting. */
+  public IsCurrentViewFavorited: boolean = false;
+
+  public get HasCustomDrawerDriver(): boolean {
+    return this.customDrawerRef !== null;
+  }
+
+  public get IsDrawerVisible(): boolean {
+    return this.EnableDetailDrawer && this.DetailPanelOpen && this.SelectedRecord !== null;
+  }
 
   /**
    * Reload the grid's rows without moving the user off their page or sort — for a
@@ -447,6 +640,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /** Whether the current view has unsaved modifications. */
   public ViewModified: boolean = false;
+
+  /** L0 draft state tracking filter/column/sort/aggregate changes relative to saved baseline. */
+  public DraftState: WorkspaceDraftState | null = null;
+
+  /** Active ephemeral AI Smart Filter SQL preview (not yet persisted to the saved view). */
+  public DraftSmartFilterPreview: AiFilterPreviewGeneratedEvent | null = null;
+
+  /** Latest Just Ask prompt & explanation banner shown on the AI bar (including non-filter mutations). */
+  public LastJustAskPrompt: string = '';
+  public LastJustAskExplanation: string = '';
+
+  /** Set when the user explicitly clears an active AI Smart Filter in draft mode. */
+  public SupersededCustomOrSmartFilter: boolean = false;
 
   /** @deprecated Use {@link ViewModified}. */
   public get viewModified(): boolean {
@@ -714,6 +920,47 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       this.ShowFallbackExportButton = next;
       this.cdr.detectChanges();
     }
+    this.ActiveViewTypeResolved.emit();
+  }
+
+  /**
+   * Marks the active saved view modified when the user switches view types in the toolbar so
+   * hitting Save (or personal Auto-Save) persists the new `ViewTypeID` cleanly.
+   */
+  public OnAfterViewTypeChange(): void {
+    if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
+      this.ViewModified = true;
+      this.schedulePersonalAutoSave('immediate');
+      this.cdr.detectChanges();
+    }
+  }
+
+  /**
+   * Syncs canonical grid state (when present) and marks the active saved view modified when a
+   * plug-in renderer mutates its configuration (e.g. Chart/Pivot drill-down tabs, splitter height,
+   * or property-sheet settings) so hitting Save (or personal Auto-Save) persists them into
+   * `DisplayState.viewTypeConfigs`.
+   */
+  public OnAfterViewTypeConfigChange(event: ViewTypeConfigChangeEventArgs): void {
+    const density = event?.Config?.['density'] as GridDensityMode | undefined;
+    if (density && density !== this.Density) {
+      this.Density = density;
+      this.DensityChange.emit(density);
+      this.persistWorkspaceLayoutPrefs({ density });
+      this.cdr.markForCheck();
+      return;
+    }
+    const gridState = event?.Config?.['gridState'] as ViewGridState | undefined;
+    if (gridState) {
+      this.CurrentGridState = gridState;
+    }
+    if (this.CurrentViewEntity && this.CurrentViewEntity.UserCanEdit !== false) {
+      this.ViewModified = true;
+      // Column drag/resize emits `gridState` continuously -> debounce; discrete Chart/Pivot/Kanban
+      // mutations (drill-down tabs, splitter resize-end, prop-sheet edits) persist immediately.
+      this.schedulePersonalAutoSave(gridState ? 'debounced' : 'immediate');
+      this.cdr.detectChanges();
+    }
   }
 
   /** @deprecated Use {@link ShowExportDialog}. */
@@ -849,21 +1096,45 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   // LIFECYCLE
   // ========================================
 
-  /** Initializes the workspace and loads the per-user default grid state for the entity. */
+  /** Initializes the workspace and loads the per-user default grid state and layout preferences. */
   ngOnInit(): void {
     this._initialized = true;
-    if (this._entity && !this.CurrentViewEntity) {
-      this.CurrentGridState = this.loadUserDefaultGridState();
+    this.loadPersonalAutoSavePreference();
+    const prefs = ReadDataExplorerLayoutPrefs();
+    this.loadedLayoutPrefs = prefs;
+    this.Density = prefs.density;
+    this.DetailWidth = prefs.detailWidth;
+    if (this._entity) {
+      if (this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.EntityID, this._entity.ID)) {
+        this.SelectedViewId = this.CurrentViewEntity.ID ?? null;
+        this.CurrentGridState = this.parseViewGridState(this.CurrentViewEntity);
+      } else if (!this.CurrentViewEntity) {
+        this.CurrentGridState = this.loadUserDefaultGridState();
+      }
     }
+    this.syncCurrentViewFavoriteState();
+  }
+
+  ngOnDestroy(): void {
+    this.cancelPendingPersonalAutoSave();
+    this.clearJustAskUpdatingState();
+    this.destroyCustomDrawerDriver();
+    void FlushDataExplorerLayoutPrefs();
   }
 
   /** Resets all view/selection state when the bound entity changes to a different entity. */
   private resetForEntityChange(): void {
+    this.cancelPendingPersonalAutoSave();
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
+    this.PersonalAutoSaveStatus = 'idle';
     this.selectedRecordId = null;
+    this.FilterDialogState = null;
+    this.FilterDialogFields = [];
     this.CurrentGridState = this.loadUserDefaultGridState();
+    this.resetDraftState();
     this.closeAllDialogs();
     this.cdr.detectChanges();
   }
@@ -921,7 +1192,16 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    * workspace toolbar, not duplicated in the viewer's own header.
    */
   get InnerViewerConfig(): Partial<EntityViewerConfig> {
-    return { ...(this.ViewerConfig ?? {}), showViewModeToggle: false };
+    return {
+      ...(this.ViewerConfig ?? {}),
+      showViewModeToggle: false,
+      gridDensity: this.ViewerConfig?.gridDensity ?? this.Density,
+      gridShowDensitySelector: this.ViewerConfig?.gridShowDensitySelector ?? this.ShowDensitySelector,
+      gridRowHeight: this.ViewerConfig?.gridRowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.Density],
+      gridAllowCellFocus: this.ViewerConfig?.gridAllowCellFocus ?? this.AllowCellFocus,
+      gridEnableInlineEdit: this.ViewerConfig?.gridEnableInlineEdit ?? this.EnableInlineEdit,
+      gridShowBulkActionBar: this.ViewerConfig?.gridShowBulkActionBar ?? this.ShowBulkActionBar,
+    };
   }
 
   /** @deprecated Use {@link InnerViewerConfig}. */
@@ -939,11 +1219,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   public OnViewSelected(event: ViewSelectedEvent): void {
     this.entityViewerRef?.EnsurePendingChangesSaved();
+    this.cancelPendingPersonalAutoSave();
+    this.PersonalAutoSaveStatus = 'idle';
 
     this.CurrentViewEntity = event.View;
     this.SelectedViewId = event.ViewID;
+    this.syncCurrentViewFavoriteState();
     this.ViewModified = false;
     this.filterText = '';
+    this.FilterDialogState = null;
 
     if (this._alternateBaseView) {
       this._alternateBaseView = null;
@@ -953,29 +1237,62 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.CurrentGridState = event.View
       ? this.parseViewGridState(event.View)
       : this.loadUserDefaultGridState();
+    this.resetDraftState();
 
     this.ViewSelected.emit(event.View);
     this.SelectedViewChange.emit(event.View);
     this.cdr.detectChanges();
   }
 
-  /**
-   * Handle an Alternate Base View selection from the selector dropdown.
-   */
+  /** Handle an Alternate Base View selection from the selector dropdown or toolbar switcher pill. */
   public OnAlternateBaseViewSelected(abvName: string | null): void {
     this.entityViewerRef?.EnsurePendingChangesSaved();
+    this.cancelPendingPersonalAutoSave();
+    this.PersonalAutoSaveStatus = 'idle';
     this._alternateBaseView = abvName || null;
     if (this.SelectedViewId || this.CurrentViewEntity) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.filterText = '';
+      this.FilterDialogState = null;
       this.CurrentGridState = this.loadUserDefaultGridState();
+      this.resetDraftState();
       this.ViewSelected.emit(null);
       this.SelectedViewChange.emit(null);
     }
+    this.DraftState = this.ensureDraftState()?.WithAlternateBaseView(this._alternateBaseView) ?? null;
     this.AlternateBaseViewChange.emit(this._alternateBaseView);
     this.cdr.detectChanges();
+  }
+
+  /** Active entity's usable Alternate Base Views (`Entity.AlternateBaseViews.filter(v => v.IsUsable)`). */
+  public get UsableAlternateBaseViews(): EntityAlternateBaseViewInfo[] {
+    return (this.Entity?.AlternateBaseViews ?? []).filter(v => v.IsUsable);
+  }
+
+  /** Dropdown items for the Alternate Base View searchable `<mj-dropdown>`. */
+  public get AlternateBaseViewDropdownOptions(): Array<{ Value: string; Label: string }> {
+    return [
+      { Value: '', Label: 'Default View Source' },
+      ...this.UsableAlternateBaseViews.map(abv => ({
+        Value: abv.Name,
+        Label: abv.EffectiveDisplayName || abv.Name,
+      })),
+    ];
+  }
+
+  /** Handles changes on the workspace toolbar Alternate Base View searchable dropdown. */
+  public OnAlternateBaseViewDropdownChanged(value: unknown): void {
+    const str = typeof value === 'string' ? value : '';
+    this.OnAlternateBaseViewSelected(str ? str : null);
+  }
+
+  /** Handles changes on the workspace toolbar Alternate Base View switcher pill. */
+  public OnAlternateBaseViewSelectChanged(event: Event): void {
+    const value = (event.target as HTMLSelectElement | null)?.value ?? '';
+    this.OnAlternateBaseViewSelected(value ? value : null);
   }
 
   /** @deprecated Use {@link OnViewSelected}. */
@@ -997,6 +1314,9 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Track loaded records so the config panel has sample data, and re-emit the full event. */
   public OnDataLoaded(event: DataLoadedEvent): void {
     this.LoadedRecords = event.records;
+    if (this.waitingForJustAskReload) {
+      this.clearJustAskUpdatingState();
+    }
     this.OnActiveViewTypeResolved();
     this.DataLoaded.emit(event);
   }
@@ -1020,10 +1340,176 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   // RECORD SELECTION / OPENING / NAVIGATION (emit for host)
   // ========================================
 
-  /** Handle a record single-click — track selection and re-emit for the host. */
+  /** Handle a record single-click — track selection, update drawer payload, and re-emit for host. */
   public OnRecordSelected(event: RecordSelectedEvent): void {
     this.selectedRecordId = event.compositeKey.ToConcatenatedString();
+    this.SelectedRecord = event.record ?? null;
+    if (this.EnableDetailDrawer && this.SelectedRecord) {
+      this.DetailPanelOpen = true;
+      this.DetailPanelOpenChange.emit(true);
+    }
+    this.syncDrawerDriver();
     this.RecordSelected.emit(event);
+  }
+
+  public OnDensityChanged(density: GridDensityMode): void {
+    this.Density = density;
+    this.DensityChange.emit(density);
+    this.persistWorkspaceLayoutPrefs({ density });
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Toggles whether the active saved view is favorited in `'DataExplorer.PinnedViews.v1'` via
+   * `UserInfoEngine.Instance`. Updates UI optimistically and rolls back cleanly on persistence error.
+   */
+  public async OnToggleFavoriteView(): Promise<void> {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      return;
+    }
+    const previousState = this.IsCurrentViewFavorited;
+    const favoriteIds = ReadFavoriteViewIdsFromUserSettings();
+    const nextState = !favoriteIds.Has(viewId);
+    if (nextState) {
+      favoriteIds.Add(viewId);
+    } else {
+      favoriteIds.Delete(viewId);
+    }
+
+    this.IsCurrentViewFavorited = nextState;
+    this.cdr.detectChanges();
+
+    const saved = await SaveFavoriteViewIdsToUserSettings(favoriteIds);
+    if (!saved) {
+      this.IsCurrentViewFavorited = previousState;
+      this.cdr.detectChanges();
+      return;
+    }
+
+    this.FavoriteViewToggled.emit({ ViewID: viewId, IsFavorited: nextState });
+  }
+
+  private syncCurrentViewFavoriteState(): void {
+    const viewId = this.CurrentViewEntity?.ID ?? this.SelectedViewId;
+    if (!viewId) {
+      this.IsCurrentViewFavorited = false;
+      return;
+    }
+    this.IsCurrentViewFavorited = ReadFavoriteViewIdsFromUserSettings().Has(viewId);
+  }
+
+  public OnDetailWidthSaved(width: number): void {
+    this.DetailWidth = width;
+    this.DetailWidthChange.emit(width);
+    this.persistWorkspaceLayoutPrefs({ detailWidth: width });
+    this.cdr.markForCheck();
+  }
+
+  public OnDetailCollapsedChanged(collapsed: boolean): void {
+    const nextOpen = !collapsed;
+    if (this.DetailPanelOpen !== nextOpen) {
+      this.DetailPanelOpen = nextOpen;
+      this.DetailPanelOpenChange.emit(nextOpen);
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnCloseDetailDrawer(): void {
+    this.DetailPanelOpen = false;
+    this.DetailPanelOpenChange.emit(false);
+    this.cdr.markForCheck();
+  }
+
+  public OnDrawerOpenRecord(record: Record<string, unknown>): void {
+    if (this._entity) {
+      this.OpenRecordRequested.emit({ entity: this._entity, record });
+    }
+  }
+
+  public OnDrawerOpenForeignKeyRecord(event: OpenForeignKeyRecordEvent): void {
+    this.OpenForeignKeyRecordRequested.emit(event);
+  }
+
+  public OnDrawerNavigateToRelated(event: NavigateToRelatedEvent): void {
+    this.NavigateToRelatedRequested.emit(event);
+  }
+
+  public OnDrawerOpenRelatedRecord(event: OpenRelatedRecordEvent): void {
+    const targetEntity = this.ProviderToUse?.EntityByName(event.entityName);
+    const ck = targetEntity
+      ? CompositeKey.FromEntityRecord(targetEntity, event.record)
+      : new CompositeKey();
+    this.OnOpenRelatedRecordRequested({
+      entityName: event.entityName,
+      recordKey: ck.HasValue ? ck : event.record,
+    });
+  }
+
+  public OnNewInStandardFormClicked(): void {
+    if (this._entity) {
+      this.CreateNewRecordInStandardFormRequested.emit(this._entity);
+    }
+  }
+
+  private persistWorkspaceLayoutPrefs(partial: Partial<DataExplorerLayoutPrefsV1>): void {
+    const base = this.loadedLayoutPrefs ?? ReadDataExplorerLayoutPrefs();
+    const updated: DataExplorerLayoutPrefsV1 = {
+      ...base,
+      ...partial,
+      version: 1,
+    };
+    this.loadedLayoutPrefs = updated;
+    WriteDataExplorerLayoutPrefsDebounced(updated);
+  }
+
+  private syncDrawerDriver(): void {
+    if (!this.IsDrawerVisible || !this.recordDrawerHostVcr) {
+      this.destroyCustomDrawerDriver();
+      return;
+    }
+
+    const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
+      BaseRecordDrawerDriver,
+      RECORD_DRAWER_DRIVER_KEY
+    );
+    const driverClass = registration?.SubClass as Type<BaseRecordDrawerDriver> | undefined;
+    if (!driverClass) {
+      this.destroyCustomDrawerDriver();
+      return;
+    }
+
+    if (!this.customDrawerRef || this.customDrawerRef.componentType !== driverClass) {
+      this.destroyCustomDrawerDriver();
+      this.customDrawerRef = this.recordDrawerHostVcr.createComponent(driverClass);
+      const inst = this.customDrawerRef.instance;
+      this.customDrawerSubs.push(
+        inst.Close.subscribe(() => this.OnCloseDetailDrawer()),
+        inst.OpenRecord.subscribe((r) => this.OnDrawerOpenRecord(r)),
+        inst.NavigateToRelated.subscribe((nav) => this.OnDrawerNavigateToRelated(nav)),
+        inst.OpenRelatedRecord.subscribe((rel) => this.OnDrawerOpenRelatedRecord(rel)),
+        inst.OpenForeignKeyRecord.subscribe((fk) => this.OnDrawerOpenForeignKeyRecord(fk)),
+        inst.RecordMutated.subscribe((evt) => this.onDrawerRecordMutated(evt.Record))
+      );
+    }
+
+    const driver = this.customDrawerRef.instance;
+    driver.Provider = this.ProviderToUse ?? null;
+    driver.Entity = this._entity;
+    driver.Record = this.SelectedRecord;
+    driver.Records = this.LoadedRecords ?? [];
+    this.customDrawerRef.changeDetectorRef.markForCheck();
+  }
+
+  private destroyCustomDrawerDriver(): void {
+    for (const sub of this.customDrawerSubs) {
+      sub.unsubscribe();
+    }
+    this.customDrawerSubs = [];
+    if (this.customDrawerRef) {
+      this.customDrawerRef.destroy();
+      this.customDrawerRef = null;
+    }
   }
 
   /** @deprecated Use {@link OnRecordSelected}. */
@@ -1100,9 +1586,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Handle the selector's "configure view" request — open the config panel. */
   public OnConfigureViewRequested(): void {
     this.DefaultSaveAsNew = false;
-    if (!this.CurrentViewEntity && !this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
-      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
-    }
+    this.syncPendingNewViewFilterState();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1182,9 +1666,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   /** Handle the selector's "save view" request — open the config panel in the requested mode. */
   public OnSaveViewRequested(event: SaveViewRequestedEvent): void {
     this.DefaultSaveAsNew = event.SaveAsNew || false;
-    if (!this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
-      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
-    }
+    this.syncPendingNewViewFilterState();
     this.IsConfigPanelOpen = true;
     this.cdr.detectChanges();
   }
@@ -1236,6 +1718,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.CurrentViewEntity || this.SelectedViewId) {
       this.CurrentViewEntity = null;
       this.SelectedViewId = null;
+      this.IsCurrentViewFavorited = false;
       this.ViewModified = false;
       this.ViewSelected.emit(null);
       this.SelectedViewChange.emit(null);
@@ -1282,16 +1765,867 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return this.OnCloseFilterDialog();
   }
 
-  /** Apply a filter from the dialog — the config panel picks it up via `externalFilterState`. */
+  /** Apply a filter from the dialog — updates both config-panel state and workspace draft pills. */
   public OnFilterApplied(filter: CompositeFilterDescriptor): void {
     this.FilterDialogState = filter;
     this.IsFilterDialogOpen = false;
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = Boolean(
+      this.CurrentViewEntity?.SmartFilterEnabled || this.CurrentViewEntity?.CustomWhereClause
+    );
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(filter) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    if (this.ViewModified) {
+      this.schedulePersonalAutoSave('immediate');
+    }
     this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnFilterApplied}. */
   public onFilterApplied(filter: CompositeFilterDescriptor): void {
     return this.OnFilterApplied(filter);
+  }
+
+  // ----- Phase 3 Filter Pill Bar & AI Smart Filter Preview state -----
+
+  public get ActiveDraftFilter(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null {
+    if (this.DraftState) {
+      return this.DraftState.DraftFilter;
+    }
+    return this.parseSavedViewFilterState();
+  }
+
+  public get EffectiveSmartFilterEnabled(): boolean {
+    if (this.DraftSmartFilterPreview) {
+      return true;
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return false;
+    }
+    return Boolean(this.CurrentViewEntity?.SmartFilterEnabled);
+  }
+
+  public get EffectiveSmartFilterPrompt(): string {
+    if (this.DraftSmartFilterPreview) {
+      return this.DraftSmartFilterPreview.SmartFilterPrompt?.trim() || this.DraftSmartFilterPreview.Prompt;
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return '';
+    }
+    return this.CurrentViewEntity?.SmartFilterPrompt ?? '';
+  }
+
+  public get EffectiveCustomWhereClause(): boolean {
+    if (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter) {
+      return false;
+    }
+    return Boolean(this.CurrentViewEntity?.CustomWhereClause);
+  }
+
+  public get UserCanEditCurrentView(): boolean {
+    return Boolean(this.CurrentViewEntity?.UserCanEdit);
+  }
+
+  public get HasSavedViewSelected(): boolean {
+    return Boolean(this.CurrentViewEntity);
+  }
+
+  /** User preference persisted in `UserInfoEngine` (`mj.view.autoSavePersonalViews`, default ON). */
+  public AutoSavePersonalViews: boolean = true;
+
+  /** Calm inline status for personal saved-view Auto-Save (`idle` | `saving` | `saved` | `error`). */
+  public PersonalAutoSaveStatus: 'idle' | 'saving' | 'saved' | 'error' = 'idle';
+  private personalAutoSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private personalAutoSaveSavedResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private personalAutoSaveInFlight: boolean = false;
+  private personalAutoSaveQueued: boolean = false;
+  private activePersonalAutoSavePromise: Promise<void> | null = null;
+
+  /** True when the active view is a personal, editable, unshared saved view eligible for Auto-Save. */
+  public get IsPersonalUnsharedSavedView(): boolean {
+    return Boolean(
+      this.AutoSaveView &&
+      this.CurrentViewEntity &&
+      this.UserCanEditCurrentView &&
+      !this.CurrentViewEntity.IsShared
+    );
+  }
+
+  /** True when changes on the active view auto-save automatically (personal unshared view + toggle ON). */
+  public get IsPersonalAutoSaveActive(): boolean {
+    return this.IsPersonalUnsharedSavedView && this.AutoSavePersonalViews;
+  }
+
+  /** Suppresses the noisy manual Save/Discard banner while personal Auto-Save is active and healthy. */
+  public get ShowManualDraftBanner(): boolean {
+    if (!this.HasAnyDraftChanges) {
+      return false;
+    }
+    return !this.IsPersonalAutoSaveActive || this.PersonalAutoSaveStatus === 'error';
+  }
+
+  /** Suppresses the view-selector modified dot while personal Auto-Save is active and healthy. */
+  public get ShowViewModifiedIndicator(): boolean {
+    return this.ViewModified && (!this.IsPersonalAutoSaveActive || this.PersonalAutoSaveStatus === 'error');
+  }
+
+  /** Persists the user's Auto-Save preference and immediately flushes pending changes when turned ON. */
+  public OnAutoSavePersonalViewsChanged(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.AutoSavePersonalViews = next;
+    try {
+      const serialized = next ? 'true' : 'false';
+      if (typeof UserInfoEngine.Instance.SetSetting === 'function') {
+        void UserInfoEngine.Instance.SetSetting(PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY, serialized);
+      } else {
+        UserInfoEngine.Instance.SetSettingDebounced(PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY, serialized);
+      }
+    } catch {
+      // Safe fallback in unit tests without UserInfoEngine
+    }
+    if (next) {
+      this.PersonalAutoSaveStatus = 'idle';
+      if (this.HasAnyDraftChanges && this.IsPersonalUnsharedSavedView) {
+        this.schedulePersonalAutoSave('immediate');
+      }
+    } else {
+      this.cancelPendingPersonalAutoSave();
+      this.PersonalAutoSaveStatus = 'idle';
+    }
+    this.cdr.detectChanges();
+  }
+
+  private loadPersonalAutoSavePreference(): void {
+    try {
+      const raw = UserInfoEngine.Instance.GetSetting(PERSONAL_VIEW_AUTO_SAVE_SETTING_KEY);
+      if (typeof raw === 'string' && raw.trim().toLowerCase() === 'false') {
+        this.AutoSavePersonalViews = false;
+        return;
+      }
+    } catch {
+      // Default ON in unit tests without UserInfoEngine
+    }
+    this.AutoSavePersonalViews = true;
+  }
+
+  private cancelPendingPersonalAutoSave(): void {
+    if (this.personalAutoSaveTimer) {
+      clearTimeout(this.personalAutoSaveTimer);
+      this.personalAutoSaveTimer = null;
+    }
+    if (this.personalAutoSaveSavedResetTimer) {
+      clearTimeout(this.personalAutoSaveSavedResetTimer);
+      this.personalAutoSaveSavedResetTimer = null;
+    }
+    this.personalAutoSaveQueued = false;
+  }
+
+  private async waitForActivePersonalAutoSave(): Promise<void> {
+    const inflight = this.activePersonalAutoSavePromise;
+    if (inflight) {
+      try {
+        await inflight;
+      } catch {
+        // Auto-save updates its own status on error; allow manual save/discard to proceed cleanly.
+      }
+    }
+  }
+
+  private schedulePersonalAutoSave(mode: 'immediate' | 'debounced'): void {
+    if (this.IsSavingView || !this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
+      return;
+    }
+    if (this.personalAutoSaveSavedResetTimer) {
+      clearTimeout(this.personalAutoSaveSavedResetTimer);
+      this.personalAutoSaveSavedResetTimer = null;
+    }
+    if (mode === 'immediate') {
+      if (this.personalAutoSaveTimer) {
+        clearTimeout(this.personalAutoSaveTimer);
+        this.personalAutoSaveTimer = null;
+      }
+      void this.runPersonalAutoSave();
+      return;
+    }
+    if (this.personalAutoSaveTimer) {
+      clearTimeout(this.personalAutoSaveTimer);
+    }
+    this.personalAutoSaveTimer = setTimeout(() => {
+      this.personalAutoSaveTimer = null;
+      void this.runPersonalAutoSave();
+    }, PERSONAL_VIEW_AUTO_SAVE_DEBOUNCE_MS);
+  }
+
+  private async runPersonalAutoSave(): Promise<void> {
+    if (this.IsSavingView || !this.IsPersonalAutoSaveActive || !this.CurrentViewEntity) {
+      return;
+    }
+    if (this.personalAutoSaveInFlight) {
+      this.personalAutoSaveQueued = true;
+      return;
+    }
+
+    const targetView = this.CurrentViewEntity;
+    const targetViewId = targetView.ID;
+    const preservedPrompt = this.LastJustAskPrompt;
+    const preservedExplanation = this.LastJustAskExplanation;
+
+    let resolveActive!: () => void;
+    const activePromise = new Promise<void>((resolve) => {
+      resolveActive = resolve;
+    });
+    this.activePersonalAutoSavePromise = activePromise;
+    this.personalAutoSaveInFlight = true;
+    this.personalAutoSaveQueued = false;
+    this.PersonalAutoSaveStatus = 'saving';
+    this.cdr.detectChanges();
+
+    try {
+      const viewSaveEvent = this.buildQuickSaveViewSaveEvent({
+        Name: targetView.Name,
+        Description: targetView.Description ?? '',
+        IsShared: false,
+        SaveAsNew: false,
+      });
+      const saved = await this.persistExistingView(viewSaveEvent);
+
+      // Guard against the user switching views while Save() was in flight.
+      if (!this.CurrentViewEntity || !UUIDsEqual(this.CurrentViewEntity.ID, targetViewId)) {
+        return;
+      }
+
+      if (saved) {
+        // Preserve the Just Ask explanation badge so it doesn't vanish right after an automatic save.
+        if (preservedPrompt && !this.LastJustAskPrompt) {
+          this.LastJustAskPrompt = preservedPrompt;
+          this.LastJustAskExplanation = preservedExplanation;
+        }
+        this.PersonalAutoSaveStatus = 'saved';
+        this.personalAutoSaveSavedResetTimer = setTimeout(() => {
+          this.personalAutoSaveSavedResetTimer = null;
+          if (this.PersonalAutoSaveStatus === 'saved') {
+            this.PersonalAutoSaveStatus = 'idle';
+            this.cdr.markForCheck();
+          }
+        }, PERSONAL_VIEW_AUTO_SAVE_SAVED_BADGE_MS);
+      } else {
+        this.PersonalAutoSaveStatus = 'error';
+      }
+    } catch {
+      if (this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.ID, targetViewId)) {
+        this.PersonalAutoSaveStatus = 'error';
+      }
+    } finally {
+      this.personalAutoSaveInFlight = false;
+      if (this.activePersonalAutoSavePromise === activePromise) {
+        this.activePersonalAutoSavePromise = null;
+      }
+      resolveActive();
+      this.cdr.detectChanges();
+      if (
+        this.personalAutoSaveQueued &&
+        !this.IsSavingView &&
+        this.IsPersonalAutoSaveActive &&
+        this.CurrentViewEntity &&
+        UUIDsEqual(this.CurrentViewEntity.ID, targetViewId)
+      ) {
+        this.personalAutoSaveQueued = false;
+        void this.runPersonalAutoSave();
+      }
+    }
+  }
+
+  public get HasAnyDraftChanges(): boolean {
+    return Boolean(
+      this.ViewModified ||
+      this.DraftState?.HasDraftChanges ||
+      this.DraftSmartFilterPreview !== null ||
+      this.SupersededCustomOrSmartFilter
+    );
+  }
+
+  /** True when live workspace draft filters (Just Ask preview, pill edits, or clear) override saved ViewEntity filters. */
+  public get HasDraftFilterOverrides(): boolean {
+    return Boolean(
+      this.DraftSmartFilterPreview !== null ||
+      this.DraftState?.HasFilterChanges ||
+      this.SupersededCustomOrSmartFilter
+    );
+  }
+
+  /** Active draft structured filter for View Studio override binding (null when cleared or unchanged). */
+  public get ActiveDraftCompositeFilter(): CompositeFilterDescriptor | null {
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter as CompositeFilterDescriptor | null;
+    }
+    return null;
+  }
+
+  public get OverrideFilterStateForViewer(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null | undefined {
+    if (this.DraftSmartFilterPreview) {
+      return null;
+    }
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter;
+    }
+    return undefined;
+  }
+
+  public get OverrideWhereClauseForViewer(): string | undefined {
+    if (this.DraftSmartFilterPreview && this.DraftSmartFilterPreview.WhereClause.trim().length > 0) {
+      return this.DraftSmartFilterPreview.WhereClause;
+    }
+    if (this.DraftState?.HasFilterChanges) {
+      return '';
+    }
+    if (this.SupersededCustomOrSmartFilter) {
+      return '';
+    }
+    return undefined;
+  }
+
+  /**
+   * True when the workspace is explicitly superseding/clearing a saved view's `WhereClause`
+   * (including Smart Filter or Custom SQL views) rather than ANDing draft filters onto it.
+   */
+  public get ReplaceViewWhereClauseForViewer(): boolean {
+    return Boolean(this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter);
+  }
+
+  public OnOpenFilterDialogFromPillBar(): void {
+    const active = this.ActiveDraftFilter;
+    this.FilterDialogState = active && Array.isArray(active.filters)
+      ? (JSON.parse(JSON.stringify(active)) as CompositeFilterDescriptor)
+      : { logic: 'and', filters: [] };
+    this.FilterDialogFields = [];
+    this.IsFilterDialogOpen = true;
+    this.cdr.detectChanges();
+  }
+
+  public OnFilterPillChanged(updated: CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null): void {
+    this.FilterDialogState = null;
+    this.DraftSmartFilterPreview = null;
+    if (this.CurrentViewEntity?.SmartFilterEnabled || this.CurrentViewEntity?.CustomWhereClause) {
+      this.SupersededCustomOrSmartFilter = true;
+    }
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(updated) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    if (this.ViewModified) {
+      this.schedulePersonalAutoSave('immediate');
+    }
+    this.cdr.detectChanges();
+  }
+
+  public OnClearAllFilterPills(): void {
+    this.FilterDialogState = null;
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = Boolean(
+      this.CurrentViewEntity?.SmartFilterEnabled || this.CurrentViewEntity?.CustomWhereClause
+    );
+    const base = this.ensureDraftState();
+    this.DraftState = base ? base.WithFilter(null) : null;
+    this.ViewModified = this.HasAnyDraftChanges;
+    if (this.ViewModified) {
+      this.schedulePersonalAutoSave('immediate');
+    }
+    this.cdr.detectChanges();
+  }
+
+  public OnClearCustomOrSmartFilter(): void {
+    this.FilterDialogState = null;
+    this.DraftSmartFilterPreview = null;
+    this.SupersededCustomOrSmartFilter = true;
+    this.ViewModified = this.HasAnyDraftChanges;
+    if (this.ViewModified) {
+      this.schedulePersonalAutoSave('immediate');
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** True while a Just Ask AI request is executing or waiting for the updated view to render. */
+  public IsJustAskUpdating: boolean = false;
+  private isJustAskGenerating: boolean = false;
+  private waitingForJustAskReload: boolean = false;
+  private justAskOverlayFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public OnJustAskGeneratingChanged(generating: boolean): void {
+    this.isJustAskGenerating = generating;
+    if (generating) {
+      this.IsJustAskUpdating = true;
+      this.scheduleJustAskOverlayFallback();
+    } else if (!this.waitingForJustAskReload) {
+      this.clearJustAskUpdatingState();
+    }
+    this.cdr.detectChanges();
+  }
+
+  public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
+    if (!request || !Array.isArray(request.Filters) || request.Filters.length === 0) {
+      return;
+    }
+    const filters: CompositeFilterDescriptor['filters'] = [];
+    for (const f of request.Filters) {
+      if (Array.isArray(f.ExcludeValues) && f.ExcludeValues.length > 0) {
+        for (const excluded of f.ExcludeValues) {
+          const isBlankExcluded = excluded === '(Blank)';
+          filters.push({
+            field: f.Field,
+            operator: isBlankExcluded ? 'isnotnull' : 'neq',
+            value: isBlankExcluded ? null : excluded,
+          });
+        }
+      } else {
+        filters.push({
+          field: f.Field,
+          operator: f.IsBlank || f.Value === null || f.Value === undefined ? 'isnull' : 'eq',
+          value: f.IsBlank ? null : f.Value,
+        });
+      }
+    }
+    const composite: CompositeFilterDescriptor = {
+      logic: 'and',
+      filters,
+    };
+    this.OnFilterPillChanged(composite);
+    this.entityViewerRef?.SelectViewTypeByName('Grid');
+    this.cdr.detectChanges();
+  }
+
+  public get CurrentJustAskColumns(): string[] {
+    const entity = this._entity;
+    if (!entity) {
+      return [];
+    }
+    const gridCols = this.CurrentGridState?.columnSettings;
+    if (gridCols && gridCols.length > 0) {
+      const visible = [...gridCols]
+        .filter((c) => c.hidden !== true && Boolean(c.Name))
+        .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
+        .map((c) => c.Name);
+      if (visible.length > 0) {
+        return visible;
+      }
+    }
+    const onScreen = this.entityViewerRef?.GetExportColumns() ?? [];
+    if (onScreen.length > 0) {
+      return onScreen.map((c) => c.name);
+    }
+    const user = this.ProviderToUse?.CurrentUser;
+    const denied = user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const readable = (f: EntityFieldInfo) => !denied.has(f.Name.trim().toLowerCase());
+    let defaultFields = entity.Fields.filter((f) => ColumnLayoutCore.ShouldShowField(f) && readable(f));
+    if (defaultFields.length === 0) {
+      defaultFields = ColumnLayoutCore.GetDefaultFieldsFallback(entity).filter(readable);
+    }
+    return ColumnLayoutCore.SortFieldsByImportance(defaultFields).map((f) => f.Name);
+  }
+
+  public get CurrentJustAskOrderBy(): string {
+    const sortSettings = this.CurrentGridState?.sortSettings;
+    if (sortSettings && sortSettings.length > 0) {
+      return sortSettings
+        .filter((s) => Boolean(s.field))
+        .map((s) => `${s.field} ${(s.dir || 'asc').toUpperCase()}`)
+        .join(', ');
+    }
+    const liveSort = this.entityViewerRef?.CurrentSortState;
+    if (liveSort?.field && liveSort.direction) {
+      return `${liveSort.field} ${liveSort.direction.toUpperCase()}`;
+    }
+    return this.CurrentViewEntity?.OrderByClause?.trim() ?? '';
+  }
+
+  public get CurrentJustAskViewType(): string {
+    const opt = this.entityViewerRef?.ActiveViewTypeOption;
+    if (!opt) {
+      return 'Grid';
+    }
+    return opt.label || opt.key || 'Grid';
+  }
+
+  public get CurrentJustAskWhereClause(): string {
+    if (this.DraftSmartFilterPreview?.WhereClause?.trim()) {
+      return this.DraftSmartFilterPreview.WhereClause.trim();
+    }
+    if (!this.SupersededCustomOrSmartFilter && this.CurrentViewEntity?.WhereClause?.trim()) {
+      return this.CurrentViewEntity.WhereClause.trim();
+    }
+    return '';
+  }
+
+  public OnAiFilterPreviewGenerated(preview: AiFilterPreviewGeneratedEvent): void {
+    this.LastJustAskPrompt = preview.Prompt;
+    this.LastJustAskExplanation = preview.UserExplanation;
+    this.ViewModified = true;
+
+    const hasFilterChange = preview.HasWhereClauseChange ?? Boolean(preview.WhereClause?.trim());
+    const clearedFilter = preview.ClearFilter === true;
+    const appliedNewWhere = !clearedFilter && hasFilterChange && Boolean(preview.WhereClause?.trim());
+
+    if (clearedFilter) {
+      this.FilterDialogState = null;
+      this.DraftSmartFilterPreview = null;
+      this.SupersededCustomOrSmartFilter = true;
+      const base = this.ensureDraftState();
+      this.DraftState = base ? base.WithFilter(null) : null;
+    } else if (appliedNewWhere) {
+      this.FilterDialogState = null;
+      this.DraftSmartFilterPreview = preview;
+      this.SupersededCustomOrSmartFilter = false;
+    }
+
+    const parsedSort = preview.OrderBy?.trim() ? this.parseJustAskOrderBy(preview.OrderBy) : [];
+    const hasColumnMutation = Boolean(
+      (preview.Columns && preview.Columns.length > 0) ||
+      (preview.AddColumns && preview.AddColumns.length > 0) ||
+      (preview.RemoveColumns && preview.RemoveColumns.length > 0)
+    );
+
+    let addedNewColumns = false;
+    if (parsedSort.length > 0 || hasColumnMutation) {
+      addedNewColumns = this.applyJustAskGridState(preview, parsedSort);
+    }
+
+    const filterWillReload = clearedFilter || appliedNewWhere;
+    const sortWillReload = parsedSort.length > 0;
+    const columnsNeedReload = addedNewColumns && !filterWillReload && !sortWillReload;
+
+    if (filterWillReload || sortWillReload || columnsNeedReload) {
+      this.waitingForJustAskReload = true;
+      this.IsJustAskUpdating = true;
+      this.scheduleJustAskOverlayFallback();
+    } else {
+      this.clearJustAskUpdatingState();
+    }
+
+    if (sortWillReload) {
+      const primary = parsedSort[0];
+      this.entityViewerRef?.ApplySort(primary.field, primary.dir);
+    } else if (columnsNeedReload) {
+      void this.entityViewerRef?.LoadData();
+    }
+
+    if (preview.ViewTypeName || preview.GroupByField) {
+      const targetViewType = preview.ViewTypeName || this.resolveGroupableViewTypeForJustAsk();
+      const configPatch = this.buildJustAskViewTypeConfigPatch(targetViewType, preview.GroupByField);
+      if (targetViewType) {
+        this.entityViewerRef?.SelectViewTypeByName(targetViewType, configPatch, { persist: false });
+      }
+    }
+
+    this.schedulePersonalAutoSave('immediate');
+    this.cdr.detectChanges();
+  }
+
+  public OnAiFilterPreviewCleared(): void {
+    this.FilterDialogState = null;
+    this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
+    this.clearJustAskUpdatingState();
+    this.ViewModified = this.HasAnyDraftChanges;
+    this.cdr.detectChanges();
+  }
+
+  /**
+   * Applies Just Ask sort and column mutations (`Columns`, `AddColumns`, `RemoveColumns`) to
+   * `CurrentGridState`. Returns true when at least one previously hidden column was made visible
+   * (so the caller can reload rows with the newly visible column included in the SELECT projection).
+   */
+  private applyJustAskGridState(
+    preview: AiFilterPreviewGeneratedEvent,
+    parsedSort: MJUserViewEntity_IGridSortSetting[]
+  ): boolean {
+    const existing: ViewGridState = this.CurrentGridState ? { ...this.CurrentGridState } : {};
+    const updated: ViewGridState = { ...existing };
+
+    if (parsedSort.length > 0) {
+      updated.sortSettings = parsedSort;
+    }
+
+    const hasColumns = Boolean(preview.Columns?.length);
+    const hasAdd = Boolean(preview.AddColumns?.length);
+    const hasRemove = Boolean(preview.RemoveColumns?.length);
+
+    let addedNewColumns = false;
+    if ((hasColumns || hasAdd || hasRemove) && this._entity) {
+      const currentVisible = this.CurrentJustAskColumns;
+      const currentVisibleLower = new Set(currentVisible.map((c) => c.toLowerCase()));
+      const nextVisible = this.computeNextVisibleColumns(currentVisible, preview);
+
+      addedNewColumns = nextVisible.some((col) => !currentVisibleLower.has(col.toLowerCase()));
+      updated.columnSettings = this.buildColumnSettingsFromVisibleList(nextVisible, existing.columnSettings ?? []);
+    }
+
+    this.CurrentGridState = updated;
+    return addedNewColumns;
+  }
+
+  private computeNextVisibleColumns(
+    currentVisible: string[],
+    preview: AiFilterPreviewGeneratedEvent
+  ): string[] {
+    if (preview.Columns && preview.Columns.length > 0) {
+      return [...preview.Columns];
+    }
+
+    const next = [...currentVisible];
+    const seenLower = new Set(next.map((c) => c.toLowerCase()));
+
+    if (preview.AddColumns && preview.AddColumns.length > 0) {
+      for (const col of preview.AddColumns) {
+        const lower = col.toLowerCase();
+        if (!seenLower.has(lower)) {
+          seenLower.add(lower);
+          next.push(col);
+        }
+      }
+    }
+
+    if (preview.RemoveColumns && preview.RemoveColumns.length > 0) {
+      const removeLower = new Set(preview.RemoveColumns.map((c) => c.toLowerCase()));
+      const filtered = next.filter((c) => !removeLower.has(c.toLowerCase()));
+      if (filtered.length > 0) {
+        return filtered;
+      }
+    }
+
+    return next;
+  }
+
+  private buildColumnSettingsFromVisibleList(
+    visibleColumns: string[],
+    existingSettings: MJUserViewEntity_IGridColumnSetting[]
+  ): MJUserViewEntity_IGridColumnSetting[] {
+    const entity = this._entity;
+    if (!entity) {
+      return existingSettings;
+    }
+    const requestedLower = new Set(visibleColumns.map((c) => c.toLowerCase()));
+    const existingByName = new Map<string, MJUserViewEntity_IGridColumnSetting>();
+    for (const col of existingSettings) {
+      if (col.Name) {
+        existingByName.set(col.Name.toLowerCase(), col);
+      }
+    }
+
+    const nextCols: MJUserViewEntity_IGridColumnSetting[] = [];
+    visibleColumns.forEach((colName, idx) => {
+      const entityField = entity.Fields.find((f) => f.Name.toLowerCase() === colName.toLowerCase());
+      const canonicalName = entityField?.Name ?? colName;
+      const prev = existingByName.get(canonicalName.toLowerCase());
+      nextCols.push({
+        ID: prev?.ID ?? entityField?.ID,
+        Name: canonicalName,
+        DisplayName: prev?.DisplayName ?? entityField?.DisplayNameOrName ?? canonicalName,
+        hidden: false,
+        orderIndex: idx,
+        ...(prev?.width ? { width: prev.width } : {}),
+      });
+    });
+
+    // Keep remaining fields hidden so the user can still re-enable them in the column chooser
+    let hiddenIndex = nextCols.length;
+    for (const field of entity.Fields) {
+      if (!requestedLower.has(field.Name.toLowerCase())) {
+        const prev = existingByName.get(field.Name.toLowerCase());
+        nextCols.push({
+          ID: prev?.ID ?? field.ID,
+          Name: field.Name,
+          DisplayName: prev?.DisplayName ?? field.DisplayNameOrName,
+          hidden: true,
+          orderIndex: hiddenIndex++,
+          ...(prev?.width ? { width: prev.width } : {}),
+        });
+      }
+    }
+    return nextCols;
+  }
+
+  private parseJustAskOrderBy(orderBy: string): MJUserViewEntity_IGridSortSetting[] {
+    const items: MJUserViewEntity_IGridSortSetting[] = [];
+    for (const part of orderBy.split(',')) {
+      const trimmed = part.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const match = trimmed.match(/^\[?([A-Za-z0-9_]+)\]?(?:\s+(ASC|DESC))?$/i);
+      if (match) {
+        items.push({
+          field: match[1],
+          dir: (match[2]?.toLowerCase() === 'desc' ? 'desc' : 'asc'),
+        });
+      }
+    }
+    return items;
+  }
+
+  private resolveGroupableViewTypeForJustAsk(): string {
+    const currentLower = this.CurrentJustAskViewType.toLowerCase();
+    if (currentLower.includes('chart') || currentLower.includes('pivot') || currentLower.includes('kanban')) {
+      return this.CurrentJustAskViewType;
+    }
+    return 'Kanban';
+  }
+
+  private buildJustAskViewTypeConfigPatch(
+    viewTypeName?: string,
+    groupByField?: string
+  ): Record<string, unknown> | undefined {
+    if (!groupByField) {
+      return undefined;
+    }
+    const lower = (viewTypeName ?? '').toLowerCase();
+    if (lower.includes('pivot')) {
+      return { rowFields: [groupByField] };
+    }
+    if (lower.includes('chart')) {
+      return { categoryField: groupByField };
+    }
+    return { groupByField };
+  }
+
+  private scheduleJustAskOverlayFallback(): void {
+    if (this.justAskOverlayFallbackTimer) {
+      clearTimeout(this.justAskOverlayFallbackTimer);
+    }
+    // Safety cap (12s) so the translucent view-updating overlay never hangs if a reload is skipped
+    const JUST_ASK_OVERLAY_FALLBACK_MS = 12000;
+    this.justAskOverlayFallbackTimer = setTimeout(() => {
+      if (!this.isJustAskGenerating) {
+        this.clearJustAskUpdatingState();
+        this.cdr.detectChanges();
+      }
+    }, JUST_ASK_OVERLAY_FALLBACK_MS);
+  }
+
+  private clearJustAskUpdatingState(): void {
+    this.waitingForJustAskReload = false;
+    this.IsJustAskUpdating = this.isJustAskGenerating;
+    if (this.justAskOverlayFallbackTimer) {
+      clearTimeout(this.justAskOverlayFallbackTimer);
+      this.justAskOverlayFallbackTimer = null;
+    }
+  }
+
+  public async OnQuickSaveFromPillBar(): Promise<void> {
+    if (!this.CurrentViewEntity || !this.UserCanEditCurrentView) {
+      return;
+    }
+    await this.executeQuickSave({
+      Name: this.CurrentViewEntity.Name,
+      Description: this.CurrentViewEntity.Description ?? '',
+      IsShared: Boolean(this.CurrentViewEntity.IsShared),
+      SaveAsNew: false,
+    });
+  }
+
+  public OnSaveAsNewFromPillBar(): void {
+    this.DefaultSaveAsNew = true;
+    this.syncPendingNewViewFilterState();
+    this.QuickSaveSummary = this.buildLiveQuickSaveSummary();
+    this.ShowQuickSaveDialog = true;
+    this.cdr.detectChanges();
+  }
+
+  private syncPendingNewViewFilterState(): void {
+    this.PendingNewViewFilterState = this.ActiveDraftFilter as CompositeFilterDescriptor | null;
+    this.PendingNewViewSmartFilterEnabled = this.EffectiveSmartFilterEnabled;
+    this.PendingNewViewSmartFilterPrompt = this.EffectiveSmartFilterPrompt;
+    if (!this.PendingNewViewAlternateBaseView && this.EffectiveAlternateBaseView) {
+      this.PendingNewViewAlternateBaseView = this.EffectiveAlternateBaseView;
+    }
+  }
+
+  private buildLiveQuickSaveSummary(): ViewConfigSummary {
+    const activeFilter = this.ActiveDraftFilter;
+    const filterCount = Array.isArray(activeFilter?.filters) ? activeFilter.filters.length : 0;
+    const sortCount = this.CurrentGridState?.sortSettings?.length ?? 0;
+    const aggregateCount = this.CurrentGridState?.aggregates?.expressions?.filter(a => a.enabled !== false).length ?? 0;
+    const smartActive = this.EffectiveSmartFilterEnabled && Boolean(this.EffectiveSmartFilterPrompt.trim());
+    return {
+      ColumnCount: this.CurrentJustAskColumns.length,
+      FilterCount: smartActive ? 0 : filterCount,
+      SortCount: sortCount,
+      SmartFilterActive: smartActive,
+      SmartFilterPrompt: this.EffectiveSmartFilterPrompt,
+      AggregateCount: aggregateCount,
+    };
+  }
+
+  public async OnDiscardDraftChanges(): Promise<void> {
+    this.cancelPendingPersonalAutoSave();
+    if (this.activePersonalAutoSavePromise) {
+      await this.waitForActivePersonalAutoSave();
+      this.cancelPendingPersonalAutoSave();
+    }
+    this.PersonalAutoSaveStatus = 'idle';
+    this.FilterDialogState = null;
+    this.DraftState = this.DraftState?.Revert() ?? null;
+    this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
+    this.SupersededCustomOrSmartFilter = false;
+    this.ViewModified = false;
+    await this.OnRevertView();
+  }
+
+  private resetDraftState(): void {
+    this.FilterDialogState = null;
+    this.DraftSmartFilterPreview = null;
+    this.LastJustAskPrompt = '';
+    this.LastJustAskExplanation = '';
+    this.SupersededCustomOrSmartFilter = false;
+    this.DraftState = this._entity
+      ? WorkspaceDraftState.FromView(this._entity, this.CurrentViewEntity, this.CurrentGridState)
+      : null;
+  }
+
+  private ensureDraftState(): WorkspaceDraftState | null {
+    if (!this.DraftState && this._entity) {
+      this.DraftState = WorkspaceDraftState.FromView(this._entity, this.CurrentViewEntity, this.CurrentGridState);
+    }
+    return this.DraftState;
+  }
+
+  private parseSavedViewFilterState(): CompositeFilterDescriptor | ExtendedCompositeFilterDescriptor | null {
+    const view = this.CurrentViewEntity;
+    if (!view) {
+      return null;
+    }
+    if (view.FilterStateObject) {
+      return view.FilterStateObject as CompositeFilterDescriptor;
+    }
+    const raw = view.FilterState?.trim();
+    if (!raw) {
+      return null;
+    }
+    try {
+      const parsed: ExtendedCompositeFilterDescriptor | null = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private onDrawerRecordMutated(updatedRecord: ViewWorkspaceComponent['LoadedRecords'][number]): void {
+    if (!this._entity || !updatedRecord) {
+      return;
+    }
+    const updatedPk = BuildPkString(updatedRecord, this._entity);
+    this.SelectedRecord = updatedRecord;
+    if (updatedPk && Array.isArray(this.LoadedRecords)) {
+      const idx = this.LoadedRecords.findIndex((row) => BuildPkString(row, this._entity!) === updatedPk);
+      if (idx >= 0) {
+        const next = [...this.LoadedRecords];
+        next[idx] = updatedRecord;
+        this.LoadedRecords = next;
+      }
+    }
+    void this.entityViewerRef?.LoadData();
+    this.cdr.detectChanges();
   }
 
   // ========================================
@@ -1309,6 +2643,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return false;
     }
 
+    this.cancelPendingPersonalAutoSave();
+
     if (!this.AutoSaveView) {
       this.SaveViewRequested.emit(event);
       this.IsConfigPanelOpen = false;
@@ -1320,22 +2656,42 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.IsSavingView = true;
     this.cdr.detectChanges();
 
-    const isNew = event.SaveAsNew || !this.CurrentViewEntity;
-    const success = isNew
-      ? await this.persistNewView(event)
-      : await this.persistExistingView(event);
+    try {
+      const targetViewIdBeforeWait = this.CurrentViewEntity?.ID ?? null;
+      if (this.activePersonalAutoSavePromise) {
+        await this.waitForActivePersonalAutoSave();
+        this.cancelPendingPersonalAutoSave();
+      }
+      if (!this._entity) {
+        return false;
+      }
+      // If the active view changed while waiting for an in-flight auto-save, abort non-new update.
+      if (
+        !event.SaveAsNew &&
+        targetViewIdBeforeWait &&
+        (!this.CurrentViewEntity || !UUIDsEqual(this.CurrentViewEntity.ID, targetViewIdBeforeWait))
+      ) {
+        return false;
+      }
 
-    if (success) {
-      this.IsConfigPanelOpen = false;
-      this.clearPendingNewViewState();
-      // The view selector re-derives its lists reactively from UserViewEngine's cache
-      // (BaseEntity save auto-invalidates the engine); we only need to reload the grid data.
-      await this.entityViewerRef?.LoadData();
+      const isNew = event.SaveAsNew || !this.CurrentViewEntity;
+      const success = isNew
+        ? await this.persistNewView(event)
+        : await this.persistExistingView(event);
+
+      if (success) {
+        this.IsConfigPanelOpen = false;
+        this.clearPendingNewViewState();
+        // The view selector re-derives its lists reactively from UserViewEngine's cache
+        // (BaseEntity save auto-invalidates the engine); we only need to reload the grid data.
+        await this.entityViewerRef?.LoadData();
+      }
+
+      return success;
+    } finally {
+      this.IsSavingView = false;
+      this.cdr.detectChanges();
     }
-
-    this.IsSavingView = false;
-    this.cdr.detectChanges();
-    return success;
   }
 
   /** @deprecated Use {@link OnSaveView}. */
@@ -1354,8 +2710,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     newView.Description = event.Description;
     newView.EntityID = this._entity!.ID;
     newView.UserID = provider.CurrentUser.ID;
-    newView.IsShared = event.IsShared;
+    newView.IsShared = event.IsShared || (event.StagedPermissionGrants?.length ?? 0) > 0;
     newView.IsDefault = event.IsDefault ?? false;
+    if (event.CategoryID !== undefined) {
+      newView.CategoryID = event.CategoryID;
+    }
 
     const gridState = this.buildGridState(event);
     if (gridState) {
@@ -1365,12 +2724,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (sortState) {
       newView.SortStateObject = sortState;
     }
-    newView.SmartFilterEnabled = event.SmartFilterEnabled;
-    newView.SmartFilterPrompt = event.SmartFilterPrompt;
-    newView.FilterState = this.buildFilterStateJson(event);
+    this.applyFilterFieldsToView(newView, event);
     newView.AlternateBaseView = event.AlternateBaseView || null;
-    if (this.CurrentViewEntity?.ViewTypeID) {
-      newView.ViewTypeID = this.CurrentViewEntity.ViewTypeID;
+    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId ?? this.CurrentViewEntity?.ViewTypeID ?? null;
+    if (activeViewTypeId) {
+      newView.ViewTypeID = activeViewTypeId;
     }
     let strippedCustomWhereOnCopy = false;
     if (event.CustomWhereClause !== undefined) {
@@ -1430,11 +2788,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       await this.clearOtherDefaultViewsForEntity(newView.ID);
     }
 
+    if (event.StagedPermissionGrants && event.StagedPermissionGrants.length > 0) {
+      await this.persistStagedPermissionGrants(newView.ID, event.StagedPermissionGrants);
+    }
+
     this.CurrentViewEntity = newView;
     this.SelectedViewId = newView.ID;
+    this.syncCurrentViewFavoriteState();
     this._alternateBaseView = null;
     this.ViewModified = false;
     this.CurrentGridState = this.parseViewGridState(newView);
+    this.resetDraftState();
     this.ViewSelected.emit(newView);
     this.SelectedViewChange.emit(newView);
     this.AfterViewSave.emit({ View: newView, IsNew: true });
@@ -1448,17 +2812,145 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     }
   }
 
+  /** Persists permission grants staged in memory before a newly created view had an ID. */
+  private async persistStagedPermissionGrants(
+    viewId: string,
+    grants: StagedViewPermissionGrant[]
+  ): Promise<void> {
+    const provider = this.ProviderToUse;
+    const user = provider?.CurrentUser;
+    if (!provider || !user || grants.length === 0) {
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const engine = ResourcePermissionEngine.GetProviderInstance(provider, ResourcePermissionEngine) as ResourcePermissionEngine;
+      await engine.Config(false, user, provider);
+      let resourceTypeId = engine.ResourceTypes?.find(
+        rt => rt.Name?.trim().toLowerCase() === 'user views'
+      )?.ID;
+      if (!resourceTypeId) {
+        const res = await rv.RunView<{ ID: string }>({
+          EntityName: 'MJ: Resource Types',
+          ExtraFilter: `Name = 'User Views'`,
+          ResultType: 'simple'
+        });
+        resourceTypeId = res.Results[0]?.ID;
+      }
+      if (!resourceTypeId) {
+        return;
+      }
+      for (const grant of grants) {
+        const perm = await provider.GetEntityObject<MJResourcePermissionEntity>(
+          'MJ: Resource Permissions',
+          user
+        );
+        perm.ResourceTypeID = resourceTypeId;
+        perm.ResourceRecordID = viewId;
+        perm.Type = grant.Type;
+        perm.RoleID = grant.Type === 'Role' ? (grant.RoleID ?? null) : null;
+        perm.UserID = grant.Type === 'User' ? (grant.UserID ?? null) : null;
+        perm.PermissionLevel = grant.PermissionLevel;
+        perm.Status = 'Approved';
+        await perm.Save();
+      }
+      await engine.RefreshAllItems();
+    } catch (error) {
+      LogError(`[ViewWorkspace] Failed to persist staged permission grants: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Captures mutable fields of a cached view entity before applying save edits so veto/error can roll back cleanly. */
+  private captureViewMutableSnapshot(view: MJUserViewEntityExtended): {
+    Name: string;
+    Description: string | null;
+    IsShared: boolean;
+    IsDefault: boolean;
+    CategoryID: string | null;
+    GridState: string | null;
+    SortState: string | null;
+    FilterState: string | null;
+    SmartFilterEnabled: boolean;
+    SmartFilterPrompt: string | null;
+    SmartFilterWhereClause: string | null;
+    SmartFilterExplanation: string | null;
+    CustomWhereClause: boolean;
+    WhereClause: string | null;
+    DisplayState: string | null;
+    CardState: string | null;
+    Properties: string | null;
+    ViewTypeID: string | null;
+    AlternateBaseView: string | null;
+  } {
+    return {
+      Name: view.Name,
+      Description: view.Description ?? null,
+      IsShared: Boolean(view.IsShared),
+      IsDefault: Boolean(view.IsDefault),
+      CategoryID: view.CategoryID ?? null,
+      GridState: view.GridState ?? null,
+      SortState: view.SortState ?? null,
+      FilterState: view.FilterState ?? null,
+      SmartFilterEnabled: Boolean(view.SmartFilterEnabled),
+      SmartFilterPrompt: view.SmartFilterPrompt ?? null,
+      SmartFilterWhereClause: view.SmartFilterWhereClause ?? null,
+      SmartFilterExplanation: view.SmartFilterExplanation ?? null,
+      CustomWhereClause: Boolean(view.CustomWhereClause),
+      WhereClause: view.WhereClause ?? null,
+      DisplayState: view.DisplayState ?? null,
+      CardState: view.CardState ?? null,
+      Properties: view.Properties ?? null,
+      ViewTypeID: view.ViewTypeID ?? null,
+      AlternateBaseView: view.AlternateBaseView ?? null,
+    };
+  }
+
+  /** Restores a cached view entity after a `BeforeViewSave` veto or failed/throwing `Save()`. */
+  private restoreViewMutableSnapshot(
+    view: MJUserViewEntityExtended,
+    snapshot: ReturnType<ViewWorkspaceComponent['captureViewMutableSnapshot']>
+  ): void {
+    if (typeof view.Revert === 'function') {
+      view.Revert();
+      return;
+    }
+    view.Name = snapshot.Name;
+    view.Description = snapshot.Description;
+    view.IsShared = snapshot.IsShared;
+    view.IsDefault = snapshot.IsDefault;
+    view.CategoryID = snapshot.CategoryID;
+    view.GridState = snapshot.GridState;
+    view.SortState = snapshot.SortState;
+    view.FilterState = snapshot.FilterState;
+    view.SmartFilterEnabled = snapshot.SmartFilterEnabled;
+    view.SmartFilterPrompt = snapshot.SmartFilterPrompt;
+    view.SmartFilterWhereClause = snapshot.SmartFilterWhereClause;
+    view.SmartFilterExplanation = snapshot.SmartFilterExplanation;
+    view.CustomWhereClause = snapshot.CustomWhereClause;
+    view.WhereClause = snapshot.WhereClause;
+    view.DisplayState = snapshot.DisplayState;
+    view.CardState = snapshot.CardState;
+    view.Properties = snapshot.Properties;
+    view.ViewTypeID = snapshot.ViewTypeID;
+    view.AlternateBaseView = snapshot.AlternateBaseView;
+  }
+
   /**
    * Update and persist the currently-selected view from the save event. Fires the cancelable
    * {@link BeforeViewSave} before saving and {@link AfterViewSave} after success.
    */
   private async persistExistingView(event: ViewSaveEvent): Promise<boolean> {
     const view = this.CurrentViewEntity!;
+    const snapshot = this.captureViewMutableSnapshot(view);
+
     view.Name = event.Name;
     view.Description = event.Description;
-    view.IsShared = event.IsShared;
+    view.IsShared = event.IsShared || (event.StagedPermissionGrants?.length ?? 0) > 0;
     if (event.IsDefault !== undefined) {
       view.IsDefault = event.IsDefault;
+    }
+    if (event.CategoryID !== undefined) {
+      view.CategoryID = event.CategoryID;
     }
 
     const gridState = this.buildGridState(event);
@@ -1468,15 +2960,21 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     const sortState = this.buildSortState(event);
     if (sortState) {
       view.SortStateObject = sortState;
+    } else if (event.SortItems.length === 0 && !event.SortField && (!this.CurrentGridState?.sortSettings || this.CurrentGridState.sortSettings.length === 0)) {
+      view.SortStateObject = [];
     }
-    view.SmartFilterEnabled = event.SmartFilterEnabled;
-    view.SmartFilterPrompt = event.SmartFilterPrompt;
-    view.FilterState = this.buildFilterStateJson(event);
+    this.applyFilterFieldsToView(view, event);
     view.AlternateBaseView = event.AlternateBaseView || null;
+    const activeViewTypeId = this.entityViewerRef?.ActiveViewTypeId;
+    if (activeViewTypeId) {
+      view.ViewTypeID = activeViewTypeId;
+    }
     if (event.CustomWhereClause !== undefined) {
       view.CustomWhereClause = event.CustomWhereClause;
       if (event.CustomWhereClause && event.WhereClause !== undefined) {
         view.WhereClause = event.WhereClause;
+      } else if (!event.CustomWhereClause && !event.SmartFilterEnabled && !(event.FilterState?.filters?.length) && event.WhereClause === '') {
+        view.WhereClause = '';
       }
     }
     const displayState = this.buildDisplayState(event, view);
@@ -1491,12 +2989,20 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     const before: WorkspaceCancelableEvent<ViewSaveOperation> = { Data: { View: view, IsNew: false }, Cancel: false };
     this.BeforeViewSave.emit(before);
     if (before.Cancel) {
+      this.restoreViewMutableSnapshot(view, snapshot);
       return false;
     }
 
-    const saved = await view.Save();
+    let saved = false;
+    try {
+      saved = await view.Save();
+    } catch (error) {
+      this.restoreViewMutableSnapshot(view, snapshot);
+      throw error;
+    }
     if (!saved) {
       const detail = view.LatestResult?.CompleteMessage?.trim() || 'unknown error';
+      this.restoreViewMutableSnapshot(view, snapshot);
       LogError(`[ViewWorkspace] Failed to update view: ${detail}`);
       MJNotificationService.Instance?.CreateSimpleNotification(
         `Failed to update view: ${detail}`,
@@ -1510,8 +3016,25 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       await this.clearOtherDefaultViewsForEntity(view.ID);
     }
 
-    this.ViewModified = false;
-    this.CurrentGridState = this.parseViewGridState(view);
+    if (event.PersistSharingChanges) {
+      await event.PersistSharingChanges();
+    }
+    if (event.StagedPermissionGrants && event.StagedPermissionGrants.length > 0) {
+      await this.persistStagedPermissionGrants(view.ID, event.StagedPermissionGrants);
+    }
+
+    // Guard against the user switching to another view while `view.Save()` was in flight so
+    // a slow save for View A never cancels View B's auto-save or clobbers View B's workspace state.
+    const isStillCurrentView = Boolean(this.CurrentViewEntity && UUIDsEqual(this.CurrentViewEntity.ID, view.ID));
+    if (isStillCurrentView) {
+      this.cancelPendingPersonalAutoSave();
+      if (this.PersonalAutoSaveStatus === 'error') {
+        this.PersonalAutoSaveStatus = 'idle';
+      }
+      this.ViewModified = false;
+      this.CurrentGridState = this.parseViewGridState(view);
+      this.resetDraftState();
+    }
     this.AfterViewSave.emit({ View: view, IsNew: false });
     return true;
   }
@@ -1567,36 +3090,41 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.IsSavingView = true;
     this.cdr.detectChanges();
 
-    const gridState = this.buildGridState(event);
-    if (gridState) {
-      gridState.sortSettings = this.buildGridSortSettings(event) ?? gridState.sortSettings;
-      const settingKey = `default-view-setting/${this._entity.Name}`;
-      const saved = await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(gridState));
-      if (saved) {
-        this.deselectActiveViewForDefaultLayout();
-        this.CurrentGridState = {
-          columnSettings: gridState.columnSettings as ViewGridState['columnSettings'],
-          sortSettings: gridState.sortSettings as ViewGridState['sortSettings'],
-          aggregates: gridState.aggregates
-        };
-        this.IsConfigPanelOpen = false;
-        this.clearPendingNewViewState();
-        this.cdr.detectChanges();
-        this.entityViewerRef?.Refresh();
+    try {
+      const gridState = this.buildGridState(event);
+      if (gridState) {
+        gridState.sortSettings = this.buildGridSortSettings(event) ?? gridState.sortSettings;
+        const settingKey = `default-view-setting/${this._entity.Name}`;
+        const saved = await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(gridState));
+        if (saved) {
+          this.entityViewerRef?.SaveDefaultViewTypeSettings();
+          this.deselectActiveViewForDefaultLayout();
+          this.CurrentGridState = {
+            columnSettings: gridState.columnSettings as ViewGridState['columnSettings'],
+            sortSettings: gridState.sortSettings as ViewGridState['sortSettings'],
+            aggregates: gridState.aggregates
+          };
+          this.ViewModified = false;
+          this.resetDraftState();
+          this.IsConfigPanelOpen = false;
+          this.clearPendingNewViewState();
+          this.cdr.detectChanges();
+          this.entityViewerRef?.Refresh();
+        } else {
+          LogError('[ViewWorkspace] Failed to save default view settings');
+          MJNotificationService.Instance?.CreateSimpleNotification(
+            'Failed to save default view settings.',
+            'error',
+            5000
+          );
+        }
       } else {
-        LogError('[ViewWorkspace] Failed to save default view settings');
-        MJNotificationService.Instance?.CreateSimpleNotification(
-          'Failed to save default view settings.',
-          'error',
-          5000
-        );
+        this.IsConfigPanelOpen = false;
       }
-    } else {
-      this.IsConfigPanelOpen = false;
+    } finally {
+      this.IsSavingView = false;
+      this.cdr.detectChanges();
     }
-
-    this.IsSavingView = false;
-    this.cdr.detectChanges();
   }
 
   /** @deprecated Use {@link OnSaveDefaultViewSettings}. */
@@ -1647,11 +3175,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       return;
     }
 
+    this.cancelPendingPersonalAutoSave();
+    this.PersonalAutoSaveStatus = 'idle';
     this.CurrentViewEntity = null;
     this.SelectedViewId = null;
+    this.IsCurrentViewFavorited = false;
     this.ViewModified = false;
     this.IsConfigPanelOpen = false;
     this.CurrentGridState = this.loadUserDefaultGridState();
+    this.resetDraftState();
     // The view selector re-derives its lists reactively from UserViewEngine's cache
     // (BaseEntity delete auto-invalidates the engine), so no explicit reload is needed here.
     this.ViewSelected.emit(null);
@@ -1675,7 +3207,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   public OnQuickSaveRequested(saveAsNew: boolean): void {
     this.DefaultSaveAsNew = saveAsNew;
-    this.QuickSaveSummary = this.viewConfigPanelRef?.BuildSummary() ?? null;
+    this.syncPendingNewViewFilterState();
+    this.QuickSaveSummary = this.buildLiveQuickSaveSummary();
     this.ShowQuickSaveDialog = true;
     this.cdr.detectChanges();
   }
@@ -1722,8 +3255,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   private async executeQuickSave(event: QuickSaveEvent): Promise<void> {
     const staged = this.pendingDefaultViewSave;
+    const viewSaveEvent = this.buildQuickSaveViewSaveEvent(event);
+    const saved = await this.OnSaveView(viewSaveEvent);
+    if (!saved && staged) {
+      this.QuickSaveSuggestedName = event.Name;
+      this.ShowQuickSaveDialog = true;
+      this.cdr.detectChanges();
+    }
+  }
 
-    const viewSaveEvent: ViewSaveEvent = {
+  private buildQuickSaveViewSaveEvent(event: QuickSaveEvent): ViewSaveEvent {
+    const staged = this.pendingDefaultViewSave;
+    const activeFilter = this.resolveQuickSaveFilterState(staged);
+    const smartFilterEnabled = staged?.SmartFilterEnabled
+      ?? (this.DraftSmartFilterPreview ? true : (this.SupersededCustomOrSmartFilter ? false : (this.CurrentViewEntity?.SmartFilterEnabled ?? false)));
+    const smartFilterPrompt = staged?.SmartFilterPrompt
+      ?? (this.DraftSmartFilterPreview
+        ? (this.DraftSmartFilterPreview.SmartFilterPrompt?.trim() || this.DraftSmartFilterPreview.Prompt)
+        : (this.SupersededCustomOrSmartFilter ? '' : (this.CurrentViewEntity?.SmartFilterPrompt ?? '')));
+    const smartFilterWhereClause = staged?.SmartFilterWhereClause
+      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.WhereClause : (this.SupersededCustomOrSmartFilter ? '' : undefined));
+    const smartFilterExplanation = staged?.SmartFilterExplanation
+      ?? (this.DraftSmartFilterPreview ? this.DraftSmartFilterPreview.UserExplanation : (this.SupersededCustomOrSmartFilter ? '' : undefined));
+    const customWhereClause = staged?.CustomWhereClause
+      ?? (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter ? false : undefined);
+    const clearedWhereClause = this.SupersededCustomOrSmartFilter && !activeFilter?.filters?.length ? '' : staged?.WhereClause;
+
+    return {
       Name: event.Name,
       Description: event.Description,
       IsShared: event.IsShared,
@@ -1732,20 +3290,34 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
       SortField: staged?.SortField ?? null,
       SortDirection: staged?.SortDirection ?? 'asc',
       SortItems: staged?.SortItems ?? [],
-      SmartFilterEnabled: staged?.SmartFilterEnabled ?? this.CurrentViewEntity?.SmartFilterEnabled ?? false,
-      SmartFilterPrompt: staged?.SmartFilterPrompt ?? this.CurrentViewEntity?.SmartFilterPrompt ?? '',
-      FilterState: staged?.FilterState ?? this.FilterDialogState ?? (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined) ?? null,
+      SmartFilterEnabled: smartFilterEnabled,
+      SmartFilterPrompt: smartFilterPrompt,
+      ...(smartFilterWhereClause !== undefined ? { SmartFilterWhereClause: smartFilterWhereClause } : {}),
+      ...(smartFilterExplanation !== undefined ? { SmartFilterExplanation: smartFilterExplanation } : {}),
+      ...(customWhereClause !== undefined ? { CustomWhereClause: customWhereClause } : {}),
+      ...(clearedWhereClause !== undefined ? { WhereClause: clearedWhereClause } : {}),
+      FilterState: activeFilter,
       AggregatesConfig: staged?.AggregatesConfig ?? null,
       AlternateBaseView: staged?.AlternateBaseView !== undefined
         ? staged.AlternateBaseView
         : (this._alternateBaseView ?? this.EffectiveAlternateBaseView)
     };
-    const saved = await this.OnSaveView(viewSaveEvent);
-    if (!saved && staged) {
-      this.QuickSaveSuggestedName = event.Name;
-      this.ShowQuickSaveDialog = true;
-      this.cdr.detectChanges();
+  }
+
+  private resolveQuickSaveFilterState(staged: ViewSaveEvent | null): CompositeFilterDescriptor | null {
+    if (staged && staged.FilterState !== undefined) {
+      return staged.FilterState;
     }
+    if (this.DraftState?.HasFilterChanges) {
+      return this.DraftState.DraftFilter as CompositeFilterDescriptor | null;
+    }
+    if (this.DraftSmartFilterPreview || this.SupersededCustomOrSmartFilter) {
+      return null;
+    }
+    if (this.FilterDialogState) {
+      return this.FilterDialogState;
+    }
+    return (this.CurrentViewEntity?.FilterStateObject as CompositeFilterDescriptor | undefined) ?? null;
   }
 
   /** Handle the shared-view warning action (update / save-as-copy / cancel). */
@@ -2034,7 +3606,12 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (gridState) {
       this.CurrentGridState = gridState;
     }
+    if (this.CurrentViewEntity.ViewTypeID) {
+      this.entityViewerRef?.SelectViewTypeById(this.CurrentViewEntity.ViewTypeID);
+    }
+    this.entityViewerRef?.RevertViewTypeConfigs();
     this.ViewModified = false;
+    this.resetDraftState();
     await this.entityViewerRef?.LoadData();
     this.cdr.detectChanges();
   }
@@ -2111,13 +3688,33 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     return undefined;
   }
 
-  /** Build a `SortState` (`{field, direction}[]`) from the save event. Returns null when no sort. */
+  /** Applies SmartFilter, previewed SmartFilterWhereClause, and FilterState onto a view entity before save. */
+  private applyFilterFieldsToView(view: MJUserViewEntityExtended, event: ViewSaveEvent): void {
+    view.SmartFilterEnabled = event.SmartFilterEnabled;
+    view.SmartFilterPrompt = event.SmartFilterPrompt;
+    if (event.SmartFilterEnabled && event.SmartFilterWhereClause?.trim()) {
+      view.SmartFilterWhereClause = event.SmartFilterWhereClause;
+      if (event.SmartFilterExplanation !== undefined) {
+        view.SmartFilterExplanation = event.SmartFilterExplanation;
+      }
+      view.WhereClause = event.SmartFilterWhereClause;
+    } else if (!event.SmartFilterEnabled && event.SmartFilterWhereClause === '') {
+      view.SmartFilterWhereClause = '';
+      view.SmartFilterExplanation = '';
+    }
+    view.FilterState = this.buildFilterStateJson(event);
+  }
+
+  /** Build a `SortState` (`{field, direction}[]`) from the save event, falling back to live grid sort state. */
   private buildSortState(event: ViewSaveEvent): MJUserViewEntity_ISortStateItem[] | null {
     if (event.SortItems && event.SortItems.length > 0) {
       return event.SortItems.map(item => ({ field: item.field, direction: item.direction }));
     }
     if (event.SortField) {
       return [{ field: event.SortField, direction: event.SortDirection }];
+    }
+    if (this.CurrentGridState?.sortSettings && this.CurrentGridState.sortSettings.length > 0) {
+      return this.CurrentGridState.sortSettings.map(s => ({ field: s.field, direction: s.dir }));
     }
     return null;
   }
@@ -2131,25 +3728,81 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /**
    * Build an `MJUserViewEntity_IDisplayState` merging existing display state with
-   * any grid, card, timeline, or alternate base view settings emitted by the Unified View Studio.
+   * live viewer `viewTypeConfigs` (Kanban/Chart/Pivot/etc.) and any grid, card, timeline,
+   * or alternate base view settings emitted by the Unified View Studio.
    */
   private buildDisplayState(
     event: ViewSaveEvent,
     view?: MJUserViewEntityExtended | null
   ): MJUserViewEntity_IDisplayState | null {
     const existing = view?.DisplayStateObject ?? (event.SaveAsNew ? this.CurrentViewEntity?.DisplayStateObject : undefined);
-    if (!event.GridDisplayState && !event.CardDisplayState && !event.TimelineState && !event.AlternateBaseView && !existing) {
+    const liveViewTypeConfigs = this.entityViewerRef?.GetActiveViewTypeConfigs() ?? [];
+    const mergedViewTypeConfigs = liveViewTypeConfigs.length > 0
+      ? this.mergeViewTypeConfigs(existing?.viewTypeConfigs, liveViewTypeConfigs)
+      : existing?.viewTypeConfigs;
+    const activeDefaultMode = this.resolveDefaultModeFromActiveViewType() ?? existing?.defaultMode ?? 'grid';
+
+    if (
+      !event.GridDisplayState &&
+      !event.CardDisplayState &&
+      !event.TimelineState &&
+      !event.AlternateBaseView &&
+      !existing &&
+      liveViewTypeConfigs.length === 0
+    ) {
       return null;
     }
     return {
       ...(existing ?? {}),
-      defaultMode: existing?.defaultMode ?? 'grid',
+      defaultMode: activeDefaultMode,
       enabledModes: existing?.enabledModes,
       alternateBaseView: event.AlternateBaseView || undefined,
       timeline: event.TimelineState ?? existing?.timeline,
       grid: event.GridDisplayState ?? existing?.grid,
-      cards: event.CardDisplayState ?? existing?.cards
+      cards: event.CardDisplayState ?? existing?.cards,
+      ...(mergedViewTypeConfigs !== undefined ? { viewTypeConfigs: mergedViewTypeConfigs } : {})
     };
+  }
+
+  private mergeViewTypeConfigs(
+    existing: MJUserViewEntity_IDisplayState['viewTypeConfigs'],
+    live: Array<{ viewTypeId: string; config: Record<string, unknown> }>
+  ): Array<{ viewTypeId: string; config: Record<string, unknown> }> {
+    const byId = new UUIDMap<{ viewTypeId: string; config: Record<string, unknown> }>();
+    if (Array.isArray(existing)) {
+      for (const item of existing) {
+        if (item?.viewTypeId) {
+          byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...(item.config ?? {}) } });
+        }
+      }
+    }
+    for (const item of live) {
+      const prev = byId.Get(item.viewTypeId);
+      if (prev) {
+        byId.Set(item.viewTypeId, { viewTypeId: prev.viewTypeId, config: { ...prev.config, ...item.config } });
+      } else {
+        byId.Set(item.viewTypeId, { viewTypeId: item.viewTypeId, config: { ...item.config } });
+      }
+    }
+    return Array.from(byId.Values());
+  }
+
+  private resolveDefaultModeFromActiveViewType(): MJUserViewEntity_IDisplayState['defaultMode'] | undefined {
+    const opt = this.entityViewerRef?.ActiveViewTypeOption;
+    if (!opt) {
+      return undefined;
+    }
+    const lower = (opt.label || opt.key || '').toLowerCase();
+    if (lower.includes('card')) {
+      return 'cards';
+    }
+    if (lower.includes('timeline')) {
+      return 'timeline';
+    }
+    if (lower.includes('grid') || lower.includes('table')) {
+      return 'grid';
+    }
+    return undefined;
   }
 
   /**

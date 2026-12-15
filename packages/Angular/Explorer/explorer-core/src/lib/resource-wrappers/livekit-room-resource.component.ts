@@ -1,13 +1,15 @@
 import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ConversationEngine, ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { GraphQLLiveKitClient, GraphQLDataProvider, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import { UserHoldsAuthorization, REALTIME_ADVANCED_SESSION_CONTROLS } from '@memberjunction/ng-conversations';
 import { ConversationsRuntime } from '@memberjunction/conversations-runtime';
+import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
 import {
+  MJLiveKitRoomComponent,
   ParseTurnAddressing,
   ParseTurnMode,
   TURN_ADDRESSING_OPTIONS,
@@ -50,6 +52,7 @@ interface InviteeChoice {
     @switch (phase) {
       @case ('live') {
         <mj-livekit-agent-room
+          #liveAgentRoom
           class="mj-livekit-room-resource"
           [Mode]="roomMode"
           [RoomName]="joinRoomName"
@@ -68,7 +71,8 @@ interface InviteeChoice {
           [ShowWhiteboard]="true"
           [EnableLayoutSwitcher]="true"
           [EnablePinning]="true"
-          (Connected)="NotifyLoadComplete()"
+          (Connected)="OnRoomConnected($event, liveAgentRoom)"
+          (StateChanged)="OnRoomStateSync($event, liveAgentRoom)"
           (Disconnected)="onRoomLeft()"
           (ErrorOccurred)="NotifyLoadComplete()"
           (InvitePeopleRequested)="openInvite($event)"
@@ -620,6 +624,7 @@ interface InviteeChoice {
   ],
 })
 export class LiveKitRoomResource extends BaseResourceComponent implements OnInit, OnDestroy, AfterViewInit {
+  private activeMeetSessionId: string | null = null;
   /** Render phase: spinner while resolving → landing (new/existing/history) → picker/existing/history → live room. */
   public Phase: 'loading' | 'landing' | 'picking' | 'existing' | 'history' | 'live' | 'error' = 'loading';
 
@@ -1061,9 +1066,33 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * case — it bootstraps at startup) so the first render is settled (avoids NG0100 from an async branch
    * flip under the app's frequent change-detection); a cold engine takes the async path and flushes.
    */
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    const invitedRoom = params['room']?.trim();
+    if (invitedRoom) {
+      this.RoomMode = 'join';
+      this.JoinRoomName = invitedRoom;
+      this.Phase = 'live';
+      this.cdr.markForCheck();
+      return;
+    }
+    const phase = params['phase'];
+    if (phase === 'picking') {
+      this.StartNewRoom();
+    } else if (phase === 'existing') {
+      this.OpenExisting();
+    } else if (phase === 'history') {
+      this.OpenHistory();
+    } else if (phase === 'landing' || 'phase' in params) {
+      this.BackToLanding();
+    }
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
   private resolve(): void {
     // Invite link (?room=…): join that existing room directly — no agent resolution / picker needed.
-    const invitedRoom = this.GetQueryParams()?.['room']?.trim();
+    const qp = this.GetQueryParams();
+    const invitedRoom = qp?.['room']?.trim();
     if (invitedRoom) {
       this.RoomMode = 'join';
       this.JoinRoomName = invitedRoom;
@@ -1127,8 +1156,17 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     const initialFallbackId = this.Agents[0]?.ID ?? null;
     this.SelectedTargetId = initialFallbackId;
     void this.applyUserDefaultTarget(initialFallbackId);
-    // Land on the Meet home (start new / join existing / history) rather than jumping straight into the picker.
-    this.Phase = 'landing';
+    // Land on the Meet home (start new / join existing / history) unless ?phase= picks a subview.
+    const initialPhase = this.GetQueryParams()?.['phase'];
+    if (initialPhase === 'picking') {
+      this.Phase = 'picking';
+    } else if (initialPhase === 'existing') {
+      this.OpenExisting();
+    } else if (initialPhase === 'history') {
+      this.OpenHistory();
+    } else {
+      this.Phase = 'landing';
+    }
     this.NotifyLoadComplete();
   }
 
@@ -1159,10 +1197,64 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
    * Meet landing so they can start a new room, join another, or review history — rather than being stranded
    * on a dead room. Resets the join state so the next "New room" / "Join existing" starts clean.
    */
+  /** Handles initial room connection by notifying host load completion and registering the active Meet session. */
+  public OnRoomConnected(state: NonNullable<MJLiveKitRoomComponent['CurrentState']>, roomComp: MJLiveKitRoomComponent): void {
+    this.NotifyLoadComplete();
+    this.OnRoomStateSync(state, roomComp);
+  }
+
+  /** Synchronizes live room participant, speaker, and media state into `MeetActiveSessionService`. */
+  public OnRoomStateSync(state: NonNullable<MJLiveKitRoomComponent['CurrentState']>, roomComp: MJLiveKitRoomComponent): void {
+    if (state.Status !== 'connected') {
+      return;
+    }
+    const meetSession = this.resolveMeetSession();
+    const sessionId = state.RoomName || this.JoinRoomName || 'live-room';
+    const activeSpeakerId = state.ActiveSpeakerIdentities?.[0] ?? null;
+    const all = state.Local ? [state.Local, ...state.Remote] : [...state.Remote];
+    const speaker = activeSpeakerId ? all.find((p) => p.Identity === activeSpeakerId) : null;
+    if (this.activeMeetSessionId !== sessionId) {
+      this.activeMeetSessionId = sessionId;
+      meetSession?.StartSession(
+        {
+          SessionId: sessionId,
+          RoomName: state.RoomName || this.JoinRoomName || 'live-room',
+          MeetingId: null,
+          Title: this.TargetAgentName ? `Call with ${this.TargetAgentName}` : 'Live Room',
+          SourceDriverClass: 'LiveKitRoomResource',
+          MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
+          CameraEnabled: state.LocalMedia.CameraEnabled,
+          ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
+          ActiveSpeakerName: speaker?.DisplayName ?? null,
+          ParticipantCount: all.length,
+          PreviewVideoStream: null,
+        },
+        {
+          ToggleMicrophone: () => roomComp.ToggleMicrophone(),
+          ToggleCamera: () => roomComp.ToggleCamera(),
+          LeaveCall: () => roomComp.LeaveRoom(),
+        }
+      );
+      return;
+    }
+    meetSession?.UpdateSession({
+      MicrophoneEnabled: state.LocalMedia.MicrophoneEnabled,
+      CameraEnabled: state.LocalMedia.CameraEnabled,
+      ScreenShareEnabled: state.LocalMedia.ScreenShareEnabled,
+      ActiveSpeakerName: speaker?.DisplayName ?? null,
+      ParticipantCount: all.length,
+    });
+  }
+
   public OnRoomLeft(): void {
+    if (this.activeMeetSessionId) {
+      this.resolveMeetSession()?.ClearSession(this.activeMeetSessionId);
+      this.activeMeetSessionId = null;
+    }
     this.RoomMode = 'agent';
     this.JoinRoomName = null;
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
     this.cdr.detectChanges();
   }
 
@@ -1184,6 +1276,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Go to the "start a new room" picker. */
   public StartNewRoom(): void {
     this.Phase = 'picking';
+    this.UpdateQueryParams({ phase: 'picking', room: null });
   }
 
   /** @deprecated Use {@link StartNewRoom}. */
@@ -1194,6 +1287,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Open the "join existing room" view and load the active rooms. */
   public OpenExisting(): void {
     this.Phase = 'existing';
+    this.UpdateQueryParams({ phase: 'existing', room: null });
     void this.loadActiveRooms();
   }
 
@@ -1206,6 +1300,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   public OpenHistory(): void {
     this.Phase = 'history';
     this.OpenHistoryRoom = null;
+    this.UpdateQueryParams({ phase: 'history', room: null });
     void this.loadHistory();
   }
 
@@ -1217,6 +1312,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   /** Back to the Meet home. */
   public BackToLanding(): void {
     this.Phase = 'landing';
+    this.UpdateQueryParams({ phase: null, room: null });
   }
 
   /** @deprecated Use {@link BackToLanding}. */
@@ -1233,6 +1329,7 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
     this.RoomMode = 'join';
     this.JoinRoomName = name;
     this.Phase = 'live';
+    this.UpdateQueryParams({ room: name, phase: null });
   }
 
   /** @deprecated Use {@link JoinExistingRoom}. */
@@ -1529,13 +1626,71 @@ export class LiveKitRoomResource extends BaseResourceComponent implements OnInit
   }
 
   ngAfterViewInit(): void {
+    this.registerAgentClientTools();
+    this.publishAgentContext();
     // Clear the shell loading screen even if resolution is slow — the picker/room/message shows its own
     // state, so the loader must not hang on direct URL navigation.
     this.NotifyLoadComplete();
   }
 
+  private publishAgentContext(): void {
+    if (!this.navigationService?.SetAgentContext) {
+      return;
+    }
+    this.navigationService.SetAgentContext(this, {
+      ApplicationName: 'Meet',
+      Surface: 'Live Room',
+      Phase: this.Phase,
+      RoomMode: this.RoomMode,
+      JoinRoomName: this.JoinRoomName || null,
+      TargetAgentID: this.TargetAgentId,
+      TargetAgentName: this.TargetAgentName,
+      TurnMode: this.SelectedTurnMode,
+    });
+  }
+
+  private registerAgentClientTools(): void {
+    if (!this.navigationService?.SetAgentClientTools) {
+      return;
+    }
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'open_live_room_phase',
+        Description: 'Switch Live Room view phase (landing, picking, existing, history).',
+        ParameterSchema: {
+          type: 'object',
+          properties: {
+            phase: { type: 'string', enum: ['landing', 'picking', 'existing', 'history'] },
+          },
+          required: ['phase'],
+        },
+        Handler: async (args) => {
+          const next = String(args['phase'] ?? '');
+          if (next === 'picking') this.StartNewRoom();
+          else if (next === 'existing') this.OpenExisting();
+          else if (next === 'history') this.OpenHistory();
+          else this.BackToLanding();
+          this.publishAgentContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: { Phase: this.Phase } };
+        },
+      },
+    ]);
+  }
+
   override ngOnDestroy(): void {
+    if (this.activeMeetSessionId) {
+      this.resolveMeetSession()?.ClearSession(this.activeMeetSessionId);
+      this.activeMeetSessionId = null;
+    }
     super.ngOnDestroy();
+  }
+
+  private resolveMeetSession(): MeetActiveSessionService | null {
+    const candidate = MJGlobal.Instance.GetGlobalObjectStore()?.['___SINGLETON__MeetActiveSessionService'];
+    return candidate && typeof (candidate as MeetActiveSessionService).StartSession === 'function'
+      ? (candidate as MeetActiveSessionService)
+      : null;
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {

@@ -4,7 +4,9 @@ Comprehensive Angular dashboard components for MemberJunction Explorer, providin
 
 ## Overview
 
-This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards follow MemberJunction's engine-class pattern for data access (no Angular services for data) and use getter/setter state management for reactivity.
+This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards resolve data with `RunView.FromMetadataProvider(...)` and `BaseEngine` singletons, persist user preferences via `UserInfoEngine.Instance` (`MJ: User Settings`), synchronize state cleanly to URL query parameters, expose `SetAgentContext` / `SetAgentClientTools` metadata, and follow semantic `--mj-*` CSS design tokens.
+
+- **Appearance Studio & Admin Consolidation**: Brand theming (`ThemeStudioResource`, `ThemeManagerResource`) and sign-in page design (`LoginStudioResource`) sit together under `Appearance Studio`, while `AdminIdentityAccessComponent` exposes Permissions (`User Access`, `Resource Access`, `Audit Log`) and Credentials sections directly under `Admin → Identity & Access`. `RubricDriftResourceComponent` resides under `Rubrics/`, and compliance admin resides under `Communication/compliance/`.
 
 ```mermaid
 graph TD
@@ -75,12 +77,13 @@ graph TD
 
 ### Data Explorer
 - **Navigation Panel**: Tree-based entity browser
-- **View Selector**: Switch between entity views with filtering
-- **Filter Dialog**: Dynamic filter construction
+- **View Workspace & Pluggable View Types**: Delegates saved view management, `MJ: User View Categories` grouping, `<mj-view-sharing-panel>` resource permissions, Alternate Base View switching, and pluggable renderers (Grid, Cards, Timeline, Map, Calendar, Kanban, Chart, Pivot) to `<mj-view-workspace>`
+- **Pin to Home & Add to Dashboard**: Pins saved views to Home (`PinUserViewToHome`) and inserts `'View'` parts onto accessible dashboards (`AddViewToDashboardDialogComponent` / `AddUserViewToDashboard`)
+- **Filter Dialog**: Dynamic filter construction and AI Smart Filter previews
 
 ### Communication Dashboard
 - Monitor, logs, providers, runs, and template management for entity communications
-- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md), in six tabs:
+- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications](../../../../guides/COMMUNICATIONS_GUIDE.md), in six tabs:
   - **Gate Simulator**: run the compliance gate for a sender, recipient, preference and message class without sending
   - **Senders & Permissions**: `MJ: Communication Senders` and who may send as each
   - **Regimes & Jurisdictions**: enable or disable compliance regimes and review their rules and jurisdictions

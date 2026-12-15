@@ -10,10 +10,22 @@ rtc:
   port_range_end: 7882
   use_external_ip: false    # advertise the local IP; on a dev box media falls back to TCP if UDP can't traverse
 
+redis:
+  # Required for distributed room state, multi-node coordination, and LiveKit Egress dispatch.
+  # Use localhost:6379 instead of redis:6379 when running livekit-server natively outside Docker.
+  address: redis:6379
+
 keys:
   # API key : secret — these MUST match LIVEKIT_API_KEY / LIVEKIT_API_SECRET in the repo-root .env.
   # LiveKit requires the secret to be >= 32 chars; this is a throwaway local-dev value.
   devkey: mj-local-dev-livekit-secret-0123456789
+
+webhook:
+  # Signed webhook delivery to MJAPI's generic ApiRoute('/livekit/webhook') endpoint.
+  # Adjust port (4001 vs 4000) or prefix (/api/livekit/webhook when MJAPI_BASE_PATH=/api) to match your MJAPI.
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:4001/livekit/webhook
 
 logging:
   level: info

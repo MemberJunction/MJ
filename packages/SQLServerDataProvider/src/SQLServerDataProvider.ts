@@ -139,7 +139,7 @@ import { DuplicateRecordDetector } from '@memberjunction/ai-vector-dupe';
 import type { IColocatedVectorHost } from '@memberjunction/ai-vectordb';
 import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 
-import { EscapeSQLString, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GetGlobalObjectStore, IsByteArray, IsValidUUID, TryBase64ToBytes, UUIDsEqual } from '@memberjunction/global';
 import { SQLServerDialect, SQLDialect } from '@memberjunction/sql-dialect';
 import { RewriteEffectivePrincipalsViewToMSTVF, SQLSERVER_MSTVF_NAME, SQLSERVER_SESSION_USER_ID_EXPR } from './rlsEnforcementDriver.js';
 import { ExecuteWithDeadlockRetry } from './deadlockRetry';
@@ -318,8 +318,91 @@ export async function QueryWithTimeout<T>(request: CancellableRequest<T>, sqlTex
 }
 
 /**
+ * Executes an explicit `EMPTY_RLS_SESSION_STAMP` wipe against a pinned single-connection pool
+ * proxy after a stamped pooled query fails mid-batch. Ensures the pooled SQL Server connection
+ * never returns to the pool carrying the failed caller's `SESSION_CONTEXT`.
+ */
+async function clearPooledConnectionRLSSessionContext(
+  singleConnPool: sql.ConnectionPool,
+  buildRequestFn: (conn: sql.ConnectionPool, sqlText: string) => sql.Request
+): Promise<void> {
+  const clearReq = buildRequestFn(singleConnPool, '');
+  const { PrefixSQL, Parameters } = BuildSQLServerSessionStampPrefix(EMPTY_RLS_SESSION_STAMP);
+  BindSQLServerSessionStampParameters(clearReq, Parameters);
+  await clearReq.query(PrefixSQL);
+}
+
+interface PoolAcquiredConnection {
+  closed?: boolean;
+  hasError?: boolean;
+}
+
+interface PoolWithAcquireRelease {
+  connected?: boolean;
+  config?: unknown;
+  acquire(
+    requester: object,
+    cb: (err: unknown, connection: PoolAcquiredConnection | undefined, config?: unknown) => void
+  ): void;
+  release(connection: PoolAcquiredConnection): void;
+}
+
+function hasPoolAcquireRelease(pool: unknown): pool is sql.ConnectionPool & PoolWithAcquireRelease {
+  return (
+    pool !== null &&
+    typeof pool === 'object' &&
+    typeof (pool as Partial<PoolWithAcquireRelease>).acquire === 'function' &&
+    typeof (pool as Partial<PoolWithAcquireRelease>).release === 'function'
+  );
+}
+
+function acquirePoolConnection(pool: PoolWithAcquireRelease): Promise<PoolAcquiredConnection> {
+  return new Promise<PoolAcquiredConnection>((resolve, reject) => {
+    const requester = {};
+    pool.acquire(requester, (err, connection) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      if (!connection) {
+        reject(new Error('SQL Server pool.acquire returned no connection.'));
+        return;
+      }
+      resolve(connection);
+    });
+  });
+}
+
+function createSingleConnectionPoolProxy(
+  pool: sql.ConnectionPool & PoolWithAcquireRelease,
+  connection: PoolAcquiredConnection
+): sql.ConnectionPool {
+  const proxy = Object.create(pool) as sql.ConnectionPool & {
+    acquire: PoolWithAcquireRelease['acquire'];
+    release: PoolWithAcquireRelease['release'];
+  };
+  proxy.acquire = (_requester, cb) => {
+    cb(null, connection, pool.config);
+  };
+  // Held until executeSingleSqlAttempt's finally block after any catch-path SESSION_CONTEXT cleanup.
+  proxy.release = () => {
+    /* intentionally deferred to executeSingleSqlAttempt finally */
+  };
+  return proxy;
+}
+
+function safeReleasePoolConnection(pool: PoolWithAcquireRelease, connection: PoolAcquiredConnection): void {
+  try {
+    pool.release(connection);
+  } catch {
+    // Ignore secondary pool release errors when unwinding.
+  }
+}
+
+/**
  * Runs a single SQL request attempt against `connectionSource` (creating a fresh `sql.Request`,
- * applying RLS session stamping if enabled, and optionally logging the SQL statement).
+ * pinning pooled connections when RLS/audit hygiene requires it, applying RLS session stamping
+ * if enabled, wiping/evicting failed pinned connections, and optionally logging the SQL statement).
  */
 async function executeSingleSqlAttempt(
   connectionSource: sql.ConnectionPool | sql.Transaction,
@@ -330,56 +413,102 @@ async function executeSingleSqlAttempt(
   isTransaction: boolean,
   shouldLogStatement: boolean
 ): Promise<sql.IResult<any>> {
-  // Check if the pool is connected before attempting to execute
-  if (connectionSource === context.pool && !context.pool.connected) {
+  // Check if the pool is connected before attempting to acquire/execute
+  if (!isTransaction && connectionSource === context.pool && !context.pool.connected) {
     const errorMessage = 'Connection pool is closed. Cannot execute SQL query.';
     const error = new Error(errorMessage);
     (error as Error & { code?: string }).code = 'POOL_CLOSED';
     throw error;
   }
 
-  const { request, processedQuery } = buildRequest(connectionSource, query, parameters);
-  let finalQuery = processedQuery;
-  if (context.PrepareSameBatchRLSStamp) {
-    const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
-    if (prepared.Stamped) {
-      BindSQLServerSessionStampParameters(request, prepared.Parameters);
-      finalQuery = prepared.SQL;
+  const poolSupportsAcquire = !isTransaction && hasPoolAcquireRelease(context.pool);
+  const needsConnectionHygienePin =
+    poolSupportsAcquire && (context.EnableRLSSessionStamping || Boolean(context.PrepareSameBatchRLSStamp));
+  let attemptConnectionSource = connectionSource;
+  let heldPoolConn: PoolAcquiredConnection | null = null;
+  let wasStamped = false;
+
+  try {
+    if (needsConnectionHygienePin && poolSupportsAcquire) {
+      heldPoolConn = await acquirePoolConnection(context.pool as sql.ConnectionPool & PoolWithAcquireRelease);
+      attemptConnectionSource = createSingleConnectionPoolProxy(
+        context.pool as sql.ConnectionPool & PoolWithAcquireRelease,
+        heldPoolConn
+      );
     }
-  } else if (context.EnableRLSSessionStamping) {
-    const skipMode = GetInternalRLSSessionStampSkipMode(options);
-    finalQuery = skipMode !== null
-      ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
-      : ApplySQLServerSessionStamp(
-          request,
-          processedQuery,
-          context.ResolveRLSSessionStamp
-            ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
-            : EMPTY_RLS_SESSION_STAMP
-        );
-  }
-  const queryPromise = options?.timeoutMs
-    ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
-    : request.query(finalQuery);
 
-  if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
-    const literalSQL = options.literalSQL;
-    const [result] = await Promise.all([
-      queryPromise,
-      context.logSqlStatement(
-        literalSQL ?? query,
-        literalSQL ? undefined : parameters,
-        options.description,
-        options.ignoreLogging,
-        options.isMutation,
-        options.simpleSQLFallback,
-        options.contextUser
-      )
-    ]);
-    return result;
-  }
+    const { request, processedQuery } = buildRequest(attemptConnectionSource, query, parameters);
+    let finalQuery = processedQuery;
+    if (context.PrepareSameBatchRLSStamp) {
+      const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
+      if (prepared.Stamped) {
+        BindSQLServerSessionStampParameters(request, prepared.Parameters);
+        finalQuery = prepared.SQL;
+        wasStamped = true;
+      }
+    } else if (context.EnableRLSSessionStamping) {
+      const skipMode = GetInternalRLSSessionStampSkipMode(options);
+      finalQuery = skipMode !== null
+        ? ApplySQLServerSessionStampForSkipMode(request, processedQuery, skipMode)
+        : ApplySQLServerSessionStamp(
+            request,
+            processedQuery,
+            context.ResolveRLSSessionStamp
+              ? context.ResolveRLSSessionStamp(options?.contextUser, options?.description)
+              : EMPTY_RLS_SESSION_STAMP
+          );
+      wasStamped = finalQuery !== processedQuery;
+    }
+    const queryPromise = options?.timeoutMs
+      ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
+      : request.query(finalQuery);
 
-  return queryPromise;
+    if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
+      const literalSQL = options.literalSQL;
+      const [result] = await Promise.all([
+        queryPromise,
+        context.logSqlStatement(
+          literalSQL ?? query,
+          literalSQL ? undefined : parameters,
+          options.description,
+          options.ignoreLogging,
+          options.isMutation,
+          options.simpleSQLFallback,
+          options.contextUser
+        )
+      ]);
+      return result;
+    }
+
+    return await queryPromise;
+  } catch (error: unknown) {
+    // Evict any pinned non-transactional connection that timed out, was cancelled, hit a stale socket,
+    // or broke so an in-flight cancel (SentClientRequest) or dead socket can never leak to a future
+    // borrower; and when the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (!isTransaction && heldPoolConn) {
+      const errObj = error as { message?: string; code?: string };
+      const timedOutOrCancelled =
+        errObj?.message === 'Query timeout exceeded' || errObj?.code === 'ECANCEL';
+      if (timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
+        heldPoolConn.hasError = true;
+      } else if (wasStamped) {
+        try {
+          await clearPooledConnectionRLSSessionContext(
+            attemptConnectionSource as sql.ConnectionPool,
+            (conn) => new sql.Request(conn)
+          );
+        } catch {
+          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
+          heldPoolConn.hasError = true;
+        }
+      }
+    }
+    throw error;
+  } finally {
+    if (heldPoolConn && hasPoolAcquireRelease(context.pool)) {
+      safeReleasePoolConnection(context.pool, heldPoolConn);
+    }
+  }
 }
 
 /**
@@ -1050,19 +1179,66 @@ export class SQLServerDataProvider
     const loginRows = await queryRunner<{
       current_user_name?: string;
       is_exempt?: number;
+      is_db_owner?: number;
+      is_sysadmin?: number;
+      has_db_view_def?: number;
       can_view_def?: number;
       active_policy_count?: number;
     }>(
       `SELECT
           USER_NAME() AS current_user_name,
           CASE WHEN IS_MEMBER(N'${escapedRole}') = 1 THEN 1 ELSE 0 END AS is_exempt,
-          ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def,
+          CASE WHEN IS_MEMBER(N'db_owner') = 1 THEN 1 ELSE 0 END AS is_db_owner,
+          CASE WHEN ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1 THEN 1 ELSE 0 END AS is_sysadmin,
+          ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) AS has_db_view_def,
+          CASE
+            WHEN IS_MEMBER(N'db_owner') = 1
+              OR ISNULL(IS_SRVROLEMEMBER(N'sysadmin'), 0) = 1
+              OR ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), N'DATABASE', N'VIEW DEFINITION'), 0) = 1
+              THEN 1
+            ELSE ISNULL(HAS_PERMS_BY_NAME(N'${escapedSchema}', N'SCHEMA', N'VIEW DEFINITION'), 0)
+          END AS can_view_def,
           (SELECT COUNT(*) FROM sys.security_policies WHERE name LIKE N'sp_rls_%' AND is_enabled = 1) AS active_policy_count`
     );
     const loginName = loginRows?.[0]?.current_user_name ?? 'unknown';
     const loginExempt = Number(loginRows?.[0]?.is_exempt ?? 0) === 1;
-    const canViewDef = Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
+    const isDbOwner = Number(loginRows?.[0]?.is_db_owner ?? 0) === 1 || loginName.toLowerCase() === 'dbo';
+    const isSysadmin = Number(loginRows?.[0]?.is_sysadmin ?? 0) === 1;
+    const hasDatabaseViewDef = Number(loginRows?.[0]?.has_db_view_def ?? 0) === 1;
+    const hasElevatedDDLPrivilege = isDbOwner || isSysadmin;
+    const elevatedDDLPrivilegeReason = hasElevatedDDLPrivilege
+      ? isSysadmin && isDbOwner
+        ? "SQL Server 'sysadmin' server role and 'db_owner'/'dbo' database ownership"
+        : isSysadmin
+          ? "SQL Server 'sysadmin' server role"
+          : "SQL Server 'db_owner'/'dbo' database ownership"
+      : undefined;
+    const canViewDef = hasElevatedDDLPrivilege || hasDatabaseViewDef || Number(loginRows?.[0]?.can_view_def ?? 1) === 1;
     const activePolicyCount = Number(loginRows?.[0]?.active_policy_count ?? 0);
+    const unreadableSchemas: string[] = [];
+    if (!canViewDef) {
+      unreadableSchemas.push(coreSchemaName);
+    }
+    const extraTargetSchemas = [
+      ...new Set(
+        (options?.TargetSchemas ?? [])
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0 && s.toLowerCase() !== coreSchemaName.toLowerCase())
+      ),
+    ];
+    if (extraTargetSchemas.length > 0 && !hasElevatedDDLPrivilege && !hasDatabaseViewDef) {
+      const valuesClause = extraTargetSchemas.map((s) => `(N'${s.replace(/'/g, "''")}')`).join(', ');
+      const extraVisRows = await queryRunner<{ schema_name?: string; can_view_def?: number }>(
+        `SELECT v.schema_name,
+                ISNULL(HAS_PERMS_BY_NAME(v.schema_name, N'SCHEMA', N'VIEW DEFINITION'), 0) AS can_view_def
+         FROM (VALUES ${valuesClause}) AS v(schema_name)`
+      );
+      for (const row of extraVisRows ?? []) {
+        if (row.schema_name && Number(row.can_view_def ?? 1) !== 1) {
+          unreadableSchemas.push(row.schema_name);
+        }
+      }
+    }
 
     const polRows = await queryRunner<{
       schema_name: string;
@@ -1264,8 +1440,8 @@ export class SQLServerDataProvider
     }
 
     const catalogWarning =
-      !canViewDef && policyHashes.size === 0
-        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema [${coreSchemaName}]; grant \`GRANT VIEW DEFINITION ON SCHEMA::[${coreSchemaName}] TO [${loginName}]\` so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
+      unreadableSchemas.length > 0
+        ? `SQL Server login '${loginName}' lacks VIEW DEFINITION on schema(s) ${unreadableSchemas.map((s) => `[${s}]`).join(', ')}; grant ${unreadableSchemas.map((s) => `\`GRANT VIEW DEFINITION ON SCHEMA::[${s}] TO [${loginName}]\``).join(' and ')} so RLS parity and rule-hash drift checks can inspect sys.security_policies.`
         : undefined;
 
     const grantBypassHint =
@@ -1282,7 +1458,10 @@ export class SQLServerDataProvider
       ExistingIndexSignatures: indexSigs,
       IntegrityViolationsByTable: integrityViolations,
       GrantBypassHint: grantBypassHint,
+      HasElevatedDDLPrivilege: hasElevatedDDLPrivilege,
+      ...(elevatedDDLPrivilegeReason ? { ElevatedDDLPrivilegeReason: elevatedDDLPrivilegeReason } : {}),
       ...(catalogWarning ? { CatalogWarning: catalogWarning } : {}),
+      ...(unreadableSchemas.length > 0 ? { UnreadableSchemas: unreadableSchemas.map((s) => s.toLowerCase()) } : {}),
     };
   }
 
@@ -1309,6 +1488,19 @@ export class SQLServerDataProvider
   public async Config(configData: SQLServerProviderConfigData, providerToUse?: IMetadataProvider): Promise<boolean> {
     try {
       this._pool = configData.ConnectionPool; // Now expects a ConnectionPool instead of DataSource
+
+      // Register the RLS-aware pool.query() executor during provider setup so hosts that do not
+      // boot via MJServer.serve() still get working ExtendConnectionPoolWithQuery() pools
+      // without requiring a module-load side effect or circular util import.
+      const globalStore = GetGlobalObjectStore();
+      if (globalStore && !globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___']) {
+        globalStore['___MJ_SQLSERVER_EXECUTE_WITH_POOL___'] = (
+          pool: sql.ConnectionPool,
+          query: string,
+          parameters?: unknown[]
+        ): Promise<Array<Record<string, unknown>>> =>
+          SQLServerDataProvider.ExecuteSQLWithPool(pool, query, parameters) as Promise<Array<Record<string, unknown>>>;
+      }
 
       const configured = await super.Config(configData, providerToUse); // now parent class can do it's config
       if (configured) {
@@ -3728,29 +3920,8 @@ export class SQLServerDataProvider
    */
   public static async ExecuteSQLWithPool(pool: sql.ConnectionPool, query: string, parameters?: any, contextUser?: UserInfo): Promise<any[]> {
     try {
-      // Inherit native RLS session stamping from the process-wide SQLServerDataProvider when active
-      // so legacy static ExecuteSQLWithPool callers never bypass stamping or inherit stale SESSION_CONTEXT.
-      const globalProvider = Metadata.Provider; // global-provider-ok: static ExecuteSQLWithPool reads process-wide RLS stamping configuration
-      const activeSqlProvider =
-        globalProvider instanceof SQLServerDataProvider &&
-        (globalProvider.EnableRLSSessionStamping || globalProvider.ShouldStampUserAuditOnWrites)
-          ? globalProvider
-          : null;
+      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, null, 'ExecuteSQLWithPool');
 
-      // Create the execution context for static method
-      const context: SQLExecutionContext = {
-        pool: pool,
-        transaction: null,
-        logSqlStatement: async (q, p, d, i, m, s, u) => {
-          // Use static logging method
-          await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'ExecuteSQLWithPool', m || false, s, u);
-        },
-        EnableRLSSessionStamping: activeSqlProvider?.EnableRLSSessionStamping === true,
-        PrepareSameBatchRLSStamp: activeSqlProvider
-          ? (sqlText, user, opts, inTx) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts, inTx)
-          : undefined,
-      };
-      
       // Create options
       const options: InternalSQLOptions = {
         description: 'ExecuteSQLWithPool',
@@ -3758,7 +3929,7 @@ export class SQLServerDataProvider
         isMutation: false,
         contextUser: contextUser
       };
-      
+
       // Use the static execution method
       const result = await SQLServerDataProvider._internalExecuteSQLStatic(query, parameters, context, options);
 
@@ -3768,6 +3939,36 @@ export class SQLServerDataProvider
       // Error already logged by _internalExecuteSQLStatic
       throw e;
     }
+  }
+
+  /**
+   * Builds a {@link SQLExecutionContext} for static pool/transaction helpers, inheriting native
+   * RLS session stamping configuration from `Metadata.Provider` when active so callers never
+   * bypass stamping or inherit stale `SESSION_CONTEXT`.
+   */
+  private static createStaticPoolExecutionContext(
+    pool: sql.ConnectionPool,
+    transaction: sql.Transaction | null,
+    defaultDescription: string
+  ): SQLExecutionContext {
+    const globalProvider = Metadata.Provider; // global-provider-ok: static pool helpers read process-wide RLS stamping configuration
+    const activeSqlProvider =
+      globalProvider instanceof SQLServerDataProvider &&
+      (globalProvider.EnableRLSSessionStamping || globalProvider.ShouldStampUserAuditOnWrites)
+        ? globalProvider
+        : null;
+
+    return {
+      pool,
+      transaction,
+      logSqlStatement: async (q, p, d, i, m, s, u) => {
+        await GenericDatabaseProvider.LogSQLStatement(q, p, d || defaultDescription, m || false, s, u);
+      },
+      EnableRLSSessionStamping: activeSqlProvider?.EnableRLSSessionStamping === true,
+      PrepareSameBatchRLSStamp: activeSqlProvider
+        ? (sqlText, user, opts, inTx) => activeSqlProvider.PrepareSameBatchRLSStamp(sqlText, user, opts, inTx)
+        : undefined,
+    };
   }
 
   /**
@@ -3942,14 +4143,8 @@ export class SQLServerDataProvider
         throw new Error('Invalid connection source type');
       }
       
-      // Create context for executeSQLCore
-      const context: SQLExecutionContext = {
-        pool: pool,
-        transaction: transaction,
-        logSqlStatement: async (q, p, d, i, m, s, u) => {
-          await GenericDatabaseProvider.LogSQLStatement(q, p, d || 'Batch execution', m || false, s, u);
-        }
-      };
+      // Create context for executeSQLCore inheriting active RLS session stamping configuration
+      const context = SQLServerDataProvider.createStaticPoolExecutionContext(pool, transaction, 'Batch execution');
       
       // Execute using the centralized core function
       const result = await executeSQLCore(batchSQL, effectiveBatchParams, context, {
@@ -4507,7 +4702,7 @@ IF ${varName} IS NOT NULL
    * dedicated connection right before `commit()` / `rollback()` returns the connection to the
    * pool (SQL Server `SESSION_CONTEXT` is session-scoped and survives `ROLLBACK`). Best-effort:
    * if the transaction is already doomed/aborted (`XACT_STATE() = -1`), errors are ignored and
-   * every subsequent `ExecuteSQL` call through this provider still overwrites all 10 keys.
+   * every subsequent `ExecuteSQL` call through this provider still overwrites all 11 keys.
    */
   private async clearRLSSessionContextOnTransaction(transaction: sql.Transaction): Promise<void> {
     if (!this.EnableRLSSessionStamping && !this.ShouldStampUserAuditOnWrites) {

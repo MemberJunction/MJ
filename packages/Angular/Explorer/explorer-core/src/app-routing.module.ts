@@ -9,8 +9,15 @@ import { OAuthCallbackComponent } from './lib/oauth/oauth-callback.component';
 import { ClaimRedeemComponent } from './lib/identity-claims/claim-redeem.component';
 import { OfficeConnectComponent } from './lib/office/office-connect.component';
 import { PublicArtifactGuestComponent } from './lib/public-guest/public-artifact-guest.component';
+import { PublicMeetingGuestComponent } from './lib/public-guest/public-meeting-guest.component';
 import { OFFICE_CONNECT_ROUTE_PATH } from '@memberjunction/excel-addin';
-import { CHAT_COLLECTIONS_ROUTE, CHAT_TASKS_ROUTE, DATA_EXPLORER_DASHBOARDS_ROUTE } from './lib/guards/moved-nav-item-redirect';
+import {
+  CHAT_COLLECTIONS_ROUTE,
+  CHAT_TASKS_ROUTE,
+  DATA_EXPLORER_DASHBOARDS_ROUTE,
+  MOVED_NAV_ITEM_REDIRECT_ROUTE,
+  RETIRED_APP_REDIRECT_ROUTE,
+} from './lib/guards/moved-nav-item-redirect';
 import { LogError, Metadata, StartupManager, IMetadataProvider, IsNewEntityRecordUrlId, NEW_RECORD_VALUES_QUERY_PARAM, CompositeKey } from '@memberjunction/core';
 import { SharedService, SYSTEM_APP_ID, RECORDS_RESOURCE_TYPE, RecordTabQueryParams, FindMovedNavItem } from '@memberjunction/ng-shared';
 import { DetachedRouteHandle, RouteReuseStrategy } from '@angular/router';
@@ -801,6 +808,16 @@ const routes: Routes = [
     component: PublicArtifactGuestComponent
   },
 
+  // External guest meeting routes — standalone routes accessible without full Explorer auth chrome.
+  {
+    path: 'meet/:code',
+    component: PublicMeetingGuestComponent
+  },
+  {
+    path: 'guest/meet',
+    component: PublicMeetingGuestComponent
+  },
+
   // App-scoped resource routes (new pattern)
   // These must come BEFORE app/:appName/:navItemName to be matched first
   {
@@ -829,6 +846,7 @@ const routes: Routes = [
   DATA_EXPLORER_DASHBOARDS_ROUTE,
   CHAT_TASKS_ROUTE,
   CHAT_COLLECTIONS_ROUTE,
+  MOVED_NAV_ITEM_REDIRECT_ROUTE,
   // App navigation routes
   {
     path: 'app/:appName/:navItemName',
@@ -836,6 +854,7 @@ const routes: Routes = [
     canActivate: [AuthGuard, AppLockGuard],
     component: SingleRecordComponent,
   },
+  RETIRED_APP_REDIRECT_ROUTE,
   {
     path: 'app/:appName',
     resolve: { data: ResourceResolver },

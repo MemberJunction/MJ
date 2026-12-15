@@ -12,3 +12,8 @@ export * from './lib/meetings/meeting-participant-picker.component';
 export * from './lib/meetings/meeting-schedule-form.component';
 export * from './lib/meetings/meeting-lobby.component';
 export * from './lib/meetings/meeting-list.component';
+export * from './lib/meetings/livekit-meeting-controls';
+export * from './lib/meetings/recording-policy.service';
+export * from './lib/meetings/waiting-room-lobby.component';
+export * from './lib/widgets/index';
+export * from './lib/replay/index';

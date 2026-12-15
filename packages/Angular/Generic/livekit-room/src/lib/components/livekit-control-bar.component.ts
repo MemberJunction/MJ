@@ -80,6 +80,70 @@ import { MediaControlsComponent, type MediaSharePanel, type MediaShareRequest } 
           }
         </button>
       }
+      @if (EnableHandRaiseControl) {
+        <button
+          type="button"
+          mjButton
+          Shape="circle"
+          class="lk-bar__anchor"
+          [Variant]="HandRaised ? 'primary' : 'secondary'"
+          [AriaLabel]="HandRaised ? 'Lower hand' : 'Raise hand'"
+          [title]="HandRaised ? 'Lower hand' : 'Raise hand'"
+          data-testid="toggle-hand-raise"
+          (click)="ToggleHandRaise.emit()"
+        >
+          <i class="fa-solid fa-hand" aria-hidden="true"></i>
+          @if (RaisedHandCount > 0) {
+            <span class="lk-bar__badge" aria-hidden="true">{{ RaisedHandCount }}</span>
+          }
+        </button>
+      }
+      @if (EnableReactionsControl) {
+        <div class="lk-bar__reaction-wrap">
+          <button
+            type="button"
+            mjButton
+            Shape="circle"
+            [Variant]="ReactionMenuOpen ? 'primary' : 'secondary'"
+            AriaLabel="Send reaction"
+            title="Reactions"
+            data-testid="toggle-reactions-menu"
+            (click)="ReactionMenuOpen = !ReactionMenuOpen"
+          >
+            <i class="fa-regular fa-face-smile" aria-hidden="true"></i>
+          </button>
+          @if (ReactionMenuOpen) {
+            <div class="lk-bar__reaction-menu" role="menu" aria-label="Emoji reactions" data-testid="reaction-picker">
+              @for (emoji of ReactionOptions; track emoji) {
+                <button
+                  type="button"
+                  class="lk-bar__reaction-btn"
+                  role="menuitem"
+                  [attr.aria-label]="'Send ' + emoji + ' reaction'"
+                  [attr.data-testid]="'reaction-option-' + emoji"
+                  (click)="ReactionMenuOpen = false; SendReaction.emit(emoji)"
+                >
+                  {{ emoji }}
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
+      @if (EnableCaptionsToggle) {
+        <button
+          type="button"
+          mjButton
+          Shape="circle"
+          [Variant]="CaptionsOpen ? 'primary' : 'secondary'"
+          [AriaLabel]="CaptionsOpen ? 'Hide live captions' : 'Show live captions'"
+          title="Live captions"
+          data-testid="toggle-captions-btn"
+          (click)="ToggleCaptions.emit()"
+        >
+          <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>
+        </button>
+      }
       @if (EnableWhiteboard) {
         <button
           type="button"
@@ -230,6 +294,39 @@ import { MediaControlsComponent, type MediaSharePanel, type MediaShareRequest } 
         color: var(--mj-text-inverse, #fff);
         background: var(--mj-brand-primary, #0076b6);
       }
+      .lk-bar__reaction-wrap {
+        position: relative;
+      }
+      .lk-bar__reaction-menu {
+        position: absolute;
+        bottom: calc(100% + 8px);
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 62;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        padding: 6px 8px;
+        border-radius: 999px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
+        box-shadow: var(--mj-shadow-md);
+      }
+      .lk-bar__reaction-btn {
+        border: none;
+        background: transparent;
+        border-radius: 999px;
+        width: 32px;
+        height: 32px;
+        font-size: 1.15rem;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .lk-bar__reaction-btn:hover {
+        background: var(--mj-bg-surface-hover);
+      }
     `,
   ],
 })
@@ -287,6 +384,18 @@ export class LiveKitControlBarComponent {
   @Input() public EnableWhiteboard = false;
   /** Whether the whiteboard surface is currently active. */
   @Input() public WhiteboardActive = false;
+  /** Show the raise-hand toggle (off by default to preserve minimal bars). */
+  @Input() public EnableHandRaiseControl = false;
+  /** Whether the local participant's hand is currently raised. */
+  @Input() public HandRaised = false;
+  /** Count of raised hands in queue. */
+  @Input() public RaisedHandCount = 0;
+  /** Show the emoji reactions menu button (off by default to preserve minimal bars). */
+  @Input() public EnableReactionsControl = false;
+  /** Show the live captions toggle (off by default to preserve minimal bars). */
+  @Input() public EnableCaptionsToggle = false;
+  /** Whether the live captions panel is currently visible. */
+  @Input() public CaptionsOpen = false;
   /** Show the "Let the agent see me" button: an agent in the room watches. */
   @Input() public ShowAgentVision = false;
   /** Whether the user lets agents see their camera and shared screen. */
@@ -317,6 +426,12 @@ export class LiveKitControlBarComponent {
   @Output() public ToggleLayoutMenu = new EventEmitter<void>();
   /** The user clicked the whiteboard toggle. */
   @Output() public ToggleWhiteboard = new EventEmitter<void>();
+  /** The user clicked raise/lower hand. */
+  @Output() public ToggleHandRaise = new EventEmitter<void>();
+  /** The user picked an emoji reaction from the reactions tray. */
+  @Output() public SendReaction = new EventEmitter<string>();
+  /** The user clicked the live captions toggle. */
+  @Output() public ToggleCaptions = new EventEmitter<void>();
   /** The user asked to let agents see their camera and screen (`true`) or to stop (`false`). */
   @Output() public ToggleAgentVision = new EventEmitter<boolean>();
   /** The user clicked leave (they disconnect; any meeting continues for everyone else). */
@@ -326,6 +441,10 @@ export class LiveKitControlBarComponent {
 
   /** Whether the Zoom-style leave menu (Leave vs. End for everyone) is open. */
   public LeaveMenuOpen = false;
+  /** Whether the emoji reactions menu popover is open. */
+  public ReactionMenuOpen = false;
+  /** Available reaction emojis offered in the control bar tray. */
+  public readonly ReactionOptions: readonly string[] = ['👍', '❤️', '👏', '🎉', '😂', '😮'];
 
   /** The chat button's name, with the unread count its badge shows. */
   public get ChatLabel(): string {

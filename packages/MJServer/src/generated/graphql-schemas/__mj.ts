@@ -18,7 +18,7 @@ import { mj_core_schema } from '../../config.js';
 
 
 
-import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJLiveKitRoomRegistryEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingChatMessageEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingRecordingSegmentEntity, MJMeetingWaitingRoomEntryEntity, MJMeetingEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
     
 
 //****************************************************************************
@@ -64876,6 +64876,177 @@ export class MJListResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Live Kit Room Registries
+//****************************************************************************
+@ObjectType({ description: "Cross-instance coordination registry for LiveKit rooms, tracking host instance ownership, active session bridge counts, optimistic CAS SIP room claim leases, compact turn-state snapshots, and room/egress processing state." })
+export class MJLiveKitRoomRegistry_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Unique normalized LiveKit room name (or well-known extension lease key) coordinated across MJAPI instances."}) 
+    @MaxLength(255)
+    RoomName?: string;
+        
+    @Field({nullable: true, description: "Identifier of the MJAPI host instance (hostname:port:pid:bootId) currently hosting or last updating this room."}) 
+    @MaxLength(255)
+    HostInstanceID?: string;
+        
+    @Field({nullable: true, description: "Optional MJ: Users ID of the user who created or owns the LiveKit room."}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Current count of active AI agent session bridges joined to this LiveKit room."}) 
+    SessionBridgeCount?: number;
+        
+    @Field({nullable: true, description: "Host instance ID currently holding the optimistic CAS SIP claim or extension watcher lease for this room."}) 
+    @MaxLength(255)
+    SipClaimedBy?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the current SIP room claim or extension lease expires and becomes eligible for CAS takeover."}) 
+    SipClaimExpiresAt?: Date;
+        
+    @Field({nullable: true, description: "JSON-serialized compact turn-taking snapshot (mj.turn) for cross-instance observability and fallback queries."}) 
+    TurnStateJSON?: string;
+        
+    @Field({nullable: true, description: "JSON-serialized room coordination state including processed egress recording outcomes and active bridge metadata."}) 
+    RoomStateJSON?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent registry lease or state update."}) 
+    UpdatedAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Live Kit Room Registries
+//****************************************************************************
+@InputType()
+export class CreateMJLiveKitRoomRegistryInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    RoomName?: string;
+
+    @Field({ nullable: true })
+    HostInstanceID: string | null;
+
+    @Field({ nullable: true })
+    OwnerUserID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    SessionBridgeCount?: number;
+
+    @Field({ nullable: true })
+    SipClaimedBy: string | null;
+
+    @Field({ nullable: true })
+    SipClaimExpiresAt: Date | null;
+
+    @Field({ nullable: true })
+    TurnStateJSON: string | null;
+
+    @Field({ nullable: true })
+    RoomStateJSON: string | null;
+
+    @Field({ nullable: true })
+    UpdatedAt?: Date;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Live Kit Room Registries
+//****************************************************************************
+@InputType()
+export class UpdateMJLiveKitRoomRegistryInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    RoomName?: string;
+
+    @Field({ nullable: true })
+    HostInstanceID?: string | null;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    SessionBridgeCount?: number;
+
+    @Field({ nullable: true })
+    SipClaimedBy?: string | null;
+
+    @Field({ nullable: true })
+    SipClaimExpiresAt?: Date | null;
+
+    @Field({ nullable: true })
+    TurnStateJSON?: string | null;
+
+    @Field({ nullable: true })
+    RoomStateJSON?: string | null;
+
+    @Field({ nullable: true })
+    UpdatedAt?: Date;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Live Kit Room Registries
+//****************************************************************************
+@Resolver(MJLiveKitRoomRegistry_)
+export class MJLiveKitRoomRegistryResolver extends ResolverBase {
+    @Mutation(() => MJLiveKitRoomRegistry_)
+    async CreateMJLiveKitRoomRegistry(
+        @Arg('input', () => CreateMJLiveKitRoomRegistryInput) input: CreateMJLiveKitRoomRegistryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Live Kit Room Registries', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJLiveKitRoomRegistry_)
+    async UpdateMJLiveKitRoomRegistry(
+        @Arg('input', () => UpdateMJLiveKitRoomRegistryInput) input: UpdateMJLiveKitRoomRegistryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Live Kit Room Registries', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJLiveKitRoomRegistry_)
+    async DeleteMJLiveKitRoomRegistry(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Live Kit Room Registries', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: MCP Server Connection Permissions
 //****************************************************************************
 @ObjectType()
@@ -71300,6 +71471,248 @@ export class MJMaterializedResultResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Meeting Chat Messages
+//****************************************************************************
+@ObjectType({ description: "Persistent in-meeting chat messages for a Meeting, supporting public (Everyone) and private direct (DM) visibility, threaded replies, MJ: Files attachments, and emoji reactions." })
+export class MJMeetingChatMessage_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent MJ: Meetings record that this chat message belongs to."}) 
+    @MaxLength(36)
+    MeetingID?: string;
+        
+    @Field({nullable: true, description: "MJ: Users ID of the authenticated sender when sent by a user (NULL for AI agents or external participants)."}) 
+    @MaxLength(36)
+    SenderUserID?: string;
+        
+    @Field({nullable: true, description: "MJ: AI Agents ID when the message was sent by an AI agent participant."}) 
+    @MaxLength(36)
+    SenderAgentID?: string;
+        
+    @Field({nullable: true, description: "LiveKit participant identity of the message sender."}) 
+    @MaxLength(255)
+    SenderIdentity?: string;
+        
+    @Field({nullable: true, description: "Display name of the sender at the time the message was sent."}) 
+    @MaxLength(255)
+    SenderDisplayName?: string;
+        
+    @Field({nullable: true, description: "Message visibility scope: Everyone (all meeting participants) or DM (restricted strictly to sender and recipient)."}) 
+    @MaxLength(20)
+    Scope?: string;
+        
+    @Field({nullable: true, description: "MJ: Users ID of the private DM recipient when Scope is DM."}) 
+    @MaxLength(36)
+    RecipientUserID?: string;
+        
+    @Field({nullable: true, description: "LiveKit participant identity of the private DM recipient when Scope is DM."}) 
+    @MaxLength(255)
+    RecipientIdentity?: string;
+        
+    @Field({nullable: true, description: "Optional parent MeetingChatMessage ID when this message is a threaded reply."}) 
+    @MaxLength(36)
+    ParentMessageID?: string;
+        
+    @Field({nullable: true, description: "UTF-8 text body of the chat message."}) 
+    Body?: string;
+        
+    @Field({nullable: true, description: "JSON array of attached MJ: Files descriptors conforming to IMeetingChatAttachment."}) 
+    AttachmentsJSON?: string;
+        
+    @Field({nullable: true, description: "JSON array of emoji reactions conforming to IMeetingChatReaction."}) 
+    ReactionsJSON?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the message was sent."}) 
+    SentAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when the message body was last edited, or NULL if never edited."}) 
+    EditedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Soft-delete flag indicating the message was retracted by its sender or host."}) 
+    IsDeleted?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Meeting?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SenderUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SenderAgent?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RecipientUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Chat Messages
+//****************************************************************************
+@InputType()
+export class CreateMJMeetingChatMessageInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    SenderUserID: string | null;
+
+    @Field({ nullable: true })
+    SenderAgentID: string | null;
+
+    @Field({ nullable: true })
+    SenderIdentity?: string;
+
+    @Field({ nullable: true })
+    SenderDisplayName?: string;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    RecipientUserID: string | null;
+
+    @Field({ nullable: true })
+    RecipientIdentity: string | null;
+
+    @Field({ nullable: true })
+    ParentMessageID: string | null;
+
+    @Field({ nullable: true })
+    Body?: string;
+
+    @Field({ nullable: true })
+    AttachmentsJSON: string | null;
+
+    @Field({ nullable: true })
+    ReactionsJSON: string | null;
+
+    @Field({ nullable: true })
+    SentAt?: Date;
+
+    @Field({ nullable: true })
+    EditedAt: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDeleted?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Chat Messages
+//****************************************************************************
+@InputType()
+export class UpdateMJMeetingChatMessageInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    SenderUserID?: string | null;
+
+    @Field({ nullable: true })
+    SenderAgentID?: string | null;
+
+    @Field({ nullable: true })
+    SenderIdentity?: string;
+
+    @Field({ nullable: true })
+    SenderDisplayName?: string;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    RecipientUserID?: string | null;
+
+    @Field({ nullable: true })
+    RecipientIdentity?: string | null;
+
+    @Field({ nullable: true })
+    ParentMessageID?: string | null;
+
+    @Field({ nullable: true })
+    Body?: string;
+
+    @Field({ nullable: true })
+    AttachmentsJSON?: string | null;
+
+    @Field({ nullable: true })
+    ReactionsJSON?: string | null;
+
+    @Field({ nullable: true })
+    SentAt?: Date;
+
+    @Field({ nullable: true })
+    EditedAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDeleted?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Meeting Chat Messages
+//****************************************************************************
+@Resolver(MJMeetingChatMessage_)
+export class MJMeetingChatMessageResolver extends ResolverBase {
+    @Mutation(() => MJMeetingChatMessage_)
+    async CreateMJMeetingChatMessage(
+        @Arg('input', () => CreateMJMeetingChatMessageInput) input: CreateMJMeetingChatMessageInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Meeting Chat Messages', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJMeetingChatMessage_)
+    async UpdateMJMeetingChatMessage(
+        @Arg('input', () => UpdateMJMeetingChatMessageInput) input: UpdateMJMeetingChatMessageInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Meeting Chat Messages', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJMeetingChatMessage_)
+    async DeleteMJMeetingChatMessage(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Meeting Chat Messages', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Meeting Participants
 //****************************************************************************
 @ObjectType({ description: "A person or AI agent invited to, or present in, a Meeting. Exactly one of: an MJ user (UserID), an AI agent (AgentID, Role Agent), or an external guest (ExternalEmail and/or ExternalPhone)." })
@@ -71351,6 +71764,15 @@ export class MJMeetingParticipant_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this participant is permitted to publish screen-share tracks."}) 
+    CanShareScreen?: boolean;
+        
+    @Field({nullable: true, description: "Timestamp when the participant was promoted to CoHost by the meeting Host."}) 
+    PromotedToCoHostAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the participant was removed and banned from rejoining this meeting."}) 
+    BannedAt?: Date;
         
     @Field({nullable: true}) 
     @MaxLength(255)
@@ -71407,6 +71829,15 @@ export class CreateMJMeetingParticipantInput {
     @Field({ nullable: true })
     LeftAt: Date | null;
 
+    @Field(() => Boolean, { nullable: true })
+    CanShareScreen?: boolean;
+
+    @Field({ nullable: true })
+    PromotedToCoHostAt: Date | null;
+
+    @Field({ nullable: true })
+    BannedAt: Date | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -71449,6 +71880,15 @@ export class UpdateMJMeetingParticipantInput {
 
     @Field({ nullable: true })
     LeftAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    CanShareScreen?: boolean;
+
+    @Field({ nullable: true })
+    PromotedToCoHostAt?: Date | null;
+
+    @Field({ nullable: true })
+    BannedAt?: Date | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -71920,6 +72360,411 @@ export class MJMeetingProviderResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Meeting Recording Segments
+//****************************************************************************
+@ObjectType({ description: "Ordered cloud recording segments produced by LiveKit egress runs for a meeting, supporting pause/resume multi-segment replay and idempotent webhook registration." })
+export class MJMeetingRecordingSegment_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "FK to the Meeting that owns this recording segment."}) 
+    @MaxLength(36)
+    MeetingID?: string;
+        
+    @Field({nullable: true, description: "Optional FK to the MJ: Files record created once egress completes and registers the output media."}) 
+    @MaxLength(36)
+    FileID?: string;
+        
+    @Field({nullable: true, description: "Unique LiveKit egress identifier used to correlate pause/resume runs and enforce idempotent egress_ended webhook processing."}) 
+    @MaxLength(200)
+    EgressID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "1-based chronological segment ordinal within the meeting recording playlist."}) 
+    SegmentIndex?: number;
+        
+    @Field({nullable: true, description: "LiveKit egress capture mode: Composite (audio+video), AudioOnly, or PerTrack."}) 
+    @MaxLength(20)
+    RecordingMode?: string;
+        
+    @Field({nullable: true, description: "Lifecycle status of the recording segment: Recording, Processing, Ready, or Failed."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Timestamp with offset when this recording segment began capturing."}) 
+    StartedAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp with offset when this recording segment finished or failed."}) 
+    EndedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Recorded duration of this segment in whole seconds."}) 
+    DurationSeconds?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Output media file size in bytes as reported by LiveKit egress."}) 
+    FileSizeBytes?: number;
+        
+    @Field({nullable: true, description: "MIME type of the recorded segment media (e.g., video/mp4 or audio/mp4)."}) 
+    @MaxLength(100)
+    MimeType?: string;
+        
+    @Field({nullable: true, description: "Diagnostic error message populated when Status is Failed."}) 
+    ErrorMessage?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Meeting?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    File?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Recording Segments
+//****************************************************************************
+@InputType()
+export class CreateMJMeetingRecordingSegmentInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    FileID: string | null;
+
+    @Field({ nullable: true })
+    EgressID?: string;
+
+    @Field(() => Int, { nullable: true })
+    SegmentIndex?: number;
+
+    @Field({ nullable: true })
+    RecordingMode?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    StartedAt?: Date;
+
+    @Field({ nullable: true })
+    EndedAt: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationSeconds: number | null;
+
+    @Field(() => Int, { nullable: true })
+    FileSizeBytes: number | null;
+
+    @Field({ nullable: true })
+    MimeType: string | null;
+
+    @Field({ nullable: true })
+    ErrorMessage: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Recording Segments
+//****************************************************************************
+@InputType()
+export class UpdateMJMeetingRecordingSegmentInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    FileID?: string | null;
+
+    @Field({ nullable: true })
+    EgressID?: string;
+
+    @Field(() => Int, { nullable: true })
+    SegmentIndex?: number;
+
+    @Field({ nullable: true })
+    RecordingMode?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    StartedAt?: Date;
+
+    @Field({ nullable: true })
+    EndedAt?: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationSeconds?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    FileSizeBytes?: number | null;
+
+    @Field({ nullable: true })
+    MimeType?: string | null;
+
+    @Field({ nullable: true })
+    ErrorMessage?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Meeting Recording Segments
+//****************************************************************************
+@Resolver(MJMeetingRecordingSegment_)
+export class MJMeetingRecordingSegmentResolver extends ResolverBase {
+    @Mutation(() => MJMeetingRecordingSegment_)
+    async CreateMJMeetingRecordingSegment(
+        @Arg('input', () => CreateMJMeetingRecordingSegmentInput) input: CreateMJMeetingRecordingSegmentInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Meeting Recording Segments', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJMeetingRecordingSegment_)
+    async UpdateMJMeetingRecordingSegment(
+        @Arg('input', () => UpdateMJMeetingRecordingSegmentInput) input: UpdateMJMeetingRecordingSegmentInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Meeting Recording Segments', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJMeetingRecordingSegment_)
+    async DeleteMJMeetingRecordingSegment(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Meeting Recording Segments', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Meeting Waiting Room Entries
+//****************************************************************************
+@ObjectType({ description: "Pre-admission Waiting Room queue entries holding guest metadata, lobby chat, and admission status prior to LiveKit JWT issuance." })
+export class MJMeetingWaitingRoomEntry_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "FK to the Meeting this guest is requesting admission to."}) 
+    @MaxLength(36)
+    MeetingID?: string;
+        
+    @Field({nullable: true, description: "Optional FK to the MeetingParticipant row linked upon admission or denial."}) 
+    @MaxLength(36)
+    MeetingParticipantID?: string;
+        
+    @Field({nullable: true, description: "Self-entered or invited display name shown to the Host in the Waiting Room."}) 
+    @MaxLength(200)
+    GuestDisplayName?: string;
+        
+    @Field({nullable: true, description: "Optional email address provided by the guest during waiting room entry."}) 
+    @MaxLength(320)
+    GuestEmail?: string;
+        
+    @Field({nullable: true, description: "SHA-256 hash of the guest session nonce used to bind polling and lobby chat to the requesting browser session."}) 
+    @MaxLength(128)
+    SessionNonceHash?: string;
+        
+    @Field({nullable: true, description: "Admission state: Waiting, Admitted, Denied, or Left."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "JSON array of pre-admission lobby messages exchanged between Host and Waiting guest."}) 
+    LobbyMessagesJSON?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when the guest requested waiting room admission."}) 
+    RequestedAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when the Host/CoHost admitted or denied this waiting room entry."}) 
+    DecidedAt?: Date;
+        
+    @Field({nullable: true, description: "FK to User who admitted or denied this waiting room entry."}) 
+    @MaxLength(36)
+    DecidedByUserID?: string;
+        
+    @Field({nullable: true, description: "Optional host message attached when denying or admitting the waiting room guest."}) 
+    @MaxLength(500)
+    DecisionNote?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Meeting?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    MeetingParticipant?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    DecidedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Waiting Room Entries
+//****************************************************************************
+@InputType()
+export class CreateMJMeetingWaitingRoomEntryInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    MeetingParticipantID: string | null;
+
+    @Field({ nullable: true })
+    GuestDisplayName?: string;
+
+    @Field({ nullable: true })
+    GuestEmail: string | null;
+
+    @Field({ nullable: true })
+    SessionNonceHash?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    LobbyMessagesJSON: string | null;
+
+    @Field({ nullable: true })
+    RequestedAt?: Date;
+
+    @Field({ nullable: true })
+    DecidedAt: Date | null;
+
+    @Field({ nullable: true })
+    DecidedByUserID: string | null;
+
+    @Field({ nullable: true })
+    DecisionNote: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Meeting Waiting Room Entries
+//****************************************************************************
+@InputType()
+export class UpdateMJMeetingWaitingRoomEntryInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    MeetingID?: string;
+
+    @Field({ nullable: true })
+    MeetingParticipantID?: string | null;
+
+    @Field({ nullable: true })
+    GuestDisplayName?: string;
+
+    @Field({ nullable: true })
+    GuestEmail?: string | null;
+
+    @Field({ nullable: true })
+    SessionNonceHash?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    LobbyMessagesJSON?: string | null;
+
+    @Field({ nullable: true })
+    RequestedAt?: Date;
+
+    @Field({ nullable: true })
+    DecidedAt?: Date | null;
+
+    @Field({ nullable: true })
+    DecidedByUserID?: string | null;
+
+    @Field({ nullable: true })
+    DecisionNote?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Meeting Waiting Room Entries
+//****************************************************************************
+@Resolver(MJMeetingWaitingRoomEntry_)
+export class MJMeetingWaitingRoomEntryResolver extends ResolverBase {
+    @Mutation(() => MJMeetingWaitingRoomEntry_)
+    async CreateMJMeetingWaitingRoomEntry(
+        @Arg('input', () => CreateMJMeetingWaitingRoomEntryInput) input: CreateMJMeetingWaitingRoomEntryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Meeting Waiting Room Entries', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJMeetingWaitingRoomEntry_)
+    async UpdateMJMeetingWaitingRoomEntry(
+        @Arg('input', () => UpdateMJMeetingWaitingRoomEntryInput) input: UpdateMJMeetingWaitingRoomEntryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Meeting Waiting Room Entries', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJMeetingWaitingRoomEntry_)
+    async DeleteMJMeetingWaitingRoomEntry(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Meeting Waiting Room Entries', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Meetings
 //****************************************************************************
 @ObjectType({ description: "A Zoom-style meeting held in a LiveKit room inside MJ Explorer. Ad hoc (no schedule) or scheduled; people join from the browser, by phone when dial-in is enabled, and AI agents can take part. The transcript is kept in the linked Conversation." })
@@ -71984,6 +72829,49 @@ export class MJMeeting_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "In-meeting chat posting policy: Everyone (all participants can send), HostOnly (only host/co-hosts can send), or Disabled (chat read-only/disabled)."}) 
+    @MaxLength(20)
+    ChatPolicy?: string;
+        
+    @Field({nullable: true, description: "Optional MJ: Transcripts row holding the normalized, speaker-attributed live captions transcript for this meeting."}) 
+    @MaxLength(36)
+    TranscriptID?: string;
+        
+    @Field({nullable: true, description: "Optional MJ: Files row holding the WebVTT (.vtt) live captions sidecar file generated for this meeting."}) 
+    @MaxLength(36)
+    CaptionsFileID?: string;
+        
+    @Field({nullable: true, description: "Short collision-safe alphanumeric join code used in /meet/:code URLs and passcode-protected guest entry."}) 
+    @MaxLength(16)
+    JoinCode?: string;
+        
+    @Field({nullable: true, description: "Access policy governing who can join: AuthenticatedOnly, InvitedOnly, Passcode, MagicLink, or Open."}) 
+    @MaxLength(30)
+    AccessPolicy?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, guests and non-host entrants must wait in MeetingWaitingRoomEntry until explicitly admitted."}) 
+    WaitingRoomEnabled?: boolean;
+        
+    @Field({nullable: true, description: "Salted scrypt hash of optional meeting passcode. Never returned to GraphQL or client callers."}) 
+    @MaxLength(255)
+    PasscodeHash?: string;
+        
+    @Field({nullable: true, description: "Policy governing participant screen sharing: Everyone, HostOnly, or Disabled."}) 
+    @MaxLength(20)
+    ScreenSharePolicy?: string;
+        
+    @Field({nullable: true, description: "Live room lock state controlled by Host/CoHost: Unlocked or Locked."}) 
+    @MaxLength(20)
+    LockState?: string;
+        
+    @Field({nullable: true, description: "Optional FK to Entity identifying the origin domain entity for polymorphic provenance links."}) 
+    @MaxLength(36)
+    SourceEntityID?: string;
+        
+    @Field({nullable: true, description: "Optional record primary key within SourceEntityID for polymorphic provenance links."}) 
+    @MaxLength(500)
+    SourceRecordID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     HostUser?: string;
@@ -71995,6 +72883,18 @@ export class MJMeeting_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Conversation?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Transcript?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    CaptionsFile?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SourceEntity?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -72051,6 +72951,39 @@ export class CreateMJMeetingInput {
     @Field({ nullable: true })
     ConversationID: string | null;
 
+    @Field({ nullable: true })
+    ChatPolicy?: string;
+
+    @Field({ nullable: true })
+    TranscriptID: string | null;
+
+    @Field({ nullable: true })
+    CaptionsFileID: string | null;
+
+    @Field({ nullable: true })
+    JoinCode: string | null;
+
+    @Field({ nullable: true })
+    AccessPolicy?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    WaitingRoomEnabled?: boolean;
+
+    @Field({ nullable: true })
+    PasscodeHash: string | null;
+
+    @Field({ nullable: true })
+    ScreenSharePolicy?: string;
+
+    @Field({ nullable: true })
+    LockState?: string;
+
+    @Field({ nullable: true })
+    SourceEntityID: string | null;
+
+    @Field({ nullable: true })
+    SourceRecordID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -72105,6 +73038,39 @@ export class UpdateMJMeetingInput {
 
     @Field({ nullable: true })
     ConversationID?: string | null;
+
+    @Field({ nullable: true })
+    ChatPolicy?: string;
+
+    @Field({ nullable: true })
+    TranscriptID?: string | null;
+
+    @Field({ nullable: true })
+    CaptionsFileID?: string | null;
+
+    @Field({ nullable: true })
+    JoinCode?: string | null;
+
+    @Field({ nullable: true })
+    AccessPolicy?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    WaitingRoomEnabled?: boolean;
+
+    @Field({ nullable: true })
+    PasscodeHash?: string | null;
+
+    @Field({ nullable: true })
+    ScreenSharePolicy?: string;
+
+    @Field({ nullable: true })
+    LockState?: string;
+
+    @Field({ nullable: true })
+    SourceEntityID?: string | null;
+
+    @Field({ nullable: true })
+    SourceRecordID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

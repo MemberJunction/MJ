@@ -4,7 +4,7 @@ import type { ColDef, ICellRendererParams } from 'ag-grid-community';
 import { EntityInfo } from '@memberjunction/core';
 import type { EntityFieldInfo, IMetadataProvider } from '@memberjunction/core';
 import { EntityDataGridComponent } from '../lib/entity-data-grid/entity-data-grid.component';
-import { BuildPolymorphicCompositeKey, PolymorphicCacheKey } from '../lib/utils/record.util';
+import { BuildPolymorphicCompositeKey, PolymorphicCacheKey } from '@memberjunction/viewing-core';
 
 /**
  * Record values that the cell renderer puts inside HTML attributes (links, image sources,

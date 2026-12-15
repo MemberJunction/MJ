@@ -121,7 +121,7 @@ MJServer uses a layered configuration system with the following priority (highes
 | `MJ_AGENT_RUN_WATCHDOG_SWEEP_INTERVAL_MS` | How often the agent-run watchdog sweeps for orphaned runs, once this process has run an agent (ms); `0` = startup sweep only | `300000` |
 | `MJ_DEFAULT_LOCAL_EMBEDDING_MODEL` | `MJ: AI Models` name every process embeds locally with — see [Changing the local embedding model](#changing-the-local-embedding-model) | highest-PowerRank active local model |
 | `MJ_LOG_GRAPHQL_VARIABLES` | Enable redacted verbose echo of GraphQL variables to stdout — see [Debugging GraphQL requests](#debugging-graphql-requests) | `false` |
-| `MJ_COMMS_HMAC_SECRET` | Secret that signs and verifies Communications V2 click-tracking links and open pixels. Long random value, identical on every instance. Unset: links are not rewritten, `/comms/click` rejects every request, and open pixels are unsigned — see [Communications V2](#communications-v2) | (optional) |
+| `MJ_COMMS_HMAC_SECRET` | Secret that signs and verifies Communications click-tracking links and open pixels. Long random value, identical on every instance. Unset: links are not rewritten, `/comms/click` rejects every request, and open pixels are unsigned — see [Communications](#communications) | (optional) |
 | `COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID` | SendGrid Event Webhook public verification key for `POST /comms/webhooks/sendgrid`. Unset: that route answers `401` | (optional) |
 | `MJ_COMMS_PREFERENCE_ELEMENT_SRC` | URL of the `<mj-comms-preference-center>` element bundle used by `GET /comms/preferences/:token` | bundle from `@memberjunction/ng-communications`, else the built-in page |
 | `MJ_ENABLE_USER_IMPERSONATION` | Infrastructure opt-in for Generic User Impersonation (`'true'` enables; `'false'` emergency kill switch overrides `mj.config.cjs`) — see [User Impersonation](#user-impersonation) | `false` |
@@ -845,13 +845,19 @@ Key endpoints:
 | `/api/v1/metadata/entities` | GET | List entity metadata |
 | `/api/v1/users/current` | GET | Get current user |
 
-## Communications V2
+## Communications
 
-MJServer hosts the server side of [Communications V2](../../guides/COMMUNICATIONS_V2_GUIDE.md): the public
+MJServer hosts the server side of [Communications](../../guides/COMMUNICATIONS_GUIDE.md): the public
 routes recipients and providers call, the work-queue handlers that send and that process delivery events, the
 startup wiring that connects the Communication engine to the work queue, and the admin operations.
 
 ### Public `/comms` routes
+
+`MountPublicCoreRoutes()` (`src/coreRoutes.ts`) also mounts the signed LiveKit webhook router (`CreateLiveKitWebhookRouter()` from `src/rest/LiveKitWebhookHandler.ts`) at `ApiRoute('/livekit/webhook')` (with `/livekit` reserved in `serverExtensionReservedRoots.ts`). It validates raw-body HMAC/JWT signatures (`401` on invalid signature, `400` on parsed non-raw body), acknowledges `200 OK` immediately, and dispatches `egress_ended` idempotently into `RegisterMeetingRecordingFile`.
+
+In `RealtimeBridgeResolver`, `StopLiveKitAgentRoomSession` enforces `RoomAuthorizationService.Instance.AuthorizeRoomAccess` across every MJAPI instance (looking up durable `MJ: AI Agent Session Bridges` rows when not held locally, failing closed if missing, evicting the bot via `RoomServiceClient.removeParticipant`, and updating `LiveKitRoomRegistry`), while `GetLiveKitRoomTurnState` is deprecated for in-room viewers in favor of native `mj.turn` participant attribute updates with `LiveKitRoomRegistry` cross-instance fallback.
+
+### Communications routes
 
 `MountPublicCoreRoutes()` (`src/coreRoutes.ts`) mounts the router from `CreateCommsWebhookHandler()` at
 `ApiRoute('/comms')`, ahead of the authentication middleware, so the routes sit under `MJAPI_BASE_PATH` like
@@ -938,7 +944,7 @@ Webhook batches larger than about 180 KB are split at ingress into several `comm
 is verified on the whole body before splitting. Smaller batches are queued as received and their signature is
 verified again by the worker.
 
-At startup, on every instance, `ConfigureCommsV2WorkQueue()` points the Communication engine at the public
+At startup, on every instance, `ConfigureCommsWorkQueue()` points the Communication engine at the public
 `/comms` URL, hands it `MJ_COMMS_HMAC_SECRET`, gives it and `TemplatedCommunicationService` a publisher onto
 `WorkQueueEngine` when `workQueue.enabled` is true, and starts the scheduled sweep that sends deferred and
 scheduled messages. The handlers themselves run only where the work-queue host runs: instances whose server
@@ -1198,7 +1204,7 @@ Each decision runs as the requesting user, through the `Default Decision` prompt
 |--------|-------------|
 | `serve(resolverPaths, app?, options?)` | Main server initialization function |
 | `createApp()` | Creates a new Express application instance |
-| `CreateCommsWebhookHandler(options?)` | Express router for the public Communications V2 `/comms` routes — see [Communications V2](#communications-v2) |
+| `CreateCommsWebhookHandler(options?)` | Express router for the public Communications `/comms` routes — see [Communications](#communications) |
 
 #### Types
 
@@ -1575,6 +1581,41 @@ query {
 | `filter` | `String` | -- | Reserved for future metadata filter extensions |
 
 The resolver resolves the vector index for the entity document using a fallback chain: explicit `VectorIndexID` on the document, then matching by `VectorDatabaseID` + `EmbeddingModelID`.
+
+## Smart Filter Preview (`SmartFilterPreviewResolver`)
+
+`SmartFilterPreviewResolver` (exported alongside `SmartFilterPreviewResult` and `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` from `@memberjunction/server`) exposes the `PreviewSmartFilter` GraphQL query for generating ephemeral, field-level-security-safe SQL `WHERE` clause previews from natural language without persisting or mutating an `MJ: User Views` record:
+
+```graphql
+query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternateBaseView: String) {
+  PreviewSmartFilter(entityName: $entityName, prompt: $prompt, alternateBaseView: $alternateBaseView) {
+    Success
+    WhereClause
+    UserExplanation
+    ErrorMessage
+  }
+}
+```
+
+- **Authorization & Configuration Gates**: Marked with `@RefuseScopeLimitedPrincipals()`, requires an authenticated caller, enforces `configInfo.viewingSystem.enableSmartFilters === true`, validates `prompt` length against `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (4,096 characters), verifies `view:run` (target entity) and `prompt:execute` API key scopes, checks `CanRead` permission on the target entity, and validates any `alternateBaseView` is registered and `IsUsable`.
+- **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
+- **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
+
+## Meeting Collaboration Resolver (`MeetingResolver`)
+
+`MeetingResolver` exposes typed GraphQL queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting` with a collision-safe 10-character `JoinCode` and zero required AI agent), lobby admissions, dial-in codes, ordered recording segments (`MeetingRecordingSegments`, strictly enforcing Host or unbanned participant authorization alongside database RLS), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`, `UpdateMeetingScreenSharePolicy`, `SetParticipantScreenSharePermission`), `MeetingChatMessages` (backed by DB RLS DM isolation), `SendMeetingChatMessage`, `ToggleMeetingChatReaction`, `UpdateMeetingChatPolicy`, and server `BaseSpeechToText` live captions (`StartMeetingCaptions`, `StopMeetingCaptions`) with WebVTT sidecar persistence (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`). The resolver retains class-level `@RefuseScopeLimitedPrincipals()` so external guest credentials cannot invoke workspace meeting endpoints.
+
+`RealtimeBridgeResolver` complements this with `@RefuseScopeLimitedPrincipals()`-protected multi-segment recording controls (`StartLiveKitRecording`, `StartLiveKitRoomRecording`, `PauseLiveKitRoomRecording`, `ResumeLiveKitRoomRecording`, `StopLiveKitRecording`, and `RecordingStorageStatus`), supporting `Composite` and `AudioOnly` modes, E2EE refusal (`E2EE_RECORDING_UNSUPPORTED`), `RecordingPaused`/`RecordingResumed` `mj.moderation` broadcasts, and idempotent `egress_ended` registration into `MJ: Meeting Recording Segments` and `MJ: Files`.
+
+## External Guest Access & Pre-JWT Waiting Room (`GuestMeetingResolver`)
+
+`GuestMeetingResolver` provides fail-closed unauthenticated guest meeting entry (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`) and a pre-JWT Waiting Room workflow (`RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) paired with `@RefuseScopeLimitedPrincipals()` host management mutations (`ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`):
+
+- **Configuration (`magicLink.meetingGuestSharing.enabled`)**: Controlled under `mj.config.cjs` / `configInfo.magicLink.meetingGuestSharing.enabled` (boolean, defaults to `true`). Setting `enabled: false` fails closed on both `CreateMeetingGuestInvite` minting and Magic Link redemption (`MagicLinkService`) for `MJ: Meetings` resource-share invitations.
+- **Scoped Magic Link Credentials**: Guest sessions bind `MagicLinkScope` (`{ ResourceType: 'MJ: Meetings', ResourceID }`) onto RS256 session tokens so a guest token for one meeting is rejected on every other meeting.
+- **Passcode Hashing & Dual-Key Rate Limiting**: Passcodes use salted `scrypt` digests verified in constant time and are guarded by `PasscodeRateLimiter` across both `(ClientIp, MeetingID)` and aggregate `MeetingID` buckets.
+- **Zero Pre-Admission LiveKit JWTs**: While `WaitingRoomEnabled` is active or a Waiting Room entry status is `Waiting` or `Denied`, `StartGuestMeetingSession` and `PollGuestAdmissionStatus` never issue a LiveKit room JWT or expose internal `RoomName`.
+- **Native Database Row-Level Security**: `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries` enforce database RLS filters restricting reads and writes to the host, unbanned participants/co-hosts, and linked entries.
 
 ## Contributing
 

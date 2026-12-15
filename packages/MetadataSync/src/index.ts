@@ -95,7 +95,9 @@ export {
   CleanupProvider, cleanupProvider,
   GetSystemUser, getSystemUser,
   FindEntityDirectories, findEntityDirectories,
-  GetDataProvider, getDataProvider
+  GetDataProvider, getDataProvider,
+  BuildMetadataSyncSqlServerPoolConfig,
+  IsAzureSqlHostName
 } from './lib/provider-utils';
 
 // Validation types

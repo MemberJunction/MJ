@@ -16,7 +16,15 @@ import { ViewGridState } from '../../types';
 import { GridSelectionMode, GridToolbarConfig, ForeignKeyClickEvent } from '../../entity-data-grid/models/grid-types';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs, AfterSortEventArgs } from '../../entity-data-grid/events/grid-events';
 import { GridStateChangedEvent } from '../../types';
-import { BuildPkString, BuildCompositeKey } from '../../utils/record.util';
+import {
+  BuildPkString,
+  BuildCompositeKey,
+  ComputeFieldsList,
+  GRID_DENSITY_ROW_HEIGHT,
+  ReadDataExplorerLayoutPrefs,
+  WriteDataExplorerLayoutPrefsDebounced,
+  type GridDensityMode,
+} from '@memberjunction/viewing-core';
 import { EntityDataGridComponent } from '../../entity-data-grid/entity-data-grid.component';
 
 /**
@@ -52,6 +60,24 @@ export interface GridViewConfig {
    * dynamic-view params object from {@link entity}. Fed into `[Params]`.
    */
   params?: RunViewParams;
+  /** Row height in pixels bound to `[RowHeight]`. */
+  rowHeight?: number;
+  /** Row density mode (`'compact' | 'comfortable' | 'spacious'`) bound to `[Density]`. */
+  density?: GridDensityMode;
+  /** Whether the grid toolbar renders the Compact/Comfortable/Spacious density selector. */
+  showDensitySelector?: boolean;
+  /** Enables cell focus & keyboard navigation on `[AllowCellFocus]`. */
+  allowCellFocus?: boolean;
+  /** Enables FLS-gated inline cell editing on `[EnableInlineEdit]`. */
+  enableInlineEdit?: boolean;
+  /** Enables floating bulk action bar on `[ShowBulkActionBar]`. */
+  showBulkActionBar?: boolean;
+  /** Whether the "+ New" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showNewButton?: boolean;
+  /** Whether the "Refresh" button is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRefreshButton?: boolean;
+  /** Whether the Recycle Bin chip is shown in the grid toolbar. Defaults to `true` when absent. */
+  showRecycleBin?: boolean;
 }
 
 /**
@@ -130,6 +156,9 @@ export interface GridViewConfig {
       [AutoLoadEntityActions]="AutoLoadEntityActions"
       [ShowToolbar]="effectiveShowToolbar"
       [ShowSearch]="effectiveShowSearch"
+      [ShowNewButton]="EffectiveShowNewButton"
+      [ShowRefreshButton]="EffectiveShowRefreshButton"
+      [ShowRecycleBin]="EffectiveShowRecycleBin"
       [ToolbarConfig]="config.toolbarConfig ?? {}"
       [SelectionMode]="effectiveSelectionMode"
       [ShowAddToListButton]="effectiveShowAddToListButton"
@@ -137,6 +166,13 @@ export interface GridViewConfig {
       [PageSize]="effectivePageSize"
       [TotalRowCount]="totalRecordCount ?? 0"
       [PagerPageNumber]="page ?? 1"
+      [Density]="EffectiveDensity"
+      [ShowDensitySelector]="EffectiveShowDensitySelector"
+      [RowHeight]="EffectiveRowHeight"
+      [AllowCellFocus]="EffectiveAllowCellFocus"
+      [EnableInlineEdit]="EffectiveEnableInlineEdit"
+      [ShowBulkActionBar]="EffectiveShowBulkActionBar"
+      (DensityChange)="OnDensityChanged($event)"
       (AfterRowClick)="onAfterRowClick($event)"
       (AfterRowDoubleClick)="onAfterRowDoubleClick($event)"
       (AfterSort)="onAfterSort($event)"
@@ -413,6 +449,38 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     return this.grid?.GetExportColumns() ?? [];
   }
 
+  /**
+   * Narrows the grid wire payload (`RunViewParams.Fields`) to the minimum set of fields
+   * computed via `@memberjunction/viewing-core`'s {@link ComputeFieldsList} plus active sort fields.
+   */
+  GetRequiredFields(entity: EntityInfo, config: GridViewConfig): string[] | null {
+    if (!entity) {
+      return null;
+    }
+    const baseFields = ComputeFieldsList(entity, config?.gridState ?? null, null);
+    const fieldSet = new Set<string>(baseFields);
+    for (const pk of entity.PrimaryKeys ?? []) {
+      fieldSet.add(pk.Name);
+    }
+    if (entity.NameField?.Name) {
+      fieldSet.add(entity.NameField.Name);
+    }
+    for (const sort of config?.gridState?.sortSettings ?? []) {
+      const sortName = sort.field?.trim();
+      if (!sortName) {
+        continue;
+      }
+      const exactField = entity.Fields.find(f => f.Name.toLowerCase() === sortName.toLowerCase());
+      if (exactField) {
+        fieldSet.add(exactField.Name);
+      }
+    }
+    if (entity.Fields.some(f => f.Name === '__mj_UpdatedAt')) {
+      fieldSet.add('__mj_UpdatedAt');
+    }
+    return Array.from(fieldSet);
+  }
+
   // ================================================================
   // Self-contained dialog state (never surfaced to the host)
   // ================================================================
@@ -493,6 +561,54 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** Effective page size — config wins, else the generic `pageSize` input, else the grid's own default. */
   get EffectivePageSize(): number {
     return this.config.pageSize ?? this.pageSize ?? 100;
+  }
+
+  /** Cached user density preference loaded from `UserInfoEngine.Instance` when config doesn't specify one. */
+  private persistedDensity: GridDensityMode = ReadDataExplorerLayoutPrefs().density;
+
+  /** Effective row density mode — config wins, else user's persisted layout preference. */
+  get EffectiveDensity(): GridDensityMode {
+    return this.config.density ?? this.persistedDensity;
+  }
+
+  /** Effective density selector visibility — defaults to showing whenever the grid toolbar is shown. */
+  get EffectiveShowDensitySelector(): boolean {
+    return this.config.showDensitySelector ?? this.EffectiveShowToolbar;
+  }
+
+  /** Effective row height in pixels — config wins, else derived from {@link EffectiveDensity}. */
+  get EffectiveRowHeight(): number {
+    return this.config.rowHeight ?? GRID_DENSITY_ROW_HEIGHT[this.EffectiveDensity];
+  }
+
+  /** Effective cell focus setting — enables keyboard nav when explicitly enabled by host config. */
+  get EffectiveAllowCellFocus(): boolean {
+    return this.config.allowCellFocus ?? false;
+  }
+
+  /** Effective inline editing flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveEnableInlineEdit(): boolean {
+    return this.config.enableInlineEdit ?? false;
+  }
+
+  /** Effective floating bulk action bar flag propagated into `<mj-entity-data-grid>`. */
+  get EffectiveShowBulkActionBar(): boolean {
+    return this.config.showBulkActionBar ?? false;
+  }
+
+  /** Effective "+ New" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowNewButton(): boolean {
+    return this.config.showNewButton ?? true;
+  }
+
+  /** Effective "Refresh" toolbar button visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRefreshButton(): boolean {
+    return this.config.showRefreshButton ?? true;
+  }
+
+  /** Effective Recycle Bin chip visibility — defaults to `true` when not set in config. */
+  get EffectiveShowRecycleBin(): boolean {
+    return this.config.showRecycleBin ?? true;
   }
 
   /** @deprecated Use {@link EffectivePageSize}. */
@@ -590,6 +706,29 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   /** @deprecated Use {@link OnGridStateChanged}. */
   onGridStateChanged(event: GridStateChangedEvent): void {
     return this.OnGridStateChanged(event);
+  }
+
+  /**
+   * Density change from `<mj-entity-data-grid>`'s toolbar segmented control:
+   * updates `config.density` and `config.rowHeight`, persists the user's density preference via
+   * `UserInfoEngine.Instance`, and emits {@link configChanged} so any outer host stays in sync.
+   */
+  public OnDensityChanged(density: GridDensityMode): void {
+    this.persistedDensity = density;
+    const rowHeight = GRID_DENSITY_ROW_HEIGHT[density];
+    this.config = { ...this.config, density, rowHeight };
+    this.persistDensityPreference(density);
+    this.configChanged.emit(this.config);
+    this.cdr.markForCheck();
+  }
+
+  private persistDensityPreference(density: GridDensityMode): void {
+    const current = ReadDataExplorerLayoutPrefs();
+    WriteDataExplorerLayoutPrefsDebounced({
+      ...current,
+      version: 1,
+      density,
+    });
   }
 
   /**

@@ -65,6 +65,7 @@ Each concrete provider lives in its own subfolder with platform-specific setup, 
 | **Microsoft Teams** | `TeamsTranscriptSource` | Microsoft Graph WebVTT transcripts, Graph `/onlineMeetings/{id}/recordings` (`MP4`) | [Microsoft Teams Provider README](./src/providers/teams/README.md) |
 | **Google Meet** | `GoogleMeetTranscriptSource` | Meet v2 API transcripts (RS256 DWD & OAuth), Meet recordings downloaded via Google Drive API | [Google Meet Provider README](./src/providers/google-meet/README.md) |
 | **Attached File** | `AttachedFileTranscriptSource` | Local `MJ: Files` (via `FileStorageEngine.ResolveFileObject`) or inline VTT/SRT/JSON/text ingestion | [Attached File Provider README](./src/providers/attached-file/README.md) |
+| **MJ Meet** | `MJMeetProvider`, `MJMeetTranscriptSource` | Native Core `MJ: Meetings` scheduling/update/cancel/get, `MJ: Transcripts` & `MJ: Transcript Segments` retrieval, MJ Storage recording URLs, `RequiresProviderCredentials = false` (zero OAuth required) | Built-in (`src/providers/mj-meet/`) |
 
 ---
 
@@ -78,6 +79,8 @@ Each concrete provider lives in its own subfolder with platform-specific setup, 
 4. **Legacy `MeetingProvider.OrgCredentialID` fallback (`OrgCredential`)**: Preserves full backward compatibility with deployments configured directly on `MJ: Meeting Providers`.
 
 > **Security invariant:** Whenever `Mode === 'OrgCredential'`, `BaseTranscriptSource` enforces a **non-bypassable** host/attendee authorization gate (`FetchMeetingParticipants`) pinned to the exact meeting occurrence **before** reading transcripts or downloading recordings.
+>
+> **Native Providers (`RequiresProviderCredentials = false`):** Both `BaseMeetingProvider` and `BaseTranscriptSource` expose `RequiresProviderCredentials` (default `true`). Native drivers such as `MJMeetProvider` and `MJMeetTranscriptSource` override this to `false`, skipping external OAuth/connected-account lookup completely and operating directly on Core `MJ: Meetings`, `MJ: Transcripts`, and MJ Storage strictly under the calling `contextUser` (`CredentialMode: 'Native'`). Call `MeetingProviderEngine.Instance.ProviderRequiresCredentials(provider)` to query credential requirements dynamically.
 
 ---
 

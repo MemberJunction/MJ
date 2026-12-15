@@ -102,6 +102,7 @@ The slide-in timeline of all changes to a single record. Hosts the reusable `Res
 | `AllowRestore` | `boolean` | `false` | When true, renders a "Restore record to this version" button on each change card and exposes the `RestoreRequested` event. |
 | `AllowFormPreview` | `boolean` | `true` | When true, renders a "Preview in Form" button on each change card that has `FullRecordJSON` so the host form can rehydrate and preview that snapshot in place. |
 | `PreviewedChangeID` | `string \| null` | `null` | ID of the historical `MJRecordChangeEntity` currently being previewed in the host form. Highlights the active version card in the timeline. |
+| `Embedded` | `boolean` | `false` | When `true`, renders the timeline body inline inside `.rc-embedded-shell` without wrapping it in an `<mj-slide-panel>` overlay (used inside tabbed record inspector drawers). |
 
 #### Outputs
 

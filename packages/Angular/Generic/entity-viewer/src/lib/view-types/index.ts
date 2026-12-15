@@ -13,12 +13,18 @@ export * from './descriptors/cards-view-type';
 export * from './descriptors/timeline-view-type';
 export * from './descriptors/map-view-type';
 export * from './descriptors/calendar-view-type';
+export * from './descriptors/kanban-view-type';
+export * from './descriptors/chart-view-type';
+export * from './descriptors/pivot-view-type';
 
 import { LoadGridViewType } from './descriptors/grid-view-type';
 import { LoadCardsViewType } from './descriptors/cards-view-type';
 import { LoadTimelineViewType } from './descriptors/timeline-view-type';
 import { LoadMapViewType } from './descriptors/map-view-type';
 import { LoadCalendarViewType } from './descriptors/calendar-view-type';
+import { LoadKanbanViewType } from './descriptors/kanban-view-type';
+import { LoadChartViewType } from './descriptors/chart-view-type';
+import { LoadPivotViewType } from './descriptors/pivot-view-type';
 
 /**
  * Tree-shaking guard. Call this once (e.g. from the EntityViewer module or a host
@@ -31,4 +37,7 @@ export function LoadViewTypeDescriptors(): void {
   LoadTimelineViewType();
   LoadMapViewType();
   LoadCalendarViewType();
+  LoadKanbanViewType();
+  LoadChartViewType();
+  LoadPivotViewType();
 }

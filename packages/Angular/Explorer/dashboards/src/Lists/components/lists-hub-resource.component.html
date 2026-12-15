@@ -1,0 +1,155 @@
+<div class="lists-hub-container" data-testid="lists-hub-container">
+  <mj-split-pane
+    Direction="horizontal"
+    PrimaryPane="first"
+    [PrimarySize]="RailWidth"
+    [DefaultSize]="DefaultRailWidth"
+    [MinSize]="MinRailWidth"
+    [MaxSize]="MaxRailWidth"
+    [Collapsed]="RailCollapsed"
+    [Collapsible]="true"
+    AriaLabel="Resize lists navigation rail"
+    (PrimarySizeChange)="OnRailWidthChanged($event)"
+    (ResizeEnd)="OnRailWidthSaved($event)"
+    (CollapsedChange)="OnRailCollapsedChanged($event)">
+
+    <!-- Left Navigation Rail (matches Command Studio aesthetic) -->
+    <nav paneFirst class="lists-hub-rail" aria-label="Lists navigation" data-testid="lists-hub-rail">
+      <div class="lists-rail-header">
+        <div class="lists-rail-identity">
+          <span class="lists-rail-icon" aria-hidden="true">
+            <i class="fa-solid fa-list-check"></i>
+          </span>
+          <div class="lists-rail-titles">
+            <span class="lists-rail-title">Lists Hub</span>
+            <span class="lists-rail-subtitle">Unified in Data Explorer</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          class="lists-rail-collapse-btn"
+          data-testid="lists-hub-collapse-btn"
+          title="Collapse lists navigation rail"
+          aria-label="Collapse lists navigation rail"
+          (click)="ToggleRailCollapsed()">
+          <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+        </button>
+      </div>
+
+      <div class="lists-rail-scroll">
+        @for (group of RailGroups; track group.Key) {
+          <div class="lists-rail-section">
+            <div class="lists-rail-section-label">
+              <span>{{ group.Label }}</span>
+            </div>
+            @for (item of group.Items; track item.Key) {
+              <button
+                type="button"
+                class="lists-rail-item"
+                [attr.data-testid]="'lists-hub-nav-' + item.Key"
+                [class.active]="ActiveSection === item.Key"
+                [attr.aria-current]="ActiveSection === item.Key ? 'page' : null"
+                [title]="item.Description"
+                (click)="SelectSection(item.Key)">
+                <i [class]="item.Icon + ' lri-icon'" aria-hidden="true"></i>
+                <span class="lri-label">{{ item.Label }}</span>
+                @if (item.Key === 'refreshes' && Counts.AttentionCount > 0) {
+                  <span
+                    class="lri-badge lri-badge--warning"
+                    [title]="Counts.AttentionCount + ' self-updating list(s) need attention'">
+                    {{ Counts.AttentionCount }}
+                  </span>
+                } @else if (GetSectionBadgeCount(item.Key); as badgeCount) {
+                  <span class="lri-badge">{{ badgeCount }}</span>
+                }
+              </button>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="lists-rail-footer" data-testid="lists-hub-unified-note">
+        <i class="fa-solid fa-compass lists-rail-footer-icon" aria-hidden="true"></i>
+        <span class="lists-rail-footer-text">
+          Browse, Refreshes, Set Operations, Shared &amp; Categories — all unified in Data Explorer.
+        </span>
+      </div>
+    </nav>
+
+    <!-- Main Right Canvas -->
+    <div paneSecond class="lists-hub-canvas" data-testid="lists-hub-canvas">
+      @if (RailCollapsed) {
+        <div class="lists-hub-collapsed-strip" data-testid="lists-hub-collapsed-strip">
+          <button
+            mjButton
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="lists-hub-expand-btn"
+            title="Expand lists navigation rail"
+            aria-label="Expand lists navigation rail"
+            (click)="ToggleRailCollapsed()">
+            <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+          </button>
+
+          <div class="lists-hub-collapsed-pills" role="tablist" aria-label="Lists sections">
+            @for (item of Sections; track item.Key) {
+              <button
+                type="button"
+                role="tab"
+                class="lists-collapsed-pill"
+                [attr.data-testid]="'lists-hub-collapsed-nav-' + item.Key"
+                [class.active]="ActiveSection === item.Key"
+                [attr.aria-selected]="ActiveSection === item.Key"
+                (click)="SelectSection(item.Key)">
+                <i [class]="item.Icon" aria-hidden="true"></i>
+                <span>{{ item.ShortLabel }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+
+      <div class="lists-hub-section-host" [attr.data-active-section]="ActiveSection">
+        @switch (ActiveSection) {
+          @case ('browse') {
+            <mj-lists-browse-resource
+              [Provider]="Provider"
+              [HubData]="Data"
+              [EmbeddedInHub]="true"
+              (OpenRefreshesRequested)="SelectSection('refreshes')">
+            </mj-lists-browse-resource>
+          }
+          @case ('shared') {
+            <mj-lists-shared-with-me-resource
+              [Provider]="Provider"
+              [HubData]="Data"
+              [EmbeddedInHub]="true">
+            </mj-lists-shared-with-me-resource>
+          }
+          @case ('refreshes') {
+            <mj-lists-refreshes-resource
+              [Provider]="Provider"
+              [HubData]="Data"
+              [EmbeddedInHub]="true">
+            </mj-lists-refreshes-resource>
+          }
+          @case ('operations') {
+            <mj-lists-operations-resource
+              [Provider]="Provider"
+              [HubData]="Data"
+              [EmbeddedInHub]="true">
+            </mj-lists-operations-resource>
+          }
+          @case ('categories') {
+            <mj-lists-categories-resource
+              [Provider]="Provider"
+              [HubData]="Data"
+              [EmbeddedInHub]="true">
+            </mj-lists-categories-resource>
+          }
+        }
+      </div>
+    </div>
+  </mj-split-pane>
+</div>

@@ -3,6 +3,8 @@
  * @description LiveKit SIP Telephony Server Extension: phone calls carried by a SIP trunk, landed in LiveKit rooms.
  */
 
+import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { RegisterClass } from '@memberjunction/global';
 import { LogStatus } from '@memberjunction/core';
 import cors from 'cors';
@@ -13,12 +15,22 @@ import {
     ExtensionInitResult,
     ExtensionHealthResult,
 } from '@memberjunction/server-extensions-core';
-import { LiveKitAgentRoomCoordinator, LiveKitSipService, LiveKitWebhookParser, RoomAudioPlayer, RoomAuthorizationService } from '@memberjunction/livekit-room-server';
+import {
+    DEFAULT_EXTENSION_LEASE_TTL_MS,
+    LiveKitAgentRoomCoordinator,
+    LiveKitRoomRegistryService,
+    LiveKitSipService,
+    LiveKitWebhookDispatcher,
+    LiveKitWebhookParser,
+    RoomAudioPlayer,
+    RoomAuthorizationService,
+} from '@memberjunction/livekit-room-server';
 import { CreateBridgeRealtimeSession } from '@memberjunction/ai-agents';
 import type { LiveKitSipSettings } from '../types.js';
 import {
     CreateLiveKitSipRouter,
     DEFAULT_LIVEKIT_SIP_ROOM_PREFIX,
+    DispatchLiveKitSipWebhookEvent,
     LIVEKIT_SIP_MOUNT_PATH,
     LiveKitSipTelephonyService,
     ReadSharedTelephonySettings,
@@ -26,6 +38,16 @@ import {
     SetLiveKitSipTelephonyService,
 } from '../telephony/index.js';
 
+/** Watcher polling cadence in milliseconds for fallback SIP room discovery while holding the CAS watcher lease. */
+const WATCHER_POLL_INTERVAL_MS = 1500;
+
+/**
+ * Server extension integrating LiveKit SIP telephony into MJAPI.
+ *
+ * Registers its SIP call event handler on the shared {@link LiveKitWebhookDispatcher} (fed by
+ * `@memberjunction/server`'s `ApiRoute('/livekit/webhook')` endpoint) and coordinates multi-instance
+ * room watching and SIP call claim leases via {@link LiveKitRoomRegistryService} CAS.
+ */
 @RegisterClass(BaseServerExtension, 'LiveKitSipExtension')
 export class LiveKitSipExtension extends BaseServerExtension {
     public override get DefaultPhase(): ServerExtensionPhase {
@@ -35,8 +57,19 @@ export class LiveKitSipExtension extends BaseServerExtension {
     private service: LiveKitSipTelephonyService | null = null;
     private config: LiveKitSipSettings | null = null;
     private roomWatchTimer: ReturnType<typeof setInterval> | null = null;
+    private instanceId = `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
     private seenSipRooms = new Set<string>();
     private isPollingRooms = false;
+
+    /** Unique host instance identifier stamped onto shared CAS leases in `LiveKitRoomRegistry`. */
+    public get InstanceID(): string {
+        return this.instanceId;
+    }
+
+    /** Overrides the host instance identifier (primarily for multi-instance unit/integration tests). */
+    public SetInstanceIdForTesting(instanceId: string): void {
+        this.instanceId = instanceId;
+    }
 
     public async Initialize(context: ServerExtensionInitContext): Promise<ExtensionInitResult> {
         const rawSettings = context.config.Settings as unknown as Partial<LiveKitSipSettings>;
@@ -71,9 +104,10 @@ export class LiveKitSipExtension extends BaseServerExtension {
         LiveKitAgentRoomCoordinator.Instance.SetSessionFactory(CreateBridgeRealtimeSession);
         RoomAuthorizationService.Instance.SetSipRoomPrefix(config.roomPrefix);
 
-        const service = new LiveKitSipTelephonyService(config, { sip });
+        const service = new LiveKitSipTelephonyService(config, { sip, instanceId: this.instanceId });
         this.service = service;
         const parser = new LiveKitWebhookParser({ ServerUrl: config.serverUrl, ApiKey: config.apiKey, ApiSecret: config.apiSecret });
+        LiveKitWebhookDispatcher.Instance.SetSipHandler((event) => DispatchLiveKitSipWebhookEvent(service, config, event));
         context.app.use(rootPath, cors<cors.CorsRequest>(), CreateLiveKitSipRouter(service, parser, config));
         SetLiveKitSipTelephonyService(service);
         LiveKitAgentRoomCoordinator.Instance.SetRoomTeardownHook(async (roomName, contextUser, provider) => {
@@ -116,6 +150,16 @@ export class LiveKitSipExtension extends BaseServerExtension {
             if (this.isPollingRooms || !this.service) return;
             this.isPollingRooms = true;
             try {
+                const ctx = ResolveInboundContext(config.inboundRunAsUserEmail);
+                const hasLease = await LiveKitRoomRegistryService.Instance.TryAcquireWatcherLease(
+                    this.instanceId,
+                    ctx.Ok ? ctx.User : undefined,
+                    { leaseTtlMs: DEFAULT_EXTENSION_LEASE_TTL_MS, provider: ctx.Ok ? ctx.Provider : undefined },
+                );
+                if (!hasLease) {
+                    return;
+                }
+
                 const roomNames = await sip.ListRooms(prefix);
                 const currentCallRooms = new Set<string>();
                 for (const roomName of roomNames) {
@@ -132,10 +176,14 @@ export class LiveKitSipExtension extends BaseServerExtension {
                     }
 
                     currentCallRooms.add(roomName);
-                    if (this.seenSipRooms.has(roomName)) continue;
+                    if (this.seenSipRooms.has(roomName)) {
+                        if (ctx.Ok) {
+                            await service.RenewRoomClaim(roomName, ctx.User, ctx.Provider);
+                        }
+                        continue;
+                    }
 
                     this.seenSipRooms.add(roomName);
-                    const ctx = ResolveInboundContext(config.inboundRunAsUserEmail);
                     if (!ctx.Ok) continue;
 
                     const attrs = sipParticipant.Attributes ?? {};
@@ -158,7 +206,6 @@ export class LiveKitSipExtension extends BaseServerExtension {
                     if (!currentCallRooms.has(prevRoom)) {
                         if (!this.seenSipRooms.delete(prevRoom)) continue;
                         void RoomAudioPlayer.Instance.StopAllInRoom(prevRoom);
-                        const ctx = ResolveInboundContext(config.inboundRunAsUserEmail);
                         if (ctx.Ok) {
                             await service.HandleWebhookEvent(
                                 {
@@ -173,12 +220,18 @@ export class LiveKitSipExtension extends BaseServerExtension {
                         }
                     }
                 }
+
+                await LiveKitRoomRegistryService.Instance.RenewWatcherLease(
+                    this.instanceId,
+                    ctx.Ok ? ctx.User : undefined,
+                    { leaseTtlMs: DEFAULT_EXTENSION_LEASE_TTL_MS, provider: ctx.Ok ? ctx.Provider : undefined },
+                );
             } catch {
                 // Ignore transient room polling errors
             } finally {
                 this.isPollingRooms = false;
             }
-        }, 1500);
+        }, WATCHER_POLL_INTERVAL_MS);
         this.roomWatchTimer.unref?.();
     }
 
@@ -188,6 +241,17 @@ export class LiveKitSipExtension extends BaseServerExtension {
             this.roomWatchTimer = null;
         }
         this.seenSipRooms.clear();
+        const ctx = this.config ? ResolveInboundContext(this.config.inboundRunAsUserEmail) : null;
+        try {
+            await LiveKitRoomRegistryService.Instance.ReleaseWatcherLease(
+                this.instanceId,
+                ctx?.Ok ? ctx.User : undefined,
+                { provider: ctx?.Ok ? ctx.Provider : undefined },
+            );
+        } catch {
+            // Best-effort lease release on shutdown
+        }
+        LiveKitWebhookDispatcher.Instance.SetSipHandler(null);
         this.service?.Dispose();
         LiveKitAgentRoomCoordinator.Instance.SetRoomTeardownHook(undefined);
         SetLiveKitSipTelephonyService(undefined);

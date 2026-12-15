@@ -250,7 +250,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -640,6 +640,7 @@ import {
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -671,10 +672,13 @@ import {
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1346,10 +1350,12 @@ import {
     RunAllActiveArchivesAction,
 } from '@memberjunction/archiving-action';
 
-// @memberjunction/meeting-providers (5 classes)
+// @memberjunction/meeting-providers (7 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -1944,7 +1950,7 @@ import {
     WebSearchQueryServerOperation,
 } from '@memberjunction/web-search-engine';
 
-// @memberjunction/core-actions (231 classes)
+// @memberjunction/core-actions (234 classes)
 import {
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -1993,6 +1999,7 @@ import {
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction as CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -2084,6 +2091,7 @@ import {
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -2168,6 +2176,7 @@ import {
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -2745,6 +2754,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -2776,10 +2786,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2874,14 +2887,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchScopeTestQueryEntity,
     MJSignatureAccountEntity,
     MJSignatureProviderEntity,
-    MJSignatureRequestDocumentEntity,
-    MJSignatureRequestEntity,
-    MJSignatureRequestLogEntity,
-    MJSignatureRequestRecipientEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSignatureRequestDocumentEntity,
+    MJSignatureRequestEntity,
+    MJSignatureRequestLogEntity,
+    MJSignatureRequestRecipientEntity,
     MJSkillEntity,
     MJStateProvinceEntity,
     MJTagAuditLogEntity,
@@ -3078,14 +3091,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     BufferReorderQueueAction,
     BufferSearchPostsAction,
     CreateVideoPostAction,
-    FacebookBoostPostAction,
-    FacebookCreateAlbumAction,
-    FacebookCreatePostAction,
-    FacebookGetPageInsightsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookBoostPostAction,
+    FacebookCreateAlbumAction,
+    FacebookCreatePostAction,
+    FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
     FacebookGetPostInsightsAction,
     FacebookRespondToCommentsAction,
@@ -3239,6 +3252,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunAllActiveArchivesAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3280,16 +3295,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AutotagUpload,
     AutotagWebsite,
     AgentRubricEvaluator,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
     DecisionThenLLMRubricEvaluator,
     DeterministicRubricEvaluator,
     EvaluateRecordAgainstRubricAction,
     GetRubricAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     GetRubricConsensusAction,
     GetRubricSubjectAction,
     HumanRubricEvaluator,
@@ -3484,16 +3499,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
     AgentChannelConversationDriver,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphAcknowledgeMetricTriggerEventServerOperation,
     GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentClientToolEntityServer,
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
@@ -3688,16 +3703,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioScoreRecordSetAction,
     PredictiveStudioScoreRecordSetServerOperation,
     PredictiveStudioSignOffModelServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
     IntegrationTestDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
@@ -3762,6 +3777,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateUserAction_core_actions,
+    CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
     DelayAction,
@@ -3853,6 +3869,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -3890,6 +3907,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RejectSuggestionGroupAction,
     RemoveRecordsFromListAction,
     RenderArchitectureDiagramAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
@@ -3898,10 +3919,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
@@ -3941,6 +3958,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     UnshareListAction,
     UpdateListItemStatusAction,
     UpdateRecordAction,
+    UpdateUserViewAction,
     ValidateAddressAction,
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
@@ -4027,7 +4045,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1706;
+export const CLASS_REGISTRATIONS_COUNT = 1715;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

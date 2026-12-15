@@ -82,8 +82,12 @@ export class LiveKitMeetingControlsEventSource implements IBridgeMeetingControls
     /**
      * @param sdk The LiveKit SDK seam used only to actuate {@link MuteParticipant} — all *perception* is
      *   fed in by the driver via the `Ingest*` methods so the SDK keeps a single subscriber per event.
+     * @param muteHandler Optional server-side mute actuator (`RoomServiceClient.mutePublishedTrack`) overriding `sdk.muteParticipant`.
      */
-    constructor(private readonly sdk: ILiveKitRoomSdk) {}
+    constructor(
+        private readonly sdk: ILiveKitRoomSdk,
+        private readonly muteHandler?: (participantId: string) => Promise<void>,
+    ) {}
 
     // ── Driver-fed perception (the driver owns the SDK subscriptions) ─────────────────
 
@@ -152,19 +156,20 @@ export class LiveKitMeetingControlsEventSource implements IBridgeMeetingControls
 
     /** @inheritdoc */
     public async MuteParticipant(participantId: string): Promise<void> {
-        // LiveKit mute is actuated by the room-admin path; the SDK adapter maps this onto its
-        // mute-published-track call. The fake captures it for tests.
-        await this.muteViaSdk(participantId);
+        if (this.muteHandler) {
+            await this.muteHandler(participantId);
+            return;
+        }
+        if (this.sdk.muteParticipant) {
+            await this.sdk.muteParticipant(participantId);
+            return;
+        }
+        throw new Error(
+            `LiveKitMeetingControlsEventSource.MuteParticipant(${participantId}): no server RoomServiceClient.mutePublishedTrack actuator is configured on this SDK.`,
+        );
     }
 
     // ── internals ────────────────────────────────────────────────────────────────────
-
-    /** Actuates a mute through the SDK adapter's data-channel admin path. */
-    private async muteViaSdk(participantId: string): Promise<void> {
-        // The SDK seam does not surface a dedicated mute primitive (room-admin mute is a server-SDK
-        // concern bound at deployment); we signal it as a structured data message the adapter recognizes.
-        await this.sdk.sendDataMessage(`__mj_mute:${participantId}`);
-    }
 
     private emitRoster(): void {
         this.rosterHandler?.(Array.from(this.roster.values()));

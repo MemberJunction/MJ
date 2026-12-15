@@ -17,11 +17,14 @@ import type {
     NativeAvatarStatus,
     NativeConnectArgs,
     NativeConnectResult,
+    NativeDataReceivedEvent,
     NativeRoomAudioFrame,
     NativeRoomParticipant,
     NativeRoomVideoFrame,
     NativeRoomVideoOptions,
     NativeRoomVideoSourceEnd,
+    NativeRpcRequest,
+    NativeTextStreamEvent,
 } from '@memberjunction/ai-bridge-livekit';
 import type { RoomAudioTelemetrySnapshot } from './room-telemetry';
 
@@ -65,7 +68,13 @@ export type MediaWorkerCommand =
     | { type: 'flushOutbound' }
     /** One piece of the agent's live avatar (the bot's only video out); its `data` buffer is in the transfer list (not copied). */
     | { type: 'publishAvatarMedia'; chunk: NativeAvatarMediaChunk }  // case-violation-ok-legacy-back-compat: matches this protocol's existing camelCase fields
-    | { type: 'publishData'; id: string; text: string }
+    | { type: 'publishData'; id: string; text: string; topic?: string }
+    | { type: 'sendText'; id: string; text: string; topic?: string; attributes?: Record<string, string> }
+    | { type: 'setAttributes'; id: string; attributes: Record<string, string> }
+    | { type: 'registerRpcMethod'; id: string; method: string }
+    | { type: 'unregisterRpcMethod'; id: string; method: string }
+    | { type: 'performRpc'; id: string; destinationIdentity: string; method: string; payload: string; responseTimeoutMs?: number }
+    | { type: 'rpcResponse'; requestId: string; result?: string; error?: string }
     | { type: 'disconnect'; id: string }
     | { type: 'getTelemetry'; id: string };
 
@@ -80,6 +89,10 @@ export type MediaWorkerEvent =
     | { type: 'connected'; id: string; result: NativeConnectResult }
     | { type: 'commandError'; id: string; error: string }
     | { type: 'commandSuccess'; id: string }
+    | { type: 'rpcResult'; id: string; result: string }
+    | { type: 'rpcRequest'; request: NativeRpcRequest }
+    | { type: 'dataReceived'; message: NativeDataReceivedEvent }
+    | { type: 'textStream'; stream: NativeTextStreamEvent }
     | { type: 'audioFrame'; frame: NativeRoomAudioFrame }
     | { type: 'participantConnected'; participant: NativeRoomParticipant }
     | { type: 'participantDisconnected'; participantIdentity: string }

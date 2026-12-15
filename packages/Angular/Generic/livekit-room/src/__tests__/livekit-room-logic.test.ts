@@ -143,6 +143,10 @@ describe('deriveAgentState', () => {
   it('reports listening when the local user is speaking', () => {
     expect(DeriveAgentState(state({ Local: view('me', { IsLocal: true, IsSpeaking: true }) }), null)).toBe('listening');
   });
+  it('prefers canonical lk.agent.state attribute (including initializing) when no signal is active', () => {
+    expect(DeriveAgentState(state({ Remote: [view('bot', { Role: 'agent', Attributes: { 'lk.agent.state': 'thinking' } })] }), null)).toBe('thinking');
+    expect(DeriveAgentState(state({ Remote: [view('bot', { Role: 'agent', Attributes: { 'lk.agent.state': 'initializing' } })] }), null)).toBe('idle');
+  });
   it('reports idle otherwise', () => {
     expect(DeriveAgentState(state({ Remote: [view('bot', { Role: 'agent' })] }), null)).toBe('idle');
   });

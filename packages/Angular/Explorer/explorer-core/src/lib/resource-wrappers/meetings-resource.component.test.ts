@@ -3,15 +3,49 @@ import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 import { ResourceData } from '@memberjunction/core-entities';
 
 const mockGetMeeting = vi.fn();
+const mockMyMeetings = vi.fn().mockResolvedValue([]);
+const mockCreateInstantMeeting = vi.fn();
 const mockStartMeeting = vi.fn();
+const mockCreateMeetingGuestInvite = vi.fn();
+const mockResolveGuestMeetingPreview = vi.fn();
+const mockUpdateQueryParams = vi.fn();
 const mockMarkForCheck = vi.fn();
+const mockOpenEntityRecord = vi.fn();
+
+const mockEntityByName = vi.fn();
+const mockRunView = vi.fn().mockResolvedValue({ Success: true, Results: [] });
+const mockGetEntityObject = vi.fn();
 
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
+  Input: () => () => undefined,
   OnInit: class {},
-  inject: vi.fn(() => ({ markForCheck: mockMarkForCheck })),
-  ChangeDetectorRef: class {},
+  inject: vi.fn((token: { name?: string }) => {
+    if (token?.name === 'NavigationService') {
+      return { OpenEntityRecord: mockOpenEntityRecord };
+    }
+    return { markForCheck: mockMarkForCheck };
+  }),
+  ChangeDetectorRef: class ChangeDetectorRef {},
 }));
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/core')>();
+  return {
+    ...actual,
+    Metadata: class {
+      EntityByName(name: string) {
+        return mockEntityByName(name);
+      }
+      EntityByID(id: string) {
+        return id === 'biz-ent-id' ? { ID: 'biz-ent-id', Name: 'MJ_BizApps_Tasks: Meetings' } : undefined;
+      }
+    },
+    RunView: {
+      FromMetadataProvider: () => ({ RunView: mockRunView }),
+    },
+  };
+});
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@memberjunction/global')>();
@@ -24,10 +58,19 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 vi.mock('@memberjunction/ng-shared', () => ({
   BaseResourceComponent: class {
     public Data: ResourceData | null = null;
-    public ProviderToUse = { CurrentUser: { ID: 'USER-HOST' } };
+    public ProviderToUse = {
+      CurrentUser: { ID: 'USER-HOST' },
+      Entities: [{ ID: 'biz-ent-id', Name: 'MJ_BizApps_Tasks: Meetings', FirstPrimaryKey: { Name: 'ID' } }],
+      EntityByName: (name: string) => mockEntityByName(name),
+      GetEntityObject: mockGetEntityObject,
+    };
+    protected navigationService = { OpenEntityRecord: mockOpenEntityRecord };
     protected NotifyLoadComplete(): void {}
+    protected GetQueryParams(): Record<string, string> { return {}; }
+    protected UpdateQueryParams(params: Record<string, string | null>): void { mockUpdateQueryParams(params); }
     public ngOnInit(): void {}
   },
+  NavigationService: class NavigationService {},
 }));
 
 vi.mock('@memberjunction/graphql-dataprovider', () => {
@@ -36,13 +79,24 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
       Instance: {},
     },
     GraphQLMeetingClient: class {
+      MyMeetings = mockMyMeetings;
       GetMeeting = mockGetMeeting;
+      CreateInstantMeeting = mockCreateInstantMeeting;
       StartMeeting = mockStartMeeting;
+      CreateMeetingGuestInvite = mockCreateMeetingGuestInvite;
+      ResolveGuestMeetingPreview = mockResolveGuestMeetingPreview;
     },
   };
 });
 
-import { MeetingsResource } from './meetings-resource.component';
+import { LoadMeetingsResource, MeetingsResource } from './meetings-resource.component';
+import {
+  BIZAPPS_MEETINGS_ENTITY_NAME,
+  BuildBizAppsUpcomingMeetingsFilter,
+  LoadBizAppsUpcomingMeetings,
+  MergeAndDeduplicateMeetHomeMeetings,
+  SaveCoreMeetingToBizApps,
+} from './meet-home-bizapps-merge';
 
 describe('MeetingsResource', () => {
   let resource: MeetingsResource;
@@ -53,7 +107,7 @@ describe('MeetingsResource', () => {
     Description: 'Review telephony and rooms schema',
     RoomName: 'mj-mtg-sample-123',
     HostUserID: 'user-host',
-    HostUserName: 'Amith',
+    HostUserName: 'Jordan Host',
     ScheduledStartAt: '2026-10-04T10:00:00.000Z',
     ScheduledEndAt: '2026-10-04T11:00:00.000Z',
     Status: 'Scheduled',
@@ -61,6 +115,7 @@ describe('MeetingsResource', () => {
     DialInCode: '123456',
     DialInPhoneNumber: '+15551234567',
     RecordingPolicy: 'Allowed',
+    ChatPolicy: 'Everyone',
     Participants: [],
     CreatedAt: '2026-10-04T00:00:00.000Z',
     UpdatedAt: '2026-10-04T00:00:00.000Z',
@@ -272,10 +327,392 @@ describe('MeetingsResource', () => {
   it('computes display name and icon based on active meeting state', async () => {
     const dummyData = new ResourceData({});
 
-    expect(await resource.GetResourceDisplayName(dummyData)).toBe('Meetings');
-    expect(await resource.GetResourceIconClass(dummyData)).toBe('fa-solid fa-calendar-users');
+    expect(await resource.GetResourceDisplayName(dummyData)).toBe('Meet Home');
+    expect(await resource.GetResourceIconClass(dummyData)).toBe('fa-solid fa-video');
 
     resource.ActiveMeeting = sampleMeeting;
     expect(await resource.GetResourceDisplayName(dummyData)).toBe('Architecture Review');
+  });
+
+  it('distinguishes primary host, unbanned co-host, and regular attendees', () => {
+    const baseMeeting: MeetingInfo = {
+      ...sampleMeeting,
+      HostUserID: 'other-host',
+      AccessPolicy: 'Open',
+      WaitingRoomEnabled: false,
+      HasPasscode: false,
+      ScreenSharePolicy: 'Everyone',
+      LockState: 'Unlocked',
+      Participants: [
+        { ID: 'p-co', MeetingID: sampleMeeting.ID, UserID: 'cohost-1', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true },
+        { ID: 'p-ban', MeetingID: sampleMeeting.ID, UserID: 'banned-co', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+        { ID: 'p-att', MeetingID: sampleMeeting.ID, UserID: 'att-1', Role: 'Attendee', InviteStatus: 'Accepted', CanShareScreen: true },
+      ],
+    };
+
+    // Primary host matches ProviderToUse.CurrentUser.ID ('USER-HOST', case-insensitive UUID match)
+    resource.ActiveMeeting = { ...baseMeeting, HostUserID: 'user-host' };
+    expect(resource.IsPrimaryHost).toBe(true);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(true);
+
+    // Regular attendee (CurrentUser matches neither HostUserID nor CoHost participant)
+    resource.ActiveMeeting = baseMeeting;
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(false);
+
+    // Unbanned CoHost
+    resource.ActiveMeeting = {
+      ...baseMeeting,
+      Participants: [
+        { ID: 'p-me', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true },
+      ],
+    };
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(true);
+    expect(resource.IsHostOrCoHost).toBe(true);
+
+    // Banned CoHost loses moderation rights
+    resource.ActiveMeeting = {
+      ...baseMeeting,
+      Participants: [
+        { ID: 'p-me-banned', MeetingID: sampleMeeting.ID, UserID: 'user-host', Role: 'CoHost', InviteStatus: 'Accepted', CanShareScreen: true, BannedAt: '2026-12-13T10:00:00Z' },
+      ],
+    };
+    expect(resource.IsPrimaryHost).toBe(false);
+    expect(resource.IsCoHost).toBe(false);
+    expect(resource.IsHostOrCoHost).toBe(false);
+  });
+
+  it('forwards ScreenSharePolicy values (Everyone, HostOnly, Disabled) and mirrors room updates', () => {
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'Everyone' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('Everyone');
+
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'HostOnly' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('HostOnly');
+
+    resource.ActiveMeeting = { ...sampleMeeting, ScreenSharePolicy: 'Disabled' };
+    expect(resource.EffectiveInitialSharePolicy).toBe('Disabled');
+
+    resource.OnRoomSharePolicyChanged('HostOnly');
+    expect(resource.ActiveMeeting.ScreenSharePolicy).toBe('HostOnly');
+  });
+
+  it('binds InvitePeopleRequested to CreateMeetingGuestInvite and exposes the redemption URL', async () => {
+    resource.ActiveMeeting = sampleMeeting;
+    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
+      Success: true,
+      InviteID: 'inv-1',
+      RedemptionUrl: 'https://meet.example.com/invite/abc',
+    });
+
+    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
+    expect(mockCreateMeetingGuestInvite).toHaveBeenCalledWith({ MeetingID: sampleMeeting.ID });
+    expect(resource.GeneratedInviteUrl).toBe('https://meet.example.com/invite/abc');
+    expect(resource.InviteNotice).toContain('https://meet.example.com/invite/abc');
+    expect(resource.InviteError).toBeNull();
+
+    // Switching back to a meeting list/join resets any stale invite link
+    resource.OnLiveRoomLeft();
+    expect(resource.GeneratedInviteUrl).toBeNull();
+    expect(resource.InviteNotice).toBeNull();
+  });
+
+  it('surfaces errors cleanly when CreateMeetingGuestInvite fails', async () => {
+    resource.ActiveMeeting = sampleMeeting;
+    mockCreateMeetingGuestInvite.mockResolvedValueOnce({
+      Success: false,
+      ErrorMessage: 'Guest invitations are disabled.',
+    });
+
+    await resource.OnInvitePeopleRequested(sampleMeeting.RoomName);
+    expect(resource.GeneratedInviteUrl).toBeNull();
+    expect(resource.InviteError).toBe('Guest invitations are disabled.');
+  });
+
+  it('forwards non-root ExplorerBaseUrl and <base href> for subpath invite URL generation', () => {
+    const subpathResource = new MeetingsResource();
+    subpathResource.ExplorerBaseUrl = '/apps/explorer/';
+    expect(subpathResource.ConfiguredExplorerBaseUrl).toBe('/apps/explorer/');
+
+    subpathResource.ExplorerBaseUrl = '/';
+    expect(subpathResource.ConfiguredExplorerBaseUrl).toBeNull();
+
+    vi.stubGlobal('document', {
+      querySelector: () => ({ getAttribute: () => '/sub/portal/' }),
+    });
+    try {
+      const domBaseResource = new MeetingsResource();
+      expect(domBaseResource.ConfiguredExplorerBaseUrl).toBe('/sub/portal/');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns to list and clears stale meetingId query params when deep-linked meeting is Ended or Cancelled', async () => {
+    for (const terminalStatus of ['Ended', 'Cancelled'] as const) {
+      vi.clearAllMocks();
+      const staleResource = new MeetingsResource();
+      mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, Status: terminalStatus });
+      staleResource.Data = new ResourceData({
+        Configuration: { MeetingID: 'mtg-ended' },
+      });
+
+      staleResource.ngOnInit();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(mockGetMeeting).toHaveBeenCalledWith('mtg-ended');
+      expect(staleResource.ActiveMeeting).toBeNull();
+      expect(staleResource.Phase).toBe('list');
+      expect(mockUpdateQueryParams).toHaveBeenCalledWith({ meetingId: null, phase: null });
+    }
+  });
+
+  it('handles joinCode and phase=replay query params for dashboard widget navigation (P1-6)', async () => {
+    // 1. joinCode resolves via ResolveGuestMeetingPreview -> GetMeeting -> lobby
+    mockResolveGuestMeetingPreview.mockResolvedValueOnce({
+      Success: true,
+      MeetingID: sampleMeeting.ID,
+      JoinCode: 'ABCD234567',
+    });
+    mockGetMeeting.mockResolvedValueOnce(sampleMeeting);
+
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ joinCode: 'abcd-234567' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(mockResolveGuestMeetingPreview).toHaveBeenCalledWith({ joinCode: 'ABCD234567' });
+    expect(mockGetMeeting).toHaveBeenCalledWith(sampleMeeting.ID);
+    expect(resource.Phase).toBe('lobby');
+    expect(resource.ActiveMeeting).toEqual(sampleMeeting);
+
+    // 2. Unknown joinCode surfaces JoinError on list
+    mockResolveGuestMeetingPreview.mockResolvedValueOnce({
+      Success: false,
+      ErrorMessage: 'Meeting not found for code.',
+    });
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ joinCode: 'INVALID999' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.Phase).toBe('list');
+    expect(resource.JoinError).toBe('Meeting not found for code.');
+
+    // 3. phase=replay opens an Ended meeting in replay phase instead of bouncing to list
+    const endedMeeting: MeetingInfo = { ...sampleMeeting, ID: 'mtg-replay-42', Status: 'Ended', TranscriptID: 'tr-1' };
+    mockGetMeeting.mockResolvedValueOnce(endedMeeting);
+    (resource as unknown as { OnQueryParamsChanged: (p: Record<string, string>, s: 'deeplink') => void })
+      .OnQueryParamsChanged({ meetingId: 'mtg-replay-42', phase: 'replay' }, 'deeplink');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(resource.Phase).toBe('replay');
+    expect(resource.ActiveMeeting).toEqual(endedMeeting);
+
+    resource.OnReplayClosed();
+    expect(resource.Phase).toBe('list');
+    expect(resource.ActiveMeeting).toBeNull();
+  });
+
+  describe('P4-C Unified Meet Home Hub & Zero-Compile-Dep BizApps Merge', () => {
+    it('exports LoadMeetingsResource tree-shake guard and defaults Meet Home tabs', () => {
+      expect(typeof LoadMeetingsResource).toBe('function');
+      expect(() => LoadMeetingsResource()).not.toThrow();
+      expect(resource.ActiveHubTab).toBe('all');
+      resource.SetHubTab('past');
+      expect(resource.ActiveHubTab).toBe('past');
+    });
+
+    it('deduplicates Core MJ: Meetings with BizApps Meetings by CoreMeetingID and legacy VideoMeetingID fallback', () => {
+      const core1: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'AAAA1111-1111-1111-1111-111111111111',
+        Title: 'Weekly Product Sync',
+      };
+      const core2: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'BBBB2222-2222-2222-2222-222222222222',
+        Title: 'Legacy Linked Review',
+      };
+      const core3: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'CCCC3333-3333-3333-3333-333333333333',
+        Title: 'Ad-Hoc Quick Meet',
+      };
+
+      const bizAppsRows = [
+        {
+          ID: 'biz-row-1',
+          Title: 'Weekly Product Sync (BizApps)',
+          CoreMeetingID: 'aaaa1111-1111-1111-1111-111111111111', // case-insensitive UUID match
+          StartTime: '2026-10-04T10:00:00.000Z',
+          Status: 'Scheduled',
+        },
+        {
+          ID: 'biz-row-2',
+          Title: 'Legacy Linked Review (BizApps)',
+          VideoMeetingID: 'bbbb2222-2222-2222-2222-222222222222', // legacy fallback match
+          StartTime: '2026-10-05T10:00:00.000Z',
+          Status: 'Scheduled',
+        },
+        {
+          ID: 'biz-row-3',
+          Title: 'In-Person Board Offsite',
+          StartTime: '2026-10-06T10:00:00.000Z',
+          Status: 'Scheduled',
+        },
+      ];
+
+      const merged = MergeAndDeduplicateMeetHomeMeetings(
+        [core1, core2, core3],
+        bizAppsRows,
+        { ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME } as never,
+      );
+
+      // 3 core + 1 unmatched BizApps-only = 4 items total (ZERO duplicate tiles!)
+      expect(merged).toHaveLength(4);
+
+      const item1 = merged.find((i) => i.CoreMeeting?.ID === core1.ID);
+      expect(item1?.BizAppsMeetingID).toBe('biz-row-1');
+      expect(item1?.SourceEntityName).toBe(BIZAPPS_MEETINGS_ENTITY_NAME);
+      expect(item1?.SourceRecordID).toBe('biz-row-1');
+      expect(item1?.IsBizAppsOnly).toBe(false);
+
+      const item2 = merged.find((i) => i.CoreMeeting?.ID === core2.ID);
+      expect(item2?.BizAppsMeetingID).toBe('biz-row-2');
+      expect(item2?.IsBizAppsOnly).toBe(false);
+
+      const item3 = merged.find((i) => i.CoreMeeting?.ID === core3.ID);
+      expect(item3?.BizAppsMeetingID).toBeNull();
+      expect(item3?.CoreMeeting?.ID).toBe(core3.ID);
+
+      const item4 = merged.find((i) => i.BizAppsMeetingID === 'biz-row-3');
+      expect(item4?.IsBizAppsOnly).toBe(true);
+      expect(item4?.CoreMeeting).toBeNull();
+    });
+
+    it('gracefully skips BizApps query when MJ_BizApps_Tasks: Meetings entity is not installed', async () => {
+      mockEntityByName.mockReturnValueOnce(undefined);
+      const rows = await LoadBizAppsUpcomingMeetings(resource.ProviderToUse as never);
+      expect(rows).toEqual([]);
+      expect(mockRunView).not.toHaveBeenCalled();
+    });
+
+    it('opens linked business meeting via NavigationService and supports Save to BizApps Meetings', async () => {
+      const fakeEntity = {
+        ID: 'new-biz-99',
+        PrimaryKey: { KeyValuePairs: [{ FieldName: 'ID', Value: 'new-biz-99' }] },
+        NewRecord: vi.fn(),
+        LoadFromData: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(true),
+      };
+      mockGetEntityObject.mockResolvedValueOnce(fakeEntity);
+      mockEntityByName.mockReturnValue({
+        ID: 'biz-ent-id',
+        Name: BIZAPPS_MEETINGS_ENTITY_NAME,
+        FirstPrimaryKey: { Name: 'ID' },
+        Fields: [{ Name: 'Title' }, { Name: 'Description' }, { Name: 'CoreMeetingID' }, { Name: 'VideoMeetingID' }],
+      });
+
+      const item = MergeAndDeduplicateMeetHomeMeetings(
+        [sampleMeeting],
+        [],
+        { ID: 'biz-ent-id', Name: BIZAPPS_MEETINGS_ENTITY_NAME } as never,
+      )[0];
+      resource.UnifiedMeetings = [item];
+      resource.BizAppsInstalled = true;
+
+      await resource.SaveMeetingToBizApps(item);
+      expect(fakeEntity.LoadFromData).toHaveBeenCalledWith(
+        expect.objectContaining({
+          Title: sampleMeeting.Title,
+          CoreMeetingID: sampleMeeting.ID,
+        }),
+      );
+      expect(resource.UnifiedMeetings[0].BizAppsMeetingID).toBe('new-biz-99');
+
+      await resource.OpenBusinessMeeting(resource.UnifiedMeetings[0]);
+      expect(mockOpenEntityRecord).toHaveBeenCalledWith(
+        BIZAPPS_MEETINGS_ENTITY_NAME,
+        expect.anything(),
+      );
+
+      // SaveCoreMeetingToBizApps helper directly verifies failure reporting
+      const failingEntity = {
+        ID: '',
+        NewRecord: vi.fn(),
+        LoadFromData: vi.fn().mockResolvedValue(true),
+        Save: vi.fn().mockResolvedValue(false),
+        LatestResult: { CompleteMessage: 'Permission denied' },
+      };
+      mockGetEntityObject.mockResolvedValueOnce(failingEntity);
+      const failRes = await SaveCoreMeetingToBizApps(resource.ProviderToUse as never, sampleMeeting);
+      expect(failRes.Success).toBe(false);
+      expect(failRes.ErrorMessage).toBe('Permission denied');
+    });
+
+    it('navigates to whiteboard artifact when replay emits OpenWhiteboardRequested', async () => {
+      await resource.OnReplayWhiteboardOpened({
+        ID: 'wb-77',
+        Title: 'Architecture Sketch',
+        ArtifactID: 'art-77',
+        CreatedAt: '2026-12-15T00:00:00Z',
+      });
+      expect(mockOpenEntityRecord).toHaveBeenCalledWith('MJ: Artifacts', expect.anything());
+    });
+
+    it('opens actual SourceEntityID entity (never mispairing BizApps entity name with non-BizApps SourceRecordID), consumes duplicate BizApps rows, filters upcoming queries, and deduplicates SaveToBizApps (P2)', async () => {
+      // 1. Core meeting with non-BizApps provenance (e.g. Deals) + TWO BizApps rows linked to it
+      const dealEntityId = 'deal-ent-uuid-1';
+      const dealRecordId = 'deal-rec-999';
+      const coreWithDeal: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'DDDD4444-4444-4444-4444-444444444444',
+        Title: 'Enterprise Deal Review',
+        SourceEntityID: dealEntityId,
+        SourceRecordID: dealRecordId,
+      };
+      const duplicateBizRows = [
+        { ID: 'biz-dup-1', Title: 'Dup 1', CoreMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+        { ID: 'biz-dup-2', Title: 'Dup 2', VideoMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+      ];
+
+      const merged = MergeAndDeduplicateMeetHomeMeetings(
+        [coreWithDeal],
+        duplicateBizRows,
+        (entityID) => (entityID === dealEntityId ? 'CRM: Deals' : null),
+      );
+
+      // BOTH matching BizApps rows consumed -> only 1 tile!
+      expect(merged).toHaveLength(1);
+      expect(merged[0].SourceEntityName).toBe('CRM: Deals');
+      expect(merged[0].SourceRecordID).toBe(dealRecordId);
+      expect(merged[0].BizAppsMeetingID).toBe('biz-dup-1');
+
+      // OpenBusinessMeeting navigates to 'CRM: Deals' with dealRecordId (NOT BizApps!)
+      await resource.OpenBusinessMeeting(merged[0]);
+      expect(mockOpenEntityRecord).toHaveBeenCalledWith('CRM: Deals', expect.anything());
+
+      // 2. BuildBizAppsUpcomingMeetingsFilter adds Status + recent cutoff filter
+      const filter = BuildBizAppsUpcomingMeetingsFilter(
+        { Fields: [{ Name: 'Status' }, { Name: 'EndTime' }] } as never,
+        new Date('2026-12-15T12:00:00.000Z'),
+      );
+      expect(filter).toContain("Status IN ('Scheduled', 'In Progress', 'Live')");
+      expect(filter).toContain("EndTime >= '2026-12-14T12:00:00.000Z'");
+
+      // 3. SaveCoreMeetingToBizApps checks for existing row by CoreMeetingID and avoids creating a duplicate
+      mockEntityByName.mockReturnValue({
+        ID: 'biz-ent-id',
+        Name: BIZAPPS_MEETINGS_ENTITY_NAME,
+        Fields: [{ Name: 'ID' }, { Name: 'Title' }, { Name: 'CoreMeetingID' }],
+      });
+      mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'existing-biz-row-55' }] });
+      mockGetEntityObject.mockClear();
+
+      const dedupSave = await SaveCoreMeetingToBizApps(resource.ProviderToUse as never, coreWithDeal);
+      expect(dedupSave).toEqual({ Success: true, BizAppsMeetingID: 'existing-biz-row-55' });
+      expect(mockGetEntityObject).not.toHaveBeenCalled();
+    });
   });
 });

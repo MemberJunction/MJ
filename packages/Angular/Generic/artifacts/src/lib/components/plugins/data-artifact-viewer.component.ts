@@ -1,8 +1,9 @@
 import { Component, OnInit, ChangeDetectorRef, Output, EventEmitter, Type, ViewChild } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
-import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey } from '@memberjunction/core';
-import { QueryEngine, ArtifactMetadataEngine, ParseQuerySaveMessage } from '@memberjunction/core-entities';
+import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo } from '@memberjunction/core';
+import { QueryEngine, ArtifactMetadataEngine, ParseQuerySaveMessage, MJUserViewEntityExtended } from '@memberjunction/core-entities';
+import { DataLoadedEvent, EntityViewerComponent, EntityViewerConfig, RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import type { MJArtifactVersionEntity, MJQueryEntity, MJQueryParameterEntity, QueryDiagnosticLine } from '@memberjunction/core-entities';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 import {
@@ -37,6 +38,10 @@ interface DataArtifactSpec {
   source?: 'query' | 'view';
   title?: string;
   queryId?: string;
+  userViewId?: string;
+  userViewEntityName?: string;
+  userViewExtraFilter?: string;
+  userViewType?: string;
   parameters?: Record<string, string | number | boolean>;
   entityName?: string;
   extraFilter?: string;
@@ -137,6 +142,9 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** The grid showing the active table. The Export menu exports through it. */
   @ViewChild(QueryDataGridComponent) public ResultsGrid?: QueryDataGridComponent;
 
+  /** Embedded EntityViewer hosting an inline live MJ: User View artifact. */
+  @ViewChild(EntityViewerComponent) public InlineEntityViewer?: EntityViewerComponent;
+
   /** Most rows one export fetches, so a very large result cannot exhaust the browser. Same cap as the Query Viewer. */
   private static readonly EXPORT_MAX_ROWS = 100000;
 
@@ -156,6 +164,50 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   public ShowSaveDialog = false;
   public IsSaving = false;
   public SavingMessage = '';
+
+  // ─── Inline Live MJ: User View Mode (when spec carries userViewId / source === 'view') ───
+
+  public InlineViewEntity: MJUserViewEntityExtended | null = null;
+  public InlineViewEntityInfo: EntityInfo | null = null;
+  public InlineViewRowCount: number | null = null;
+
+  /**
+   * Compact, deduplicated EntityViewer config for inline live User View artifacts.
+   * Keeps quick search, view-type switching, and pagination while hiding redundant
+   * grid toolbar controls (Recycle Bin, Refresh, Row Count, + New) already owned by
+   * the artifact header bar.
+   */
+  public readonly InlineViewConfig: Partial<EntityViewerConfig> = {
+    showFilter: true,
+    showViewModeToggle: true,
+    showRecordCount: false,
+    showPagination: true,
+    gridShowToolbar: false,
+    gridShowRecycleBin: false,
+    gridShowNewButton: false,
+    gridShowRefreshButton: false,
+    gridShowAddToListButton: false,
+    gridSelectionMode: 'none',
+  };
+
+  public get IsUserViewArtifact(): boolean {
+    if (!this.spec) {
+      return false;
+    }
+    const hasViewId = Boolean(this.spec.userViewId?.trim());
+    const hasViewEntity = this.spec.source === 'view' && Boolean((this.spec.userViewEntityName || this.spec.entityName)?.trim());
+    return hasViewId || hasViewEntity;
+  }
+
+  public get InlineViewExtraFilter(): string | undefined {
+    const filter = (this.spec?.userViewExtraFilter || this.spec?.extraFilter)?.trim();
+    return filter ? filter : undefined;
+  }
+
+  /** @deprecated Use {@link InlineViewExtraFilter}. */
+  public get InlineViewOverrideWhereClause(): string | undefined {
+    return this.InlineViewExtraFilter;
+  }
 
   /** Paging state — passed through to mj-query-data-grid's embedded pager */
   public PagerTotalRowCount = 0;
@@ -304,7 +356,7 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   }
 
   public override get hasDisplayContent(): boolean {
-    return this.spec != null && (this.HasData || this.IsLoading || this.ResolvedTables.length > 0);
+    return this.spec != null && (this.IsUserViewArtifact || this.HasData || this.IsLoading || this.ResolvedTables.length > 0);
   }
 
   public override get SupportsVersionDiff(): boolean {
@@ -383,6 +435,12 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         return;
       }
 
+      if (this.IsUserViewArtifact) {
+        await this.loadInlineUserView();
+        this.tabsChanged.emit();
+        return;
+      }
+
       // Resolve to tables array (handles both single and multi-table)
       this.ResolvedTables = NormalizeToTables(
         { ...this.spec } as Record<string, string | number | boolean | object | null | undefined>,
@@ -428,8 +486,111 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
    * Re-execute the live SQL query for the active table
    */
   public async OnRefresh(): Promise<void> {
+    if (this.IsUserViewArtifact) {
+      if (this.InlineEntityViewer && this.InlineViewEntityInfo) {
+        await this.InlineEntityViewer.Refresh();
+      } else {
+        await this.loadInlineUserView();
+      }
+      return;
+    }
     this.tableDataCache.delete(this.ActiveTableIndex);
     await this.loadTableData(this.ActiveTableIndex);
+  }
+
+  public async OnInlineViewExport(): Promise<void> {
+    await this.InlineEntityViewer?.ExportRecords();
+  }
+
+  public OnOpenInDataExplorer(): void {
+    const viewId = this.InlineViewEntity?.ID || this.spec?.userViewId?.trim();
+    const entityName = this.InlineViewEntityInfo?.Name || this.spec?.userViewEntityName?.trim() || this.spec?.entityName?.trim();
+    if (viewId) {
+      this.navigationRequest.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Data',
+        queryParams: {
+          ...(entityName ? { entity: entityName } : {}),
+          viewId,
+        },
+      });
+      return;
+    }
+    if (entityName) {
+      this.navigationRequest.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Data',
+        queryParams: { entity: entityName },
+      });
+    }
+  }
+
+  public OnInlineViewRecordOpened(event: RecordOpenedEvent): void {
+    if (!event?.entity || !event?.compositeKey) {
+      return;
+    }
+    this.OpenEntityRecord.emit({
+      entityName: event.entity.Name,
+      compositeKey: event.compositeKey,
+    });
+  }
+
+  public OnInlineViewDataLoaded(event: DataLoadedEvent | { totalRowCount?: number; totalCount?: number; records?: unknown[] }): void {
+    const totalRowCount = (event as { totalRowCount?: number })?.totalRowCount;
+    const totalCount = (event as { totalCount?: number })?.totalCount;
+    this.InlineViewRowCount = typeof totalRowCount === 'number'
+      ? totalRowCount
+      : typeof totalCount === 'number'
+        ? totalCount
+        : (Array.isArray(event?.records) ? event.records.length : null);
+    this.cdr.markForCheck();
+  }
+
+  private async loadInlineUserView(): Promise<void> {
+    this.IsLoading = true;
+    this.HasError = false;
+    this.ErrorMessage = '';
+    this.cdr.markForCheck();
+
+    try {
+      const md = this.ProviderToUse;
+      const viewId = this.spec?.userViewId?.trim();
+      let loadedView: MJUserViewEntityExtended | null = null;
+      let resolvedEntity: EntityInfo | null = null;
+
+      if (viewId) {
+        const viewObj = await md.GetEntityObject<MJUserViewEntityExtended>('MJ: User Views', md.CurrentUser);
+        const ok = await viewObj.Load(viewId);
+        if (!ok) {
+          this.HasError = true;
+          this.ErrorMessage = `Saved view "${viewId}" could not be loaded or is not accessible.`;
+          return;
+        }
+        loadedView = viewObj;
+        resolvedEntity = md.EntityByID(viewObj.EntityID) ?? null;
+      }
+
+      const fallbackEntityName = (this.spec?.userViewEntityName || this.spec?.entityName)?.trim();
+      if (!resolvedEntity && fallbackEntityName) {
+        resolvedEntity = md.EntityByName(fallbackEntityName) ?? null;
+      }
+
+      if (!resolvedEntity) {
+        this.HasError = true;
+        this.ErrorMessage = 'Could not resolve target entity for this User View artifact.';
+        return;
+      }
+
+      this.InlineViewEntity = loadedView;
+      this.InlineViewEntityInfo = resolvedEntity;
+      this.IsLive = true;
+    } catch (error) {
+      this.HasError = true;
+      this.ErrorMessage = error instanceof Error ? error.message : 'Failed to load User View';
+    } finally {
+      this.IsLoading = false;
+      this.cdr.detectChanges();
+    }
   }
 
   /**

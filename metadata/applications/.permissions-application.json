@@ -5,28 +5,8 @@
     "Icon": "fa-solid fa-shield-halved",
     "DefaultForNewUser": false,
     "Color": "#14b8a6",
-    "DefaultSequence": 910,
-    "DefaultNavItems": [
-      {
-        "Label": "User Access",
-        "Icon": "fa-solid fa-user",
-        "ResourceType": "Custom",
-        "DriverClass": "PermissionsUserAccessResource",
-        "isDefault": true
-      },
-      {
-        "Label": "Resource Access",
-        "Icon": "fa-solid fa-cube",
-        "ResourceType": "Custom",
-        "DriverClass": "PermissionsResourceAccessResource"
-      },
-      {
-        "Label": "Audit Log",
-        "Icon": "fa-solid fa-clock-rotate-left",
-        "ResourceType": "Custom",
-        "DriverClass": "PermissionsAuditLogResource"
-      }
-    ]
+    "Status": "Deprecated",
+    "DefaultNavItems": null
   },
   "relatedEntities": {
     "MJ: Application Entities": []

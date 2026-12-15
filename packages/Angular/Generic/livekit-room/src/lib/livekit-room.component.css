@@ -5,6 +5,7 @@
 }
 
 .lk-room {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -76,8 +77,115 @@
   border: none;
   cursor: pointer;
   font-size: 0.85rem;
-  color: var(--mj-text-inverse, #fff);
-  background: var(--mj-brand-primary, #0076b6);
+  color: var(--mj-brand-on-primary);
+  background: var(--mj-brand-primary);
+}
+.lk-room__help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-secondary);
+  cursor: pointer;
+  font-size: 0.78rem;
+}
+.lk-room__help-btn:hover {
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-primary);
+}
+.lk-room__help-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+.lk-room__e2ee-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-bottom: 1px solid var(--mj-status-warning-border);
+  font-size: 0.82rem;
+}
+.lk-room__e2ee-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__hotswap-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+  border-bottom: 1px solid var(--mj-status-info-border);
+  font-size: 0.82rem;
+}
+.lk-room__muted-speech {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border-bottom: 1px solid var(--mj-status-warning-border);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+.lk-room__muted-speech-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__muted-speech-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__banner-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+.lk-room__banner-close:hover {
+  background: var(--mj-bg-surface-hover);
+}
+.lk-room__banner-close:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+.lk-room__ptt-badge {
+  position: absolute;
+  bottom: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--mj-radius-full);
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border: 1px solid var(--mj-status-success-border);
+  font-size: 0.78rem;
+  font-weight: 600;
+  box-shadow: var(--mj-shadow-sm);
 }
 
 /* ── Body & stage ─────────────────────────────────────── */
@@ -88,10 +196,57 @@
 }
 .lk-room__stage {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   padding: 14px;
   overflow: hidden;
+}
+.lk-room__reactions-overlay {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 25;
+}
+.lk-room__reaction-burst {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--mj-radius-full);
+  background: color-mix(in srgb, var(--mj-bg-surface-elevated, var(--mj-bg-surface)) 92%, transparent);
+  border: 1px solid var(--mj-border-default);
+  box-shadow: var(--mj-shadow-md);
+  color: var(--mj-text-primary);
+  animation: lk-reaction-rise 0.35s ease-out;
+}
+.lk-room__reaction-emoji {
+  font-size: 1.3rem;
+  line-height: 1;
+}
+.lk-room__reaction-sender {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+}
+@keyframes lk-reaction-rise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.lk-room__captions-dock {
+  margin-top: 10px;
+  flex-shrink: 0;
+  z-index: 20;
 }
 .lk-room__panel {
   width: 320px;
@@ -117,6 +272,62 @@
 }
 .lk-room__grid-tile {
   min-height: 0;
+}
+.lk-room__grid-tile--spotlight {
+  border: 2px solid var(--mj-brand-primary);
+  border-radius: var(--mj-radius-md);
+}
+.lk-room__gallery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+  background: var(--mj-bg-surface);
+}
+.lk-room__gallery-controls,
+.lk-room__gallery-pager {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lk-room__gallery-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+}
+.lk-room__gallery-select {
+  padding: 3px 8px;
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-sm);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+}
+.lk-room__spotlight-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+}
+.lk-room__gallery-page {
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .lk-room__empty {
   grid-column: 1 / -1;
@@ -240,8 +451,8 @@
   background: var(--mj-bg-surface-hover, #e2e8f0);
 }
 .lk-room__layout-option--active {
-  color: var(--mj-text-inverse, #fff);
-  background: var(--mj-brand-primary, #0076b6);
+  color: var(--mj-brand-on-primary);
+  background: var(--mj-brand-primary);
 }
 
 /* Where a hidden self-view comes back from: the top-left corner, where the user's own tile was (first in the grid). */

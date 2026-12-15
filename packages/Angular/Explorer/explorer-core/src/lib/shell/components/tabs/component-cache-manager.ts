@@ -82,7 +82,11 @@ export class ComponentCacheManager {
    *   ({@link NavigationService.NotifyResourceDetached}), since cached components don't re-run
    *   `ngAfterViewInit`. Centralizing it here covers BOTH single-resource and Golden Layout paths.
    */
-  constructor(private appRef: ApplicationRef, private navigationService?: NavigationService) {}
+  constructor(
+    private appRef: ApplicationRef,
+    private navigationService?: NavigationService,
+    private shouldPreserveComponent?: (info: CachedComponentInfo) => boolean
+  ) {}
 
   /**
    * Generate a unique cache key from resource identity.
@@ -372,7 +376,7 @@ export class ComponentCacheManager {
     if (ComponentCacheManager.MaxDetachedComponents <= 0) return;
 
     const detached = Array.from(this.cache.entries())
-      .filter(([_, info]) => !info.isAttached)
+      .filter(([_, info]) => !info.isAttached && !(this.shouldPreserveComponent?.(info) ?? false))
       .sort((a, b) => a[1].lastUsed.getTime() - b[1].lastUsed.getTime());
 
     while (detached.length > ComponentCacheManager.MaxDetachedComponents) {

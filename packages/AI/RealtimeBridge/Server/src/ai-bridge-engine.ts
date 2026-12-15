@@ -40,6 +40,7 @@ import {
     BaseRealtimeBridge,
     BaseTelephonyBridge,
     BridgeAvatarFailure,
+    type BridgeConfiguration,
     BridgeMediaFrame,
     BridgeMediaTrackKind,
     BridgeParticipantInfo,
@@ -181,6 +182,16 @@ export interface BridgeTranscriptLine {
     SpeakerParticipantID?: string;
     /** The final transcript text for the turn. */
     Text: string;
+    /** When true, this final line refines/replaces the previous persisted row for this speaker role. */
+    ReplacesPrevious?: boolean;
+    /** When true, this represents model-authored internal thought and MUST NOT be persisted. */
+    IsThought?: boolean;
+    /** `'normal'` conversation speech or `'narration'` progress updates. */
+    Kind?: 'normal' | 'narration';
+    /** Epoch-ms start timestamp of the utterance. */
+    UtteranceStartMs?: number;
+    /** Epoch-ms end timestamp of the utterance. */
+    UtteranceEndMs?: number;
 }
 
 /**
@@ -415,7 +426,7 @@ export interface StartBridgeSessionParams {
     DisableAutoResponse?: boolean;
 
     /** Per-session bridge configuration (resolved credential refs, region, …) passed to the driver. */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * Optional server-side channel-plane host (Part A — the generic channel wiring). When supplied,
@@ -654,6 +665,12 @@ export interface ActiveBridgeSession {
      * copy, not N. Elected at connect (first session in the room); re-elected if the scribe leaves.
      */
     IsTranscriptScribe: boolean;
+
+    /** Most recent advertised agent state (`initializing` | `listening` | `thinking` | `speaking` | `idle`). */
+    CurrentAgentState?: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking';
+
+    /** Epoch timestamp captured on the first partial transcript fragment of an active utterance. */
+    PendingUtteranceStartMs?: number;
 
     /**
      * Whether this session currently holds the room's speaking floor (multi-agent floor control). Set when
@@ -1443,6 +1460,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 return;
             }
             const track: BridgeMediaTrackKind = 'audio-out';
+            this.transitionAgentState(active, 'speaking');
             Bridge.SendMedia(track, this.arrayBufferToFrame(chunk, track));
         });
 
@@ -1526,6 +1544,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 this.releaseRoomFloor(active);
             }
         }
+        this.transitionAgentState(active, 'listening');
         this.notifyBargeIn(active);
     }
 
@@ -1926,19 +1945,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             }
             active.LastActivityMs = Date.now(); // any transcript = the session is alive (drives the idle sweep)
             if (!t.IsFinal) {
+                if (active.PendingUtteranceStartMs === undefined) {
+                    active.PendingUtteranceStartMs = Date.now();
+                }
                 return; // partials fire per-word — act only on a completed turn (and don't flood the log)
+            }
+            const utteranceEndMs = Date.now();
+            const utteranceStartMs = active.PendingUtteranceStartMs ?? utteranceEndMs;
+            active.PendingUtteranceStartMs = undefined;
+            if (t.IsThought === true) {
+                return; // F12: internal model thoughts are never persisted or broadcast into room conversation
             }
             LogStatusEx({ message: `[AIBridgeEngine][diag] transcript(final): role=${t.Role} text="${(t.Text ?? '').slice(0, 80)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
             if (t.Role === 'user') {
                 active.LastUserSpeechEndMs = performance.now();
             }
-            if (t.Role === 'user' || t.Role === 'assistant') {
+            if ((t.Role === 'user' || t.Role === 'assistant') && t.Kind !== 'narration') {
                 AppendTranscriptTurn(active.TranscriptTail, { Role: t.Role, Text: t.Text ?? '' });
             }
             // Persist the transcript: this session's own sink, or the unified room transcript (scribe only).
-            this.emitTranscriptLine(active, t);
-            // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
-            this.recordRoomTurn(active, t);
+            this.emitTranscriptLine(active, t, utteranceStartMs, utteranceEndMs);
+            if (t.Kind !== 'narration') {
+                // Record into the room's diarized lookback so the moderator (and observability) see the full thread.
+                this.recordRoomTurn(active, t);
+            }
 
             if (t.Role === 'assistant') {
                 // Full-duplex gate: settle the turn first so a short acknowledgement is reclassified as a backchannel.
@@ -1949,6 +1979,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 if (active.HoldsFloor) {
                     this.releaseRoomFloor(active);
                 }
+                this.transitionAgentState(active, 'listening');
                 this.onAgentTurnCompleted(active, t.Text ?? '');
                 return;
             }
@@ -2034,9 +2065,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Evaluates ONE agent's addressed-matcher against a user utterance and acts on the decision (fallback path). */
     private evaluateUserTurnForAgent(active: ActiveBridgeSession, text: string): void {
         const segment: TurnTranscriptSegment = { Text: text, IsAgent: false, EndMs: Date.now() };
-        const decision = active.TurnPolicy.EvaluateTurn({ Segment: segment });
+        const decision = active.TurnPolicy.EvaluateTurn({
+            Segment: segment,
+            ChatAvailable: this.isChatAvailable(active),
+        });
         LogStatusEx({ message: `[AIBridgeEngine][diag] turn decision=${decision.Action} for user turn "${(text ?? '').slice(0, 60)}" (bridge ${active.SessionBridgeID})`, verboseOnly: true });
-        this.applyTurnDecision(active, decision.Action);
+        this.applyTurnDecision(active, decision.Action, text, decision.Reason);
     }
 
     /** All active bridged sessions sharing a room (by external room key), case-insensitive. */
@@ -2288,9 +2322,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The live bridged session.
      * @param action The decided action (`Speak` / `PostToChat` / `Silent`).
      */
-    private applyTurnDecision(active: ActiveBridgeSession, action: 'Speak' | 'PostToChat' | 'Silent'): void {
+    private applyTurnDecision(
+        active: ActiveBridgeSession,
+        action: 'Speak' | 'PostToChat' | 'Silent',
+        triggerText?: string,
+        reason?: string,
+    ): void {
         switch (action) {
             case 'Speak':
+                this.transitionAgentState(active, 'thinking');
                 if (active.DisableAutoResponse) {
                     this.triggerMeetingSpeak(active);
                 } else {
@@ -2300,15 +2340,41 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // Rely on auto-response.
                 }
                 break;
-            case 'PostToChat':
-                // Bridge chat is a Phase 2 channel surface; the hook is here so the wiring is complete.
-                // A chat-capable driver/channel will consume this once the server-side channel plane lands.
-                LogStatus(`[AIBridgeEngine] Turn decision PostToChat for bridge ${active.SessionBridgeID} (chat hook).`);
+            case 'PostToChat': {
+                const chatText = buildPostToChatMessage(triggerText, reason);
+                if (chatText.length > 0) {
+                    void active.Bridge.SendChatMessage(chatText).catch((err) => {
+                        LogError(
+                            `[AIBridgeEngine] PostToChat SendChatMessage failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+                        );
+                    });
+                }
+                LogStatus(`[AIBridgeEngine] Turn decision PostToChat published for bridge ${active.SessionBridgeID}.`);
                 break;
+            }
             case 'Silent':
             default:
                 break;
         }
+    }
+
+    private isChatAvailable(active: ActiveBridgeSession): boolean {
+        return active.Bridge.SendChatMessage !== BaseRealtimeBridge.prototype.SendChatMessage;
+    }
+
+    private transitionAgentState(
+        active: ActiveBridgeSession,
+        next: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking',
+    ): void {
+        if (active.CurrentAgentState === next) {
+            return;
+        }
+        active.CurrentAgentState = next;
+        void active.Bridge.SetAgentState(next).catch((err) => {
+            LogError(
+                `[AIBridgeEngine] SetAgentState('${next}') failed for bridge ${active.SessionBridgeID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
     }
 
     // ──────────────────────────────────────────────────────────────────────────────
@@ -2757,7 +2823,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param active The scribe session.
      * @param t The final transcript line.
      */
-    private emitTranscriptLine(active: ActiveBridgeSession, t: RealtimeTranscript): void {
+    private emitTranscriptLine(
+        active: ActiveBridgeSession,
+        t: RealtimeTranscript,
+        utteranceStartMs: number,
+        utteranceEndMs: number,
+    ): void {
+        if (t.IsThought === true) {
+            return;
+        }
         const sink = active.TranscriptSink ?? (active.IsTranscriptScribe ? this.transcriptSink : undefined);
         if (!sink || !active.RoomKey) {
             return;
@@ -2779,6 +2853,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     // "a user". Falls back to undefined when the provider doesn't diarize.
                     SpeakerParticipantID: isAgentSpeech ? active.BotParticipantID : active.LastInboundSpeaker,
                     Text: text,
+                    ReplacesPrevious: t.ReplacesPrevious,
+                    IsThought: t.IsThought,
+                    Kind: t.Kind,
+                    UtteranceStartMs: utteranceStartMs,
+                    UtteranceEndMs: utteranceEndMs,
                 },
                 active.ContextUser,
                 active.MetadataProvider,
@@ -3231,7 +3310,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private async failBridgeRow(
         row: MJAIAgentSessionBridgeEntity,
         params: StartBridgeSessionParams,
-        cause: unknown,
+        cause: Error | string | object,
     ): Promise<void> {
         LogError(
             `[AIBridgeEngine] Bridge ${row.ID} failed to connect via ${params.Provider.Name}: ` +
@@ -3408,4 +3487,13 @@ function frameVideoFacts(frame: RealtimeVideoFrame, streamInit: Fmp4Init | null 
     const video = streamInit?.Tracks.find((track) => track.Handler === 'vide');
     const streamSize = video?.Width && video.Height ? { Width: video.Width, Height: video.Height } : {};
     return { ...streamSize, KeyFrame: frame.KeyFrame };
+}
+
+function buildPostToChatMessage(triggerText?: string, reason?: string): string {
+    const cleanedReason = reason?.trim() ?? '';
+    const cleanedTrigger = triggerText?.trim() ?? '';
+    if (cleanedReason.length > 0 && cleanedTrigger.length > 0) {
+        return `${cleanedReason} ("${cleanedTrigger.slice(0, 120)}")`;
+    }
+    return cleanedReason || cleanedTrigger;
 }

@@ -274,17 +274,28 @@ export function MapJoinUrlPlatformToMeetingProviderID(
     }
 }
 
+/** Pattern matching MJ Meet join paths (`/meet/<JoinCode>`). */
+const MJ_MEET_JOIN_URL_PATTERN = /(?:^|\/)meet\/([A-Za-z0-9]{6,16})(?:[/?#]|$)/i;
+
 /**
  * Classifies a meeting join URL via `@memberjunction/ai-bridge-server`'s `ClassifyJoinUrl`
  * (reusing the realtime bridge join-link resolver with zero duplicated URL rules) and maps
- * it to the matching seeded `MJ: Meeting Providers.ID`.
+ * it to the matching seeded `MJ: Meeting Providers.ID`. Also recognizes native `/meet/<JoinCode>`
+ * MJ Meet URLs.
  */
 export function ResolveMeetingProviderIDFromJoinUrl(joinUrl: string | null | undefined): string | null {
     if (!joinUrl || !joinUrl.trim()) {
         return null;
     }
     const platform = ClassifyJoinUrl(joinUrl);
-    return MapJoinUrlPlatformToMeetingProviderID(platform);
+    const mapped = MapJoinUrlPlatformToMeetingProviderID(platform);
+    if (mapped) {
+        return mapped;
+    }
+    if (MJ_MEET_JOIN_URL_PATTERN.test(joinUrl.trim())) {
+        return MEETING_PROVIDER_IDS.MJ_MEET;
+    }
+    return null;
 }
 
 /**
@@ -364,7 +375,8 @@ export abstract class BaseTranscriptSource {
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
         contextUser: UserInfo,
-        pinnedInstance: PinnedMeetingInstance | null
+        pinnedInstance: PinnedMeetingInstance | null,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptSourceReference | null>;
 
     /**
@@ -373,7 +385,8 @@ export abstract class BaseTranscriptSource {
     protected abstract FetchTranscript(
         reference: TranscriptSourceReference,
         credential: ResolvedMeetingCredential | null,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
     ): Promise<TranscriptFetchPayload>;
 
     /**
@@ -656,7 +669,13 @@ export abstract class BaseTranscriptSource {
         const remainingAttempts = Math.max(1, retryConfig.MaxAttempts - Math.max(0, attempts - 1));
         for (let pollAttempt = 1; pollAttempt <= remainingAttempts; pollAttempt++) {
             attempts = this.RequiresProviderCredentials ? Math.max(attempts, pollAttempt) : pollAttempt;
-            reference = await this.FindTranscript(request, credential, contextUser, pinnedInstance);
+            reference = await this.FindTranscript(
+                request,
+                credential,
+                contextUser,
+                pinnedInstance,
+                options.MetadataProvider
+            );
             if (reference) {
                 break;
             }
@@ -761,7 +780,12 @@ export abstract class BaseTranscriptSource {
         }
 
         // Download and normalize transcript
-        const fetched = await this.FetchTranscript(reference, credential, contextUser);
+        const fetched = await this.FetchTranscript(
+            reference,
+            credential,
+            contextUser,
+            options.MetadataProvider
+        );
         const durationMs = fetched.DurationMs ?? reference.DurationMs ?? fetched.Parsed.DurationMs;
         const metadata: MJTranscriptEntity_ITranscriptMetadata = {
             sourceProvider: this.ProviderDisplayName,

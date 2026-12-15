@@ -71,35 +71,54 @@
 }
 
 /* ========================================
-   Toolbar
+   Toolbar (Container-Query Responsive)
    ======================================== */
+
+.mj-grid-toolbar-host {
+  container-type: inline-size;
+  container-name: grid-toolbar;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+}
 
 .mj-grid-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   min-height: var(--grid-toolbar-height);
   padding: 0 12px;
   background: var(--grid-toolbar-bg);
   border-bottom: 1px solid var(--grid-toolbar-border-color);
-  gap: 12px;
+  gap: 10px;
   position: relative;
-  z-index: 30;
 }
 
-.toolbar-left,
-.toolbar-right {
+.toolbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .toolbar-center {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   color: var(--mj-text-secondary);
   font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .toolbar-search {
@@ -146,17 +165,27 @@
 }
 
 .toolbar-button {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 6px 11px;
+  min-block-size: 30px;
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-strong);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
   color: var(--mj-text-primary);
-  transition: background-color 0.2s, border-color 0.2s;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+
+.toolbar-button:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 
 .toolbar-button:hover:not(:disabled) {
@@ -170,7 +199,8 @@
 }
 
 .toolbar-button i {
-  font-size: 14px;
+  font-size: 13px;
+  flex-shrink: 0;
 }
 
 .toolbar-button-danger {
@@ -185,6 +215,78 @@
 .row-count,
 .selection-count {
   font-weight: 500;
+  white-space: nowrap;
+}
+
+/* ========================================
+   Row Density Segmented Control (Grid Toolbar)
+   ======================================== */
+
+.grid-density-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 7px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.grid-density-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  min-block-size: 24px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.grid-density-btn:hover:not(.active) {
+  color: var(--mj-text-primary);
+  background: var(--mj-bg-surface-hover);
+}
+
+.grid-density-btn.active {
+  background: var(--mj-bg-surface);
+  color: var(--mj-brand-primary);
+  border-color: var(--mj-border-subtle);
+  box-shadow: var(--mj-shadow-xs);
+  font-weight: 600;
+}
+
+.grid-density-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.density-label-compact {
+  display: none;
+}
+
+@container grid-toolbar (max-width: 860px) {
+  .density-label-full {
+    display: none;
+  }
+
+  .density-label-compact {
+    display: inline;
+  }
+
+  .grid-density-btn {
+    padding: 4px 7px;
+    min-inline-size: 24px;
+  }
 }
 
 /* ========================================
@@ -438,26 +540,66 @@
 }
 
 /* ========================================
-   Responsive Adjustments
+   Responsive Adjustments (Container Queries + Fallback)
    ======================================== */
 
-@media (max-width: 768px) {
+/* Medium container (520px–759px): keep primary action ("+ New") labeled,
+   collapse secondary action labels and Recycle Bin label to compact icon/badge controls
+   so the toolbar stays on a single crisp 40px row with zero wrapping. */
+@container grid-toolbar (max-width: 759px) {
   .mj-grid-toolbar {
-    flex-wrap: nowrap;
-    padding: 0 8px;
+    min-height: 40px;
+    padding: 0 10px;
     gap: 8px;
   }
 
-  .toolbar-left {
-    flex: 1 1 auto;
-    min-width: 0;
+  .toolbar-center {
+    font-size: 12px;
+  }
+
+  .toolbar-right {
+    gap: 5px;
+  }
+
+  .toolbar-btn-secondary {
+    padding: 5px 8px;
+  }
+
+  .toolbar-btn-secondary .button-text {
+    display: none;
+  }
+
+  .toolbar-btn-primary {
+    padding: 5px 10px;
+  }
+
+  .mj-grid-toolbar ::ng-deep .rbc-chip {
+    padding: 4px 8px;
+    gap: 5px;
+  }
+
+  .mj-grid-toolbar ::ng-deep .rbc-chip-label {
+    display: none;
+  }
+
+  .search-input {
+    width: 150px;
+  }
+}
+
+/* Narrow container (< 520px, e.g., side panels & chat artifact panes):
+   compact single-row icon controls with full tooltips/aria-labels and zero overflow. */
+@container grid-toolbar (max-width: 519px) {
+  .mj-grid-toolbar {
+    min-height: 40px;
+    padding: 0 8px;
+    gap: 6px;
   }
 
   .toolbar-search {
     flex: 1 1 auto;
     min-width: 0;
     width: 100%;
-    margin-top: 0;
   }
 
   .search-input {
@@ -465,24 +607,63 @@
     min-width: 0;
   }
 
-  .toolbar-center {
-    flex: 0 0 auto;
-    white-space: nowrap;
-    font-size: 12px;
-  }
-
   .toolbar-right {
-    flex: 0 0 auto;
     gap: 4px;
   }
 
   .toolbar-button {
-    padding: 6px 8px;
+    padding: 5px 7px;
+    min-inline-size: 30px;
   }
 
-  /* Hide button text on mobile */
-  .toolbar-button .button-text {
+  .toolbar-button .button-text,
+  .excel-menu-caret {
     display: none;
+  }
+
+  .grid-density-btn {
+    padding: 3px 6px;
+    min-inline-size: 22px;
+    font-size: 11px;
+  }
+}
+
+/* Viewport fallback for browsers without CSS container-query support */
+@supports not (container-type: inline-size) {
+  @media (max-width: 768px) {
+    .mj-grid-toolbar {
+      flex-wrap: nowrap;
+      min-height: 40px;
+      padding: 0 8px;
+      gap: 6px;
+    }
+
+    .toolbar-search {
+      flex: 1 1 auto;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .search-input {
+      width: 100%;
+      min-width: 0;
+    }
+
+    .toolbar-center {
+      font-size: 12px;
+    }
+
+    .toolbar-right {
+      gap: 4px;
+    }
+
+    .toolbar-button {
+      padding: 5px 8px;
+    }
+
+    .toolbar-button .button-text {
+      display: none;
+    }
   }
 }
 
@@ -492,6 +673,7 @@
 
 .toolbar-button .button-text {
   font-size: 13px;
+  white-space: nowrap;
 }
 
 /* ========================================
@@ -1518,4 +1700,21 @@
   object-fit: cover;
   object-position: center;
   display: block;
+}
+
+.mj-grid-concurrency-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background-color: var(--mj-status-warning-bg);
+  border: 1px solid var(--mj-status-warning-border);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+.mj-grid-concurrency-banner .concurrency-message {
+  flex: 1;
 }

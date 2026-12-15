@@ -14,6 +14,7 @@ import { Router, NavigationEnd } from '@angular/router';
 import { Subject } from 'rxjs';
 import { filter, take, takeUntil } from 'rxjs/operators';
 import { CompositeKey, EntityInfo, LogError, Metadata, ResolveMJAPIURL, SetProductionStatus, type PublicAuthProviderInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
   MJAuthBase,
   StandardUserInfo,
@@ -560,10 +561,17 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Suppress toast for agent completions when the user is actively viewing the conversation
         this.notifications.ShouldSuppressToast = (statusObj: Record<string, unknown>) => {
-          const convoId = statusObj['conversationId'] as string;
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
           if (!convoId) return false;
-          const isViewingConvo = this.bridge.ActiveConversationID$.value === convoId
-            && (this.bridge.OverlayActive$.value || this.IsChatRoute);
+          const isViewingConvo = UUIDsEqual(this.bridge.ActiveConversationID$.value, convoId)
+            && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value || this.IsChatRoute);
           return isViewingConvo;
         };
 
@@ -572,11 +580,30 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           if (!this.sharedService) {
             return;
           }
+          const resourceConfig = typeof statusObj['resourceConfiguration'] === 'object'
+            && statusObj['resourceConfiguration'] !== null
+            && !Array.isArray(statusObj['resourceConfiguration'])
+            ? (statusObj['resourceConfiguration'] as Record<string, unknown>)
+            : null;
+          const convoId = (typeof statusObj['conversationId'] === 'string' && statusObj['conversationId'].trim())
+            || (typeof resourceConfig?.['conversationId'] === 'string' && resourceConfig['conversationId'].trim())
+            || '';
+          const messageId = (typeof statusObj['messageId'] === 'string' && statusObj['messageId'].trim())
+            || (typeof resourceConfig?.['messageId'] === 'string' && resourceConfig['messageId'].trim())
+            || '';
+
           void HandlePushNotificationToastClick(statusObj, {
             SharedService: this.sharedService,
             NavigationService: this.navigationService,
             AppManager: this.appManager,
             Provider: this.ProviderToUse,
+          }).then((handled) => {
+            if (convoId && (handled || this.bridge.WorkspaceActive$.value || this.bridge.OverlayActive$.value)) {
+              this.bridge.NavigateToConversation({
+                ConversationID: convoId,
+                ...(messageId ? { MessageID: messageId } : {}),
+              });
+            }
           });
         };
 
@@ -599,8 +626,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
         }
 
         // Navigate to the initial route. A deep link is replayed through the router;
-        // a bare '/' is left to the router's default route (the Home app).
-        if (this.initialPath !== '/') {
+        // a bare '/' is left to the router's default route (the Home app), and standalone
+        // routes (e.g. `/meet/:code`, `/guest/meet`) stay on their active standalone view
+        // without replaying raw pathname (which may include the subpath base href).
+        if (this.initialPath !== '/' && !this.IsStandaloneRoute) {
           this.router.navigateByUrl(this.initialPath, { replaceUrl: true })?.catch(() => {
             void this.router.navigateByUrl('/', { replaceUrl: true });
           });

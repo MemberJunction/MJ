@@ -1,9 +1,14 @@
 import { ChangeDetectorRef, Component, Input, Output, EventEmitter, OnChanges, OnDestroy, OnInit, SimpleChanges, ViewChild } from '@angular/core';
 import { EntityInfo, CompositeKey } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeComponent } from '@memberjunction/ng-trees';
 import { RecentItem, FavoriteItem, AppEntityGroup } from '../../models/explorer-state.interface';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+  ExplorerRailMode,
+  SavedViewCardModel,
+  SavedViewScope,
+} from '../../views-library/user-views-library.helper';
 
 /**
  * Event emitted when a record should be opened in a full tab
@@ -234,6 +239,49 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
    * initialise in order, and the other way round this captures undefined.
    */
   @Output() appGroupToggled = this.AppGroupToggled;
+
+  // ========================================
+  // Command Studio Rail Inputs & Outputs
+  // ========================================
+
+  /** Enables Command Studio workspace shortcuts (Overview, Favorites, Shared Views) and mode switcher. */
+  @Input() ShowWorkspaceNav = false;
+
+  /** Pinned saved views displayed in the left rail for one-click resume. */
+  @Input() PinnedViews: SavedViewCardModel[] = [];
+
+  /** Currently active saved view ID for rail highlighting. */
+  @Input() ActiveViewId: string | null = null;
+
+  /** Optional map of EntityID -> accessible saved view count for rail badges. */
+  @Input() EntityViewCounts: UUIDMap<number> | null = null;
+
+  /** Optional UUIDSet of favorited entity IDs for O(1) rail star lookups. */
+  @Input() FavoriteEntityIds: UUIDSet | null = null;
+
+  /** Total count of shared views accessible to the user (badge in Workspace shortcuts). */
+  @Input() SharedViewsCount = 0;
+
+  /** Current entity rail grouping mode (`apps` | `favs` | `flat`). */
+  @Input() RailMode: ExplorerRailMode = 'apps';
+
+  /** Emitted when the user clicks "Overview" to return to Command Studio Home. */
+  @Output() OverviewSelected = new EventEmitter<void>();
+
+  /** Emitted when the user clicks a pinned saved view in the rail. */
+  @Output() SavedViewSelected = new EventEmitter<SavedViewCardModel>();
+
+  /** Emitted when the user clicks a Views Library shortcut (Favorites / Shared with Me). */
+  @Output() ViewsLibraryRequested = new EventEmitter<SavedViewScope>();
+
+  /** Emitted when the user toggles the favorite star on an entity row. */
+  @Output() EntityFavoriteToggled = new EventEmitter<{ Entity: EntityInfo; Event: Event }>();
+
+  /** Emitted when the user switches rail organization mode (`apps` | `favs` | `flat`). */
+  @Output() RailModeChanged = new EventEmitter<ExplorerRailMode>();
+
+  /** Local expanded-group tracking when parent does not manage per-group collapse in the rail. */
+  private expandedRailGroupIds = new Set<string>();
 
   private get metadata() { return this.ProviderToUse; }
 
@@ -711,5 +759,142 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
   /** @deprecated Use {@link GetEntityDisplayName}. */
   getEntityDisplayName(entityName?: string): string {
     return this.GetEntityDisplayName(entityName);
+  }
+
+  // ========================================
+  // Command Studio Rail Helpers
+  // ========================================
+
+  /** True when the rail should render the instant-search Command Studio entity list instead of `<mj-tree>`. */
+  public get UseCommandStudioEntityList(): boolean {
+    return this.ShowWorkspaceNav || this.AppEntityGroups.length > 0 || this.RailMode !== 'apps';
+  }
+
+  /** Pinned views filtered by the active rail search term. */
+  public get FilteredPinnedViews(): SavedViewCardModel[] {
+    const q = this.EntitySearchTerm.trim().toLowerCase();
+    if (!q) {
+      return this.PinnedViews;
+    }
+    return this.PinnedViews.filter(
+      (v) => v.Name.toLowerCase().includes(q) || v.EntityDisplayName.toLowerCase().includes(q)
+    );
+  }
+
+  /** Filtered flat list of entities (for `flat`, `favs`, or single-app mode). */
+  public get FilteredRailEntities(): EntityInfo[] {
+    const q = this.EntitySearchTerm.trim().toLowerCase();
+    let list = this.Entities;
+    if (this.RailMode === 'favs') {
+      list = list.filter((e) => this.IsEntityFavoritedInRail(e));
+    }
+    if (q) {
+      list = list.filter(
+        (e) =>
+          e.DisplayNameOrName.toLowerCase().includes(q) ||
+          e.Name.toLowerCase().includes(q) ||
+          (e.SchemaName && e.SchemaName.toLowerCase().includes(q)) ||
+          (e.Description && e.Description.toLowerCase().includes(q))
+      );
+    }
+    return [...list].sort((a, b) => a.DisplayNameOrName.localeCompare(b.DisplayNameOrName));
+  }
+
+  /** Filtered application groups for `apps` rail mode. Auto-expands groups when searching. */
+  public get FilteredRailAppGroups(): AppEntityGroup[] {
+    const q = this.EntitySearchTerm.trim().toLowerCase();
+    return this.AppEntityGroups
+      .map((group) => {
+        const matched = q
+          ? group.entities.filter(
+              (e) =>
+                e.DisplayNameOrName.toLowerCase().includes(q) ||
+                e.Name.toLowerCase().includes(q) ||
+                group.applicationName.toLowerCase().includes(q) ||
+                (e.SchemaName && e.SchemaName.toLowerCase().includes(q))
+            )
+          : group.entities;
+        return {
+          ...group,
+          entities: matched,
+          isExpanded: q.length > 0 || this.IsRailAppGroupExpanded(group),
+        };
+      })
+      .filter((g) => g.entities.length > 0);
+  }
+
+  public IsRailAppGroupExpanded(group: AppEntityGroup): boolean {
+    return group.isExpanded || this.expandedRailGroupIds.has(group.applicationId);
+  }
+
+  public ToggleRailAppGroup(groupId: string): void {
+    if (this.expandedRailGroupIds.has(groupId)) {
+      this.expandedRailGroupIds.delete(groupId);
+    } else {
+      this.expandedRailGroupIds.add(groupId);
+    }
+    this.AppGroupToggled.emit(groupId);
+    this.cdr.markForCheck();
+  }
+
+  public ToggleAllRailAppGroups(): void {
+    const allExpanded = this.AppEntityGroups.length > 0 &&
+      this.AppEntityGroups.every((g) => this.IsRailAppGroupExpanded(g));
+    if (allExpanded) {
+      this.expandedRailGroupIds.clear();
+      for (const g of this.AppEntityGroups) {
+        if (g.isExpanded) {
+          this.AppGroupToggled.emit(g.applicationId);
+        }
+      }
+    } else {
+      for (const g of this.AppEntityGroups) {
+        this.expandedRailGroupIds.add(g.applicationId);
+        if (!g.isExpanded) {
+          this.AppGroupToggled.emit(g.applicationId);
+        }
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  public SelectRailMode(mode: ExplorerRailMode): void {
+    if (this.RailMode !== mode) {
+      this.RailMode = mode;
+      this.RailModeChanged.emit(mode);
+      this.cdr.markForCheck();
+    }
+  }
+
+  public IsEntityFavoritedInRail(entity: EntityInfo): boolean {
+    if (!this.FavoriteEntityIds || this.FavoriteEntityIds.Size === 0) {
+      return false;
+    }
+    return this.FavoriteEntityIds.Has(entity.ID);
+  }
+
+  public GetEntityViewCount(entity: EntityInfo): number {
+    return this.EntityViewCounts?.Get(entity.ID) ?? 0;
+  }
+
+  public IsSavedViewActive(view: SavedViewCardModel): boolean {
+    return Boolean(this.ActiveViewId && UUIDsEqual(this.ActiveViewId, view.ID));
+  }
+
+  public OnRailOverviewClick(): void {
+    this.OverviewSelected.emit();
+  }
+
+  public OnRailSavedViewClick(view: SavedViewCardModel): void {
+    this.SavedViewSelected.emit(view);
+  }
+
+  public OnRailViewsShortcutClick(scope: SavedViewScope): void {
+    this.ViewsLibraryRequested.emit(scope);
+  }
+
+  public OnToggleRailEntityFavorite(entity: EntityInfo, event: Event): void {
+    event.stopPropagation();
+    this.EntityFavoriteToggled.emit({ Entity: entity, Event: event });
   }
 }

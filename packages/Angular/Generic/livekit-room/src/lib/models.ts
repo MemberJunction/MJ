@@ -15,14 +15,78 @@ export const LIVEKIT_METER_SETTINGS: Readonly<MediaAudioMeterSettings> = Object.
   SilenceFloor: AUDIO_METER_SILENCE_FLOOR,
 });
 
-/** One chat message rendered in the chat panel (sourced from the LiveKit data channel). */
+/** File attachment metadata persisted in `MJ: Files` and rendered on chat messages. */
+export interface LiveKitChatAttachment {
+  /** Foreign key ID of the `MJ: Files` record in MJStorage. */
+  FileID: string;
+  /** Display filename shown on the attachment chip. */
+  FileName: string;
+  /** Optional MIME content type. */
+  MimeType?: string;
+  /** Optional file size in bytes. */
+  SizeBytes?: number;
+}
+
+/** Reaction entry toggled on a chat message. */
+export interface LiveKitChatReaction {
+  /** Emoji glyph. */
+  Emoji: string;
+  /** Authenticated user ID when known. */
+  UserID?: string;
+  /** Participant identity. */
+  Identity: string;
+  /** Participant display name. */
+  DisplayName: string;
+  /** ISO-8601 UTC timestamp. */
+  CreatedAt: string;
+}
+
+/** Payload emitted by the upgraded chat composer supporting public, DM, reply, attachment, and ephemeral vision drops. */
+export interface LiveKitChatComposeRequest {
+  /** Trimmed UTF-8 message body. */
+  Text: string;
+  /** Message visibility scope (`'Everyone'` or `'DM'`). */
+  Scope: 'Everyone' | 'DM';
+  /** Target recipient participant identity when `Scope === 'DM'`. */
+  RecipientIdentity?: string;
+  /** Target recipient display name when `Scope === 'DM'`. */
+  RecipientDisplayName?: string;
+  /** Optional persisted `MeetingChatMessage.ID` being replied to. */
+  ParentMessageID?: string;
+  /** Attached `MJ: Files` descriptors for persistent drops. */
+  Attachments?: LiveKitChatAttachment[];
+}
+
+/** Snapshot metadata emitted when clicking "Save to MJ Artifact" on the whiteboard surface. */
+export interface LiveKitWhiteboardArtifactSaveRequest {
+  /** User-visible whiteboard title. */
+  Title: string;
+  /** Serialized JSON snapshot of the whiteboard state. */
+  SnapshotJson: string;
+}
+
+/** One chat message rendered in the chat panel (sourced from archive hydration or LiveKit data/text streams). */
 export interface LiveKitChatMessage {
+  /** Optional persisted `MeetingChatMessage.ID`. */
+  ID?: string;
   /** The sender's display name. */
   Sender: string;
   /** The sender's participant identity, when known. */
   SenderIdentity?: string;
+  /** Message scope (`'Everyone'` by default, or `'DM'` for direct messages). */
+  Scope?: 'Everyone' | 'DM';
+  /** Recipient identity when `Scope === 'DM'`. */
+  RecipientIdentity?: string;
+  /** Recipient display name when `Scope === 'DM'`. */
+  RecipientDisplayName?: string;
+  /** Optional parent `MeetingChatMessage.ID` for threaded replies. */
+  ParentMessageID?: string;
   /** The message text. */
   Text: string;
+  /** Attached `MJ: Files` descriptors. */
+  Attachments?: LiveKitChatAttachment[];
+  /** Emoji reactions on this message. */
+  Reactions?: LiveKitChatReaction[];
   /** Epoch-ms timestamp. */
   Timestamp: number;
   /** Whether the local user sent this message. */
@@ -52,21 +116,25 @@ export interface LiveKitDeviceLists {
   Speakers: LiveKitDevice[];
 }
 
-/** The data-channel topic the chat panel publishes/consumes under. */
-export const LIVEKIT_CHAT_TOPIC = 'lk-chat';
+import { LIVEKIT_CANONICAL_TOPICS } from '@memberjunction/livekit-room-core';
+
+/** The data-channel topic the chat panel publishes under (`mj.chat`). Legacy `lk-chat` is still accepted on read. */
+export const LIVEKIT_CHAT_TOPIC = LIVEKIT_CANONICAL_TOPICS.Chat;
 
 /**
- * The data-channel topic an agent publishes its conversational state on (`idle`/`listening`/`thinking`/
- * `speaking`). The room UI listens on this topic to drive the agent-state visualizer when the server
- * bridge emits explicit state, falling back to speaking-activity heuristics otherwise.
+ * The canonical agent-state key/topic (`lk.agent.state`). Legacy `lk-agent-state` data messages are still accepted
+ * on read for one release while modern bots publish `lk.agent.state` via participant attributes.
  */
-export const LIVEKIT_AGENT_STATE_TOPIC = 'lk-agent-state';
+export const LIVEKIT_AGENT_STATE_TOPIC = LIVEKIT_CANONICAL_TOPICS.AgentState;
 
 /**
- * The data-channel topic collaborative whiteboard snapshots are broadcast on. Each client applies inbound
- * snapshots to its `WhiteboardState`; an agent in a realtime session co-authors via the same topic.
+ * The data-channel topic collaborative whiteboard snapshots are published under (`mj.whiteboard`). Legacy
+ * `lk-whiteboard` is still accepted on read.
  */
-export const LIVEKIT_WHITEBOARD_TOPIC = 'lk-whiteboard';
+export const LIVEKIT_WHITEBOARD_TOPIC = LIVEKIT_CANONICAL_TOPICS.Whiteboard;
+
+/** The canonical data-channel topic used to publish participant hand-raise state toggles (`mj.handRaised`). */
+export const LIVEKIT_HAND_RAISED_TOPIC = LIVEKIT_CANONICAL_TOPICS.HandRaised;
 
 // ── Turn-taking display models ─────────────────────────────────────────────────────
 // Structurally identical to the shapes the MJ binding reads from the server (see

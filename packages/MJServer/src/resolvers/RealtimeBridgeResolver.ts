@@ -2,30 +2,45 @@ import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, InputType, Field } fro
 import { randomUUID } from 'crypto';
 import { LogError, LogStatusEx, UserInfo, IMetadataProvider, RunView } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import type { TurnAddressingMode } from '@memberjunction/ai-bridge-base';
 import {
+  E2EERecordingUnsupportedError,
+  E2EE_RECORDING_UNSUPPORTED,
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
   LiveKitEgressService,
   LiveKitParticipantService,
+  LiveKitRoomRegistryService,
   LiveKitUserIdentity,
+  NormalizeRecordingMode,
   RoomHandoffEngine,
   type AgentRoomHostOptions,
   type AgentRoomSession,
+  type MeetingRecordingMode,
   type ParticipantUpdateResult,
   type StartAgentRoomSessionParams,
 } from '@memberjunction/livekit-room-server';
 import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { GetReadWriteProvider } from '../util.js';
 import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeModelVoices, CreateBridgeRoomTranscriptSink, RealtimeTurnModeratorDecision, GetBridgeRealtimeRuntime } from '@memberjunction/ai-agents';
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { RegisterMeetingRecordingFile } from './meetingRecordingRegistration.js';
-import { StartMeetingRoomRecording } from './meetingRecordingStorage.js';
+import {
+  GetMeetingRecordingStorageStatus,
+  PauseMeetingRoomRecording,
+  ResumeMeetingRoomRecording,
+  StartMeetingRoomRecording,
+} from './meetingRecordingStorage.js';
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
+import { IsUserHostOrCoHost, LoadMeetingEntity } from './meetings/meetingHelpers.js';
+
+import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
 
 /**
  * Binds the agent realtime-session factory onto the LiveKit room coordinator's model-session creation seam.
@@ -123,6 +138,10 @@ export class MintLiveKitClientTokenInput {
 
   @Field(() => String, { nullable: true })
   DisplayName?: string;
+
+  /** When `true`, records server-authoritative E2EE state on the room so cloud egress is refused. */
+  @Field(() => Boolean, { nullable: true })
+  E2EEEnabled?: boolean;
 }
 
 @ObjectType()
@@ -236,6 +255,60 @@ export class LiveKitRecordingInput {
 
   @Field(() => String, { nullable: true })
   Layout?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  E2EEEnabled?: boolean;
+}
+
+@InputType()
+export class PauseLiveKitRecordingInput {
+  @Field(() => String)
+  RoomName: string;
+
+  @Field(() => String, { nullable: true })
+  EgressID?: string;
+}
+
+@InputType()
+export class ResumeLiveKitRecordingInput {
+  @Field(() => String)
+  RoomName: string;
+
+  @Field(() => String, { nullable: true })
+  Layout?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  E2EEEnabled?: boolean;
+}
+
+@ObjectType()
+export class LiveKitRecordingStorageStatusResult {
+  @Field(() => Boolean)
+  Configured: boolean;
+
+  @Field(() => String, { nullable: true })
+  ProviderID?: string;
+
+  @Field(() => String, { nullable: true })
+  ProviderName?: string;
+
+  @Field(() => String, { nullable: true })
+  AccountName?: string;
+
+  @Field(() => String, { nullable: true })
+  DriverKey?: string;
+
+  @Field(() => Boolean)
+  SupportedForLiveKitEgress: boolean;
+
+  @Field(() => String, { nullable: true })
+  WarningMessage?: string;
 }
 
 @ObjectType()
@@ -246,15 +319,35 @@ export class LiveKitRecordingResult {
   @Field(() => String, { nullable: true })
   ErrorMessage?: string;
 
+  /** Machine-readable failure code (e.g. `E2EE_RECORDING_UNSUPPORTED`). */
+  @Field(() => String, { nullable: true })
+  ErrorCode?: string;
+
   @Field(() => String)
   EgressID: string;
 
   @Field(() => String)
   Status: string;
 
-  /** The `MJ: Files` row id of the registered recording (set on stop, once the egress MP4 is registered). */
+  /** The `MJ: Files` row id of the registered recording (set on stop/pause, once the egress media is registered). */
   @Field(() => String, { nullable: true })
   RecordingFileID?: string;
+
+  /** The `MJ: Meeting Recording Segments` row id created or updated by this operation. */
+  @Field(() => String, { nullable: true })
+  SegmentID?: string;
+
+  /** 1-based chronological segment ordinal for this recording run. */
+  @Field(() => Number, { nullable: true })
+  SegmentIndex?: number;
+
+  /** Capture mode (`Composite`, `AudioOnly`, or `PerTrack`). */
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  /** True when the recording was cleanly paused while keeping the session alive. */
+  @Field(() => Boolean, { nullable: true })
+  Paused?: boolean;
 }
 
 /** A person's choice of whether agents may see their camera and shared screen in a room. */
@@ -328,6 +421,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
    * Mints a scoped LiveKit access token for the current user to join the given room. The participant
    * identity is derived server-side from the authenticated user (never trusted from the client).
    */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitClientTokenResult)
   async MintLiveKitClientToken(
     @Arg('input', () => MintLiveKitClientTokenInput) input: MintLiveKitClientTokenInput,
@@ -352,7 +446,22 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return failure(auth.Reason ?? 'Unauthorized room access.');
       }
       const tokenService = new LiveKitTokenService();
-      const minted = await tokenService.MintClientToken(input.RoomName, this.participantIdentity(user), input.DisplayName ?? user.Name ?? user.Email);
+      const identity = this.participantIdentity(user);
+      const displayName = input.DisplayName ?? user.Name ?? user.Email;
+      const minted = auth.IsMeetingHost
+        ? typeof tokenService.MintToken === 'function'
+          ? await tokenService.MintToken({
+              RoomName: input.RoomName,
+              Identity: identity,
+              DisplayName: displayName,
+              Role: 'host',
+            })
+          : await tokenService.MintClientToken(input.RoomName, identity, displayName, undefined, 'host')
+        : await tokenService.MintClientToken(input.RoomName, identity, displayName);
+      if (input.E2EEEnabled === true) {
+        const systemUser = UserCache.Instance.GetSystemUser() ?? user;
+        await this.recordRoomE2EEState(input.RoomName, true, systemUser, provider);
+      }
       return { Success: true, ...minted };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -367,6 +476,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
    * user one fails with nothing started. When no `AgentSessionID` is passed, an agent session is created for the
    * agent; if the agent then fails to start, that session is closed (`Error`) before the failure is returned.
    */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitAgentRoomSessionResult)
   async StartLiveKitAgentRoomSession(
     @Arg('input', () => StartLiveKitAgentRoomSessionInput) input: StartLiveKitAgentRoomSessionInput,
@@ -485,19 +595,105 @@ export class RealtimeBridgeResolver extends ResolverBase {
         return false;
       }
       const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
-      const roomName = LiveKitAgentRoomCoordinator.Instance.GetRoomForBridge(sessionBridgeID);
-      if (roomName) {
-        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      const localRoomName = LiveKitAgentRoomCoordinator.Instance.GetRoomForBridge(sessionBridgeID);
+      if (localRoomName) {
+        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(localRoomName, user, provider);
         if (!auth.Authorized) {
-          LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${roomName} (${auth.Reason})`);
+          LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${localRoomName} (${auth.Reason})`);
           return false;
         }
+        return await LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(sessionBridgeID, 'Explicit', user, provider);
       }
-      return await LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(sessionBridgeID, 'Explicit', user, provider);
+
+      // Cross-instance fallback: look up the durable bridge row so Instance B NEVER skips AuthorizeRoomAccess
+      // and always evicts the participant + updates registry/DB state even when Instance A started the bridge.
+      if (!provider) {
+        LogError(`StopLiveKitAgentRoomSession fail-closed: cannot resolve bridge ${sessionBridgeID} without database provider.`);
+        return false;
+      }
+      const bridgeRow = await this.loadBridgeEntity(sessionBridgeID, user, provider);
+      const roomName = bridgeRow?.ExternalConnectionID?.trim();
+      if (!bridgeRow || !roomName) {
+        LogError(`StopLiveKitAgentRoomSession fail-closed: bridge ${sessionBridgeID} or room name not found for authorization.`);
+        return false;
+      }
+
+      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      if (!auth.Authorized) {
+        LogError(`StopLiveKitAgentRoomSession unauthorized: user ${user.ID} cannot access room ${roomName} (${auth.Reason})`);
+        return false;
+      }
+
+      const botIdentity = bridgeRow.BotParticipantID?.trim();
+      if (botIdentity) {
+        const participantSvc = RealtimeBridgeResolver.getCrossInstanceParticipantService();
+        if (participantSvc.IsConfigured) {
+          await participantSvc.RemoveParticipant(roomName, botIdentity);
+        }
+      }
+
+      const wasActive = bridgeRow.Status !== 'Disconnected';
+      bridgeRow.Status = 'Disconnected';
+      bridgeRow.CloseReason = 'Explicit';
+      bridgeRow.DisconnectedAt = new Date();
+      const saved = await bridgeRow.Save();
+      if (!saved) {
+        LogError(`StopLiveKitAgentRoomSession failed to save Disconnected state on bridge ${sessionBridgeID}: ${bridgeRow.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        return false;
+      }
+
+      if (wasActive) {
+        try {
+          await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
+            roomName,
+            bridgeRow.HostInstanceID ?? 'cross-instance',
+            -1,
+            null,
+            user,
+            provider,
+          );
+        } catch (registryErr) {
+          LogError(`StopLiveKitAgentRoomSession: failed to decrement registry bridge count for room ${roomName}: ${registryErr instanceof Error ? registryErr.message : String(registryErr)}`);
+        }
+      }
+      return true;
     } catch (error) {
       LogError(`StopLiveKitAgentRoomSession failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
+  }
+
+  private static crossInstanceParticipantServiceOverride?: LiveKitParticipantService;
+
+  /** Overrides the {@link LiveKitParticipantService} used for cross-instance `RemoveParticipant` eviction (tests). */
+  public static SetCrossInstanceParticipantService(service: LiveKitParticipantService | undefined): void {
+    RealtimeBridgeResolver.crossInstanceParticipantServiceOverride = service;
+  }
+
+  private static getCrossInstanceParticipantService(): LiveKitParticipantService {
+    return RealtimeBridgeResolver.crossInstanceParticipantServiceOverride ?? new LiveKitParticipantService();
+  }
+
+  private async loadBridgeEntity(
+    sessionBridgeID: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<MJAIAgentSessionBridgeEntity | null> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const result = await rv.RunView<MJAIAgentSessionBridgeEntity>(
+      {
+        EntityName: 'MJ: AI Agent Session Bridges',
+        ExtraFilter: `ID='${EscapeSQLString(sessionBridgeID)}'`,
+        ResultType: 'entity_object',
+        BypassCache: true,
+        MaxRows: 1,
+      },
+      user,
+    );
+    if (!result.Success || result.Results.length === 0) {
+      return null;
+    }
+    return result.Results[0];
   }
 
   /**
@@ -534,13 +730,16 @@ export class RealtimeBridgeResolver extends ResolverBase {
   }
 
   /**
-   * A room's live turn-taking state — who holds the floor, whether a person is speaking, any pending hand-off,
-   * the agent-to-agent loop-cap progress, the most recent floor/backchannel/yield events, and who is seated. The
-   * agent test bed polls it. Read-only. `StateJSON` is `null` when no agent is in the room.
+   * @deprecated For in-room viewers, subscribe to the compact `mj.turn` participant attribute pushed by
+   *   `LiveKitAgentRoomCoordinator.PublishRoomTurnSnapshot` instead of polling this query every second.
+   *   Retained as a cross-instance fallback that consults both the local coordinator and `LiveKitRoomRegistry`.
    *
    * @param roomName The LiveKit room.
    */
-  @Query(() => LiveKitRoomTurnStateResult)
+  @Query(() => LiveKitRoomTurnStateResult, {
+    description:
+      'DEPRECATED for in-room viewers: prefer reading the pushed mj.turn participant attribute. Cross-instance fallback returning live or persisted turn-taking JSON.',
+  })
   async GetLiveKitRoomTurnState(
     @Arg('roomName', () => String) roomName: string,
     @Ctx() context: AppContext = {} as AppContext,
@@ -555,8 +754,12 @@ export class RealtimeBridgeResolver extends ResolverBase {
       if (!auth.Authorized) {
         return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.' };
       }
-      const snapshot = LiveKitAgentRoomCoordinator.Instance.GetRoomTurnState(roomName);
-      return { Success: true, StateJSON: snapshot ? JSON.stringify(snapshot) : undefined };
+      const localSnapshot = LiveKitAgentRoomCoordinator.Instance.GetRoomTurnState(roomName);
+      if (localSnapshot) {
+        return { Success: true, StateJSON: JSON.stringify(localSnapshot) };
+      }
+      const persistedSnapshot = await LiveKitRoomRegistryService.Instance.GetTurnState(roomName, user, provider);
+      return { Success: true, StateJSON: persistedSnapshot ? JSON.stringify(persistedSnapshot) : undefined };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GetLiveKitRoomTurnState failed: ${msg}`);
@@ -642,40 +845,133 @@ export class RealtimeBridgeResolver extends ResolverBase {
   }
 
   /**
-   * Starts recording (composite egress) of a room. Server-authorized — the browser never holds egress
-   * credentials.
+   * Returns whether cloud meeting recording storage (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`)
+   * is configured with a LiveKit-egress-compatible MJStorage account.
    */
+  @Query(() => LiveKitRecordingStorageStatusResult)
+  async RecordingStorageStatus(@Ctx() context: AppContext = {} as AppContext): Promise<LiveKitRecordingStorageStatusResult> {
+    const user = this.GetUserFromPayload(context.userPayload);
+    if (!user) {
+      return {
+        Configured: false,
+        SupportedForLiveKitEgress: false,
+        WarningMessage: 'Unable to determine current user.',
+      };
+    }
+    const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+    return GetMeetingRecordingStorageStatus(user, provider);
+  }
+
+  /**
+   * Starts recording (composite or audio-only egress) of a room. Server-authorized — the browser never
+   * holds egress credentials. Refuses cloud egress when E2EE is enabled (`E2EE_RECORDING_UNSUPPORTED`).
+   */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitRecordingResult)
   async StartLiveKitRecording(
     @Arg('input', () => LiveKitRecordingInput) input: LiveKitRecordingInput,
     @Ctx() context: AppContext = {} as AppContext,
   ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingStarted');
+  }
+
+  /**
+   * Alias for {@link StartLiveKitRecording} supporting explicit room-recording naming.
+   */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async StartLiveKitRoomRecording(
+    @Arg('input', () => LiveKitRecordingInput) input: LiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingStarted');
+  }
+
+  /**
+   * Pauses an active room recording by stopping its active egress segment cleanly while keeping
+   * the meeting session alive. Broadcasts `RecordingPaused` on `mj.moderation`.
+   */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async PauseLiveKitRoomRecording(
+    @Arg('input', () => PauseLiveKitRecordingInput) input: PauseLiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
     try {
       const user = this.GetUserFromPayload(context.userPayload);
       if (!user) {
-        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
+        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: input.EgressID ?? '', Status: '' };
       }
       const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
-      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(input.RoomName, user, provider);
-      if (!auth.Authorized) {
-        return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: '', Status: '' };
+      const authError = await this.authorizeHostRecordingMutation(input.RoomName, user, provider);
+      if (authError) {
+        return { Success: false, ErrorMessage: authError, EgressID: input.EgressID ?? '', Status: '' };
       }
-      const info = await StartMeetingRoomRecording(input.RoomName, user, provider, input.Layout);
 
-      return { Success: true, EgressID: info.EgressID, Status: info.Status };
+      const info = await PauseMeetingRoomRecording(input.RoomName, input.EgressID, user, provider);
+      if (info.RoomName && info.RoomName !== input.RoomName) {
+        return {
+          Success: false,
+          ErrorMessage: `FORBIDDEN: Recording egress '${info.EgressID}' does not belong to room '${input.RoomName}'.`,
+          EgressID: input.EgressID ?? '',
+          Status: '',
+        };
+      }
+      this.broadcastRecordingModerationEvent(input.RoomName, 'RecordingPaused', user);
+
+      let recordingFileID: string | undefined;
+      if (info.OutputLocation) {
+        const registration = await RegisterMeetingRecordingFile(
+          {
+            EgressID: info.EgressID,
+            RoomName: input.RoomName,
+            OutputLocation: info.OutputLocation,
+            OutputSizeBytes: info.OutputSizeBytes,
+            OutputDurationMs: info.OutputDurationMs,
+            RecordingMode: info.RecordingMode,
+          },
+          user,
+          provider,
+        );
+        recordingFileID = registration.RecordingFileID;
+      }
+
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        RecordingFileID: recordingFileID,
+        SegmentID: info.SegmentID,
+        SegmentIndex: info.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+        Paused: true,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      LogError(`StartLiveKitRecording failed: ${msg}`);
-      return { Success: false, ErrorMessage: msg, EgressID: '', Status: '' };
+      LogError(`PauseLiveKitRoomRecording failed: ${msg}`);
+      return { Success: false, ErrorMessage: msg, EgressID: input.EgressID ?? '', Status: '' };
     }
   }
 
   /**
-   * Stops a recording by egress id, then REGISTERS the completed egress MP4 into MJStorage as an
-   * `MJ: Files` row linked to the room's Meeting-Room Conversation (`Conversation.RecordingFileID`).
-   * Registration is best-effort: a missing storage config or any failure returns the stop result with no
-   * `RecordingFileID` (the recording still stopped) — it never throws.
+   * Resumes a paused room recording by allocating the next sequential `MeetingRecordingSegment`
+   * and starting a new LiveKit egress run. Broadcasts `RecordingResumed` on `mj.moderation`.
    */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async ResumeLiveKitRoomRecording(
+    @Arg('input', () => ResumeLiveKitRecordingInput) input: ResumeLiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingResumed');
+  }
+
+  /**
+   * Stops a recording by egress id, then REGISTERS the completed egress media into MJStorage as an
+   * `MJ: Files` row linked to the room's Meeting-Room Conversation (`Conversation.RecordingFileID`)
+   * and `MJ: Meeting Recording Segments`. Registration is best-effort — it never throws.
+   */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitRecordingResult)
   async StopLiveKitRecording(@Arg('egressID', () => String) egressID: string, @Ctx() context: AppContext = {} as AppContext): Promise<LiveKitRecordingResult> {
     try {
@@ -685,9 +981,21 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
       const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
 
-      // Map egress ID to room name: check LiveKit egress service first, fallback to Conversation if available.
+      // Map egress ID to room name: check LiveKit egress service AND MeetingRecordingSegment (via Meeting.RoomName)
+      // so cross-room spoofing is refused before stopping or registering anything.
       const egressService = new LiveKitEgressService();
-      let roomName = await egressService.GetRoomForEgress(egressID);
+      const systemUser = UserCache.Instance.GetSystemUser() ?? user;
+      const liveKitRoomName = await egressService.GetRoomForEgress(egressID);
+      const segmentRoomName = await this.resolveRoomNameFromRecordingSegment(egressID, systemUser, provider);
+      if (liveKitRoomName && segmentRoomName && liveKitRoomName !== segmentRoomName) {
+        return {
+          Success: false,
+          ErrorMessage: `FORBIDDEN: Recording egress '${egressID}' room mismatch.`,
+          EgressID: egressID,
+          Status: '',
+        };
+      }
+      let roomName = liveKitRoomName || segmentRoomName;
       if (!roomName && provider) {
         try {
           const rv = RunView.FromMetadataProvider(provider);
@@ -701,7 +1009,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
               SkipTotalRowCount: true,
               ResultType: 'simple',
             },
-            user,
+            systemUser,
           );
           if (convResult.Success && convResult.Results.length > 0 && convResult.Results[0].ExternalID) {
             roomName = convResult.Results[0].ExternalID;
@@ -712,21 +1020,29 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
 
       if (roomName) {
-        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
-        if (!auth.Authorized) {
-          return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: egressID, Status: '' };
+        const authError = await this.authorizeHostRecordingMutation(roomName, user, provider);
+        if (authError) {
+          return { Success: false, ErrorMessage: authError, EgressID: egressID, Status: '' };
         }
       } else {
         return { Success: false, ErrorMessage: `Unable to determine room for egress ID '${egressID}'.`, EgressID: egressID, Status: '' };
       }
 
       const info = await egressService.StopRecording(egressID);
+      this.broadcastRecordingModerationEvent(roomName, 'RecordingStopped', user);
 
-      // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
+      // Register the completed egress media as a Files row + MeetingRecordingSegment update. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still
       // returns the successful stop result.
       const registration = await RegisterMeetingRecordingFile(
-        { EgressID: info.EgressID, RoomName: info.RoomName, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
+        {
+          EgressID: info.EgressID,
+          RoomName: info.RoomName || roomName,
+          OutputLocation: info.OutputLocation,
+          OutputSizeBytes: info.OutputSizeBytes,
+          OutputDurationMs: info.OutputDurationMs,
+          RecordingMode: info.RecordingMode,
+        },
         user,
         provider,
       );
@@ -734,11 +1050,210 @@ export class RealtimeBridgeResolver extends ResolverBase {
         LogError(`StopLiveKitRecording: recording stopped but registration did not complete: ${registration.ErrorMessage ?? 'unknown'}`);
       }
 
-      return { Success: true, EgressID: info.EgressID, Status: info.Status, RecordingFileID: registration.RecordingFileID };
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        RecordingFileID: registration.RecordingFileID,
+        SegmentID: registration.SegmentID,
+        SegmentIndex: registration.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`StopLiveKitRecording failed: ${msg}`);
       return { Success: false, ErrorMessage: msg, EgressID: egressID, Status: '' };
+    }
+  }
+
+  /** Shared helper for StartLiveKitRecording, StartLiveKitRoomRecording, and ResumeLiveKitRoomRecording. */
+  private async executeStartOrResumeRecording(
+    input: LiveKitRecordingInput | ResumeLiveKitRecordingInput,
+    context: AppContext,
+    eventAction: 'RecordingStarted' | 'RecordingResumed',
+  ): Promise<LiveKitRecordingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
+      }
+      const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+      const authError = await this.authorizeHostRecordingMutation(input.RoomName, user, provider);
+      if (authError) {
+        return { Success: false, ErrorMessage: authError, EgressID: '', Status: '' };
+      }
+
+      const mode: MeetingRecordingMode = NormalizeRecordingMode(input.RecordingMode);
+      const startFn = eventAction === 'RecordingResumed' ? ResumeMeetingRoomRecording : StartMeetingRoomRecording;
+      const info = await startFn(input.RoomName, user, provider, {
+        Layout: input.Layout,
+        RecordingMode: mode,
+        E2EEEnabled: input.E2EEEnabled,
+      });
+
+      this.broadcastRecordingModerationEvent(input.RoomName, eventAction, user);
+
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        SegmentID: info.SegmentID,
+        SegmentIndex: info.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isE2EE =
+        error instanceof E2EERecordingUnsupportedError ||
+        (error instanceof Error && 'Code' in error && (error as { Code?: string }).Code === E2EE_RECORDING_UNSUPPORTED);
+      LogError(`${eventAction} recording mutation failed: ${msg}`);
+      return {
+        Success: false,
+        ErrorMessage: msg,
+        ErrorCode: isE2EE ? E2EE_RECORDING_UNSUPPORTED : undefined,
+        EgressID: '',
+        Status: '',
+      };
+    }
+  }
+
+  /**
+   * Enforces room authorization plus Host/CoHost check when the room belongs to an `MJ: Meetings` row.
+   * Uses the system user for meeting lookup and FAILS CLOSED if the meeting lookup or load fails so
+   * database/RLS errors can never bypass Host/CoHost authorization.
+   */
+  private async authorizeHostRecordingMutation(
+    roomName: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<string | null> {
+    const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+    if (!auth.Authorized) {
+      return auth.Reason ?? 'Unauthorized room access.';
+    }
+    if (!roomName?.trim()) {
+      return 'Room name is required to control cloud recording.';
+    }
+    if (!provider) {
+      if (roomName.startsWith('mj-mtg-') && !auth.IsMeetingHost) {
+        return 'FORBIDDEN: Unable to verify meeting host permissions.';
+      }
+      return null;
+    }
+
+    const systemUser = UserCache.Instance.GetSystemUser() ?? user;
+    const rv = RunView.FromMetadataProvider(provider);
+    const meetingRes = await rv.RunView<{ ID: string }>(
+      {
+        EntityName: 'MJ: Meetings',
+        ExtraFilter: `RoomName='${EscapeSQLString(roomName)}'`,
+        Fields: ['ID'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    if (!meetingRes.Success) {
+      return 'FORBIDDEN: Unable to verify meeting host permissions.';
+    }
+    if (meetingRes.Results.length > 0) {
+      const meeting = await LoadMeetingEntity(meetingRes.Results[0].ID, systemUser, provider);
+      if (!meeting) {
+        return 'FORBIDDEN: Unable to load meeting to verify host permissions.';
+      }
+      const isHostOrCoHost = await IsUserHostOrCoHost(meeting, user, provider);
+      if (!isHostOrCoHost) {
+        return 'Only the meeting host or co-host can control cloud recording.';
+      }
+    }
+    return null;
+  }
+
+  /** Resolves the authoritative `Meeting.RoomName` for a `MeetingRecordingSegment` by `EgressID`. */
+  private async resolveRoomNameFromRecordingSegment(
+    egressID: string,
+    systemUser: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<string | undefined> {
+    if (!egressID || !provider) {
+      return undefined;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const segRes = await rv.RunView<{ MeetingID: string }>(
+        {
+          EntityName: 'MJ: Meeting Recording Segments',
+          ExtraFilter: `EgressID='${EscapeSQLString(egressID)}'`,
+          Fields: ['MeetingID'],
+          MaxRows: 1,
+          SkipTotalRowCount: true,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (!segRes.Success || segRes.Results.length === 0 || !segRes.Results[0].MeetingID) {
+        return undefined;
+      }
+      const meetingRes = await rv.RunView<{ RoomName: string }>(
+        {
+          EntityName: 'MJ: Meetings',
+          ExtraFilter: `ID='${EscapeSQLString(segRes.Results[0].MeetingID)}'`,
+          Fields: ['RoomName'],
+          MaxRows: 1,
+          SkipTotalRowCount: true,
+          BypassCache: true,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      return meetingRes.Success && meetingRes.Results.length > 0 ? meetingRes.Results[0].RoomName || undefined : undefined;
+    } catch (err) {
+      LogError(`resolveRoomNameFromRecordingSegment failed for egress '${egressID}'`, undefined, err);
+      return undefined;
+    }
+  }
+
+  /** Persists server-authoritative E2EE state into `LiveKitRoomRegistry` and LiveKit room metadata. */
+  private async recordRoomE2EEState(
+    roomName: string,
+    enabled: boolean,
+    systemUser: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<void> {
+    try {
+      if (typeof LiveKitRoomRegistryService?.Instance?.SetRoomE2EE === 'function') {
+        await LiveKitRoomRegistryService.Instance.SetRoomE2EE(roomName, enabled, systemUser, provider);
+      }
+    } catch (err) {
+      LogError(`recordRoomE2EEState: failed to persist E2EE state in registry for room '${roomName}'`, undefined, err);
+    }
+    try {
+      const participantService = new LiveKitParticipantService();
+      if (participantService.IsConfigured && typeof participantService.UpdateRoomE2EEState === 'function') {
+        await participantService.UpdateRoomE2EEState(roomName, enabled);
+      }
+    } catch {
+      // Best-effort LiveKit room metadata update (room may not exist on LiveKit server yet until first participant connects).
+    }
+  }
+
+  /** Broadcasts a server-originated recording lifecycle event on `mj.moderation`. */
+  private broadcastRecordingModerationEvent(
+    roomName: string,
+    action: 'RecordingStarted' | 'RecordingStopped' | 'RecordingPaused' | 'RecordingResumed',
+    user: UserInfo,
+  ): void {
+    const participantService = new LiveKitParticipantService();
+    if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
+      void participantService
+        .BroadcastModerationEvent(roomName, {
+          Action: action,
+          RequestedBy: user.Name ?? user.Email ?? 'The host',
+        })
+        .catch(() => undefined);
     }
   }
 

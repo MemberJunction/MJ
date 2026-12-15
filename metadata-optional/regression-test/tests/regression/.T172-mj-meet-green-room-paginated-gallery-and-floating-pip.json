@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T172 - MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP",
+    "Description": "Navigate to MJ Meet (http://localhost:4200/app/meet). Open a scheduled meeting lobby and verify the live Green Room (<mj-camera-check> camera preview, speaker selector with Test Speaker chime, blur/virtual background & noise suppression toggles persisted to user settings). Join or open a preview/live room with the paginated gallery toolbar (9/16/25 tiles per page, Prev/Next navigation, Hide Self-View, Hide Non-Video, and Host Spotlight). Switch to another Explorer tab (such as Home or Dashboards) while connected and confirm the global Floating PiP card (<mj-meet-floating-pip>) stays visible with timer, mic/cam toggles, Return, and Leave controls without console or page errors.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to MJ Meet (http://localhost:4200/app/meet). Open a meeting pre-join lobby to verify the live Green Room preview, speaker output selector and Test Speaker action, and background/noise toggles (verifying camera/mic/speaker/effect preferences persist across reload via UserInfoEngine). Enter a room and verify gallery pagination controls (9/16/25 page sizes, Hide Self/Non-Video filters, Host Spotlight). Navigate to a non-Meet Explorer tab while the call remains connected and verify the global Floating PiP mini-player appears and can toggle mic/camera or return to the live call cleanly. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/meet\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"Meeting pre-join lobby renders live <mj-camera-check> preview, speaker output selector + Test Speaker button, and Blur/Virtual BG + Noise Filter controls without any static placeholder camera box\",\n    \"In-room gallery renders pagination controls (9/16/25 page sizes), Hide Self / Hide Non-Video filters, and Host Spotlight indicators\",\n    \"Navigating to another Explorer tab keeps the LiveKit session live and displays the global Floating PiP card with elapsed call timer, mute/cam toggles, Return to Call, and Leave actions without console errors or broken images\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 35
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,mj-meet,livekit,green-room,gallery,floating-pip",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "B45FA695-711C-455F-99BF-746403128EA2"
+  }
+}

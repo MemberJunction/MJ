@@ -30,7 +30,12 @@
     "src/lib/components/livekit-whiteboard-surface.component.ts",
     "src/lib/livekit-room-tile.directive.ts",
     "src/lib/livekit-room.component.ts",
-    "src/lib/livekit-room.component.dom.test.ts"
+    "src/lib/livekit-room.component.dom.test.ts",
+    "src/lib/widgets/meeting-widget-events.ts",
+    "src/lib/widgets/meeting-scheduler-widget.component.ts",
+    "src/lib/widgets/meeting-card-widget.component.ts",
+    "src/lib/widgets/quick-meet-widget.component.ts",
+    "src/lib/widgets/meeting-widgets.l1.dom.test.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }

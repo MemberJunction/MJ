@@ -8,16 +8,20 @@ import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type {
   MJMeetingEntity,
   MJMeetingParticipantEntity,
+  MJMeetingRecordingSegmentEntity,
   MJPhoneNumberEntity,
 } from '@memberjunction/core-entities';
 import {
   MeetingType,
   MeetingParticipantType,
+  MeetingRecordingSegmentType,
   DialInPhoneNumberType,
 } from './meetingTypes.js';
 import {
+  IsMeetingRoomRecordingActive,
   LoadParticipants,
   MapMeetingToType,
+  ResolveMeetingHasPasscode,
 } from './meetingHelpers.js';
 
 export async function ExecuteMyMeetings(
@@ -78,8 +82,12 @@ export async function ExecuteMyMeetings(
 
     const output: MeetingType[] = [];
     for (const m of meetingsResult.Results) {
-      const participants = await LoadParticipants(m.ID, user, provider);
-      output.push(MapMeetingToType(m, participants));
+      const [participants, hasPasscode, isRecording] = await Promise.all([
+        LoadParticipants(m.ID, user, provider),
+        ResolveMeetingHasPasscode(m, provider),
+        IsMeetingRoomRecordingActive(m),
+      ]);
+      output.push(MapMeetingToType(m, participants, { hasPasscode, isRecording }));
     }
     return output;
   } catch (error) {
@@ -120,7 +128,12 @@ export async function ExecuteMeeting(
       return null;
     }
 
-    return MapMeetingToType(meeting, participants);
+    const [hasPasscode, isRecording] = await Promise.all([
+      ResolveMeetingHasPasscode(meeting, provider),
+      IsMeetingRoomRecordingActive(meeting),
+    ]);
+
+    return MapMeetingToType(meeting, participants, { hasPasscode, isRecording });
   } catch (error) {
     LogError(`[MeetingResolver] Meeting query failed: ${error instanceof Error ? error.message : String(error)}`);
     return null;
@@ -167,6 +180,79 @@ export async function ExecuteAvailableDialInPhoneNumbers(
     }));
   } catch (error) {
     LogError(`[MeetingResolver] AvailableDialInPhoneNumbers failed: ${error instanceof Error ? error.message : String(error)}`);
+    return [];
+  }
+}
+
+/**
+ * Lists ordered recording segments (`SegmentIndex ASC`) for a meeting.
+ * Enforces strict Host or unbanned MeetingParticipant authorization in addition to database RLS.
+ */
+export async function ExecuteMeetingRecordingSegments(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  meetingID: string,
+): Promise<MeetingRecordingSegmentType[]> {
+  try {
+    const trimmedID = meetingID.trim();
+    if (!trimmedID) {
+      return [];
+    }
+    const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
+    const escapedID = EscapeSQLString(trimmedID);
+
+    const meetingRes = await rv.RunView<MJMeetingEntity>(
+      {
+        EntityName: 'MJ: Meetings',
+        ExtraFilter: `ID = '${escapedID}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!meetingRes.Success || !meetingRes.Results || meetingRes.Results.length === 0) {
+      return [];
+    }
+
+    const meeting = meetingRes.Results[0];
+    const participants = await LoadParticipants(meeting.ID, user, provider);
+    const isHost = UUIDsEqual(meeting.HostUserID, user.ID);
+    const isUnbannedParticipant = participants.some(
+      (p) => p.UserID && UUIDsEqual(p.UserID, user.ID) && !p.BannedAt,
+    );
+    if (!isHost && !isUnbannedParticipant) {
+      return [];
+    }
+
+    const segmentsRes = await rv.RunView<MJMeetingRecordingSegmentEntity>(
+      {
+        EntityName: 'MJ: Meeting Recording Segments',
+        ExtraFilter: `MeetingID = '${escapedID}'`,
+        OrderBy: 'SegmentIndex ASC',
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (!segmentsRes.Success || !segmentsRes.Results) {
+      return [];
+    }
+
+    return segmentsRes.Results.map((seg) => ({
+      ID: seg.ID,
+      MeetingID: seg.MeetingID,
+      FileID: seg.FileID ?? undefined,
+      EgressID: seg.EgressID,
+      SegmentIndex: seg.SegmentIndex,
+      RecordingMode: seg.RecordingMode,
+      Status: seg.Status,
+      StartedAt: seg.StartedAt,
+      EndedAt: seg.EndedAt ?? undefined,
+      DurationSeconds: seg.DurationSeconds ?? undefined,
+      FileSizeBytes: seg.FileSizeBytes ?? undefined,
+      MimeType: seg.MimeType ?? undefined,
+      ErrorMessage: seg.ErrorMessage ?? undefined,
+    }));
+  } catch (error) {
+    LogError(`[MeetingResolver] MeetingRecordingSegments failed: ${error instanceof Error ? error.message : String(error)}`);
     return [];
   }
 }

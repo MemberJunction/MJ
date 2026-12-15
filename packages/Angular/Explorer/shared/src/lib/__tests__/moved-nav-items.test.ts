@@ -13,7 +13,7 @@ import { LogError } from '@memberjunction/core';
 import { BaseApplication, WorkspaceStateManager, CreateDefaultWorkspaceConfiguration } from '@memberjunction/ng-base-application';
 import type { NavItem, WorkspaceTab } from '@memberjunction/ng-base-application';
 import { NavigationService } from '../navigation.service';
-import { FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '../moved-nav-items';
+import { FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '../moved-nav-items';
 import type { MovedNavItem } from '../moved-nav-items';
 
 vi.mock('@angular/core', async (importOriginal) => {
@@ -250,9 +250,61 @@ describe('ResolveMovedNavItem', () => {
     expect(await ResolveMovedNavItem('Data Explorer', 'Dashboards', [DASHBOARDS])).toBeNull();
     expect(await ResolveMovedNavItem('Data Explorer', 'Dashboards', [DATA_EXPLORER])).toBeNull();
   });
+
+  it('resolves FromApplicationRetired moves even when the retired app is excluded from active apps', async () => {
+    const aiApp = application('7ACD423E-F36B-1410-8DAC-00021F8B792E', 'AI', [
+      navItem('Overview', 'AIMonitorResource', true),
+      navItem('Feedback', 'ConversationFeedbackResource'),
+    ]);
+    const adminApp = application('A0000000-0000-4000-8000-0000000000AD', 'Admin', [
+      navItem('Identity & Access', 'AdminIdentityAccess', true),
+    ]);
+
+    const feedbackMove = await ResolveMovedNavItem('Agent Feedback', 'All Feedback', [aiApp]);
+    expect(feedbackMove?.App).toBe(aiApp);
+    expect(feedbackMove?.Move.ToNavItem).toBe('Feedback');
+
+    const permMove = await ResolveMovedNavItem('Permissions', 'Audit Log', [adminApp]);
+    expect(permMove?.App).toBe(adminApp);
+    expect(permMove?.Move.ToNavItem).toBe('Identity & Access');
+    expect(permMove?.Move.ToQueryParams).toEqual({ section: 'permission-audit' });
+
+    const retiredRoot = ResolveRetiredApplication('realtime-recordings', [
+      application('45869FB3-9BB8-475A-803B-E9F4510CF150', 'Notetaker', [navItem('Studio', 'NotetakerStudioResource', true), navItem('Recordings', 'RealtimeRecordingsDashboard')]),
+    ]);
+    expect(retiredRoot?.App.Name).toBe('Notetaker');
+    expect(retiredRoot?.Move.ToNavItem).toBe('Recordings');
+  });
 });
 
 describe('NavigationService.SwitchToApp for a moved nav item', () => {
+  it("retargets a saved tab and merges ToQueryParams for retired-app entries while keeping user params", async () => {
+    const adminApp = application('A0000000-0000-4000-8000-0000000000AD', 'Admin', [
+      navItem('Identity & Access', 'AdminIdentityAccess', true),
+    ]);
+    const { service, manager } = createService([adminApp]);
+    loadWorkspace(manager, [
+      {
+        id: 'tab-cred-audit',
+        applicationId: '1AC60B62-2CA1-4656-91C5-FDA8B155F17C',
+        title: 'Audit Log',
+        isPinned: false,
+        configuration: {
+          appName: 'Credentials',
+          navItemName: 'Audit Log',
+          driverClass: 'CredentialsAuditResource',
+          queryParams: { range: '7d' },
+        },
+      },
+    ]);
+
+    expect(await service.RetargetMovedNavItemTabs()).toBe(1);
+    const updated = manager.GetTab('tab-cred-audit');
+    expect(updated?.applicationId).toBe(adminApp.ID);
+    expect(updated?.configuration['navItemName']).toBe('Identity & Access');
+    expect(updated?.configuration['queryParams']).toEqual({ section: 'credentials-audit', range: '7d' });
+  });
+
   it("opens the Dashboards app's Library with the same query params when Data Explorer has no Dashboards nav item", async () => {
     const { service, manager, setActiveApp } = createService([DATA_EXPLORER, DASHBOARDS]);
 

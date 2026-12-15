@@ -39,6 +39,11 @@
           "type": "boolean",
           "required": false,
           "description": "Override global sorting setting for this column"
+        },
+        "sortOrder": {
+          "type": "'ascend' | 'descend'",
+          "required": false,
+          "description": "Optional controlled sort direction for this column"
         }
       }
     },
@@ -252,6 +257,12 @@
       "name": "exportLabel",
       "type": "string",
       "description": "Name of the grid in the export menu and the file name (`<exportLabel>_<YYYY-MM-DD>.csv`). Defaults to entityName, then 'Data'. Set it when the entity name is not what the user calls the table, or to tell two grids of the same entity apart.",
+      "required": false
+    },
+    {
+      "name": "exportGetRows",
+      "type": "function",
+      "description": "Optional async override callback supplying the full export dataset (e.g., all rows matching extraFilter rather than only the visible page).",
       "required": false
     }
   ],

@@ -32,6 +32,28 @@
           }
         </span>
         <span class="lk-room__header-right">
+          @if (ShowDiagnostics && IsConnected) {
+            <mj-livekit-diagnostics-drawer
+              [Stats]="ConnectionStats"
+              [Expanded]="DiagnosticsOpen"
+              [NoiseFilterBackend]="State.NoiseFilterBackend ?? 'none'"
+              [E2EEEnabled]="State.E2EEEnabled"
+              (ExpandedChange)="OnDiagnosticsExpandedChange($event)"
+              (RefreshRequested)="RefreshConnectionStats()"
+            ></mj-livekit-diagnostics-drawer>
+          }
+          @if (EnableShortcuts) {
+            <button
+              type="button"
+              class="lk-room__help-btn"
+              data-testid="shortcuts-help-btn"
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              (click)="OnToggleShortcutsHelp()"
+            >
+              <i class="fa-solid fa-keyboard" aria-hidden="true"></i>
+            </button>
+          }
           @if (ShowAgentState && AgentParticipant) {
             <mj-agent-state [State]="AgentState" [AgentName]="AgentParticipant.DisplayName"></mj-agent-state>
           }
@@ -40,6 +62,68 @@
           }
         </span>
       </header>
+    }
+
+    @if (State.E2EEEnabled && ShowE2EEBanner && !E2EEBannerDismissed) {
+      <div class="lk-room__e2ee-banner" role="status" data-testid="e2ee-disclosure-banner">
+        <span class="lk-room__e2ee-banner-text">
+          <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+          End-to-end encryption active — server-side recording, transcription, and AI agent participation are disabled in this room.
+        </span>
+        <button
+          type="button"
+          class="lk-room__banner-close"
+          aria-label="Dismiss encryption notice"
+          title="Dismiss"
+          (click)="E2EEBannerDismissed = true"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+
+    @if (HotSwapToast) {
+      <div class="lk-room__hotswap-toast" role="status" data-testid="device-hotswap-toast">
+        <span><i class="fa-solid fa-headset" aria-hidden="true"></i> {{ HotSwapToast }}</span>
+        <button
+          type="button"
+          class="lk-room__banner-close"
+          aria-label="Dismiss device notice"
+          title="Dismiss"
+          (click)="OnDismissHotSwapToast()"
+        >
+          <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+        </button>
+      </div>
+    }
+
+    @if (State.MutedSpeechDetected && !State.LocalMedia.MicrophoneEnabled) {
+      <div class="lk-room__muted-speech" role="alert" data-testid="muted-speech-alert">
+        <span class="lk-room__muted-speech-text">
+          <i class="fa-solid fa-microphone-slash" aria-hidden="true"></i>
+          {{ MutedSpeechAlertMessage }}
+        </span>
+        <div class="lk-room__muted-speech-actions">
+          <button type="button" mjButton Variant="primary" Size="sm" data-testid="muted-speech-unmute" (click)="OnToggleMicrophone()">
+            Unmute
+          </button>
+          <button
+            type="button"
+            class="lk-room__banner-close"
+            aria-label="Dismiss muted speech alert"
+            title="Dismiss"
+            (click)="OnDismissMutedSpeechAlert()"
+          >
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </div>
+      </div>
+    }
+
+    @if (PushToTalkActive) {
+      <div class="lk-room__ptt-badge" role="status" data-testid="ptt-active-badge">
+        <i class="fa-solid fa-microphone" aria-hidden="true"></i> Push-to-talk active
+      </div>
     }
 
     @if (State.AudioPlaybackBlocked) {
@@ -61,7 +145,9 @@
             mjSharePanel="Whiteboard"
             mjSharePanelIcon="fa-solid fa-chalkboard"
             [AgentName]="AgentParticipant?.DisplayName || 'Agent'"
+            [SavingArtifact]="SavingWhiteboardArtifact"
             (BoardChanged)="onWhiteboardChanged($event)"
+            (SaveArtifact)="SaveWhiteboardArtifact.emit($event)"
           ></mj-livekit-whiteboard-surface>
         } @else {
           @if (Layout === "split") {
@@ -104,9 +190,88 @@
               </div>
             }
           } @else {
-            <div class="lk-room__grid" [attr.data-count]="DisplayParticipants.length">
-              @for (p of DisplayParticipants; track p.Identity) {
-                <div class="lk-room__grid-tile">
+            @if (EnableGalleryToolbar && AllParticipants.length > 0) {
+              <div class="lk-room__gallery-bar" data-testid="lk-gallery-toolbar">
+                <div class="lk-room__gallery-controls">
+                  <label class="lk-room__gallery-size">
+                    <span>Tiles</span>
+                    <select
+                      class="lk-room__gallery-select"
+                      data-testid="lk-gallery-page-size"
+                      [ngModel]="GalleryPageSize"
+                      (ngModelChange)="OnGalleryPageSizeChange($event)"
+                    >
+                      @for (size of GalleryPageSizeOptions; track size) {
+                        <option [ngValue]="size">{{ size }}</option>
+                      }
+                    </select>
+                  </label>
+                  @if (ShowSelfView) {
+                    <button
+                      type="button"
+                      mjButton
+                      [Variant]="SelfViewHidden ? 'primary' : 'outline'"
+                      Size="sm"
+                      data-testid="lk-filter-hide-self"
+                      (click)="SelfViewHidden ? OnShowSelfView() : OnHideSelfView()"
+                    >
+                      {{ SelfViewHidden ? 'Show self' : 'Hide self' }}
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    mjButton
+                    [Variant]="HideNonVideo ? 'primary' : 'outline'"
+                    Size="sm"
+                    data-testid="lk-filter-hide-non-video"
+                    (click)="OnToggleHideNonVideo()"
+                  >
+                    {{ HideNonVideo ? 'Show non-video' : 'Hide non-video' }}
+                  </button>
+                  @if (GalleryResult.SpotlightIdentity; as spotlightId) {
+                    <span class="lk-room__spotlight-badge" data-testid="lk-host-spotlight-badge">
+                      <i class="fa-solid fa-star" aria-hidden="true"></i>
+                      <span>Spotlight: {{ spotlightId }}</span>
+                      @if (IsHost && State.HostSpotlightIdentity) {
+                        <button type="button" mjButton Variant="flat" Size="sm" (click)="OnSetHostSpotlight(null)">Clear</button>
+                      }
+                    </span>
+                  }
+                </div>
+                @if (GalleryResult.TotalPages > 1) {
+                  <div class="lk-room__gallery-pager" data-testid="lk-gallery-pagination">
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      data-testid="lk-gallery-prev"
+                      [disabled]="!GalleryResult.HasPrev"
+                      (click)="OnGalleryPrevPage()"
+                    >
+                      Prev
+                    </button>
+                    <span class="lk-room__gallery-page" data-testid="lk-gallery-page-indicator">
+                      {{ GalleryResult.PageIndex + 1 }} / {{ GalleryResult.TotalPages }}
+                    </span>
+                    <button
+                      type="button"
+                      mjButton
+                      Variant="outline"
+                      Size="sm"
+                      data-testid="lk-gallery-next"
+                      [disabled]="!GalleryResult.HasNext"
+                      (click)="OnGalleryNextPage()"
+                    >
+                      Next
+                    </button>
+                  </div>
+                }
+              </div>
+            }
+            <div class="lk-room__grid" [attr.data-count]="PaginatedGridParticipants.length" [attr.data-page-size]="GalleryResult.PageSize">
+              @for (p of PaginatedGridParticipants; track p.Identity) {
+                <div class="lk-room__grid-tile" [class.lk-room__grid-tile--spotlight]="GalleryResult.SpotlightIdentity === p.Identity">
                   <ng-container [ngTemplateOutlet]="participantTile" [ngTemplateOutletContext]="{ $implicit: p, Place: 'grid' }"></ng-container>
                 </div>
               } @empty {
@@ -154,13 +319,48 @@
             (Retry)="Connect()"
           ></mj-connection-overlay>
         }
+
+        @if (FloatingReactions.length > 0) {
+          <div class="lk-room__reactions-overlay" aria-live="polite" aria-label="Live reactions" data-testid="floating-reactions">
+            @for (rx of FloatingReactions; track rx.EventId) {
+              <div class="lk-room__reaction-burst" role="status">
+                <span class="lk-room__reaction-emoji" aria-hidden="true">{{ rx.Emoji }}</span>
+                <span class="lk-room__reaction-sender">{{ rx.SenderDisplayName ?? rx.SenderIdentity }}</span>
+              </div>
+            }
+          </div>
+        }
+
+        @if (ShowCaptions && (CaptionsOpen || CaptionsEnabled)) {
+          <div class="lk-room__captions-dock">
+            <mj-livekit-captions-panel
+              [Captions]="CaptionSegments"
+              [Enabled]="CaptionsEnabled"
+              [TranscriptID]="TranscriptID"
+              [CaptionsFileID]="CaptionsFileID"
+              [IsFinalizing]="CaptionsFinalizing"
+              (ToggleCaptions)="OnToggleCaptions($event)"
+              (Close)="CaptionsOpen = false"
+            ></mj-livekit-captions-panel>
+          </div>
+        }
       </section>
 
       @if (SidePanel === "chat" && ShowChat) {
         <aside class="lk-room__panel">
           <mj-livekit-chat-panel
             [Messages]="ChatMessages"
-            (Send)="onSendChat($event)"
+            [Participants]="AllParticipants"
+            [ChatPolicy]="ChatPolicy"
+            [CanSendChat]="CanSendChat"
+            [EnableFileUploads]="EnableFileUploads"
+            [ShowVisionUpload]="ShowAgentVisionControl"
+            [PendingAttachments]="PendingChatAttachments"
+            (SendComposed)="OnSendComposedChat($event)"
+            (React)="OnChatReact($event)"
+            (FileSelected)="ChatFileSelected.emit($event)"
+            (VisionFileSelected)="OnUploadVisionAttachment($event)"
+            (DownloadAttachment)="ChatAttachmentDownload.emit($event)"
             (Retry)="OnRetryChat($event)"
             (Close)="onToggleChat()"
           ></mj-livekit-chat-panel>
@@ -168,7 +368,15 @@
       }
       @if (SidePanel === "participants" && ShowParticipantsPanel) {
         <aside class="lk-room__panel">
-          <mj-livekit-participants-panel [Participants]="AllParticipants" (Close)="onToggleParticipants()"></mj-livekit-participants-panel>
+          <mj-livekit-participants-panel
+            [Participants]="AllParticipants"
+            [RaisedHands]="RaisedHandsQueue"
+            [LocalIdentity]="State.Local?.Identity ?? null"
+            [IsHost]="IsHost"
+            (LowerHand)="OnLowerHand($event)"
+            (LowerAllHands)="OnLowerAllHands()"
+            (Close)="onToggleParticipants()"
+          ></mj-livekit-participants-panel>
         </aside>
       }
     </div>
@@ -194,6 +402,12 @@
           [EnableRecordingControl]="ShowRecordingControl"
           [IsRecording]="IsRecording"
           [EnableLayoutSwitcher]="EnableLayoutSwitcher"
+          [EnableHandRaiseControl]="ShowHandRaiseControl"
+          [HandRaised]="LocalHandRaised"
+          [RaisedHandCount]="RaisedHandsQueue.length"
+          [EnableReactionsControl]="ShowReactions"
+          [EnableCaptionsToggle]="ShowCaptions"
+          [CaptionsOpen]="CaptionsOpen"
           [EnableWhiteboard]="ShowWhiteboard"
           [WhiteboardActive]="WhiteboardActive"
           [ShowAgentVision]="ShowAgentVisionControl"
@@ -209,6 +423,9 @@
           (ToggleParticipants)="onToggleParticipants()"
           (ToggleLayoutMenu)="onToggleLayoutMenu()"
           (ToggleRecording)="onToggleRecording()"
+          (ToggleHandRaise)="OnToggleHandRaise()"
+          (SendReaction)="OnSendReaction($event)"
+          (ToggleCaptions)="CaptionsOpen = !CaptionsOpen"
           (ToggleWhiteboard)="onToggleWhiteboard()"
           (ToggleAgentVision)="AgentVisionChange.emit($event)"
           (Leave)="Leave()"
@@ -250,6 +467,8 @@
         }
       </footer>
     }
+
+    <mj-livekit-shortcuts-overlay [Open]="ShortcutHelpOpen" (Close)="ShortcutHelpOpen = false"></mj-livekit-shortcuts-overlay>
   </div>
 }
 

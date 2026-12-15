@@ -17,7 +17,7 @@ import {
   ResolveCalendarFields,
   ShiftAnchor,
   StartOfWeek,
-} from '../lib/view-types/renderers/calendar-placement';
+} from '@memberjunction/viewing-core';
 
 const START: CalendarField = { Name: 'StartsAt', DateOnly: false };
 const END: CalendarField = { Name: 'EndsAt', DateOnly: false };

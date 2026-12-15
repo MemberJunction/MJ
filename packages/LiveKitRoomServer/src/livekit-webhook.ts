@@ -9,14 +9,38 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { WebhookReceiver } from 'livekit-server-sdk';
+import { EgressStatus, WebhookReceiver } from 'livekit-server-sdk';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP, LIVEKIT_SIP_ATTRIBUTES } from './livekit-sip-service';
 import { RoomAudioPlayer } from './room-audio/room-audio-player';
 
+/** Reduced egress metadata extracted from a verified LiveKit webhook payload. */
+export interface WebhookEgressInfo {
+  /** LiveKit egress job ID (`egressInfo.egressId`). */
+  EgressID: string;
+  /** Room name associated with the egress job. */
+  RoomName: string;
+  /** Numeric LiveKit `EgressStatus` enum value. */
+  Status: number;
+  /** True when the egress completed without error (`EgressStatus.EGRESS_COMPLETE` or error-free `egress_ended`). */
+  IsCompleted: boolean;
+  /** True when the egress failed, aborted, hit limits, or reported a non-empty error string. */
+  IsFailed: boolean;
+  /** Best-effort storage location/object key reported in `fileResults[0]` or `file`. */
+  OutputLocation?: string;
+  /** File size in bytes when present in the webhook payload. */
+  OutputSizeBytes?: number;
+  /** Recording duration in milliseconds when present in the webhook payload. */
+  OutputDurationMs?: number;
+  /** Error text from `egressInfo.error` when the egress failed. */
+  Error?: string;
+}
+
 /** A LiveKit webhook event reduced to what MJ looks at. */
 export interface LiveKitRoomWebhookEvent {
-  /** The event name, e.g. `participant_joined`. */
+  /** Unique webhook event ID (`id`), when provided by LiveKit, for replay/idempotency deduplication. */
+  EventID?: string;
+  /** The event name, e.g. `participant_joined`, `egress_ended`, `room_finished`. */
   Event: string;
   RoomName: string;
   ParticipantIdentity: string;
@@ -28,15 +52,64 @@ export interface LiveKitRoomWebhookEvent {
   DialedNumber?: string;
   /** LiveKit's call id, for a SIP participant. */
   SipCallID?: string;
+  /** Reduced egress payload when the webhook carries `egressInfo`. */
+  Egress?: WebhookEgressInfo;
+}
+
+/** Structural shape of `egressInfo` inside LiveKit SDK `WebhookEvent`. */
+export interface WebhookEgressPayloadLike {
+  egressId?: string;
+  roomName?: string;
+  status?: number;
+  error?: string;
+  file?: { filename?: string; location?: string; size?: number | bigint; duration?: number | bigint };
+  fileResults?: Array<{ filename?: string; location?: string; size?: number | bigint; duration?: number | bigint }>;
 }
 
 /** The part of the SDK receiver the parser uses (so tests inject a fake). */
 export interface WebhookReceiverLike {
   receive(body: string, authHeader?: string): Promise<{
+    id?: string;
     event: string;
     room?: { name: string };
     participant?: { identity: string; kind: number; attributes: { [key: string]: string } };
+    egressInfo?: WebhookEgressPayloadLike;
   }>;
+}
+
+/** Divisor converting LiveKit protobuf nanosecond durations into integer milliseconds. */
+const NANOSECONDS_PER_MILLISECOND = 1_000_000;
+
+function extractEgressInfo(egressInfo: WebhookEgressPayloadLike | undefined, fallbackRoomName: string): WebhookEgressInfo | undefined {
+  if (!egressInfo?.egressId) {
+    return undefined;
+  }
+  const primaryFile = egressInfo.fileResults?.[0] ?? egressInfo.file;
+  const outputLocation = primaryFile?.location || primaryFile?.filename || undefined;
+  const rawSize = primaryFile?.size != null ? Number(primaryFile.size) : undefined;
+  const rawDurationNs = primaryFile?.duration != null ? Number(primaryFile.duration) : undefined;
+  const status = Number(egressInfo.status ?? 0);
+  const errorText = egressInfo.error ? String(egressInfo.error) : undefined;
+  const isFailed =
+    Boolean(errorText) ||
+    status === EgressStatus.EGRESS_FAILED ||
+    status === EgressStatus.EGRESS_ABORTED ||
+    status === EgressStatus.EGRESS_LIMIT_REACHED;
+  const isCompleted = !isFailed && status === EgressStatus.EGRESS_COMPLETE;
+
+  return {
+    EgressID: egressInfo.egressId,
+    RoomName: egressInfo.roomName ?? fallbackRoomName,
+    Status: status,
+    IsCompleted: isCompleted,
+    IsFailed: isFailed,
+    ...(outputLocation ? { OutputLocation: outputLocation } : {}),
+    ...(rawSize !== undefined && Number.isFinite(rawSize) ? { OutputSizeBytes: rawSize } : {}),
+    ...(rawDurationNs !== undefined && Number.isFinite(rawDurationNs)
+      ? { OutputDurationMs: Math.round(rawDurationNs / NANOSECONDS_PER_MILLISECOND) }
+      : {}),
+    ...(errorText ? { Error: errorText } : {}),
+  };
 }
 
 /** Verifies and parses LiveKit webhooks. */
@@ -77,11 +150,13 @@ export class LiveKitWebhookParser {
     const participant = event.participant;
     const isSip = participant?.kind === LIVEKIT_PARTICIPANT_KIND_SIP;
     const attributes = participant?.attributes ?? {};
-    const roomName = event.room?.name ?? '';
+    const roomName = event.room?.name ?? event.egressInfo?.roomName ?? '';
     if (event.event === 'room_finished' && roomName) {
       void RoomAudioPlayer.Instance.StopAllInRoom(roomName);
     }
+    const egress = extractEgressInfo(event.egressInfo, roomName);
     return {
+      ...(event.id ? { EventID: event.id } : {}),
       Event: event.event,
       RoomName: roomName,
       ParticipantIdentity: participant?.identity ?? '',
@@ -89,6 +164,7 @@ export class LiveKitWebhookParser {
       CallerNumber: isSip ? (attributes[LIVEKIT_SIP_ATTRIBUTES.CallerNumber] ?? attributes['sipPhoneNumber']) : undefined,
       DialedNumber: isSip ? (attributes[LIVEKIT_SIP_ATTRIBUTES.DialedNumber] ?? attributes['sipTrunkPhoneNumber']) : undefined,
       SipCallID: isSip ? (attributes[LIVEKIT_SIP_ATTRIBUTES.CallID] ?? attributes['sipCallId']) : undefined,
+      ...(egress ? { Egress: egress } : {}),
     };
   }
 }

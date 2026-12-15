@@ -13,11 +13,13 @@ import {
   WorkspaceTab,
   AppAccessResult,
   NavItem,
-  NOTETAKER_APPLICATION_ID
+  NOTETAKER_APPLICATION_ID,
+  MEET_APPLICATION_ID,
+  MeetActiveSessionService
 } from '@memberjunction/ng-base-application';
 import { Metadata, EntityInfo, LogStatus, LogError, StartupManager, CompositeKey, EncodeNewRecordValuesForURL, IsNewEntityRecordUrlId, NEW_ENTITY_RECORD_URL_ID, NEW_RECORD_VALUES_QUERY_PARAM, RecordUrlMatchesTab, ResourceUrlsEquivalent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, uuidv4 , UUIDsEqual } from '@memberjunction/global';
-import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem } from '@memberjunction/ng-shared';
+import { EventCodes, NavigationService, SharedService, SYSTEM_APP_ID, TitleService, DeveloperModeService, ThemeService, HomeAppPinService, ActivityService, ActivityItem, SetRecordOpenStyle, RecordOpenStyle, IsRecordsRegionTab, IsRecordsTabConfiguration, NormalizeRecordIdForMatch, FormatEntityRecordDisplayTitle, ResolveRecordTabDisplayTitle, FORM_MODE_QUERY_PARAM, ReadStandardFormQuery, FindMovedNavItem, FindMovedNavItemApp, ResolveMovedNavItem, ResolveRetiredApplication } from '@memberjunction/ng-shared';
 import { StartupValidationService } from '../services/startup-validation.service';
 import { LazyModuleRegistry } from '../services/lazy-module-registry';
 import { CONVERSATIONS_LAZY_CHUNK_ID } from '../resource-wrappers/conversations-lazy-config';
@@ -112,6 +114,56 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       return;
     }
     await this.OnAppSwitch(NOTETAKER_APPLICATION_ID);
+  }
+
+  /** Optional singleton tracking an active live Meet LiveKit call across Explorer navigation. */
+  private readonly meetActiveSession = inject(MeetActiveSessionService, { optional: true });
+
+  /** True when the user is currently viewing the active MJ Meet call workspace tab. */
+  public get IsViewingMeetCallTab(): boolean {
+    if (this.IsViewingSystemTab) {
+      return false;
+    }
+    const activeCall = this.meetActiveSession?.Current;
+    const targetAppId = MEET_APPLICATION_ID;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    if (config?.activeTabId && Array.isArray(config.tabs)) {
+      const activeTab = config.tabs.find((t) => t.id === config.activeTabId);
+      if (activeTab && activeCall) {
+        const driverMatches = activeTab.configuration?.['driverClass'] === activeCall.SourceDriverClass;
+        if (driverMatches) {
+          return true;
+        }
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+      if (activeTab) {
+        return UUIDsEqual(activeTab.applicationId, targetAppId) && !IsRecordsRegionTab(activeTab.configuration);
+      }
+    }
+    return Boolean(this.ActiveApp && UUIDsEqual(this.ActiveApp.ID, targetAppId));
+  }
+
+  /** Switches directly back to the tab hosting the currently active MJ Meet call. */
+  public async OnReturnToMeetCall(): Promise<void> {
+    const activeCall = this.meetActiveSession?.Current;
+    const config = this.workspaceManager?.GetConfiguration?.();
+    const existingTab = config?.tabs?.find((t) => {
+      if (IsRecordsRegionTab(t.configuration)) {
+        return false;
+      }
+      if (activeCall?.SourceDriverClass && t.configuration?.['driverClass'] === activeCall.SourceDriverClass) {
+        return true;
+      }
+      return UUIDsEqual(t.applicationId, MEET_APPLICATION_ID);
+    });
+    if (existingTab) {
+      if (!this.ActiveApp || !UUIDsEqual(this.ActiveApp.ID, existingTab.applicationId)) {
+        await this.appManager.SetActiveApp(existingTab.applicationId);
+      }
+      this.workspaceManager.SetActiveTab(existingTab.id);
+      return;
+    }
+    await this.OnAppSwitch(MEET_APPLICATION_ID);
   }
 
   /** @deprecated Use {@link ActiveApp}. */
@@ -1971,6 +2023,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       if (appNavItemMatch) {
         const appPath = decodeURIComponent(appNavItemMatch[1]);
         const navItemName = decodeURIComponent(appNavItemMatch[2]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -1979,9 +2032,10 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           let navItem = navItems.find(
             item => item.Label?.trim().toLowerCase() === navItemName.trim().toLowerCase()
           );
+          let extraParams: Record<string, string> | undefined;
 
           if (!navItem) {
-            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, this.appManager.GetAllApps());
+            const resolvedMove = await ResolveMovedNavItem(app.Name, navItemName, apps);
             if (resolvedMove) {
               const movedNavItems = await resolvedMove.App.GetNavItems();
               const movedCandidate = movedNavItems.find(
@@ -1990,6 +2044,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               if (movedCandidate) {
                 targetApp = resolvedMove.App;
                 navItem = movedCandidate;
+                extraParams = resolvedMove.Move.ToQueryParams;
               }
             }
           }
@@ -1997,7 +2052,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
           if (navItem) {
             await this.appManager.SetActiveApp(targetApp.ID);
             // Parse query params to pass as configuration
-            const qpObj = this.urlSearchParamsToRecord(queryParams);
+            const qpObj = { ...(extraParams ?? {}), ...this.urlSearchParamsToRecord(queryParams) };
             this.navigationService.OpenNavItem(
               targetApp.ID,
               navItem,
@@ -2020,6 +2075,30 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
               return true;
             }
           }
+        } else {
+          const resolvedMove =
+            (await ResolveMovedNavItem(appPath, navItemName, apps)) ??
+            ResolveRetiredApplication(appPath, apps);
+          if (resolvedMove) {
+            const movedNavItems = await resolvedMove.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolvedMove.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolvedMove.App.ID);
+              const qpObj = {
+                ...(resolvedMove.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolvedMove.App.ID,
+                movedCandidate,
+                resolvedMove.App.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
+          }
         }
         return false;
       }
@@ -2028,6 +2107,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       const appOnlyMatch = urlPath.match(/^\/app\/([^\/]+)$/);
       if (appOnlyMatch) {
         const appPath = decodeURIComponent(appOnlyMatch[1]);
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
 
         if (app) {
@@ -2058,6 +2138,28 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
                 app.ID,
                 defaultNavItem,
                 app.GetColor(),
+                Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
+              );
+              return true;
+            }
+          }
+        } else {
+          const resolved = ResolveRetiredApplication(appPath, apps);
+          if (resolved) {
+            const movedNavItems = await resolved.App.GetNavItems();
+            const movedCandidate = movedNavItems.find(
+              item => item.Label?.trim().toLowerCase() === resolved.Move.ToNavItem.trim().toLowerCase()
+            );
+            if (movedCandidate) {
+              await this.appManager.SetActiveApp(resolved.App.ID);
+              const qpObj = {
+                ...(resolved.Move.ToQueryParams ?? {}),
+                ...this.urlSearchParamsToRecord(queryParams),
+              };
+              this.navigationService.OpenNavItem(
+                resolved.App.ID,
+                movedCandidate,
+                resolved.App.GetColor(),
                 Object.keys(qpObj).length > 0 ? { queryParams: qpObj } : undefined
               );
               return true;
@@ -2209,12 +2311,23 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
 
         if (!tabAppName || !tabNavItemName) return false;
 
-        // Match by app path/name and nav item name (case-insensitive), including moved nav items
+        // Match by app path/name and nav item name (case-insensitive), including moved & retired-app nav items
+        const apps = this.appManager.GetAllApps();
         const app = this.appManager.GetAppByPath(appPath) || this.appManager.GetAppByName(appPath);
-        if (!app) return false;
+        if (!app) {
+          const movedRetired = FindMovedNavItem(appPath, navItemName);
+          const movedRetiredApp = movedRetired?.FromApplicationRetired
+            ? FindMovedNavItemApp(movedRetired, apps)
+            : undefined;
+          if (!movedRetired || !movedRetiredApp) return false;
+          const matchesTargetApp =
+            tabAppName.toLowerCase() === movedRetiredApp.Name.toLowerCase() ||
+            UUIDsEqual(tab.applicationId, movedRetiredApp.ID);
+          return matchesTargetApp && tabNavItemName.toLowerCase() === movedRetired.ToNavItem.toLowerCase();
+        }
 
         const moved = FindMovedNavItem(app.Name, navItemName);
-        const movedApp = moved ? FindMovedNavItemApp(moved, this.appManager.GetAllApps()) : undefined;
+        const movedApp = moved ? FindMovedNavItemApp(moved, apps) : undefined;
 
         const appMatches =
           tabAppName.toLowerCase() === app.Name.toLowerCase() ||

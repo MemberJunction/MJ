@@ -24,6 +24,7 @@ export const MEETING_PROVIDER_IDS = Object.freeze({
     ZOOM: '4F9E3C12-7A4D-4B8E-91C5-2E8A6D104F01',
     MICROSOFT_TEAMS: '8B2C5E41-3D9A-4F62-A7E1-5C4B9E207A02',
     GOOGLE_MEET: 'D17A9B34-6E2F-4C18-8B53-9F1E4A308C03',
+    MJ_MEET: '712FBDAC-8F21-4AE8-98D8-4A5510418037',
 } as const);
 
 export type MeetingProviderID = (typeof MEETING_PROVIDER_IDS)[keyof typeof MEETING_PROVIDER_IDS];
@@ -35,6 +36,7 @@ export const MEETING_PROVIDER_CODES = Object.freeze({
     ZOOM: 'Zoom',
     TEAMS: 'Teams',
     GOOGLE_MEET: 'GoogleMeet',
+    MJ_MEET: 'MJMeet',
 } as const);
 
 export type MeetingProviderCode = (typeof MEETING_PROVIDER_CODES)[keyof typeof MEETING_PROVIDER_CODES];

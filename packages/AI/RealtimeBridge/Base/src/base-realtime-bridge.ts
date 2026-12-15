@@ -4,6 +4,12 @@ import { BridgeCapabilityNotSupportedError } from './capability-errors';
 import { BridgeAvatarFailure, BridgeMediaFrame, BridgeMediaTrackKind, BridgeParticipantInfo, BridgeVideoSourceEnd } from './media-tracks';
 import { IBridgeMeetingControlsEventSource } from './channel-plane';
 
+/** Allowed value types inside a bridge session {@link BridgeConfiguration} map. */
+export type BridgeConfigurationValue = string | number | boolean | object | null | undefined;
+
+/** Strongly-typed key/value configuration map passed from the engine to bridge drivers. */
+export type BridgeConfiguration = Record<string, BridgeConfigurationValue>;
+
 /**
  * Strongly-typed shape of a bridge provider's `SupportedFeatures` JSON.
  *
@@ -47,12 +53,12 @@ export interface RealtimeBridgeContext {
 
     /**
      * Opaque, provider-specific connection configuration (resolved credential references, region,
-     * bot display name, …) as a parsed JSON object. Typed as a record of unknown values rather
+     * bot display name, …) as a parsed JSON object. Typed as {@link BridgeConfiguration} rather
      * than `any` so it stays inspectable without losing type-safety at the boundary; the driver
      * narrows the fields it understands. Never carries inline secrets — credentials resolve through
      * MJ's credential system upstream and arrive here already resolved or as references.
      */
-    Configuration?: Record<string, unknown>;
+    Configuration?: BridgeConfiguration;
 
     /**
      * The MJ user the bridge session runs as. Every bridge session is owned by a user and fully
@@ -328,6 +334,22 @@ export abstract class BaseRealtimeBridge {
      */
     public GetMeetingControlsEventSource(): IBridgeMeetingControlsEventSource | null {
         return null;
+    }
+
+    /**
+     * Publishes a chat message into the connected bridge room when supported by the driver.
+     * Returns `true` when sent, or `false` by default for non-chat transports.
+     */
+    public async SendChatMessage(_text: string): Promise<boolean> {
+        return false;
+    }
+
+    /**
+     * Advertises the agent participant's conversational state (`idle`, `initializing`, `listening`,
+     * `thinking`, `speaking`) onto the transport when supported. Default no-op.
+     */
+    public async SetAgentState(_state: 'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking'): Promise<void> {
+        // Default: transport does not carry participant state attributes.
     }
 
     // ──────────────────────────────────────────────────────────────────────────────

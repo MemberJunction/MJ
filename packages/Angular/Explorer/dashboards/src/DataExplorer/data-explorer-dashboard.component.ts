@@ -3,19 +3,23 @@ import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, Input, 
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
 import { takeUntil, debounceTime } from 'rxjs/operators';
-import { BaseDashboard, NavigationService, GetDeletedRecordFromEvent, RecordIdentityMatches, NormalizeRecordIdForMatch } from '@memberjunction/ng-shared';
+import {
+  BaseDashboard,
+  NavigationService,
+  GetDeletedRecordFromEvent,
+  RecordIdentityMatches,
+  NormalizeRecordIdForMatch,
+  ReadUserJsonSetting,
+  WriteUserJsonSettingDebounced,
+  FlushPendingUserJsonSetting,
+} from '@memberjunction/ng-shared';
 import type { DeletedRecordRef } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, EntityInfo, RunView, EntityFieldTSType, ApplicationInfo, LogError } from '@memberjunction/core';
-// CompositeKey is used via buildCompositeKey from ng-entity-viewer
-import { MJApplicationEntityEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
-import {
-  CreateLiveSheetHelperForProvider,
-  type LiveSheetToolResult,
-} from '@memberjunction/ng-artifacts';
+import { IndexByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { CompositeKey, EntityInfo, EntityFieldTSType, LogError, RunView } from '@memberjunction/core';
+import { MJUserViewCategoryEntity, MJUserViewEntityExtended, ResourceData, UserInfoEngine, UserViewEngine } from '@memberjunction/core-entities';
 import {
   RecordSelectedEvent,
   RecordOpenedEvent,
@@ -25,17 +29,61 @@ import {
   NavigateToRelatedEvent,
   ViewWorkspaceComponent,
   ViewRelatedRecordNavigation,
-  buildCompositeKey,
-  buildPkString
+  ViewTypeEngine,
+  type WorkspaceFavoriteViewToggledEvent,
 } from '@memberjunction/ng-entity-viewer';
-import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
+import {
+  DATA_EXPLORER_LAYOUT_PREFS_KEY,
+  DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
+  DataExplorerLayoutPrefsV1,
+  NormalizeDataExplorerLayoutPrefs,
+  buildCompositeKey,
+  buildPkString,
+} from '@memberjunction/viewing-core';
 import { ExplorerStateService } from './services/explorer-state.service';
-import { DataExplorerState, DataExplorerFilter, BreadcrumbItem, DataExplorerDeepLink, RecentRecordAccess, FavoriteRecord, AppEntityGroup, DataExplorerViewMode } from './models/explorer-state.interface';
+import { DataExplorerState, DataExplorerFilter, BreadcrumbItem, DataExplorerDeepLink, RecentRecordAccess, FavoriteRecord, AppEntityGroup } from './models/explorer-state.interface';
 import { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
 import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal } from '@memberjunction/global';
-import { buildDataExplorerAgentContext, isValidViewMode, isValidEntityBrowserMode, AppGroupSummary, entityDisplayName, resolveEntityByName, resolveRecordSelection, RecordSelectionRequest } from './data-explorer-agent-context';
-import { validateStringParam, validateEnumParam, validateNonNegativeNumberParam, VALID_ENTITY_BROWSER_MODES_FOR_VALIDATION } from '../shared/agent-tool-validation';
+import { BuildDashboardAgentContextFromLiveState, GetAvailableViewModesForEntity } from './data-explorer-agent-context';
+import { BuildDataExplorerAgentTools, DataExplorerAgentToolHost } from './data-explorer-agent-tools';
+import {
+  BuildAppEntityGroupsFromApplications,
+  ComputeUniqueRecentRecordEntities,
+  FilterAppEntityGroups,
+  FilterFlatEntitiesList,
+  FilterRecentRecordsList,
+  FormatRelativeTimeLabel,
+  UniqueRecentRecordEntity,
+} from './data-explorer-home.helper';
+import {
+  ApplyDeepLinkToDashboard,
+  ApplyUrlStateToDashboard,
+  BuildDeepLinkFromQueryParams,
+  BuildQueryParamsFromExplorerState,
+  BuildStubRecordFromKeySegment,
+  DataExplorerUrlStateHost,
+  FilterExplorerEntities,
+  FormatEntityIconClass,
+  IsSameSelectedViewId,
+  LoadApplicationEntityIDs,
+  MatchesExplorerRecordKey,
+  ResolveRecordDisplayName,
+} from './data-explorer-navigation.helper';
 import { DASHBOARDS_LIBRARY_NAV_ITEM, EnsureDashboardsApp } from '../shared/dashboards-app.helpers';
+import {
+  BuildSavedViewCardModels,
+  BuildViewTypeNameLookup,
+  ComputeSavedViewScopeCounts,
+  CountSavedViewsByEntity,
+  ExplorerRailMode,
+  ReadExplorerRailModeFromUserSettings,
+  ReadPinnedViewIdsFromUserSettings,
+  SavedViewCardModel,
+  SavedViewScope,
+  SaveExplorerRailModeToUserSettings,
+  SavePinnedViewIdsToUserSettings,
+  SelectHomeSpotlightViews,
+} from './views-library/user-views-library.helper';
 
 /**
  * Default server-side page size used by the inner entity viewer when {@link viewerConfig}
@@ -71,7 +119,7 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 @RegisterClass(BaseDashboard, 'DataExplorer')
 export class DataExplorerDashboardComponent extends BaseDashboard implements OnInit, OnDestroy, AfterViewInit {
   protected override destroy$ = new Subject<void>();
-  private metadata = this.ProviderToUse;
+  private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
   private inputsInitialized = false;
   private _entityFilter: DataExplorerFilter | null = null;
@@ -79,26 +127,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Reference to the filter input for keyboard shortcuts */
   @ViewChild('filterInput') FilterInputRef: ElementRef<HTMLInputElement> | undefined;
 
-  /** @deprecated Use {@link FilterInputRef}. */
-  get filterInputRef(): ElementRef<HTMLInputElement> | undefined {
-    return this.FilterInputRef;
-  }
-  /** @deprecated Use {@link FilterInputRef}. */
-  set filterInputRef(value: ElementRef<HTMLInputElement> | undefined) {
-    this.FilterInputRef = value;
-  }
-
   /** Reference to the view workspace (owns view CRUD + the inner data renderer) */
   @ViewChild(ViewWorkspaceComponent) ViewWorkspaceRef: ViewWorkspaceComponent | undefined;
-
-  /** @deprecated Use {@link ViewWorkspaceRef}. */
-  get viewWorkspaceRef(): ViewWorkspaceComponent | undefined {
-    return this.ViewWorkspaceRef;
-  }
-  /** @deprecated Use {@link ViewWorkspaceRef}. */
-  set viewWorkspaceRef(value: ViewWorkspaceComponent | undefined) {
-    this.ViewWorkspaceRef = value;
-  }
 
   /**
    * Optional filter to constrain which entities are shown in the explorer.
@@ -114,107 +144,54 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get EntityFilter(): DataExplorerFilter | null {
     return this._entityFilter;
   }
-
   /** @deprecated Use {@link EntityFilter}. */
-  @Input() set entityFilter(value: DataExplorerFilter | null) {
-    this.EntityFilter = value;
-  }
+  @Input() get entityFilter(): DataExplorerFilter | null { return this.EntityFilter; }
   /** @deprecated Use {@link EntityFilter}. */
-  get entityFilter(): DataExplorerFilter | null {
-    return this.EntityFilter;
-  }
+  set entityFilter(value: DataExplorerFilter | null) { this.EntityFilter = value; }
 
-  /**
-   * Optional deep link to navigate to a specific entity/record on load.
-   * Parsed from URL query parameters (e.g., ?entity=Users&record=123)
-   */
+  /** Optional deep link to navigate to a specific entity/record on load. */
   @Input() DeepLink: DataExplorerDeepLink | null = null;
-
   /** @deprecated Use {@link DeepLink}. */
-  @Input() set deepLink(value: DataExplorerDeepLink | null) {
-    this.DeepLink = value;
-  }
+  @Input() get deepLink(): DataExplorerDeepLink | null { return this.DeepLink; }
   /** @deprecated Use {@link DeepLink}. */
-  get deepLink(): DataExplorerDeepLink | null {
-    return this.DeepLink;
-  }
+  set deepLink(value: DataExplorerDeepLink | null) { this.DeepLink = value; }
 
-  /**
-   * Optional context name to display in the header instead of "Data Explorer".
-   * Use this to customize the explorer for specific applications (e.g., "CRM", "Association Demo").
-   */
+  /** Optional context name to display in the header instead of "Data Explorer". */
   @Input() ContextName: string | null = null;
-
   /** @deprecated Use {@link ContextName}. */
-  @Input() set contextName(value: string | null) {
-    this.ContextName = value;
-  }
+  @Input() get contextName(): string | null { return this.ContextName; }
   /** @deprecated Use {@link ContextName}. */
-  get contextName(): string | null {
-    return this.ContextName;
-  }
+  set contextName(value: string | null) { this.ContextName = value; }
 
-  /**
-   * Optional context icon (Font Awesome class) to display in the header.
-   * Use this alongside contextName for a fully customized header (e.g., "fa-solid fa-users" for CRM).
-   */
+  /** Optional context icon (Font Awesome class) to display in the header. */
   @Input() ContextIcon: string | null = null;
-
   /** @deprecated Use {@link ContextIcon}. */
-  @Input() set contextIcon(value: string | null) {
-    this.ContextIcon = value;
-  }
+  @Input() get contextIcon(): string | null { return this.ContextIcon; }
   /** @deprecated Use {@link ContextIcon}. */
-  get contextIcon(): string | null {
-    return this.ContextIcon;
-  }
+  set contextIcon(value: string | null) { this.ContextIcon = value; }
 
-  /**
-   * Initial query params forwarded from the resource wrapper.
-   * On hard refresh, the shell delivers params to the wrapper (which has Data.Configuration.queryParams),
-   * not to this inner dashboard component. This input bridges that gap.
-   */
+  /** Initial query params forwarded from the resource wrapper. */
   @Input() InitialQueryParams: Record<string, string> = {};
-
   /** @deprecated Use {@link InitialQueryParams}. */
-  @Input() set initialQueryParams(value: Record<string, string>) {
-    this.InitialQueryParams = value;
-  }
+  @Input() get initialQueryParams(): Record<string, string> { return this.InitialQueryParams; }
   /** @deprecated Use {@link InitialQueryParams}. */
-  get initialQueryParams(): Record<string, string> {
-    return this.InitialQueryParams;
-  }
+  set initialQueryParams(value: Record<string, string>) { this.InitialQueryParams = value; }
 
-  /**
-   * Emitted when the display title should change (entity selected, record opened, etc.)
-   */
+  /** Emitted when the display title should change (entity selected, record opened, etc.) */
   @Output() DisplayNameChanged = new EventEmitter<string>();
 
-  // State
   public State: DataExplorerState;
-
   /** @deprecated Use {@link State}. */
-  public get state(): DataExplorerState {
-    return this.State;
-  }
+  get state(): DataExplorerState { return this.State; }
   /** @deprecated Use {@link State}. */
-  public set state(value: DataExplorerState) {
-    this.State = value;
-  }
+  set state(value: DataExplorerState) { this.State = value; }
 
-  // Entity data - all entities available to the user
   private allEntities: EntityInfo[] = [];
-  // Filtered entities based on entityFilter
   public Entities: EntityInfo[] = [];
-
   /** @deprecated Use {@link Entities}. */
-  public get entities(): EntityInfo[] {
-    return this.Entities;
-  }
+  get entities(): EntityInfo[] { return this.Entities; }
   /** @deprecated Use {@link Entities}. */
-  public set entities(value: EntityInfo[]) {
-    this.Entities = value;
-  }
+  set entities(value: EntityInfo[]) { this.Entities = value; }
 
   private entitiesIndexSource: EntityInfo[] | null = null;
   private entitiesIndex = new UUIDMap<EntityInfo>();
@@ -230,198 +207,81 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
     return this.entitiesIndex;
   }
-  // Application entity groups for the home view (Concept D)
   public AppEntityGroups: AppEntityGroup[] = [];
+  /** @deprecated Use {@link AppEntityGroups}. */
+  get appEntityGroups(): AppEntityGroup[] { return this.AppEntityGroups; }
+  /** @deprecated Use {@link AppEntityGroups}. */
+  set appEntityGroups(value: AppEntityGroup[]) { this.AppEntityGroups = value; }
 
-  /** @deprecated Use {@link AppEntityGroups}. */
-  public get appEntityGroups(): AppEntityGroup[] {
-    return this.AppEntityGroups;
-  }
-  /** @deprecated Use {@link AppEntityGroups}. */
-  public set appEntityGroups(value: AppEntityGroup[]) {
-    this.AppEntityGroups = value;
-  }
-  // Entity IDs for the current application (loaded when applicationId filter is set)
   private applicationEntityIds: Set<string> = new Set();
   public SelectedEntity: EntityInfo | null = null;
 
-  /** @deprecated Use {@link SelectedEntity}. */
-  public get selectedEntity(): EntityInfo | null {
-    return this.SelectedEntity;
-  }
-  /** @deprecated Use {@link SelectedEntity}. */
-  public set selectedEntity(value: EntityInfo | null) {
-    this.SelectedEntity = value;
-  }
-
-  // Record counts (updated by mj-entity-viewer)
   public totalRecordCount = 0;
   public FilteredRecordCount = 0;
-
-  /** @deprecated Use {@link FilteredRecordCount}. */
-  public get filteredRecordCount() {
-    return this.FilteredRecordCount;
-  }
-  /** @deprecated Use {@link FilteredRecordCount}. */
-  public set filteredRecordCount(value) {
-    this.FilteredRecordCount = value;
-  }
-
-  // Selected record for detail panel
   public SelectedRecord: Record<string, unknown> | null = null;
-
-  /** @deprecated Use {@link SelectedRecord}. */
-  public get selectedRecord(): Record<string, unknown> | null {
-    return this.SelectedRecord;
-  }
-  /** @deprecated Use {@link SelectedRecord}. */
-  public set selectedRecord(value: Record<string, unknown> | null) {
-    this.SelectedRecord = value;
-  }
-  // Entity info for the detail panel (may differ from selectedEntity when viewing FK/related records)
   public DetailPanelEntity: EntityInfo | null = null;
-
-  /** @deprecated Use {@link DetailPanelEntity}. */
-  public get detailPanelEntity(): EntityInfo | null {
-    return this.DetailPanelEntity;
-  }
-  /** @deprecated Use {@link DetailPanelEntity}. */
-  public set detailPanelEntity(value: EntityInfo | null) {
-    this.DetailPanelEntity = value;
-  }
-  // Currently loaded records from mj-entity-viewer (for back/forward navigation lookup)
   private loadedRecords: Record<string, unknown>[] = [];
-
-  // Currently selected view entity (for view data loading)
   public SelectedViewEntity: MJUserViewEntityExtended | null = null;
 
-  /**
-   * Optional semantic name of an alternate base view selected via deep link (`?abv=<Name>`)
-   * when no saved view is active.
-   */
+  /** Semantic name of an alternate base view selected via deep link (`?abv=<Name>`). */
   public SelectedAlternateBaseView: string | null = null;
 
-  /** @deprecated Use {@link SelectedViewEntity}. */
-  public get selectedViewEntity(): MJUserViewEntityExtended | null {
-    return this.SelectedViewEntity;
-  }
-  /** @deprecated Use {@link SelectedViewEntity}. */
-  public set selectedViewEntity(value: MJUserViewEntityExtended | null) {
-    this.SelectedViewEntity = value;
-  }
-
-  // Live filter text (what the user sees in the input, updates immediately)
   public LiveFilterText: string = '';
-
-  /** @deprecated Use {@link LiveFilterText}. */
-  public get liveFilterText(): string {
-    return this.LiveFilterText;
-  }
-  /** @deprecated Use {@link LiveFilterText}. */
-  public set liveFilterText(value: string) {
-    this.LiveFilterText = value;
-  }
-  // Debounced filter text (synced with mj-entity-viewer, updates after delay)
   public DebouncedFilterText: string = '';
-
-  /** @deprecated Use {@link DebouncedFilterText}. */
-  public get debouncedFilterText(): string {
-    return this.DebouncedFilterText;
-  }
-  /** @deprecated Use {@link DebouncedFilterText}. */
-  public set debouncedFilterText(value: string) {
-    this.DebouncedFilterText = value;
-  }
   private filterInput$ = new Subject<string>();
-
-  // Entity filter text for home screen
   public EntityFilterText: string = '';
-
   /** @deprecated Use {@link EntityFilterText}. */
-  public get entityFilterText(): string {
-    return this.EntityFilterText;
-  }
+  get entityFilterText(): string { return this.EntityFilterText; }
   /** @deprecated Use {@link EntityFilterText}. */
-  public set entityFilterText(value: string) {
-    this.EntityFilterText = value;
-  }
+  set entityFilterText(value: string) { this.EntityFilterText = value; }
 
-  // Breadcrumbs for navigation display
   public Breadcrumbs: BreadcrumbItem[] = [];
-
-  /** @deprecated Use {@link Breadcrumbs}. */
-  public get breadcrumbs(): BreadcrumbItem[] {
-    return this.Breadcrumbs;
-  }
-  /** @deprecated Use {@link Breadcrumbs}. */
-  public set breadcrumbs(value: BreadcrumbItem[]) {
-    this.Breadcrumbs = value;
-  }
-
-  // Loading state for entities
   public IsLoadingEntities: boolean = true;
-
-  /** @deprecated Use {@link IsLoadingEntities}. */
-  public get isLoadingEntities(): boolean {
-    return this.IsLoadingEntities;
-  }
-  /** @deprecated Use {@link IsLoadingEntities}. */
-  public set isLoadingEntities(value: boolean) {
-    this.IsLoadingEntities = value;
-  }
-
-  // Recent records from User Record Logs
+  /**
+   * True while initial metadata, user settings, entity list, and deep-link URL state (`?entity=&viewId=`)
+   * are still resolving in `ngOnInit`. Prevents flashing the Home entity browser before a deep-linked
+   * view mounts.
+   */
+  public IsBootstrapping: boolean = true;
+  /** Centered loading text displayed while {@link IsBootstrapping} is true. */
+  public BootstrapLoadingText: string = 'Loading Data Explorer...';
   public RecentRecords: RecentRecordAccess[] = [];
-
-  /** @deprecated Use {@link RecentRecords}. */
-  public get recentRecords(): RecentRecordAccess[] {
-    return this.RecentRecords;
-  }
-  /** @deprecated Use {@link RecentRecords}. */
-  public set recentRecords(value: RecentRecordAccess[]) {
-    this.RecentRecords = value;
-  }
-
-  // Timer that refreshes the pre-computed relative-time labels on recentRecords (see refreshRecentRecordTimes / NG0100 note)
   private recentTimeRefreshTimer: ReturnType<typeof setInterval> | null = null;
   /** Set in ngOnDestroy so async setup in ngOnInit cannot start timers after tab teardown. */
   private isDestroyed = false;
 
-  // Favorite records from User Favorites (non-entity favorites)
   public FavoriteRecords: FavoriteRecord[] = [];
-
-  /** @deprecated Use {@link FavoriteRecords}. */
-  public get favoriteRecords(): FavoriteRecord[] {
-    return this.FavoriteRecords;
-  }
-  /** @deprecated Use {@link FavoriteRecords}. */
-  public set favoriteRecords(value: FavoriteRecord[]) {
-    this.FavoriteRecords = value;
-  }
-
-  // Loading state for home screen sections
   public IsLoadingRecentRecords: boolean = true;
-
-  /** @deprecated Use {@link IsLoadingRecentRecords}. */
-  public get isLoadingRecentRecords(): boolean {
-    return this.IsLoadingRecentRecords;
-  }
-  /** @deprecated Use {@link IsLoadingRecentRecords}. */
-  public set isLoadingRecentRecords(value: boolean) {
-    this.IsLoadingRecentRecords = value;
-  }
-
-  // Entity filter for recent records (null = show all, string = filter by entityId)
   public RecentRecordsEntityFilter: string | null = null;
 
-  /** @deprecated Use {@link RecentRecordsEntityFilter}. */
-  public get recentRecordsEntityFilter(): string | null {
-    return this.RecentRecordsEntityFilter;
-  }
-  /** @deprecated Use {@link RecentRecordsEntityFilter}. */
-  public set recentRecordsEntityFilter(value: string | null) {
-    this.RecentRecordsEntityFilter = value;
-  }
+  // ========================================
+  // Option A — Command Studio Home & Rail State
+  // ========================================
+
+  /** All accessible saved views enriched with entity, category, view-type, and pin metadata. */
+  public AccessibleSavedViews: SavedViewCardModel[] = [];
+
+  /** Active scope filter for the Command Studio Home "Jump Back In — Saved Views" section. */
+  public HomeViewsScope: SavedViewScope = 'all';
+
+  /** Active tab in the Command Studio Home lower Workbench Activity card. */
+  public HomeWorkbenchTab: 'recentRecords' | 'recentEntities' | 'favoriteRecords' = 'recentRecords';
+
+  /** Current left-rail grouping mode (`apps` | `favs` | `flat`), persisted via `UserInfoEngine`. */
+  public RailMode: ExplorerRailMode = 'apps';
+
+  /** Pinned view IDs persisted via `UserInfoEngine`. */
+  private pinnedViewIds = new UUIDSet();
+
+  /** Cached `EntityID -> saved view count` map for left-rail badges. */
+  public EntityViewCounts: UUIDMap<number> = new UUIDMap<number>();
+
+  /** Cached `UUIDSet` of favorited entity IDs for O(1) left-rail star lookups. */
+  private favoriteEntityIdsCache: UUIDSet = new UUIDSet();
+  private favoriteEntityIdsSig = '';
+
+  /** Loaded `MJ: User View Categories` for resolving saved view category names. */
+  private viewCategories: MJUserViewCategoryEntity[] = [];
 
   /** User setting that records the dismissal of the "Dashboards moved" banner. */
   private static readonly DASHBOARDS_MOVED_KEY = 'DataExplorer.DashboardsMovedBanner';
@@ -455,110 +315,55 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   get FilteredAppEntityGroups(): AppEntityGroup[] {
     const filterText = this.EntityFilterText.toLowerCase().trim();
     const showFavoritesOnly = this.State.homeViewMode === 'favorites';
+    const favoriteEntities = this.State.favoriteEntities ?? [];
     const expandedSig = this.AppEntityGroups.map(g => `${g.applicationId}:${g.isExpanded ? 1 : 0}:${g.entities.length}`).join('|');
-    const favSig = showFavoritesOnly ? this.State.favoriteEntities.map(f => f.entityId).join(',') : '';
+    const favSig = showFavoritesOnly ? favoriteEntities.map(f => f.entityId).join(',') : '';
     const key = `${filterText}::${showFavoritesOnly ? 1 : 0}::${expandedSig}::${favSig}`;
 
     if (key !== this._filteredAppEntityGroupsKey) {
       this._filteredAppEntityGroupsKey = key;
-      this._filteredAppEntityGroupsCache = this.AppEntityGroups
-        .map(group => this.filterGroupEntities(group, filterText, showFavoritesOnly))
-        .filter(group => group.entities.length > 0);
-    }
-
-    return this._filteredAppEntityGroupsCache;
-  }
-
-  /** @deprecated Use {@link FilteredAppEntityGroups}. */
-  get filteredAppEntityGroups(): AppEntityGroup[] {
-    return this.FilteredAppEntityGroups;
-  }
-
-  /**
-   * Filter a single group's entities by text and favorites mode.
-   * Returns a new group with filtered entities and auto-expansion when searching.
-   */
-  private filterGroupEntities(
-    group: AppEntityGroup,
-    filterText: string,
-    showFavoritesOnly: boolean
-  ): AppEntityGroup {
-    let filtered = group.entities;
-
-    if (showFavoritesOnly) {
-      filtered = filtered.filter(e => this.IsEntityFavorited(e));
-    }
-
-    if (filterText) {
-      filtered = filtered.filter(e =>
-        e.Name.toLowerCase().includes(filterText) ||
-        e.DisplayNameOrName.toLowerCase().includes(filterText) ||
-        (e.Description && e.Description.toLowerCase().includes(filterText))
+      const favIds = new Set(favoriteEntities.map(f => f.entityId));
+      this._filteredAppEntityGroupsCache = FilterAppEntityGroups(
+        this.AppEntityGroups,
+        this.State.homeViewMode,
+        this.EntityFilterText,
+        favIds
       );
     }
 
-    return {
-      ...group,
-      entities: filtered,
-      isExpanded: filterText ? true : group.isExpanded
-    };
+    return this._filteredAppEntityGroupsCache;
   }
 
   private _flatFilteredEntitiesCache: EntityInfo[] = [];
   private _flatFilteredEntitiesSource: EntityInfo[] | null = null;
   private _flatFilteredEntitiesKey = '';
 
-  /**
-   * Get a flat filtered entity list for single-application mode.
-   * Used when entityFilter.applicationId is set, bypassing app grouping.
-   */
+  /** Get a flat filtered entity list for single-application mode. */
   get FlatFilteredEntities(): EntityInfo[] {
     const filterText = this.EntityFilterText.toLowerCase().trim();
     const showFavoritesOnly = this.State.homeViewMode === 'favorites';
-    const favSig = showFavoritesOnly ? this.State.favoriteEntities.map(f => f.entityId).join(',') : '';
+    const favoriteEntities = this.State.favoriteEntities ?? [];
+    const favSig = showFavoritesOnly ? favoriteEntities.map(f => f.entityId).join(',') : '';
     const key = `${filterText}::${showFavoritesOnly ? 1 : 0}::${favSig}`;
 
     if (this._flatFilteredEntitiesSource !== this.Entities || key !== this._flatFilteredEntitiesKey) {
       this._flatFilteredEntitiesSource = this.Entities;
       this._flatFilteredEntitiesKey = key;
-
-      let result = this.Entities;
-      if (showFavoritesOnly) {
-        result = result.filter(e => this.IsEntityFavorited(e));
-      }
-      if (filterText) {
-        result = result.filter(e =>
-          e.Name.toLowerCase().includes(filterText) ||
-          e.DisplayNameOrName.toLowerCase().includes(filterText) ||
-          (e.Description && e.Description.toLowerCase().includes(filterText))
-        );
-      }
-      this._flatFilteredEntitiesCache = result;
+      const favIds = new Set(favoriteEntities.map(f => f.entityId));
+      const allOrMatched = FilterFlatEntitiesList(
+        this.Entities,
+        this.State.homeViewMode,
+        this.EntityFilterText,
+        favIds,
+        this.EntityFilter ?? { applicationId: '__flat__' }
+      );
+      this._flatFilteredEntitiesCache = allOrMatched;
     }
 
     return this._flatFilteredEntitiesCache;
   }
 
-  /** @deprecated Use {@link FlatFilteredEntities}. */
-  get flatFilteredEntities(): EntityInfo[] {
-    return this.FlatFilteredEntities;
-  }
-
-  /**
-   * Count of DISTINCT entities matching the current filters (across all groups, or the flat
-   * list in single-application mode).
-   *
-   * Distinct is the whole point. `buildAppEntityGroups` deliberately assigns an entity to
-   * EVERY application it belongs to, so summing `group.entities.length` counts a
-   * multi-application entity once per application. On a stock install that made the header
-   * read "2195 entities" while the sibling label eight lines up the page read
-   * "2134 entities available" — two counts of the same set, on the same screen, differing by
-   * the number of multi-app memberships. Neither number was wrong for what it measured; they
-   * were measuring different things while claiming the same words.
-   *
-   * Both labels now count entities. Membership totals, if ever wanted, belong in a label that
-   * says "memberships".
-   */
+  /** Count of DISTINCT entities matching the current filters. */
   get FilteredEntityCount(): number {
     if (this.EntityFilter?.applicationId) {
       return this.FlatFilteredEntities.length;
@@ -571,32 +376,65 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
     return distinct.size;
   }
-
   /** @deprecated Use {@link FilteredEntityCount}. */
-  get filteredEntityCount(): number {
-    return this.FilteredEntityCount;
-  }
+  get filteredEntityCount(): number { return this.FilteredEntityCount; }
 
   /** No-results message for the entity list (echoes the filter text). */
   get NoEntityResultsMessage(): string {
     return `Nothing matches "${this.EntityFilterText}".`;
   }
 
-  /**
-   * Count of applications that have at least one visible entity
-   */
+  /** Count of applications that have at least one visible entity */
   get ApplicationCount(): number {
     return this.AppEntityGroups.filter(g => g.entities.length > 0).length;
   }
-
   /** @deprecated Use {@link ApplicationCount}. */
-  get applicationCount(): number {
-    return this.ApplicationCount;
+  get applicationCount(): number { return this.ApplicationCount; }
+
+  /** Distinct schema count across visible entities for the Command Studio KPI strip. */
+  public get SchemaCount(): number {
+    const schemas = new Set<string>();
+    for (const entity of this.Entities) {
+      if (entity.SchemaName) {
+        schemas.add(entity.SchemaName.toLowerCase());
+      }
+    }
+    return schemas.size;
   }
 
-  /**
-   * Get recent entities for home screen display (max 5)
-   */
+  /** Saved view cards featured on Command Studio Home (filtered by {@link HomeViewsScope}). */
+  public get HomeSpotlightViews(): SavedViewCardModel[] {
+    return SelectHomeSpotlightViews(this.AccessibleSavedViews, this.HomeViewsScope);
+  }
+
+  /** Pinned saved views surfaced in the persistent left rail. */
+  public get RailPinnedViews(): SavedViewCardModel[] {
+    return this.AccessibleSavedViews.filter(v => v.IsPinned);
+  }
+
+  /** Scope counts across accessible saved views (All / Mine / Shared / Favorites). */
+  public get SavedViewCounts() {
+    return ComputeSavedViewScopeCounts(this.AccessibleSavedViews);
+  }
+
+  /** O(1) UUIDSet of favorited entity IDs passed to `<mj-explorer-navigation-panel>`. */
+  public get FavoriteEntityIdSet(): UUIDSet {
+    const favs = this.State.favoriteEntities ?? [];
+    const sig = favs.map(f => f.entityId).join(',');
+    if (sig !== this.favoriteEntityIdsSig) {
+      this.favoriteEntityIdsSig = sig;
+      const next = new UUIDSet();
+      for (const fav of favs) {
+        if (fav.entityId) {
+          next.Add(fav.entityId);
+        }
+      }
+      this.favoriteEntityIdsCache = next;
+    }
+    return this.favoriteEntityIdsCache;
+  }
+
+  /** Get recent entities for home screen display (max 5) */
   get RecentEntities(): EntityInfo[] {
     return this.State.recentEntityAccesses
       .slice(0, 5)
@@ -604,142 +442,64 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       .filter((e): e is EntityInfo => e !== undefined);
   }
 
-  /** @deprecated Use {@link RecentEntities}. */
-  get recentEntities(): EntityInfo[] {
-    return this.RecentEntities;
-  }
-
-  /**
-   * Get favorite entities for home screen display
-   */
+  /** Get favorite entities for home screen display */
   get FavoriteEntities(): EntityInfo[] {
     return this.State.favoriteEntities
       .map(f => this.entitiesByID.Get(f.entityId))
       .filter((e): e is EntityInfo => e !== undefined);
   }
 
-  /** @deprecated Use {@link FavoriteEntities}. */
-  get favoriteEntities(): EntityInfo[] {
-    return this.FavoriteEntities;
-  }
-
-  /**
-   * Recent records limited to 3 for the quick access panel
-   */
+  /** Recent records limited to 3 for the quick access panel */
   get QuickAccessRecentRecords(): RecentRecordAccess[] {
     return this.RecentRecords.slice(0, 3);
   }
 
-  /** @deprecated Use {@link QuickAccessRecentRecords}. */
-  get quickAccessRecentRecords(): RecentRecordAccess[] {
-    return this.QuickAccessRecentRecords;
-  }
-
-  /**
-   * Recent entities limited to 3 for the quick access panel
-   */
+  /** Recent entities limited to 3 for the quick access panel */
   get QuickAccessRecentEntities(): EntityInfo[] {
     return this.RecentEntities.slice(0, 3);
   }
 
-  /** @deprecated Use {@link QuickAccessRecentEntities}. */
-  get quickAccessRecentEntities(): EntityInfo[] {
-    return this.QuickAccessRecentEntities;
-  }
-
-  /**
-   * Favorite records limited to 3 for the quick access panel
-   */
+  /** Favorite records limited to 3 for the quick access panel */
   get QuickAccessFavoriteRecords(): FavoriteRecord[] {
     return this.FavoriteRecords.slice(0, 3);
   }
 
-  /** @deprecated Use {@link QuickAccessFavoriteRecords}. */
-  get quickAccessFavoriteRecords(): FavoriteRecord[] {
-    return this.QuickAccessFavoriteRecords;
-  }
-
-  /**
-   * Check if a quick access section is expanded
-   */
+  /** Check if a quick access section is expanded */
   public IsQuickAccessSectionExpanded(sectionId: string): boolean {
     return this.State.quickAccessSections[sectionId] !== false;
   }
 
-  /** @deprecated Use {@link IsQuickAccessSectionExpanded}. */
-  public isQuickAccessSectionExpanded(sectionId: string): boolean {
-    return this.IsQuickAccessSectionExpanded(sectionId);
-  }
-
-  private _uniqueRecentRecordEntitiesCache: { entityId: string; entityName: string; icon: string; count: number }[] = [];
+  private _uniqueRecentRecordEntitiesCache: UniqueRecentRecordEntity[] = [];
   private _uniqueRecentRecordEntitiesSource: RecentRecordAccess[] | null = null;
   private _uniqueRecentRecordEntitiesLength = -1;
 
-  /**
-   * Get unique entities from recent records for the filter strip.
-   * Returns up to 5 entities, sorted by frequency in the recent records.
-   */
-  get UniqueRecentRecordEntities(): { entityId: string; entityName: string; icon: string; count: number }[] {
+  /** Get unique entities from recent records for the filter strip (up to 5). */
+  get UniqueRecentRecordEntities(): UniqueRecentRecordEntity[] {
     if (
       this._uniqueRecentRecordEntitiesSource !== this.RecentRecords ||
       this._uniqueRecentRecordEntitiesLength !== this.RecentRecords.length
     ) {
       this._uniqueRecentRecordEntitiesSource = this.RecentRecords;
       this._uniqueRecentRecordEntitiesLength = this.RecentRecords.length;
-
-      const entityCounts = new Map<string, { entityId: string; entityName: string; count: number }>();
-
-      for (const record of this.RecentRecords) {
-        const existing = entityCounts.get(record.entityId);
-        if (existing) {
-          existing.count++;
-        } else {
-          entityCounts.set(record.entityId, {
-            entityId: record.entityId,
-            entityName: record.entityName,
-            count: 1
-          });
-        }
-      }
-
-      // Convert to array, sort by count (descending), take first 5
-      this._uniqueRecentRecordEntitiesCache = Array.from(entityCounts.values())
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 5)
-        .map(e => ({
-          ...e,
-          icon: this.GetEntityIconById(e.entityId)
-        }));
+      this._uniqueRecentRecordEntitiesCache = ComputeUniqueRecentRecordEntities(
+        this.RecentRecords,
+        (entityId) => this.GetEntityIconById(entityId)
+      ).slice(0, 5);
     }
 
     return this._uniqueRecentRecordEntitiesCache;
   }
 
-  /** @deprecated Use {@link UniqueRecentRecordEntities}. */
-  get uniqueRecentRecordEntities(): { entityId: string; entityName: string; icon: string; count: number }[] {
-    return this.UniqueRecentRecordEntities;
-  }
-
-  /**
-   * Check if we should show the entity filter strip for recent records.
-   * Only show when there are 2+ unique entities.
-   */
+  /** Check if we should show the entity filter strip for recent records (2+ unique entities). */
   get ShowRecentRecordsEntityFilter(): boolean {
     return this.UniqueRecentRecordEntities.length >= 2;
-  }
-
-  /** @deprecated Use {@link ShowRecentRecordsEntityFilter}. */
-  get showRecentRecordsEntityFilter(): boolean {
-    return this.ShowRecentRecordsEntityFilter;
   }
 
   private _filteredRecentRecordsCache: RecentRecordAccess[] = [];
   private _filteredRecentRecordsSource: RecentRecordAccess[] | null = null;
   private _filteredRecentRecordsFilter: string | null = null;
 
-  /**
-   * Get filtered recent records based on entity filter.
-   */
+  /** Get filtered recent records based on entity filter. */
   get FilteredRecentRecords(): RecentRecordAccess[] {
     if (!this.RecentRecordsEntityFilter) {
       return this.RecentRecords;
@@ -750,77 +510,39 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     ) {
       this._filteredRecentRecordsSource = this.RecentRecords;
       this._filteredRecentRecordsFilter = this.RecentRecordsEntityFilter;
-      this._filteredRecentRecordsCache = this.RecentRecords.filter(r => r.entityId === this.RecentRecordsEntityFilter);
+      this._filteredRecentRecordsCache = FilterRecentRecordsList(
+        this.RecentRecords,
+        this.RecentRecordsEntityFilter
+      );
     }
     return this._filteredRecentRecordsCache;
   }
 
-  /** @deprecated Use {@link FilteredRecentRecords}. */
-  get filteredRecentRecords(): RecentRecordAccess[] {
-    return this.FilteredRecentRecords;
-  }
-
-  /**
-   * Set the entity filter for recent records
-   */
+  /** Set the entity filter for recent records */
   public SetRecentRecordsEntityFilter(entityId: string | null): void {
     this.RecentRecordsEntityFilter = entityId;
   }
 
-  /** @deprecated Use {@link SetRecentRecordsEntityFilter}. */
-  public setRecentRecordsEntityFilter(entityId: string | null): void {
-    return this.SetRecentRecordsEntityFilter(entityId);
-  }
-
-  /**
-   * Get the display title for the header.
-   * Priority: contextName > entityFilter.applicationName > "Data Explorer"
-   */
+  /** Display title for the header: ContextName > applicationName > "Data Explorer". */
   get DisplayTitle(): string {
     return this.ContextName || this.EntityFilter?.applicationName || 'Data Explorer';
   }
 
-  /** @deprecated Use {@link DisplayTitle}. */
-  get displayTitle(): string {
-    return this.DisplayTitle;
-  }
-
-  /**
-   * Get the display icon for the header (when at home level).
-   * Returns contextIcon if provided, otherwise null.
-   */
+  /** Display icon for the header when at home level. */
   get DisplayIcon(): string | null {
     return this.ContextIcon;
   }
 
-  /** @deprecated Use {@link DisplayIcon}. */
-  get displayIcon(): string | null {
-    return this.DisplayIcon;
-  }
-
-  /**
-   * Configuration for mj-entity-viewer composite component
-   * Hides the built-in header since we have a custom header in the dashboard
-   * Uses server-side pagination with 100 records per page (default)
-   */
+  /** Configuration for mj-entity-viewer composite component. */
   public ViewerConfig: Partial<EntityViewerConfig> = {
-    showFilter: false,        // We have our own filter in the dashboard header
-    showViewModeToggle: true,  // Use the viewer's metadata-driven view-type dropdown (no legacy header toggle)
-    showRecordCount: false,   // We show count in the dashboard header
-    showPagination: true,     // Show the pagination UI with "Load More" button
-    serverSideFiltering: true, // Use RunView's UserSearchString for filtering
-    serverSideSorting: true,  // Use RunView's OrderBy for sorting
+    showFilter: false,
+    showViewModeToggle: true,
+    showRecordCount: false,
+    showPagination: true,
+    serverSideFiltering: true,
+    serverSideSorting: true,
     height: '100%'
   };
-
-  /** @deprecated Use {@link ViewerConfig}. */
-  public get viewerConfig(): Partial<EntityViewerConfig> {
-    return this.ViewerConfig;
-  }
-  /** @deprecated Use {@link ViewerConfig}. */
-  public set viewerConfig(value: Partial<EntityViewerConfig>) {
-    this.ViewerConfig = value;
-  }
 
   constructor(
     public StateService: ExplorerStateService,
@@ -832,26 +554,34 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.State = this.StateService.CurrentState;
   }
 
-  /** @deprecated Use {@link StateService}. */
-  public get stateService(): ExplorerStateService {
-    return this.StateService;
-  }
-  /** @deprecated Use {@link StateService}. */
-  public set stateService(value: ExplorerStateService) {
-    this.StateService = value;
-  }
-
   async ngOnInit(): Promise<void> {
     this.inputsInitialized = true;
     super.ngOnInit();
     // Wired before the async setup below, so a delete during a slow load isn't missed.
     this.listenForRecordDeletes();
+
+    // Determine loading copy synchronously before the first await so deep-link reloads show "Loading view..."
+    const initialWrapperParams = this.InitialQueryParams && Object.keys(this.InitialQueryParams).length > 0
+      ? this.InitialQueryParams
+      : null;
+    const initialOwnParams = this.GetQueryParams();
+    const initialRawParams = initialWrapperParams || (Object.keys(initialOwnParams).length > 0 ? initialOwnParams : {});
+    if (initialRawParams['viewId'] || this.DeepLink?.viewId) {
+      this.BootstrapLoadingText = 'Loading view...';
+    } else if (initialRawParams['entity'] || this.DeepLink?.entity) {
+      this.BootstrapLoadingText = 'Loading data...';
+    } else {
+      this.BootstrapLoadingText = 'Loading Data Explorer...';
+    }
+
     try {
     // Ensure UserInfoEngine is configured before we try to access user settings
     // This prevents race conditions where we try to load default view settings
     // before the user settings have been loaded from the server
     await UserInfoEngine.Instance.Config(false);
     this.dashboardsMovedBannerOpen = !this.isDashboardsMovedBannerDismissed();
+    this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
+    this.RailMode = ReadExplorerRailModeFromUserSettings();
 
     // Read initial query params — prefer params forwarded from the resource wrapper
     // (which has Data.Configuration.queryParams from the shell), then fall back to
@@ -868,6 +598,14 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.StateService.Provider = this.ProviderToUse;
     await this.StateService.setContext(this.EntityFilter);
     this.State = this.StateService.CurrentState;
+    const layoutPrefs = ReadUserJsonSetting(
+      DATA_EXPLORER_LAYOUT_PREFS_KEY,
+      DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
+      NormalizeDataExplorerLayoutPrefs
+    );
+    this.State.navigationPanelWidth = layoutPrefs.navWidth;
+    this.State.navigationPanelCollapsed = layoutPrefs.navCollapsed;
+    this.State.detailPanelWidth = layoutPrefs.detailWidth;
 
     // User search text starts empty - it's separate from smart filter
     this.LiveFilterText = '';
@@ -876,6 +614,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // Load available entities (async to support applicationId filter)
     // Pass urlState so we don't restore persisted entity if URL specifies one
     await this.loadEntities(urlState);
+
+    // Load accessible saved views for Command Studio Home & Left Rail (non-blocking if engine fails)
+    void this.loadAccessibleSavedViews();
 
     // Apply URL state after entities are loaded
     if (urlState) {
@@ -998,6 +739,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       // Never let a setup failure hang the app loading screen — log it and still signal completion.
       console.error('[DataExplorer] ngOnInit setup failed (signaling load complete anyway):', err);
     } finally {
+      this.IsBootstrapping = false;
+      if (!this.isDestroyed) {
+        this.cdr.detectChanges();
+      }
       // ALWAYS notify load complete — the loading screen waits on this; a thrown/awaited error before
       // it would otherwise hang the screen forever on a direct-URL (deep-link) refresh.
       this.NotifyLoadComplete();
@@ -1019,197 +764,26 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   // AI AGENT CONTEXT & CLIENT TOOLS
   // ========================================
 
-  /**
-   * Publish the current Data Explorer state to the AI agent via NavigationService.
-   *
-   * When an entity is selected this reports the record-browsing surface
-   * (SelectedEntityName, ViewMode, ActiveViewId, FilterText, Total/Filtered record
-   * counts, SelectedRecordName, DetailPanelOpen). At the home level it instead reports
-   * the entity-browsing surface (HomeViewMode, EntitySearchText, VisibleEntityCount).
-   * The shaping lives in the pure {@link buildDataExplorerAgentContext} helper so it
-   * stays unit-testable. Called on init and on every state change.
-   */
+  /** Publish the current Data Explorer state to the AI agent via NavigationService. */
   private publishAgentContext(): void {
-    const accessibleViews = this.getAccessibleViewsForSelectedEntity();
-    const gridState = this.ViewWorkspaceRef?.GetGridState() ?? null;
-    const context = buildDataExplorerAgentContext({
-      SelectedEntityName: this.SelectedEntity?.Name ?? null,
-      ViewMode: this.State.viewMode,
-      AvailableViewTypes: this.getAvailableViewTypesForSelectedEntity(),
-      ActiveViewId: this.State.selectedViewId,
-      ActiveViewName: this.resolveActiveViewName(accessibleViews),
-      AvailableViewNames: accessibleViews.map(v => v.Name),
-      VisibleColumnNames: this.getVisibleColumnNames(),
-      FilterText: this.DebouncedFilterText,
+    const context = BuildDashboardAgentContextFromLiveState({
+      SelectedEntity: this.SelectedEntity,
+      Provider: this.ProviderToUse,
+      State: this.State,
+      SelectedViewEntity: this.SelectedViewEntity,
+      DebouncedFilterText: this.DebouncedFilterText,
       TotalRecordCount: this.totalRecordCount,
       FilteredRecordCount: this.FilteredRecordCount,
-      PageSize: this.getEffectivePageSize(),
-      CurrentPage: gridState?.CurrentPage ?? null,
-      TotalPages: gridState?.TotalPages ?? null,
-      SortColumn: gridState?.Sort?.field ?? null,
-      SortDirection: this.normalizeSortDirection(gridState?.Sort?.direction ?? null),
-      RelatedEntityNames: this.getRelatedEntityNames(),
-      SelectedRecordName: this.State.selectedRecordName,
-      DetailPanelOpen: this.State.detailPanelOpen,
-      VisibleRecordNames: this.getVisibleRecordNames(),
-      LoadedRecordCount: this.loadedRecords.length,
-      HomeViewMode: this.State.homeViewMode,
-      EntitySearchText: this.EntityFilterText,
-      VisibleEntityCount: this.FilteredEntityCount,
-      FavoriteEntityCount: this.State.favoriteEntities.length,
-      // Publish the DISPLAY names the user sees on the entity cards (the "MJ: " prefix
-      // stripped / DisplayName), so the agent passes back what the user actually says.
-      AvailableEntityNames: this.Entities.map(e => entityDisplayName(e.Name, e.DisplayName)),
-      AppGroups: this.getAgentAppGroupSummaries(),
+      PageSize: this.ViewerConfig.pageSize ?? DATA_EXPLORER_DEFAULT_PAGE_SIZE,
+      GridState: this.ViewWorkspaceRef?.GetGridState() ?? null,
+      LoadedRecords: this.loadedRecords,
+      EntityFilterText: this.EntityFilterText,
+      FilteredEntityCount: this.FilteredEntityCount,
+      Entities: this.Entities,
+      IncludeAppGroups: !this.EntityFilter?.applicationId,
+      FilteredAppEntityGroups: this.FilteredAppEntityGroups,
     });
     this.navigationService.SetAgentContext(this, context);
-  }
-
-  /**
-   * Normalize the grid's SortDirection (`'asc' | 'desc' | null`) for the agent context.
-   * The viewer can carry a null direction as "unsorted"; we only report 'asc'/'desc'.
-   */
-  private normalizeSortDirection(dir: 'asc' | 'desc' | null): 'asc' | 'desc' | null {
-    return dir === 'asc' || dir === 'desc' ? dir : null;
-  }
-
-  /**
-   * Names of the entities related to the selected entity, read straight from in-memory
-   * {@link EntityInfo.RelatedEntities} metadata (no lookup). Bounded to a sane number so the
-   * streamed context stays small; the context helper bounds it again. Returns [] at the home level.
-   */
-  private getRelatedEntityNames(): string[] {
-    const entity = this.SelectedEntity;
-    if (!entity) {
-      return [];
-    }
-    const seen = new Set<string>();
-    const names: string[] = [];
-    for (const r of entity.RelatedEntities) {
-      const name = r.RelatedEntity;
-      if (name && !seen.has(name)) {
-        seen.add(name);
-        names.push(name);
-      }
-    }
-    return names;
-  }
-
-  /**
-   * Display values of the records currently loaded in the grid (from {@link loadedRecords}),
-   * in grid order, using the same name-field logic the detail panel / state use
-   * ({@link getRecordDisplayName}). Drives the agent's VisibleRecordNames context and the
-   * SelectRecord tool. Returns [] when no entity is selected or nothing is loaded.
-   */
-  private getVisibleRecordNames(): string[] {
-    if (!this.SelectedEntity || this.loadedRecords.length === 0) {
-      return [];
-    }
-    return this.loadedRecords.map(r => this.getRecordDisplayName(r));
-  }
-
-  /**
-   * Resolve an agent-supplied entity reference to one of the available entities, matching
-   * the way the user names things (display name with the "MJ: " prefix stripped, e.g.
-   * "ML Models" → "MJ: ML Models"). Delegates to the pure {@link resolveEntityByName} helper.
-   */
-  private resolveEntityByName(input: string): EntityInfo | null {
-    return resolveEntityByName(input, this.Entities);
-  }
-
-  /**
-   * The record-view modes the CURRENT entity actually supports. Mirrors the gating in
-   * {@link reconcileViewModeForEntity}: 'grid' and 'cards' are always available; 'timeline'
-   * requires at least one Date field; 'map' requires geocoding support. Returns [] at the
-   * home level. Read straight from in-memory {@link EntityInfo} metadata (no lookup).
-   */
-  private getAvailableViewTypesForSelectedEntity(): DataExplorerViewMode[] {
-    const entity = this.SelectedEntity;
-    if (!entity) {
-      return [];
-    }
-    const modes: DataExplorerViewMode[] = ['grid', 'cards'];
-    if (entity.Fields.some(f => f.TSType === EntityFieldTSType.Date)) {
-      modes.push('timeline');
-    }
-    if (entity.SupportsGeoCoding) {
-      modes.push('map');
-    }
-    return modes;
-  }
-
-  /**
-   * The grid's server-side page size. The dashboard forwards {@link viewerConfig} to the inner
-   * viewer; when it doesn't set `pageSize` the viewer's default (100) applies. We surface that
-   * effective value so the agent can derive total pages from the record counts.
-   */
-  private getEffectivePageSize(): number {
-    return this.ViewerConfig.pageSize ?? DATA_EXPLORER_DEFAULT_PAGE_SIZE;
-  }
-
-  /**
-   * Summaries of the application groups currently shown on the home-screen entity browser
-   * (name, visible-entity count, expanded flag). Reuses the same filtered grouping the UI
-   * renders ({@link filteredAppEntityGroups}), so the agent sees exactly what the user sees.
-   * Returns [] when scoped to a single application (no grouping).
-   */
-  private getAgentAppGroupSummaries(): AppGroupSummary[] {
-    if (this.EntityFilter?.applicationId) {
-      return [];
-    }
-    return this.FilteredAppEntityGroups.map(g => ({
-      Name: g.applicationName,
-      EntityCount: g.entities.length,
-      Expanded: g.isExpanded,
-    }));
-  }
-
-  /**
-   * Saved views accessible to the current user for the selected entity, read from the
-   * already-loaded {@link UserViewEngine} cache (no new RunView). Returns [] at the home
-   * level. The engine's cache is populated lazily elsewhere (e.g. {@link restoreViewFromUrl}
-   * and the view workspace); if it hasn't loaded yet this returns [] and the next state
-   * change re-publishes once it has.
-   */
-  private getAccessibleViewsForSelectedEntity(): MJUserViewEntityExtended[] {
-    if (!this.SelectedEntity) {
-      return [];
-    }
-    return UserViewEngine.Instance.GetAccessibleViewsForEntity(this.SelectedEntity.ID);
-  }
-
-  /**
-   * Resolve the display name for the active view id. Prefers the live
-   * {@link selectedViewEntity}, then the accessible-views list, then the engine cache.
-   */
-  private resolveActiveViewName(accessibleViews: MJUserViewEntityExtended[]): string | null {
-    const activeId = this.State.selectedViewId;
-    if (!activeId) {
-      return null;
-    }
-    if (this.SelectedViewEntity && UUIDsEqual(this.SelectedViewEntity.ID, activeId)) {
-      return this.SelectedViewEntity.Name;
-    }
-    const fromList = accessibleViews.find(v => UUIDsEqual(v.ID, activeId));
-    if (fromList) {
-      return fromList.Name;
-    }
-    return UserViewEngine.Instance.GetViewById(activeId)?.Name ?? null;
-  }
-
-  /**
-   * Column/field names visible in the grid for the selected entity — the entity's
-   * default-in-view fields, read straight from in-memory {@link EntityInfo} metadata
-   * (no lookup). Falls back to all fields when none are flagged for view display.
-   * Returns [] at the home level.
-   */
-  private getVisibleColumnNames(): string[] {
-    if (!this.SelectedEntity) {
-      return [];
-    }
-    const inViewFields = this.SelectedEntity.Fields.filter(f => f.DefaultInView);
-    const fields = inViewFields.length > 0 ? inViewFields : this.SelectedEntity.Fields;
-    return fields.map(f => f.DisplayNameOrName);
   }
 
   /**
@@ -1239,745 +813,88 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       return;
     }
     this.lastRegisteredToolMode = mode;
-    this.navigationService.SetAgentClientTools(this, [
-      ...this.buildCommonTools(),
-      ...(mode === 'home' ? this.buildEntityBrowserTools() : this.buildRecordViewTools()),
-    ]);
-  }
-
-  /** The tool-definition shape the NavigationService accepts. */
-  private buildAgentTool(
-    name: string,
-    description: string,
-    parameterSchema: Record<string, unknown>,
-    handler: (params: Record<string, unknown>) => Promise<unknown>,
-  ): { Name: string; Description: string; ParameterSchema: Record<string, unknown>; Handler: (params: Record<string, unknown>) => Promise<unknown> } {
-    return { Name: name, Description: description, ParameterSchema: parameterSchema, Handler: handler };
-  }
-
-  /**
-   * COMMON tools — available in BOTH modes. Currently just {@link BackToEntityBrowser},
-   * which deselects the current entity and returns to the entity browser (the home screen).
-   */
-  private buildCommonTools(): Array<ReturnType<DataExplorerDashboardComponent['buildAgentTool']>> {
-    return [
-      this.buildAgentTool(
-        'BackToEntityBrowser',
-        'Deselect the current entity and return to the entity browser (home screen) where the user can pick a different entity.',
-        { type: 'object', properties: {} },
-        async () => this.toolBackToEntityBrowser(),
-      ),
-    ];
-  }
-
-  /**
-   * ENTITY-BROWSER tools — only registered at the home level (no entity selected).
-   * Browse/search entities, manage favorites, expand/collapse application groups.
-   */
-  private buildEntityBrowserTools(): Array<ReturnType<DataExplorerDashboardComponent['buildAgentTool']>> {
-    return [
-      this.buildAgentTool(
-        'OpenEntityData',
-        'Open and load data for an entity by its name. Pass the display name the user says (e.g. "AI Models", "ML Models", "Users") exactly as it appears on the entity cards — the tool resolves it even though the full entity name may carry an "MJ: " prefix (e.g. "MJ: ML Models").',
-        { type: 'object', properties: { entityName: { type: 'string' } }, required: ['entityName'] },
-        async (params) => this.toolOpenEntityData(params),
-      ),
-      this.buildAgentTool(
-        'OpenEntity',
-        'Open and load data for an entity by its name (alias of OpenEntityData). Pass the display name the user says (e.g. "AI Models", "ML Models") — the tool resolves the "MJ: " prefix.',
-        { type: 'object', properties: { entityName: { type: 'string' } }, required: ['entityName'] },
-        async (params) => this.toolOpenEntityData(params),
-      ),
-      this.buildAgentTool(
-        'SearchEntities',
-        'Type into the home-screen entity-search box to filter the list of available entities by name/description.',
-        { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
-        async (params) => this.toolSearchEntities(params),
-      ),
-      this.buildAgentTool(
-        'SetEntityBrowserMode',
-        'Switch the home-screen entity browser between showing all entities and favorites only. Valid modes: all, favorites.',
-        { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
-        async (params) => this.toolSetEntityBrowserMode(params),
-      ),
-      this.buildAgentTool(
-        'ToggleEntityFavorite',
-        "Add or remove an entity from the user's favorites by entity name (reversible toggle). Pass the display name the user says (e.g. \"AI Models\") — the tool resolves the \"MJ: \" prefix.",
-        { type: 'object', properties: { entityName: { type: 'string' } }, required: ['entityName'] },
-        async (params) => this.toolToggleEntityFavorite(params),
-      ),
-      this.buildAgentTool(
-        'ExpandAppGroup',
-        'Expand an application group in the home-screen entity browser by its application name (e.g. "AI", "Admin").',
-        { type: 'object', properties: { appName: { type: 'string' } }, required: ['appName'] },
-        async (params) => this.toolSetAppGroupExpanded(params, true),
-      ),
-      this.buildAgentTool(
-        'CollapseAppGroup',
-        'Collapse an application group in the home-screen entity browser by its application name (e.g. "AI", "Admin").',
-        { type: 'object', properties: { appName: { type: 'string' } }, required: ['appName'] },
-        async (params) => this.toolSetAppGroupExpanded(params, false),
-      ),
-    ];
-  }
-
-  /**
-   * RECORD-VIEW tools — only registered when an entity is selected. Views, view types,
-   * filter, sort, paginate, open/create record, navigate-to-related, export, view properties.
-   */
-  private buildRecordViewTools(): Array<ReturnType<DataExplorerDashboardComponent['buildAgentTool']>> {
-    return [
-      this.buildAgentTool(
-        'SelectView',
-        'Select a saved view for the current entity. Accepts either the view name (e.g. "Active Accounts", as listed in AvailableViews) or its view ID.',
-        {
-          type: 'object',
-          properties: {
-            view: { type: 'string', description: 'The view name or view ID to select.' },
-            viewId: { type: 'string', description: 'Deprecated alias for "view" — the view ID.' },
-          },
-        },
-        async (params) => this.toolSelectView(params),
-      ),
-      this.buildAgentTool(
-        'ChangeViewType',
-        'Change the record-view type for the selected entity. Valid types: grid, cards, timeline, map.',
-        { type: 'object', properties: { type: { type: 'string' } }, required: ['type'] },
-        async (params) => this.toolChangeViewType(params),
-      ),
-      this.buildAgentTool(
-        'SetViewMode',
-        'Set the record-view mode (alias of ChangeViewType). Valid modes: grid, cards, timeline, map.',
-        { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] },
-        async (params) => this.toolSetViewMode(params),
-      ),
-      this.buildAgentTool(
-        'FilterRecords',
-        'Set the record filter for the current entity\'s view via smart-filter text (a natural-language or simple search string applied to the grid).',
-        { type: 'object', properties: { filterText: { type: 'string' } }, required: ['filterText'] },
-        async (params) => this.toolFilterRecords(params),
-      ),
-      this.buildAgentTool(
-        'ClearRecordFilter',
-        'Clear the current record filter for the selected entity.',
-        { type: 'object', properties: {} },
-        async () => {
-          this.ClearRecordFilter();
-          return { Success: true };
-        },
-      ),
-      this.buildAgentTool(
-        'SelectRecord',
-        'Select a row in the current view (the equivalent of the user clicking a row): this highlights the row and opens its detail panel. Pick the row by position ("first", "last", or a 1-based index number) OR by name (matches a loaded record\'s display value — see VisibleRecordNames, case-insensitive/contains). Compose with OpenRecord to then open the full form.',
-        {
-          type: 'object',
-          properties: {
-            position: { type: 'string', description: '"first", "last", or a 1-based index (a number is also accepted).' },
-            name: { type: 'string', description: 'A loaded record display value to match (case-insensitive, contains).' },
-          },
-        },
-        async (params) => this.toolSelectRecord(params),
-      ),
-      this.buildAgentTool(
-        'OpenRecord',
-        'Open the currently-selected record in its full record form.',
-        { type: 'object', properties: {} },
-        async () => this.toolOpenSelectedRecord(),
-      ),
-      this.buildAgentTool(
-        'CreateNewRecord',
-        'Open a new-record form for the currently-selected entity.',
-        { type: 'object', properties: {} },
-        async () => this.toolCreateNewRecord(),
-      ),
-      this.buildAgentTool(
-        'NavigateToRelated',
-        'Navigate to a related entity by name (see the RelatedEntities context field), optionally applying a SQL filter to show related records. Pass the display name the user says — the tool resolves the "MJ: " prefix.',
-        {
-          type: 'object',
-          properties: { entityName: { type: 'string' }, filter: { type: 'string' } },
-          required: ['entityName'],
-        },
-        async (params) => this.toolNavigateToRelated(params),
-      ),
-      this.buildAgentTool(
-        'ExportView',
-        'Export the current entity/view\'s records to a file. Optional format: csv, excel, or json (defaults to excel).',
-        { type: 'object', properties: { format: { type: 'string', description: 'csv | excel | json' } } },
-        async (params) => this.toolExportView(params),
-      ),
-      this.buildAgentTool(
-        'OpenViewProperties',
-        'Open the view configuration / properties panel for the current entity\'s view (the same panel as Cmd+,).',
-        { type: 'object', properties: {} },
-        async () => this.toolOpenViewProperties(),
-      ),
-      this.buildAgentTool(
-        'NextPage',
-        'Advance the record grid to the next page of results.',
-        { type: 'object', properties: {} },
-        async () => this.toolNextPage(),
-      ),
-      this.buildAgentTool(
-        'PreviousPage',
-        'Move the record grid to the previous page of results.',
-        { type: 'object', properties: {} },
-        async () => this.toolPreviousPage(),
-      ),
-      this.buildAgentTool(
-        'GoToPage',
-        'Jump the record grid to a specific 1-based page number.',
-        { type: 'object', properties: { page: { type: 'number' } }, required: ['page'] },
-        async (params) => this.toolGoToPage(params),
-      ),
-      this.buildAgentTool(
-        'SetPageSize',
-        'Set how many records load per page in the record grid (reloads from page 1).',
-        { type: 'object', properties: { size: { type: 'number' } }, required: ['size'] },
-        async (params) => this.toolSetPageSize(params),
-      ),
-      this.buildAgentTool(
-        'SetSort',
-        'Sort the record grid by a column. Provide the column field name and an optional direction (asc | desc, defaults to asc).',
-        {
-          type: 'object',
-          properties: { column: { type: 'string' }, direction: { type: 'string', description: 'asc | desc' } },
-          required: ['column'],
-        },
-        async (params) => this.toolSetSort(params),
-      ),
-      this.buildAgentTool(
-        'CreateLiveSheetFromView',
-        'Create a new collaborative Excel Spreadsheet artifact populated with a live-linked EntityView table from the currently open entity/saved view (or an explicitly named entity/view). Returns ArtifactID, VersionID, SheetName, BoundingRange, and RowCount so it can be opened directly in the ArtifactWorkspace.',
-        {
-          type: 'object',
-          properties: {
-            entityName: { type: 'string', description: 'Optional entity name (defaults to currently selected entity)' },
-            view: { type: 'string', description: 'Optional saved view name or ID (defaults to currently active view)' },
-            extraFilter: { type: 'string', description: 'Optional SQL ExtraFilter expression' },
-            fields: { type: 'array', items: { type: 'string' }, description: 'Optional subset of field names' },
-            title: { type: 'string', description: 'Optional spreadsheet artifact title' },
-            sheetName: { type: 'string', description: 'Optional worksheet tab name' },
-            tableTitle: { type: 'string', description: 'Optional live table title' },
-            maxRows: { type: 'number', description: 'Optional row limit' },
-            anchorCell: { type: 'string', description: 'Optional top-left cell (defaults to A1)' },
-            existingArtifactId: {
-              type: 'string',
-              description: 'Optional existing Excel Spreadsheet artifact ID to append onto instead of creating a new artifact',
-            },
-          },
-        },
-        async (params) => this.toolCreateLiveSheetFromView(params),
-      ),
-    ];
-  }
-
-  /**
-   * Build a tolerant "entity not found" error listing a few of the DISPLAY names the user
-   * actually sees, so the agent can correct itself.
-   */
-  private entityNotFoundError(input: string): string {
-    const sample = this.Entities.slice(0, 6).map(e => entityDisplayName(e.Name, e.DisplayName)).join(', ');
-    return `Entity "${input}" is not available in this explorer. Available entities include: ${sample || '(none)'}.`;
-  }
-
-  /** Resolve an entity by name and open its data. */
-  private toolOpenEntityData(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    const entityName = String(params['entityName'] ?? '');
-    const entity = this.resolveEntityByName(entityName);
-    if (!entity) {
-      return { Success: false, ErrorMessage: this.entityNotFoundError(entityName) };
-    }
-    this.OnEntitySelected(entity);
-    return { Success: true, Data: { EntityName: entity.Name } };
-  }
-
-  /** Apply a record filter for the selected entity. */
-  private toolFilterRecords(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected to filter.' };
-    }
-    this.OnFilterInputChanged(String(params['filterText'] ?? ''));
-    return { Success: true };
-  }
-
-  /** Switch the record-view mode after validating it. */
-  private toolSetViewMode(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    const mode = params['mode'];
-    if (!isValidViewMode(mode)) {
-      return { Success: false, ErrorMessage: `Invalid view mode "${String(mode)}". Valid modes: grid, cards, timeline, map.` };
-    }
-    this.StateService.setViewMode(mode);
-    return { Success: true, Data: { ViewMode: mode } };
-  }
-
-  /**
-   * Select a saved view by name OR id. The agent now sees view names via the
-   * AvailableViews context field, so this resolves a supplied name (case-insensitive)
-   * to its id against the in-memory {@link UserViewEngine} cache for the current entity.
-   * A value that already matches a known view id is used directly.
-   */
-  private toolSelectView(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there are no saved views to choose from.' };
-    }
-    // Accept either "view" (name or id) or the legacy "viewId" alias.
-    const raw = String(params['view'] ?? params['viewId'] ?? '').trim();
-    if (!raw) {
-      return { Success: false, ErrorMessage: 'A view name or view ID is required.' };
-    }
-
-    const accessibleViews = this.getAccessibleViewsForSelectedEntity();
-    // Prefer an exact id match, then fall back to a case-insensitive name match.
-    const lowered = raw.toLowerCase();
-    const match =
-      accessibleViews.find(v => UUIDsEqual(v.ID, raw)) ??
-      accessibleViews.find(v => v.Name.toLowerCase() === lowered);
-
-    if (!match) {
-      const available = accessibleViews.map(v => v.Name).join(', ') || '(none)';
-      return { Success: false, ErrorMessage: `No saved view named or identified by "${raw}" for "${this.SelectedEntity.Name}". Available views: ${available}.` };
-    }
-
-    this.StateService.selectView(match.ID);
-    return { Success: true, Data: { ViewId: match.ID, ViewName: match.Name } };
-  }
-
-  /**
-   * Select a record/row in the current view by position or name, then drive the same
-   * selection path a user row-click takes (open the detail panel, track recent, highlight
-   * the grid row via the viewer's additive SelectRecord). Tolerant: clear errors when no
-   * records are loaded or the position/name doesn't match.
-   */
-  private toolSelectRecord(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there are no records to select.' };
-    }
-    const request = this.parseRecordSelectionRequest(params);
-    const recordNames = this.getVisibleRecordNames();
-    const resolution = resolveRecordSelection(recordNames, request);
-    if (!resolution.Ok) {
-      return { Success: false, ErrorMessage: resolution.Error };
-    }
-    const record = this.loadedRecords[resolution.Index];
-    if (!record) {
-      return { Success: false, ErrorMessage: 'The resolved record is no longer loaded in the view.' };
-    }
-    this.applyRecordSelection(record);
-    return { Success: true, Data: { SelectedRecordName: this.getRecordDisplayName(record), Index: resolution.Index + 1 } };
-  }
-
-  /**
-   * Coerce the agent's loosely-typed SelectRecord params into a {@link RecordSelectionRequest}.
-   * `position` may arrive as a string ('first'/'last'/'2') or a number; `name` as a string.
-   */
-  private parseRecordSelectionRequest(params: Record<string, unknown>): RecordSelectionRequest {
-    const rawPosition = params['position'];
-    const request: RecordSelectionRequest = {};
-    if (typeof rawPosition === 'number') {
-      request.position = rawPosition;
-    } else if (typeof rawPosition === 'string') {
-      const trimmed = rawPosition.trim().toLowerCase();
-      if (trimmed === 'first' || trimmed === 'last') {
-        request.position = trimmed;
-      } else if (trimmed) {
-        const n = Number(trimmed);
-        if (Number.isFinite(n)) {
-          request.position = n;
-        } else {
-          // A non-numeric, non-first/last "position" is really a name — fall back to name matching.
-          request.name = rawPosition;
-        }
-      }
-    }
-    if (params['name'] != null) {
-      request.name = String(params['name']);
-    }
-    return request;
-  }
-
-  /**
-   * Drive the selection of a loaded record exactly like {@link onViewerRecordSelected}: set the
-   * selected record + detail-panel entity, open the detail panel via the state service, and ask
-   * the inner viewer to highlight the matching grid row (additive viewer.SelectRecord). Mirrors
-   * the user row-click path so the detail panel opens and the grid reflects the selection.
-   */
-  private applyRecordSelection(record: Record<string, unknown>): void {
-    const entity = this.SelectedEntity;
-    if (!entity) {
-      return;
-    }
-    this.SelectedRecord = record;
-    this.DetailPanelEntity = entity;
-    const recordName = this.getRecordDisplayName(record);
-    const pkString = buildPkString(record, entity);
-    this.StateService.selectRecord(pkString, recordName);
-    this.StateService.addRecentItem({
-      entityName: entity.Name,
-      compositeKeyString: pkString,
-      displayName: recordName,
-    });
-    // Highlight the row in the grid (no-op when the grid view isn't mounted, e.g. cards/timeline).
-    this.ViewWorkspaceRef?.SelectRecord(record);
-    this.cdr.detectChanges();
-  }
-
-  /** Open the currently-selected record in its full form. */
-  private toolOpenSelectedRecord(): { Success: boolean; ErrorMessage?: string } {
-    if (!this.SelectedRecord) {
-      return { Success: false, ErrorMessage: 'No record is currently selected to open.' };
-    }
-    // onOpenRecord uses detailPanelEntity; fall back to the selected entity when
-    // the record came from the grid rather than the detail panel.
-    if (!this.DetailPanelEntity) {
-      this.DetailPanelEntity = this.SelectedEntity;
-    }
-    if (!this.DetailPanelEntity) {
-      return { Success: false, ErrorMessage: 'No entity context is available for the selected record.' };
-    }
-    this.OnOpenRecord(this.SelectedRecord);
-    return { Success: true };
-  }
-
-  /** Open a new-record form for the selected entity. */
-  private toolCreateNewRecord(): { Success: boolean; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected to create a record for.' };
-    }
-    this.OnCreateNewRecord();
-    return { Success: true };
-  }
-
-  /** Navigate to a related entity, optionally applying a filter. */
-  private toolNavigateToRelated(params: Record<string, unknown>): { Success: boolean; ErrorMessage?: string } {
-    const entityName = String(params['entityName'] ?? '');
-    const entity = this.resolveEntityByName(entityName);
-    if (!entity) {
-      return { Success: false, ErrorMessage: this.entityNotFoundError(entityName) };
-    }
-    const filter = params['filter'] != null ? String(params['filter']) : '';
-    this.OnNavigateToRelated({ entityName: entity.Name, filter });
-    return { Success: true };
-  }
-
-  /** Drive the home-screen entity-search box. */
-  private toolSearchEntities(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    const validated = validateStringParam(params['query'], 'query');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    this.EntityFilterText = validated.value;
-    this.publishAgentContext();
-    this.cdr.detectChanges();
-    return { Success: true, Data: { Query: validated.value, VisibleEntityCount: this.FilteredEntityCount } };
-  }
-
-  /** Switch the home-screen entity browser between 'all' and 'favorites'. */
-  private toolSetEntityBrowserMode(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    const validated = validateEnumParam(params['mode'], VALID_ENTITY_BROWSER_MODES_FOR_VALIDATION, 'mode');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    if (!isValidEntityBrowserMode(validated.value)) {
-      return { Success: false, ErrorMessage: `Invalid mode "${String(params['mode'])}". Valid modes: all, favorites.` };
-    }
-    this.SetHomeViewMode(validated.value);
-    return { Success: true, Data: { EntityBrowserMode: validated.value } };
-  }
-
-  /** Add or remove an entity from favorites by name (reversible). */
-  private async toolToggleEntityFavorite(params: Record<string, unknown>): Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }> {
-    const validated = validateStringParam(params['entityName'], 'entityName');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    const entity = this.resolveEntityByName(validated.value);
-    if (!entity) {
-      return { Success: false, ErrorMessage: this.entityNotFoundError(validated.value) };
-    }
-    const wasFavorited = this.StateService.isEntityFavorited(entity.ID);
-    const ok = wasFavorited
-      ? await this.StateService.removeEntityFromFavorites(entity.ID)
-      : await this.StateService.addEntityToFavorites(entity.Name, entity.ID);
-    if (!ok) {
-      return { Success: false, ErrorMessage: `Failed to ${wasFavorited ? 'remove' : 'add'} "${entity.Name}" ${wasFavorited ? 'from' : 'to'} favorites.` };
-    }
-    this.ngZone.run(() => {
-      this.publishAgentContext();
-      this.cdr.detectChanges();
-    });
-    return { Success: true, Data: { EntityName: entity.Name, Favorited: !wasFavorited } };
-  }
-
-  /**
-   * Expand or collapse an application group by its application NAME (the agent sees names,
-   * not the internal application IDs). Resolves the name against the currently-shown groups.
-   */
-  private toolSetAppGroupExpanded(params: Record<string, unknown>, expand: boolean): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (this.EntityFilter?.applicationId) {
-      return { Success: false, ErrorMessage: 'The entity browser is scoped to a single application, so there are no groups to expand or collapse.' };
-    }
-    const validated = validateStringParam(params['appName'], 'appName');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    const lowered = validated.value.trim().toLowerCase();
-    const group = this.AppEntityGroups.find(g => g.applicationName.toLowerCase() === lowered);
-    if (!group) {
-      const available = this.AppEntityGroups.map(g => g.applicationName).join(', ') || '(none)';
-      return { Success: false, ErrorMessage: `No application group named "${validated.value}". Available groups: ${available}.` };
-    }
-    // toggleAppGroup flips state; only call it when the current state differs from the target.
-    if (group.isExpanded !== expand) {
-      this.ToggleAppGroup(group.applicationId);
-    }
-    this.publishAgentContext();
-    return { Success: true, Data: { AppName: group.applicationName, Expanded: expand } };
-  }
-
-  /** Change the record-view type (alias of SetViewMode). */
-  private toolChangeViewType(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    return this.toolSetViewMode({ mode: params['type'] });
-  }
-
-  /** Deselect the current entity and return to the entity browser (home screen). */
-  private toolBackToEntityBrowser(): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'Already at the entity browser — no entity is selected.' };
-    }
-    this.goToEntityBrowser();
-    return { Success: true, Data: { AtHomeLevel: true } };
-  }
-
-  /**
-   * Create a live EntityView-backed collaborative spreadsheet artifact from the active
-   * (or specified) entity/saved view so users and agents can explore live data together.
-   */
-  private async toolCreateLiveSheetFromView(
-    params: Parameters<Parameters<NavigationService['SetAgentClientTools']>[1][number]['Handler']>[0],
-  ): Promise<LiveSheetToolResult> {
-    const opt = (key: string): string | undefined => {
-      const v = params[key];
-      return typeof v === 'string' && v.trim().length > 0 ? v.trim() : undefined;
-    };
-
-    const requestedEntity = opt('entityName');
-    const entity = requestedEntity
-      ? this.resolveEntityByName(requestedEntity)
-      : this.SelectedEntity;
-    if (!entity) {
-      return {
-        Success: false,
-        ErrorMessage: requestedEntity
-          ? this.entityNotFoundError(requestedEntity)
-          : 'No entity is selected and no entityName was provided.',
-      };
-    }
-
-    const helper = CreateLiveSheetHelperForProvider(this.ProviderToUse, this.metadata.CurrentUser);
-    if (!helper) {
-      return {
-        Success: false,
-        ErrorMessage: 'GraphQL provider or signed-in user context is unavailable.',
-      };
-    }
-
-    let resolvedView = (!requestedEntity || UUIDsEqual(entity.ID, this.SelectedEntity?.ID))
-      ? this.SelectedViewEntity
-      : null;
-
-    const requestedViewRaw = opt('view') ?? opt('viewId');
-    if (requestedViewRaw) {
-      const lowered = requestedViewRaw.toLowerCase();
-      const userViewEngine = this.ProviderToUse
-        ? (UserViewEngine.GetProviderInstance(this.ProviderToUse, UserViewEngine) as UserViewEngine)
-        : UserViewEngine.Instance;
-      const entityViews = userViewEngine.GetAccessibleViewsForEntity(entity.ID);
-      const match =
-        entityViews.find((v) => UUIDsEqual(v.ID, requestedViewRaw)) ??
-        entityViews.find((v) => v.Name.toLowerCase() === lowered);
-      if (!match) {
-        return {
-          Success: false,
-          ErrorMessage: `No accessible saved view "${requestedViewRaw}" found for "${entity.Name}".`,
-        };
-      }
-      resolvedView = match;
-    }
-
-    const rawFields = params['fields'];
-    const fields = Array.isArray(rawFields)
-      ? rawFields.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-      : undefined;
-    const rawMaxRows = params['maxRows'];
-    const maxRows = typeof rawMaxRows === 'number' && Number.isFinite(rawMaxRows) && rawMaxRows > 0
-      ? Math.min(Math.trunc(rawMaxRows), 5000)
-      : undefined;
-
-    return helper.CreateLiveSheetFromView({
-      EntityName: entity.Name,
-      ViewID: resolvedView?.ID,
-      ViewName: resolvedView?.Name,
-      ExtraFilter: opt('extraFilter'),
-      Fields: fields,
-      Title: opt('title'),
-      SheetName: opt('sheetName'),
-      TableTitle: opt('tableTitle'),
-      MaxRows: maxRows,
-      AnchorCell: opt('anchorCell'),
-      ExistingArtifactID: opt('existingArtifactId'),
-    });
-  }
-
-  /**
-   * Export the current entity/view's records. Delegates to the inner grid's Export()
-   * (via the view workspace). Optional format: csv | excel | json (defaults to excel).
-   */
-  private async toolExportView(params: Record<string, unknown>): Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }> {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected to export.' };
-    }
-    const format = this.normalizeExportFormat(params['format']);
-    if (format === 'invalid') {
-      return { Success: false, ErrorMessage: `Invalid format "${String(params['format'])}". Valid formats: csv, excel, json.` };
-    }
-    const workspace = this.ViewWorkspaceRef;
-    if (!workspace || !workspace.ExportRecords) {
-      return { Success: false, ErrorMessage: 'The record grid is not ready to export yet.' };
-    }
-    try {
-      const ok = await workspace.ExportRecords(format ?? undefined);
-      if (!ok) {
-        return { Success: false, ErrorMessage: 'Export is not available for the current view.' };
-      }
-      return { Success: true, Data: { EntityName: this.SelectedEntity.Name, Format: format ?? 'excel' } };
-    } catch (err) {
-      return { Success: false, ErrorMessage: `Export failed: ${err instanceof Error ? err.message : String(err)}` };
-    }
-  }
-
-  /** Narrow an untrusted export-format param to a supported value, or 'invalid'. */
-  private normalizeExportFormat(raw: unknown): 'csv' | 'excel' | 'json' | null | 'invalid' {
-    if (raw == null || raw === '') {
-      return null; // default (excel)
-    }
-    const value = String(raw).toLowerCase();
-    if (value === 'csv' || value === 'excel' || value === 'json') {
-      return value;
-    }
-    return 'invalid';
-  }
-
-  /** Open the view configuration / properties panel (same as Cmd+,). */
-  private toolOpenViewProperties(): { Success: boolean; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there are no view properties to configure.' };
-    }
-    if (!this.ViewWorkspaceRef) {
-      return { Success: false, ErrorMessage: 'The view workspace is not ready yet.' };
-    }
-    this.ViewWorkspaceRef.onConfigureViewRequested();
-    return { Success: true };
-  }
-
-  /** Advance the record grid to the next page. */
-  private toolNextPage(): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    return this.applyPageChange(() => this.ViewWorkspaceRef?.NextPage() ?? null);
-  }
-
-  /** Move the record grid to the previous page. */
-  private toolPreviousPage(): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    return this.applyPageChange(() => this.ViewWorkspaceRef?.PreviousPage() ?? null);
-  }
-
-  /** Jump the record grid to a specific 1-based page number. */
-  private toolGoToPage(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    const validated = validateNonNegativeNumberParam(params['page'], 'page');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    if (validated.value < 1) {
-      return { Success: false, ErrorMessage: 'page must be 1 or greater.' };
-    }
-    return this.applyPageChange(() => this.ViewWorkspaceRef?.GoToPage(validated.value) ?? null);
-  }
-
-  /**
-   * Shared executor for the three pagination tools: run the workspace passthrough,
-   * report the resulting page, and re-publish context. A null result means the grid
-   * isn't paging (e.g. not mounted, or externally-supplied records).
-   */
-  private applyPageChange(action: () => number | null): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there is no record grid to page.' };
-    }
-    const page = action();
-    if (page == null) {
-      return { Success: false, ErrorMessage: 'The record grid is not ready to page yet.' };
-    }
-    this.publishAgentContext();
-    return { Success: true, Data: { CurrentPage: page } };
-  }
-
-  /** Set the record grid's server-side page size (reloads from page 1). */
-  private toolSetPageSize(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there is no record grid to resize.' };
-    }
-    const validated = validateNonNegativeNumberParam(params['size'], 'size');
-    if (!validated.ok) {
-      return validated.result;
-    }
-    if (validated.value < 1) {
-      return { Success: false, ErrorMessage: 'size must be 1 or greater.' };
-    }
-    const applied = this.ViewWorkspaceRef?.SetPageSize(validated.value) ?? null;
-    if (applied == null) {
-      return { Success: false, ErrorMessage: 'The record grid is not ready to set a page size yet.' };
-    }
-    this.publishAgentContext();
-    return { Success: true, Data: { PageSize: applied } };
-  }
-
-  /** Sort the record grid by a column + optional direction (asc | desc, default asc). */
-  private toolSetSort(params: Record<string, unknown>): { Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string } {
-    if (!this.SelectedEntity) {
-      return { Success: false, ErrorMessage: 'No entity is selected, so there is no record grid to sort.' };
-    }
-    const column = validateStringParam(params['column'], 'column');
-    if (!column.ok) {
-      return column.result;
-    }
-    const columnName = column.value.trim();
-    if (!columnName) {
-      return { Success: false, ErrorMessage: 'A column name is required to sort.' };
-    }
-    // Resolve the column against the entity's fields (case-insensitive) so we sort by a real field.
-    const field = this.SelectedEntity.Fields.find(
-      f => f.Name.toLowerCase() === columnName.toLowerCase() || f.DisplayNameOrName.toLowerCase() === columnName.toLowerCase(),
+    this.navigationService.SetAgentClientTools(
+      this,
+      BuildDataExplorerAgentTools(this.createAgentToolHost(), mode)
     );
-    if (!field) {
-      return { Success: false, ErrorMessage: `No column named "${columnName}" on "${this.SelectedEntity.Name}".` };
-    }
-    const rawDir = params['direction'] != null ? String(params['direction']).toLowerCase() : 'asc';
-    if (rawDir !== 'asc' && rawDir !== 'desc') {
-      return { Success: false, ErrorMessage: `Invalid direction "${String(params['direction'])}". Valid directions: asc, desc.` };
-    }
-    const applied = this.ViewWorkspaceRef?.SetSort(field.Name, rawDir) ?? false;
-    if (!applied) {
-      return { Success: false, ErrorMessage: 'The record grid is not ready to sort yet.' };
-    }
-    this.publishAgentContext();
-    return { Success: true, Data: { SortColumn: field.Name, SortDirection: rawDir } };
   }
 
-  /**
-   * Deselect the current entity and return to the entity browser. Mirrors the home path
-   * used by {@link onBreadcrumbClick} (application level) and {@link applyParams} (no params):
-   * clear the selected entity / record / detail panel and notify the state service.
-   */
+  private createAgentToolHost(): DataExplorerAgentToolHost {
+    return {
+      Entities: this.Entities,
+      SelectedEntity: this.SelectedEntity,
+      SelectedViewEntity: this.SelectedViewEntity,
+      SelectedRecord: this.SelectedRecord,
+      EntityFilter: this.EntityFilter,
+      EntityFilterText: this.EntityFilterText,
+      FilteredEntityCount: this.FilteredEntityCount,
+      AppEntityGroups: this.AppEntityGroups,
+      LoadedRecords: this.loadedRecords,
+      ProviderToUse: this.ProviderToUse,
+      CurrentUser: this.metadata.CurrentUser,
+      StateService: this.StateService,
+      GetAccessibleViewsForSelectedEntity: () =>
+        this.SelectedEntity ? UserViewEngine.Instance.GetAccessibleViewsForEntity(this.SelectedEntity.ID) : [],
+      GetAvailableViewTypesForSelectedEntity: () =>
+        GetAvailableViewModesForEntity(this.SelectedEntity, this.ProviderToUse),
+      GetVisibleRecordNames: () =>
+        this.SelectedEntity ? this.loadedRecords.map(r => this.getRecordDisplayName(r)) : [],
+      GetRecordDisplayName: (record, entity) => this.getRecordDisplayName(record, entity),
+      OnEntitySelected: (entity) => this.OnEntitySelected(entity),
+      OnFilterInputChanged: (text) => this.OnFilterInputChanged(text),
+      ClearRecordFilter: () => this.ClearRecordFilter(),
+      ApplyRecordSelection: (record) => {
+        if (!this.SelectedEntity) return;
+        this.SelectedRecord = record;
+        this.DetailPanelEntity = this.SelectedEntity;
+        const pk = buildPkString(record, this.SelectedEntity);
+        const name = this.getRecordDisplayName(record);
+        this.StateService.selectRecord(pk, name);
+        this.StateService.addRecentItem({
+          entityName: this.SelectedEntity.Name,
+          compositeKeyString: pk,
+          displayName: name,
+        });
+        this.ViewWorkspaceRef?.SelectRecord(record);
+        this.cdr.detectChanges();
+      },
+      OpenSelectedRecordInForm: () => {
+        if (!this.SelectedRecord) return;
+        this.DetailPanelEntity ??= this.SelectedEntity;
+        if (this.DetailPanelEntity) {
+          this.OnOpenRecord(this.SelectedRecord);
+        }
+      },
+      OnCreateNewRecord: () => this.OnCreateNewRecord(),
+      NavigateToRelatedEntity: (entityName, filter) => this.OnNavigateToRelated({ entityName, filter }),
+      SetHomeViewMode: (mode) => this.SetHomeViewMode(mode),
+      ToggleAppGroup: (groupId) => this.ToggleAppGroup(groupId),
+      GoToEntityBrowser: () => this.goToEntityBrowser(),
+      PublishAgentContext: () => this.publishAgentContext(),
+      RequestDetectChanges: () => {
+        this.ngZone.run(() => {
+          this.publishAgentContext();
+          this.cdr.detectChanges();
+        });
+      },
+      ExportCurrentView: (format) => this.ViewWorkspaceRef?.ExportRecords(format) ?? Promise.resolve(false),
+      OpenConfigureViewPanel: () => {
+        if (!this.ViewWorkspaceRef) return false;
+        this.ViewWorkspaceRef.onConfigureViewRequested();
+        return true;
+      },
+      NextPage: () => this.ViewWorkspaceRef?.NextPage() ?? null,
+      PreviousPage: () => this.ViewWorkspaceRef?.PreviousPage() ?? null,
+      GoToPage: (page) => this.ViewWorkspaceRef?.GoToPage(page) ?? null,
+      SetPageSize: (size) => this.ViewWorkspaceRef?.SetPageSize(size) ?? null,
+      SetSort: (fieldName, direction) => this.ViewWorkspaceRef?.SetSort(fieldName, direction) ?? false,
+    };
+  }
+
   private goToEntityBrowser(): void {
+    this.urlApplyGeneration++;
     this.SelectedEntity = null;
+    this.SelectedViewEntity = null;
     this.SelectedRecord = null;
     this.DetailPanelEntity = null;
     this.SelectedAlternateBaseView = null;
@@ -2065,6 +982,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       clearInterval(this.recentTimeRefreshTimer);
       this.recentTimeRefreshTimer = null;
     }
+    void FlushPendingUserJsonSetting(DATA_EXPLORER_LAYOUT_PREFS_KEY);
     this.destroy$.next();
     this.destroy$.complete();
     super.ngOnDestroy();
@@ -2140,70 +1058,18 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * nothing to indicate rows were dropped. Read every row or report nothing.
    */
   private async loadApplicationEntityIds(applicationId: string): Promise<void> {
-    this.applicationEntityIds.clear();
-
-    const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const result = await rv.RunView<MJApplicationEntityEntity>({
-      EntityName: 'MJ: Application Entities',
-      ExtraFilter: `ApplicationID = '${applicationId}'`,
-      ResultType: 'entity_object',
-      IgnoreMaxRows: true
-    });
-
-    if (result.Success && result.Results) {
-      for (const appEntity of result.Results) {
-        this.applicationEntityIds.add(appEntity.EntityID);
-      }
-    }
+    await LoadApplicationEntityIDs(this.ProviderToUse, applicationId, this.applicationEntityIds);
   }
 
-  /**
-   * Apply the configured filter to the entity list
-   */
   private applyEntityFilter(entities: EntityInfo[]): EntityInfo[] {
-    if (!this.EntityFilter) {
-      return entities;
-    }
-
-    return entities.filter(entity => {
-      // Filter by application (via ApplicationEntities)
-      if (this.EntityFilter!.applicationId) {
-        if (!this.applicationEntityIds.has(entity.ID)) {
-          return false;
-        }
-      }
-
-      // Filter by schema names
-      if (this.EntityFilter!.schemaNames && this.EntityFilter!.schemaNames.length > 0) {
-        if (!this.EntityFilter!.schemaNames.includes(entity.SchemaName)) {
-          return false;
-        }
-      }
-
-      // Filter by explicit entity names
-      if (this.EntityFilter!.entityNames && this.EntityFilter!.entityNames.length > 0) {
-        if (!this.EntityFilter!.entityNames.includes(entity.Name)) {
-          return false;
-        }
-      }
-
-      // Filter out system entities unless explicitly included
-      if (!this.EntityFilter!.includeSystemEntities) {
-        // Skip entities with names starting with __ (MJ system entities)
-        if (entity.Name.startsWith('__')) {
-          return false;
-        }
-        // Could add more system schema checks here if needed
-      }
-
-      return true;
-    });
+    return FilterExplorerEntities(entities, this.EntityFilter, this.applicationEntityIds);
   }
 
   /**
    * Handle entity selection from navigation panel or home screen
    */
   public OnEntitySelected(entity: EntityInfo): void {
+    this.urlApplyGeneration++;
     this.resetRecordCounts();
     // Clear the previous entity's view — it belongs to the old entity and its sort/filter
     // state would leak into the new entity's query (e.g., ORDER BY FirstName on Groups).
@@ -2215,17 +1081,8 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.StateService.selectEntity(entity.Name);
     // Track entity access for recent entities
     this.StateService.trackEntityAccess(entity.Name, entity.ID);
-    // mj-entity-viewer will automatically load data when entity changes
   }
 
-  /** @deprecated Use {@link OnEntitySelected}. */
-  public onEntitySelected(entity: EntityInfo): void {
-    return this.OnEntitySelected(entity);
-  }
-
-  /**
-   * Handle state changes from external sources
-   */
   private onStateChanged(): void {
     if (this.State.selectedEntityName !== this.SelectedEntity?.Name) {
       this.resetRecordCounts();
@@ -2271,6 +1128,16 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
    * Grid-state application is owned by the workspace.
    */
   public OnWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
+    const sameSelection =
+      this.SelectedViewEntity === view &&
+      IsSameSelectedViewId(this.SelectedViewEntity?.ID, view?.ID) &&
+      IsSameSelectedViewId(this.State.selectedViewId ?? undefined, view?.ID);
+    if (sameSelection) {
+      return;
+    }
+
+    // Cancel any in-flight async URL view restore so it cannot clobber this user selection.
+    this.urlApplyGeneration++;
     this.SelectedViewEntity = view;
     if (view) {
       this.SelectedAlternateBaseView = null;
@@ -2288,92 +1155,47 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.cdr.detectChanges();
   }
 
-  /** @deprecated Use {@link OnWorkspaceViewSelected}. */
-  public onWorkspaceViewSelected(view: MJUserViewEntityExtended | null): void {
-    return this.OnWorkspaceViewSelected(view);
-  }
-
-  /**
-   * Handle an Alternate Base View selection emitted by the workspace's view selector.
-   */
+  /** Handle an Alternate Base View selection emitted by the workspace's view selector. */
   public OnWorkspaceAlternateBaseViewChanged(abv: string | null): void {
     this.SelectedAlternateBaseView = abv;
     this.pushCurrentStateToUrl();
     this.cdr.detectChanges();
   }
 
-  /**
-   * Handle the workspace's "open view in tab" request — route via NavigationService.
-   */
+  /** Handle the workspace's "open view in tab" request — route via NavigationService. */
   public OnOpenInTabRequested(viewId: string): void {
     const viewName = this.SelectedViewEntity?.Name || 'View';
     this.navigationService.OpenView(viewId, viewName, { forceNewTab: true });
   }
 
-  /** @deprecated Use {@link OnOpenInTabRequested}. */
-  public onOpenInTabRequested(viewId: string): void {
-    return this.OnOpenInTabRequested(viewId);
-  }
-
-  /**
-   * Handle the workspace's "create new record" request — route via NavigationService.
-   */
+  /** Handle the workspace's "create new record" request — route via NavigationService. */
   public OnCreateNewRecordRequested(entity: EntityInfo): void {
     this.navigationService.OpenNewEntityRecord(entity.Name);
   }
 
-  /** @deprecated Use {@link OnCreateNewRecordRequested}. */
-  public onCreateNewRecordRequested(entity: EntityInfo): void {
-    return this.OnCreateNewRecordRequested(entity);
-  }
-
-  /**
-   * Clear the Explorer "view modified" flag after the workspace persists/reverts a view.
-   */
+  /** Clear the Explorer "view modified" flag after the workspace persists/reverts a view. */
   public OnWorkspaceViewSaved(): void {
     this.StateService.setViewModified(false);
-  }
-
-  /** @deprecated Use {@link OnWorkspaceViewSaved}. */
-  public onWorkspaceViewSaved(): void {
-    return this.OnWorkspaceViewSaved();
+    void this.loadAccessibleSavedViews(true);
   }
 
   // ========================================
   // VIEW MODE & FILTERING (Dashboard Header)
   // ========================================
 
-  /**
-   * Handle smart filter change from dashboard header
-   */
+  /** Handle smart filter change from dashboard header */
   public OnSmartFilterChanged(prompt: string): void {
     this.StateService.setSmartFilterPrompt(prompt);
     this.filterInput$.next(prompt);
   }
 
-  /** @deprecated Use {@link OnSmartFilterChanged}. */
-  public onSmartFilterChanged(prompt: string): void {
-    return this.OnSmartFilterChanged(prompt);
-  }
-
-  /**
-   * Handle direct keyboard input in the filter text box.
-   * Only updates the live display text and pushes to the debounce subject.
-   * Does NOT trigger state changes or URL updates — those happen after the debounce.
-   */
+  /** Handle direct keyboard input in the filter text box without triggering immediate URL writes. */
   public OnFilterInputChanged(filterText: string): void {
     this.LiveFilterText = filterText;
     this.filterInput$.next(filterText);
   }
 
-  /** @deprecated Use {@link OnFilterInputChanged}. */
-  public onFilterInputChanged(filterText: string): void {
-    return this.OnFilterInputChanged(filterText);
-  }
-
-  /**
-   * Clear the record filter (called by the X button).
-   */
+  /** Clear the record filter (called by the X button). */
   public ClearRecordFilter(): void {
     this.LiveFilterText = '';
     this.DebouncedFilterText = '';
@@ -2382,24 +1204,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.cdr.detectChanges();
   }
 
-  /** @deprecated Use {@link ClearRecordFilter}. */
-  public clearRecordFilter(): void {
-    return this.ClearRecordFilter();
-  }
-
-  /**
-   * Handle filter text change from mj-entity-viewer (two-way binding)
-   */
+  /** Handle filter text change from mj-entity-viewer (two-way binding) */
   public OnFilterTextChanged(filterText: string): void {
     this.LiveFilterText = filterText;
     this.DebouncedFilterText = filterText;
     this.StateService.setSmartFilterPrompt(filterText);
     this.cdr.detectChanges();
-  }
-
-  /** @deprecated Use {@link OnFilterTextChanged}. */
-  public onFilterTextChanged(filterText: string): void {
-    return this.OnFilterTextChanged(filterText);
   }
 
   // ========================================
@@ -2443,14 +1253,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
   }
 
-  /** @deprecated Use {@link OnViewerRecordSelected}. */
-  public onViewerRecordSelected(event: RecordSelectedEvent): void {
-    return this.OnViewerRecordSelected(event);
-  }
-
-  /**
-   * Handle record opened from mj-entity-viewer (double-click or open button)
-   */
+  /** Handle record opened from mj-entity-viewer (double-click or open button). */
   public OnViewerRecordOpened(event: RecordOpenedEvent): void {
     this.OpenEntityRecord.emit({
       EntityName: event.entity.Name,
@@ -2458,25 +1261,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     });
   }
 
-  /** @deprecated Use {@link OnViewerRecordOpened}. */
-  public onViewerRecordOpened(event: RecordOpenedEvent): void {
-    return this.OnViewerRecordOpened(event);
-  }
-
-  /**
-   * Handle the workspace's OpenRecordRequested (record open from the inner viewer). Builds the
-   * composite key from the record and routes to the full record view via the OpenEntityRecord output.
-   */
+  /** Handle the workspace's OpenRecordRequested (record open from the inner viewer). */
   public OnWorkspaceOpenRecord(event: { entity: EntityInfo; record: Record<string, unknown> }): void {
     this.OpenEntityRecord.emit({
       EntityName: event.entity.Name,
       RecordPKey: buildCompositeKey(event.record, event.entity)
     });
-  }
-
-  /** @deprecated Use {@link OnWorkspaceOpenRecord}. */
-  public onWorkspaceOpenRecord(event: { entity: EntityInfo; record: Record<string, unknown> }): void {
-    return this.OnWorkspaceOpenRecord(event);
   }
 
   /**
@@ -2488,7 +1278,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     // Store loaded records for back/forward navigation lookup
     this.loadedRecords = event.records;
 
-    // Handle pending record selection from deep link
+    // Handle pending record selection from deep link or browser refresh
     if (this.pendingRecordSelection && this.SelectedEntity) {
       const recordId = this.pendingRecordSelection;
       this.pendingRecordSelection = null; // Clear it so we don't keep trying
@@ -2499,13 +1289,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         return;
       }
 
-      // Try to find the record by primary key or concatenated string
+      // Try to find the record by primary key or concatenated string (case-insensitive UUID match)
       const entity = this.SelectedEntity;
-      const record = event.records.find(r => {
-        // Match either the concatenated "F|v" form or the compact segment (raw value for a single-column key)
-        const key = buildCompositeKey(r, entity);
-        return key.ToConcatenatedString() === recordId || key.ToCompactURLSegment() === recordId;
-      });
+      const record = event.records.find(r => MatchesExplorerRecordKey(r, entity, recordId));
 
       if (record) {
         this.SelectedRecord = record;
@@ -2513,60 +1299,50 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
         const recordName = this.getRecordDisplayName(record);
         this.StateService.selectRecord(buildPkString(record, entity), recordName);
       } else {
-        console.warn(`[DataExplorer] Deep link record not found: ${recordId}`);
+        // Record may be on a later page or outside the current page slice — open the inspector
+        // drawer with a key stub so RichRecordInspectorDrawerComponent hydrates it via InnerLoad.
+        const stub = BuildStubRecordFromKeySegment(entity, recordId);
+        if (stub) {
+          this.SelectedRecord = stub;
+          this.DetailPanelEntity = entity;
+          this.StateService.selectRecord(recordId, this.State.selectedRecordName || undefined);
+        } else {
+          console.warn(`[DataExplorer] Deep link record not found: ${recordId}`);
+        }
       }
     }
     // Restore selected record if we have a persisted selectedRecordId
     else if (this.State.selectedRecordId && this.State.detailPanelOpen && !this.SelectedRecord && this.SelectedEntity
       && !this.wasDeletedInSession(this.SelectedEntity, this.State.selectedRecordId)) {
       const entity = this.SelectedEntity;
-      const record = event.records.find(r =>
-        buildPkString(r, entity) === this.State.selectedRecordId
-      );
+      const record = event.records.find(r => MatchesExplorerRecordKey(r, entity, this.State.selectedRecordId!));
       if (record) {
         this.SelectedRecord = record;
         this.DetailPanelEntity = this.SelectedEntity;
+      } else {
+        const stub = BuildStubRecordFromKeySegment(entity, this.State.selectedRecordId);
+        if (stub) {
+          this.SelectedRecord = stub;
+          this.DetailPanelEntity = entity;
+        }
       }
     }
 
     this.cdr.detectChanges();
   }
 
-  /** @deprecated Use {@link OnDataLoaded}. */
-  public onDataLoaded(event: DataLoadedEvent): void {
-    return this.OnDataLoaded(event);
-  }
-
-  /**
-   * Handle filtered count change from mj-entity-viewer
-   */
+  /** Handle filtered count change from mj-entity-viewer */
   public OnFilteredCountChanged(event: FilteredCountChangedEvent): void {
     this.FilteredRecordCount = event.filteredCount;
     this.totalRecordCount = event.totalCount;
     this.cdr.detectChanges();
   }
 
-  /** @deprecated Use {@link OnFilteredCountChanged}. */
-  public onFilteredCountChanged(event: FilteredCountChangedEvent): void {
-    return this.OnFilteredCountChanged(event);
-  }
-
-  // ========================================
-  // DETAIL PANEL
-  // ========================================
-
-  /**
-   * Handle detail panel close
-   */
+  /** Handle detail panel close */
   public OnDetailPanelClosed(): void {
     this.SelectedRecord = null;
     this.DetailPanelEntity = null;
     this.StateService.closeDetailPanel();
-  }
-
-  /** @deprecated Use {@link OnDetailPanelClosed}. */
-  public onDetailPanelClosed(): void {
-    return this.OnDetailPanelClosed();
   }
 
   /**
@@ -2703,97 +1479,57 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return this.OnNavigateToRelated(event);
   }
 
-  /**
-   * Handle opening a related record - display in detail panel (not new tab)
-   * The record is already loaded, so just update the detail panel
-   */
-  public OnOpenRelatedRecord(event: { entityName: string; record: Record<string, unknown> }): void {
-    this.showRecordInDetailPanel(event.entityName, event.record);
-  }
-
-  /** @deprecated Use {@link OnOpenRelatedRecord}. */
-  public onOpenRelatedRecord(event: { entityName: string; record: Record<string, unknown> }): void {
-    return this.OnOpenRelatedRecord(event);
-  }
-
-  /**
-   * Handle opening a foreign key record (from FK field link in detail panel)
-   * Loads the record and displays it in the detail panel
-   */
-  public async OnOpenForeignKeyRecord(event: { entityName: string; recordId: string }): Promise<void> {
-    await this.loadAndShowRecordInDetailPanel(event.entityName, event.recordId);
-  }
-
-  /** @deprecated Use {@link OnOpenForeignKeyRecord}. */
-  public async onOpenForeignKeyRecord(event: { entityName: string; recordId: string }): Promise<void> {
-    return this.OnOpenForeignKeyRecord(event);
-  }
-
-  /**
-   * Show an already-loaded record in the detail panel
-   * Note: This does NOT change selectedEntity (the main grid's entity)
-   * It only updates detailPanelEntity which is used by the detail panel
-   */
-  private showRecordInDetailPanel(entityName: string, record: Record<string, unknown>): void {
-    const entityInfo = this.metadata.Entities.find(e => e.Name === entityName);
-    if (!entityInfo) {
-      console.warn(`Entity not found: ${entityName}`);
-      return;
+  /** Handle opening a record from navigation panel (recent/favorites) */
+  public OnWorkspaceDetailOpenChanged(isOpen: boolean): void {
+    if (!isOpen) {
+      this.OnDetailPanelClosed();
     }
-
-    // Update the detail panel entity and record
-    // detailPanelEntity may differ from selectedEntity when viewing FK/related records
-    this.DetailPanelEntity = entityInfo;
-    this.SelectedRecord = record;
-
-    // Use selectRecord to open the panel with proper state tracking
-    const recordName = this.getRecordDisplayName(record, entityInfo);
-    this.StateService.selectRecord(buildPkString(record, entityInfo), recordName);
-    this.cdr.detectChanges();
   }
 
-  /**
-   * Load a record by ID and show it in the detail panel
-   */
-  private async loadAndShowRecordInDetailPanel(entityName: string, recordId: string): Promise<void> {
-    const entityInfo = this.metadata.Entities.find(e => e.Name === entityName);
-    if (!entityInfo) {
-      console.warn(`Entity not found: ${entityName}`);
-      return;
-    }
+  public OnNavWidthChanged(width: number): void {
+    this.State.navigationPanelWidth = width;
+  }
 
-    try {
-      // Load the record
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-      // recordId may be a bare value or a composite "F1|v1||F2|v2" segment — build the predicate
-      // from the entity's real key column(s) rather than a hardcoded ID.
-      const result = await rv.RunView<Record<string, unknown>>({
-        EntityName: entityName,
-        ExtraFilter: CompositeKey.FromURLSegment(entityInfo, recordId).ToWhereClause(),
-        ResultType: 'simple',
-        MaxRows: 1,
-        SkipTotalRowCount: true
-      });
+  public OnNavWidthSaved(width: number): void {
+    this.State.navigationPanelWidth = width;
+    this.persistLayoutPrefs();
+  }
 
-      if (result.Success && result.Results.length > 0) {
-        this.ngZone.run(() => {
-          this.showRecordInDetailPanel(entityName, result.Results[0]);
-        });
-      } else {
-        console.warn(`Record not found: ${entityName} ID=${recordId}`);
-      }
-    } catch (error) {
-      console.error(`Failed to load record: ${entityName} ID=${recordId}`, error);
+  public OnNavCollapsedChanged(collapsed: boolean): void {
+    if (this.State.navigationPanelCollapsed !== collapsed) {
+      this.ToggleNavigationPanel();
     }
+  }
+
+  private persistLayoutPrefs(): void {
+    const current = ReadUserJsonSetting(
+      DATA_EXPLORER_LAYOUT_PREFS_KEY,
+      DEFAULT_DATA_EXPLORER_LAYOUT_PREFS,
+      NormalizeDataExplorerLayoutPrefs
+    );
+    const updated: DataExplorerLayoutPrefsV1 = {
+      ...current,
+      version: 1,
+      navWidth: this.State.navigationPanelWidth,
+      navCollapsed: this.State.navigationPanelCollapsed,
+      detailWidth: this.State.detailPanelWidth,
+    };
+    WriteUserJsonSettingDebounced(DATA_EXPLORER_LAYOUT_PREFS_KEY, updated);
+  }
+
+  public OnOpenForeignKeyRecord(event: { entityName: string; recordId: string }): void {
+    const entityInfo = this.metadata.Entities.find(e => e.Name === event.entityName);
+    this.OpenEntityRecord.emit({
+      EntityName: event.entityName,
+      RecordPKey: CompositeKey.FromURLSegment(entityInfo, event.recordId),
+    });
   }
 
   // ========================================
   // NAVIGATION PANEL
   // ========================================
 
-  /**
-   * Handle opening a record from navigation panel (recent/favorites)
-   */
+  /** Handle opening a record from navigation panel (recent/favorites) */
   public OnOpenRecordFromNav(event: OpenRecordEvent): void {
     this.OpenEntityRecord.emit({
       EntityName: event.entityName,
@@ -2801,133 +1537,52 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     });
   }
 
-  /** @deprecated Use {@link OnOpenRecordFromNav}. */
-  public onOpenRecordFromNav(event: OpenRecordEvent): void {
-    return this.OnOpenRecordFromNav(event);
-  }
-
-  /**
-   * Handle selecting a record from navigation panel (recent/favorites).
-   * Navigates to the entity within Data Explorer and selects the record
-   * in the detail panel (instead of opening full record view).
-   */
+  /** Handle selecting a record from navigation panel (recent/favorites). */
   public OnSelectRecordFromNav(event: SelectRecordEvent): void {
     const entity = this.Entities.find(e => e.Name === event.entityName);
     if (entity) {
-      // Set pending record selection - will be resolved in onDataLoaded
       this.pendingRecordSelection = event.recordId;
       this.OnEntitySelected(entity);
     }
   }
 
-  /** @deprecated Use {@link OnSelectRecordFromNav}. */
-  public onSelectRecordFromNav(event: SelectRecordEvent): void {
-    return this.OnSelectRecordFromNav(event);
-  }
-
-  /**
-   * Toggle navigation panel
-   */
+  /** Toggle navigation panel */
   public ToggleNavigationPanel(): void {
     this.StateService.toggleNavigationPanel();
+    this.persistLayoutPrefs();
   }
 
-  /** @deprecated Use {@link ToggleNavigationPanel}. */
-  public toggleNavigationPanel(): void {
-    return this.ToggleNavigationPanel();
-  }
-
-  /**
-   * Handle expand and focus from collapsed nav icon click
-   */
+  /** Handle expand and focus from collapsed nav icon click */
   public OnExpandAndFocus(section: 'favorites' | 'recent' | 'entities'): void {
     this.StateService.expandAndFocusSection(section);
   }
 
-  /** @deprecated Use {@link OnExpandAndFocus}. */
-  public onExpandAndFocus(section: 'favorites' | 'recent' | 'entities'): void {
-    return this.OnExpandAndFocus(section);
-  }
-
   // ========================================
-  // DEEP LINK HANDLING
+  // DEEP LINK & URL SYNCHRONIZATION
   // ========================================
 
-  /**
-   * Apply a deep link to navigate to a specific entity/record
-   */
   private async applyDeepLink(deepLink: DataExplorerDeepLink): Promise<void> {
-    // ViewTypeID-only: view type is no longer deep-linked — the inner viewer persists it.
-
-    // Navigate to entity if specified
-    if (deepLink.entity) {
-      const entity = this.Entities.find(e =>
-        e.Name.toLowerCase() === deepLink.entity!.toLowerCase()
-      );
-
-      if (entity) {
-        // Reset counts before setting entity to prevent stale data display
-        this.resetRecordCounts();
-        this.SelectedEntity = entity;
-        this.SelectedAlternateBaseView = deepLink.abv || null;
-        this.StateService.selectEntity(entity.Name);
-
-        // Apply filter if specified (to smart filter state, not user search)
-        if (deepLink.filter) {
-          this.StateService.setSmartFilterPrompt(deepLink.filter);
-        }
-
-        // Note: Record selection is handled after data loads via onDataLoaded
-        // We store the record ID to select once data is available
-        if (deepLink.record) {
-          this.pendingRecordSelection = deepLink.record;
-        }
-      } else {
-        console.warn(`[DataExplorer] Deep link entity not found: ${deepLink.entity}`);
-      }
-    }
+    await ApplyDeepLinkToDashboard(this.getUrlStateHost(), deepLink);
   }
 
-  /** Record ID to select once data loads (from deep link) */
+  private urlApplyGeneration = 0;
   private pendingRecordSelection: string | null = null;
-
-  /**
-   * Records deleted in this session, as `entity::id` keys (see {@link deletedRecordKey}). Leaving a
-   * deleted record's tab returns here by replaying the query params captured when it was opened —
-   * `record=<its id>` included — so every path that would re-select a record from a key checks this
-   * first, or the preview reopens on a record that no longer exists.
-   */
   private deletedRecordKeys = new Set<string>();
-
-  /** Grid reloads asked for by deletes, debounced so a burst of deletes reloads once. */
   private gridRefreshOnDelete$ = new Subject<void>();
 
-  // ========================================
-  // BREADCRUMB NAVIGATION
-  // ========================================
-
-  /**
-   * Handle breadcrumb click - navigate to that level
-   */
+  /** Handle breadcrumb click - navigate to that level */
   public OnBreadcrumbClick(breadcrumb: BreadcrumbItem, index: number): void {
-    // Don't navigate if it's the last (current) breadcrumb
     if (index === this.Breadcrumbs.length - 1) {
       return;
     }
 
     this.StateService.navigateToBreadcrumb(breadcrumb);
 
-    // If navigating to application level, clear entity selection
     if (breadcrumb.type === 'application') {
       this.SelectedEntity = null;
       this.SelectedRecord = null;
       this.DetailPanelEntity = null;
     }
-  }
-
-  /** @deprecated Use {@link OnBreadcrumbClick}. */
-  public onBreadcrumbClick(breadcrumb: BreadcrumbItem, index: number): void {
-    return this.OnBreadcrumbClick(breadcrumb, index);
   }
 
   // ========================================
@@ -2961,115 +1616,35 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return this._allowedEntityNamesCache;
   }
 
-  /** @deprecated Use {@link AllowedEntityNames}. */
-  public get allowedEntityNames(): Set<string> | null {
-    return this.AllowedEntityNames;
-  }
-
-  /**
-   * Get display name for a record
-   */
   private getRecordDisplayName(record: Record<string, unknown>, entityInfo?: EntityInfo): string {
-    const entity = entityInfo || this.SelectedEntity;
-    if (!entity) return 'Unknown';
-
-    if (entity.NameField) {
-      const nameValue = record[entity.NameField.Name];
-      if (nameValue) return String(nameValue);
-    }
-
-    return buildPkString(record, entity);
+    return ResolveRecordDisplayName(record, entityInfo || this.SelectedEntity);
   }
 
-  /**
-   * Get the icon class for an entity
-   */
   public GetEntityIcon(entity: EntityInfo): string {
-    if (entity.Icon) {
-      return this.formatEntityIcon(entity.Icon);
-    }
-    return 'fa-solid fa-table';
+    return FormatEntityIconClass(entity.Icon);
   }
 
-  /** @deprecated Use {@link GetEntityIcon}. */
-  public getEntityIcon(entity: EntityInfo): string {
-    return this.GetEntityIcon(entity);
-  }
-
-  /**
-   * Format entity icon to ensure proper Font Awesome class format
-   */
-  private formatEntityIcon(icon: string): string {
-    if (!icon) {
-      return 'fa-solid fa-table';
-    }
-    if (icon.startsWith('fa-') || icon.startsWith('fa ')) {
-      if (icon.startsWith('fa-solid') || icon.startsWith('fa-regular') ||
-          icon.startsWith('fa-light') || icon.startsWith('fa-brands') ||
-          icon.startsWith('fa ')) {
-        return icon;
-      }
-      return `fa-solid ${icon}`;
-    }
-    return `fa-solid fa-${icon}`;
-  }
-
-  // ========================================
-  // URL DEEP LINKING (Framework Query Param Lifecycle)
-  // ========================================
-
-  /**
-   * Build a DataExplorerDeepLink from framework query params.
-   * Returns null if no relevant params found.
-   */
   private buildDeepLinkFromParams(params: Record<string, string>): DataExplorerDeepLink | null {
-    const entity = params['entity'] || null;
-    const record = params['record'] || null;
-    const filterParam = params['filter'] || null;
-    const viewId = params['viewId'] || null;
-    const abv = params['abv'] || null;
-
-    if (!entity && !record && !filterParam && !viewId && !abv) {
-      return null;
-    }
-
-    // ViewTypeID-only: the active view type is persisted via UserView.ViewTypeID / per-user settings
-    // by the inner viewer, NOT via URL query params. So we no longer read/write view/mapMode here.
-    return {
-      entity: entity || undefined,
-      record: record || undefined,
-      filter: filterParam || undefined,
-      viewId: viewId || undefined,
-      abv: abv || undefined
-    };
+    return BuildDeepLinkFromQueryParams(params);
   }
 
-  /**
-   * React to back/forward navigation or deep-link entry.
-   * The base class calls this when query params change via popstate or deeplink.
-   */
   protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-    this.applyParams(params);
+    void this.applyParams(params);
   }
 
-  /**
-   * Public entry point for the resource wrapper to forward query param changes.
-   * The wrapper receives OnQueryParamsChanged from the framework and delegates here.
-   */
+  /** Public entry point for the resource wrapper to forward query param changes. */
   public HandleQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
-    this.applyParams(params);
+    void this.applyParams(params);
   }
 
-  /**
-   * Apply a params map (from framework query params) to the component state.
-   */
   private async applyParams(params: Record<string, string>): Promise<void> {
     const deepLink = this.buildDeepLinkFromParams(params);
     if (deepLink) {
       await this.applyUrlState(deepLink);
     } else {
-      // No params — go to home view
+      this.urlApplyGeneration++;
       this.SelectedEntity = null;
+      this.SelectedViewEntity = null;
       this.SelectedRecord = null;
       this.DetailPanelEntity = null;
       this.StateService.selectEntity(null);
@@ -3078,187 +1653,53 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
   }
 
-  /**
-   * Push current navigation state to the URL via the framework.
-   * Called whenever state changes so users can bookmark/share URLs.
-   */
   private pushCurrentStateToUrl(): void {
-    const hasEntity = !!this.State.selectedEntityName;
-    const hasViewId = !!(this.State.selectedViewId && hasEntity);
-
-    // ViewTypeID-only: the active view type is persisted by the inner viewer (UserView.ViewTypeID /
-    // per-user settings), not via URL. We only round-trip entity / record / saved-view selection.
-    const queryParams: Record<string, string | null> = {
-      entity: this.State.selectedEntityName || null,
-      record: (this.State.selectedRecordId && hasEntity) ? this.State.selectedRecordId : null,
-      filter: null, // Never in URL — filters live in saved views (DB), not query strings
-      viewId: hasViewId ? this.State.selectedViewId : null,
-      abv: (!hasViewId && hasEntity && this.SelectedAlternateBaseView) ? this.SelectedAlternateBaseView : null
-    };
-
-
+    const queryParams = BuildQueryParamsFromExplorerState({
+      selectedEntityName: this.State.selectedEntityName,
+      selectedViewId: this.State.selectedViewId,
+      selectedRecordId: this.State.selectedRecordId || this.pendingRecordSelection,
+      selectedAlternateBaseView: this.SelectedAlternateBaseView,
+    });
     this.UpdateQueryParams(queryParams);
   }
 
-  /**
-   * Apply URL state to the component.
-   * Used both during init and for popstate handling.
-   */
   private async applyUrlState(urlState: DataExplorerDeepLink): Promise<void> {
-    // ViewTypeID-only: view type / map mode are no longer URL-driven — the inner viewer persists them.
-
-    // Navigate to entity if specified
-    if (urlState.entity) {
-      const entity = this.Entities.find(e =>
-        e.Name.toLowerCase() === urlState.entity!.toLowerCase()
-      );
-
-      if (entity) {
-        const entityChanged = this.SelectedEntity?.Name !== entity.Name;
-        const previousAbv = this.SelectedAlternateBaseView;
-        this.SelectedAlternateBaseView = urlState.viewId ? null : (urlState.abv || null);
-
-        if (entityChanged) {
-          // Entity changed - reset counts and select new entity
-          this.resetRecordCounts();
-          this.SelectedEntity = entity;
-          this.StateService.selectEntity(entity.Name);
-        }
-
-        // These params are also delivered back after this dashboard writes them itself (the tab's
-        // param stream echoes every write), so only apply what actually differs from the state
-        // on screen — re-applying an echo would wipe the user's search and re-resolve a record
-        // they just clicked against whatever page happens to be loaded.
-        const viewChanged = entityChanged || !this.isSelectedView(urlState.viewId);
-
-        // Restore saved view by ID if specified. The workspace applies the view's grid state
-        // itself once selectedViewEntity flows into its [SelectedView] input.
-        if (viewChanged) {
-          if (urlState.viewId) {
-            await this.restoreViewFromUrl(urlState.viewId, entity);
-          } else {
-            // No specific view — clear view selection to use default
-            this.SelectedViewEntity = null;
-            this.StateService.selectView(null);
-          }
-        }
-
-        if (!entityChanged && previousAbv !== this.SelectedAlternateBaseView) {
-          this.pushCurrentStateToUrl();
-        }
-
-        // Filters live in saved views (DB), never in URL query strings.
-        // Clear smart filter on entity change when no specific view is selected.
-        if (entityChanged && !urlState.viewId) {
-          this.StateService.setSmartFilterPrompt('');
-        }
-        // User search text belongs to the entity + view it was typed against
-        if (viewChanged) {
-          this.LiveFilterText = '';
-          this.DebouncedFilterText = '';
-        }
-
-        // Handle record selection. A key for a record deleted in this session (replayed when its
-        // tab closes and returns here) is treated as no record.
-        if (urlState.record && this.wasDeletedInSession(entity, urlState.record)) {
-          this.SelectedRecord = null;
-          this.DetailPanelEntity = null;
-          this.StateService.closeDetailPanel();
-        } else if (urlState.record && !entityChanged && this.isSelectedRecord(urlState.record)) {
-          // Already showing this record — nothing to re-resolve
-        } else if (urlState.record) {
-          if (entityChanged) {
-            // Entity changed - need to wait for data to load
-            this.pendingRecordSelection = urlState.record;
-          } else if (this.SelectedEntity) {
-            // Entity is the same - find record from already-loaded data
-            const entity = this.SelectedEntity;
-            const record = this.loadedRecords.find(r => {
-              const key = buildCompositeKey(r, entity);
-              return key.ToConcatenatedString() === urlState.record || key.ToCompactURLSegment() === urlState.record;
-            });
-
-            if (record) {
-              this.SelectedRecord = record;
-              this.DetailPanelEntity = this.SelectedEntity;
-              const recordName = this.getRecordDisplayName(record);
-              this.StateService.selectRecord(buildPkString(record, entity), recordName);
-            } else {
-              // Record not in current page - update state but panel won't show
-              this.StateService.selectRecord(urlState.record, this.State.selectedRecordName || undefined);
-            }
-          }
-        } else {
-          // Clear record selection if not in URL
-          this.SelectedRecord = null;
-          this.DetailPanelEntity = null;
-          this.StateService.closeDetailPanel();
-        }
-      }
-    } else {
-      // No entity in URL - go to home view
-      this.SelectedEntity = null;
-      this.SelectedRecord = null;
-      this.DetailPanelEntity = null;
-      this.StateService.selectEntity(null);
-      this.StateService.closeDetailPanel();
-    }
-
-    this.cdr.detectChanges();
+    await ApplyUrlStateToDashboard(this.getUrlStateHost(), urlState);
   }
 
-  /** Whether `viewId` (absent = the default view) is the view currently selected. */
-  private isSelectedView(viewId: string | undefined): boolean {
-    const selectedId = this.SelectedViewEntity?.ID;
-    if (!viewId || !selectedId) {
-      return !viewId && !selectedId;
-    }
-    return UUIDsEqual(selectedId, viewId);
+  private getUrlStateHost(): DataExplorerUrlStateHost {
+    const self = this;
+    return {
+      get Entities() { return self.Entities; },
+      get State() { return self.State; },
+      StateService: self.StateService,
+      get Provider() { return self.ProviderToUse; },
+      get SelectedEntity() { return self.SelectedEntity; },
+      set SelectedEntity(value) { self.SelectedEntity = value; },
+      get SelectedRecord() { return self.SelectedRecord; },
+      set SelectedRecord(value) { self.SelectedRecord = value; },
+      get DetailPanelEntity() { return self.DetailPanelEntity; },
+      set DetailPanelEntity(value) { self.DetailPanelEntity = value; },
+      get SelectedViewEntity() { return self.SelectedViewEntity; },
+      set SelectedViewEntity(value) { self.SelectedViewEntity = value; },
+      get SelectedAlternateBaseView() { return self.SelectedAlternateBaseView; },
+      set SelectedAlternateBaseView(value) { self.SelectedAlternateBaseView = value; },
+      get LiveFilterText() { return self.LiveFilterText; },
+      set LiveFilterText(value) { self.LiveFilterText = value; },
+      get DebouncedFilterText() { return self.DebouncedFilterText; },
+      set DebouncedFilterText(value) { self.DebouncedFilterText = value; },
+      get LoadedRecords() { return self.loadedRecords; },
+      get PendingRecordSelection() { return self.pendingRecordSelection; },
+      set PendingRecordSelection(value) { self.pendingRecordSelection = value; },
+      get UrlApplyGeneration() { return self.urlApplyGeneration; },
+      NextUrlApplyGeneration: () => ++self.urlApplyGeneration,
+      ResetRecordCounts: () => self.resetRecordCounts(),
+      WasDeletedInSession: (entity, key) => self.wasDeletedInSession(entity, key),
+      PushCurrentStateToUrl: () => self.pushCurrentStateToUrl(),
+      DetectChanges: () => self.cdr.detectChanges(),
+    };
   }
 
-  /** Whether `recordKey` (concatenated or compact URL form) is the record shown in the detail panel. */
-  private isSelectedRecord(recordKey: string): boolean {
-    if (!this.SelectedRecord || !this.SelectedEntity) {
-      return false;
-    }
-    const key = buildCompositeKey(this.SelectedRecord, this.SelectedEntity);
-    return key.ToConcatenatedString() === recordKey || key.ToCompactURLSegment() === recordKey;
-  }
-
-  /**
-   * Restore a saved view from the URL's viewId parameter.
-   * Looks up the view by ID and sets it as selected; the workspace applies its grid state once
-   * selectedViewEntity flows into its [SelectedView] input. Must be async because UserViewEngine's
-   * cache may not be populated yet on cold page loads.
-   */
-  private async restoreViewFromUrl(viewId: string, entity: EntityInfo): Promise<void> {
-    // Ensure the view engine cache is populated before querying —
-    // on hard refresh, the cache may be empty and GetAccessibleViewsForEntity returns []
-    await UserViewEngine.Instance.Config(false);
-
-    const accessibleViews = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
-    const view = accessibleViews.find(v => UUIDsEqual(v.ID, viewId)) || null;
-
-    if (view) {
-      this.SelectedViewEntity = view;
-      this.StateService.selectView(viewId);
-
-      // Apply the view's smart filter if it has one
-      if (view.SmartFilterEnabled && view.SmartFilterPrompt) {
-        this.StateService.setSmartFilterPrompt(view.SmartFilterPrompt);
-      }
-    } else {
-      console.warn('[DataExplorer] restoreViewFromUrl: view NOT FOUND, falling back to default. viewId=', viewId);
-      this.SelectedViewEntity = null;
-      this.StateService.selectView(null);
-    }
-
-    this.cdr.detectChanges();
-  }
-
-  /**
-   * Emit the current display name based on selected entity/record.
-   */
   private emitDisplayName(): void {
     if (this.State.selectedEntityName) {
       const displayName = this.SelectedEntity?.DisplayNameOrName || this.GetEntityDisplayName(this.State.selectedEntityName);
@@ -3268,29 +1709,20 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
   }
 
-  /**
-   * Get user-friendly display name for an entity.
-   */
+  /** Get user-friendly display name for an entity. */
   public GetEntityDisplayName(entityName?: string): string {
     if (!entityName) return '';
     const entity = this.metadata.Entities.find(e => e.Name.toLowerCase() === entityName.toLowerCase());
     return entity?.DisplayNameOrName || entityName;
   }
 
-  /** @deprecated Use {@link GetEntityDisplayName}. */
-  public getEntityDisplayName(entityName?: string): string {
-    return this.GetEntityDisplayName(entityName);
-  }
-
   // ========================================
   // HOME SCREEN ACTIONS
   // ========================================
 
-  /**
-   * Toggle entity favorite status
-   */
+  /** Toggle entity favorite status */
   public async ToggleEntityFavorite(entity: EntityInfo, event: Event): Promise<void> {
-    event.stopPropagation(); // Prevent card click
+    event.stopPropagation();
     if (this.StateService.isEntityFavorited(entity.ID)) {
       await this.StateService.removeEntityFromFavorites(entity.ID);
     } else {
@@ -3299,39 +1731,17 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.ngZone.run(() => this.cdr.detectChanges());
   }
 
-  /** @deprecated Use {@link ToggleEntityFavorite}. */
-  public async toggleEntityFavorite(entity: EntityInfo, event: Event): Promise<void> {
-    return this.ToggleEntityFavorite(entity, event);
-  }
-
-  /**
-   * Check if entity is favorited (for template)
-   */
+  /** Check if entity is favorited */
   public IsEntityFavorited(entity: EntityInfo): boolean {
     return this.StateService.isEntityFavorited(entity.ID);
   }
 
-  /** @deprecated Use {@link IsEntityFavorited}. */
-  public isEntityFavorited(entity: EntityInfo): boolean {
-    return this.IsEntityFavorited(entity);
-  }
-
-  /**
-   * Toggle show all entities vs common entities
-   */
+  /** Toggle show all entities vs common entities */
   public ToggleShowAllEntities(): void {
     this.StateService.toggleShowAllEntities();
   }
 
-  /** @deprecated Use {@link ToggleShowAllEntities}. */
-  public toggleShowAllEntities(): void {
-    return this.ToggleShowAllEntities();
-  }
-
-  /**
-   * Opens the Library page of the Dashboards app. First installs or re-enables the app for the
-   * user when necessary. When the app cannot be opened, tells the user to try again or ask for access.
-   */
+  /** Opens the Library page of the Dashboards app. */
   public async OpenDashboardsApp(): Promise<void> {
     const app = await EnsureDashboardsApp(this.appManager);
     if (app) {
@@ -3351,7 +1761,6 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     await UserInfoEngine.Instance.SetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY, 'dismissed');
   }
 
-  /** True when the user dismissed the "Dashboards moved" banner, or when the user's settings cannot be read. */
   private isDashboardsMovedBannerDismissed(): boolean {
     try {
       return UserInfoEngine.Instance.GetSetting(DataExplorerDashboardComponent.DASHBOARDS_MOVED_KEY) === 'dismissed';
@@ -3361,16 +1770,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     }
   }
 
-  // ========================================
-  // Concept D: Application Groups + Quick Access Panel
-  // ========================================
-
-  /**
-   * Toggle an application group's expanded/collapsed state
-   */
+  /** Toggle an application group's expanded/collapsed state */
   public ToggleAppGroup(groupId: string): void {
     this.StateService.toggleAppGroupExpanded(groupId);
-    // Update local cache for immediate UI response
     const group = this.AppEntityGroups.find(g => g.applicationId === groupId);
     if (group) {
       group.isExpanded = !group.isExpanded;
@@ -3378,202 +1780,61 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.cdr.detectChanges();
   }
 
-  /** @deprecated Use {@link ToggleAppGroup}. */
-  public toggleAppGroup(groupId: string): void {
-    return this.ToggleAppGroup(groupId);
-  }
-
-  /**
-   * Set the home view mode (all vs favorites)
-   */
+  /** Set the home view mode (all vs favorites) */
   public SetHomeViewMode(mode: 'all' | 'favorites'): void {
     this.StateService.setHomeViewMode(mode);
   }
 
-  /** @deprecated Use {@link SetHomeViewMode}. */
-  public setHomeViewMode(mode: 'all' | 'favorites'): void {
-    return this.SetHomeViewMode(mode);
-  }
-
-  /**
-   * Toggle the quick access (right) panel
-   */
+  /** Toggle the quick access (right) panel */
   public ToggleQuickAccessPanel(): void {
     this.StateService.toggleQuickAccessPanel();
   }
 
-  /** @deprecated Use {@link ToggleQuickAccessPanel}. */
-  public toggleQuickAccessPanel(): void {
-    return this.ToggleQuickAccessPanel();
-  }
-
-  /**
-   * Toggle a section in the quick access panel
-   */
+  /** Toggle a section in the quick access panel */
   public ToggleQuickAccessSection(sectionId: string): void {
     this.StateService.toggleQuickAccessSection(sectionId);
   }
 
-  /** @deprecated Use {@link ToggleQuickAccessSection}. */
-  public toggleQuickAccessSection(sectionId: string): void {
-    return this.ToggleQuickAccessSection(sectionId);
-  }
-
-  /**
-   * Build application entity groups from metadata.
-   * Groups entities by their first application membership.
-   * Entities not in any application go into "System & Other".
-   */
   private buildAppEntityGroups(): void {
-    // Skip grouping when filtered to a single application
     if (this.EntityFilter?.applicationId) {
       this.AppEntityGroups = [];
       return;
     }
-
-    const applications = this.metadata.Applications;
-    const entityIdToApps = new Map<string, ApplicationInfo[]>();
-    const groupMap = new Map<string, AppEntityGroup>();
-
-    // Build entity -> applications mapping (an entity can belong to multiple apps)
-    for (const app of applications) {
-      for (const appEntity of app.ApplicationEntities) {
-        const apps = entityIdToApps.get(appEntity.EntityID);
-        if (apps) {
-          apps.push(app);
-        } else {
-          entityIdToApps.set(appEntity.EntityID, [app]);
-        }
-      }
-    }
-
-    // Assign each visible entity to all of its application groups
-    const ungroupedEntities: EntityInfo[] = [];
-    for (const entity of this.Entities) {
-      const apps = entityIdToApps.get(entity.ID);
-      if (apps) {
-        for (const app of apps) {
-          this.addEntityToGroup(groupMap, app, entity);
-        }
-      } else {
-        ungroupedEntities.push(entity);
-      }
-    }
-
-    // Convert map to sorted array
-    const groups = Array.from(groupMap.values())
-      .sort((a, b) => a.applicationName.localeCompare(b.applicationName));
-
-    // Add "System & Other" catch-all if there are ungrouped entities
-    if (ungroupedEntities.length > 0) {
-      groups.push({
-        applicationId: '__system_other__',
-        applicationName: 'System & Other',
-        applicationIcon: 'fa-solid fa-ellipsis',
-        applicationColor: 'var(--mj-text-disabled)',
-        entities: ungroupedEntities,
-        isExpanded: this.State.expandedAppGroups.includes('__system_other__')
-      });
-    }
-
-    // Apply expanded state from persisted state
-    for (const group of groups) {
-      group.isExpanded = this.State.expandedAppGroups.includes(group.applicationId);
-    }
-
-    this.AppEntityGroups = groups;
+    this.AppEntityGroups = BuildAppEntityGroupsFromApplications(
+      this.metadata.Applications,
+      this.Entities,
+      this.State.expandedAppGroups
+    );
   }
 
-  /**
-   * Add an entity to its application group in the map, creating the group if needed
-   */
-  private addEntityToGroup(
-    groupMap: Map<string, AppEntityGroup>,
-    app: ApplicationInfo,
-    entity: EntityInfo
-  ): void {
-    let group = groupMap.get(app.ID);
-    if (!group) {
-      group = {
-        applicationId: app.ID,
-        applicationName: app.Name,
-        applicationIcon: app.Icon || 'fa-solid fa-cube',
-        applicationColor: app.Color,
-        entities: [],
-        isExpanded: false
-      };
-      groupMap.set(app.ID, group);
-    }
-    group.entities.push(entity);
-  }
-
-  /**
-   * Handle clicking on a recent record from home screen.
-   * Navigates to the entity and sets up pending selection to select the record
-   * and open the detail panel once data loads.
-   */
+  /** Navigate to a recently accessed record */
   public OnRecentRecordClick(record: RecentRecordAccess): void {
     const entity = this.Entities.find(e => UUIDsEqual(e.ID, record.entityId));
     if (entity) {
-      // Set pending record selection - will be resolved in onDataLoaded
       this.pendingRecordSelection = record.recordId;
       this.OnEntitySelected(entity);
     }
   }
 
-  /** @deprecated Use {@link OnRecentRecordClick}. */
-  public onRecentRecordClick(record: RecentRecordAccess): void {
-    return this.OnRecentRecordClick(record);
-  }
-
-  /**
-   * Handle clicking on a favorite record from home screen.
-   * Navigates to the entity and sets up pending selection to select the record
-   * and open the detail panel once data loads.
-   */
+  /** Navigate to a favorited record */
   public OnFavoriteRecordClick(record: FavoriteRecord): void {
     const entity = this.Entities.find(e => UUIDsEqual(e.ID, record.entityId));
     if (entity) {
-      // Set pending record selection - will be resolved in onDataLoaded
       this.pendingRecordSelection = record.recordId;
       this.OnEntitySelected(entity);
     }
   }
 
-  /** @deprecated Use {@link OnFavoriteRecordClick}. */
-  public onFavoriteRecordClick(record: FavoriteRecord): void {
-    return this.OnFavoriteRecordClick(record);
-  }
-
-  /**
-   * Get the icon for an entity by ID (for recent records)
-   */
+  /** Resolve the icon class for an entity ID */
   public GetEntityIconById(entityId: string): string {
     const entity = this.metadata.Entities.find(e => UUIDsEqual(e.ID, entityId));
-    if (entity) {
-      return this.GetEntityIcon(entity);
-    }
-    return 'fa-solid fa-table';
+    return entity ? this.GetEntityIcon(entity) : 'fa-solid fa-table';
   }
 
-  /** @deprecated Use {@link GetEntityIconById}. */
-  public getEntityIconById(entityId: string): string {
-    return this.GetEntityIconById(entityId);
-  }
-
-  /**
-   * Pre-compute the "N ago" relative-time label for each recent record into its `relativeTime`
-   * field. The template binds `record.relativeTime` (a stable value) instead of calling
-   * {@link formatRelativeTime} — which reads `Date.now()` — during change detection. Recomputing
-   * time inside a template binding is what produced the NG0100
-   * ExpressionChangedAfterItHasBeenCheckedError (the value could differ between the two dev-mode
-   * CD passes when a minute boundary was crossed); binding a stored field cannot. Called when the
-   * record set loads and on a timer so the labels stay current.
-   */
   private refreshRecentRecordTimes(): boolean {
     let changed = false;
     for (const record of this.RecentRecords) {
-      const next = this.formatRelativeTime(record.latestAt);
+      const next = FormatRelativeTimeLabel(record.latestAt);
       if (record.relativeTime !== next) {
         record.relativeTime = next;
         changed = true;
@@ -3582,54 +1843,180 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     return changed;
   }
 
-  /**
-   * Format relative time for display (e.g., "2 hours ago").
-   * NOTE: this reads Date.now(), so it must NOT be called directly from a template binding —
-   * use the pre-computed {@link RecentRecordAccess.relativeTime} field (see refreshRecentRecordTimes).
-   */
-  private formatRelativeTime(date: Date): string {
-    if (!date) return '';
-
-    const diff = Date.now() - new Date(date).getTime();
-    const minutes = Math.floor(diff / 60000);
-    const hours = Math.floor(diff / 3600000);
-    const days = Math.floor(diff / 86400000);
-
-    if (minutes < 1) return 'Just now';
-    if (minutes < 60) return `${minutes}m ago`;
-    if (hours < 24) return `${hours}h ago`;
-    if (days < 7) return `${days}d ago`;
-    return new Date(date).toLocaleDateString();
-  }
-
-  /**
-   * Check if we're at the home level (no entity selected)
-   */
+  /** True when no entity is currently selected (home entity browser). */
   get IsAtHomeLevel(): boolean {
     return !this.SelectedEntity;
   }
 
-  /** @deprecated Use {@link IsAtHomeLevel}. */
-  get isAtHomeLevel(): boolean {
-    return this.IsAtHomeLevel;
-  }
+  // ========================================
+  // COMMAND STUDIO HOME & RAIL ACTIONS
+  // ========================================
 
-  /**
-   * NAVIGATION handler: open a *related* record on a (possibly different) entity, bubbled up from a
-   * plug-in renderer through the workspace (e.g. a grid foreign-key drill-through). Resolves the
-   * target entity and shows the record in the detail panel, mirroring the FK navigation path used
-   * by {@link onOpenForeignKeyRecord}.
-   *
-   * @param nav the related-record navigation payload: the target entity name and the record's key.
-   */
-  public OnOpenRelatedRecordRequested(nav: ViewRelatedRecordNavigation): void {
-    if (nav?.entityName && nav.recordKey != null) {
-      void this.loadAndShowRecordInDetailPanel(nav.entityName, String(nav.recordKey));
+  /** Loads accessible saved views and optional categories to populate Command Studio Home & Left Rail. */
+  private async loadAccessibleSavedViews(forceRefresh = false): Promise<void> {
+    try {
+      await Promise.all([
+        UserViewEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse),
+        this.configureViewTypeEngineSafely(forceRefresh),
+      ]);
+      if (this.viewCategories.length === 0 || forceRefresh) {
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const catResult = await rv.RunView<MJUserViewCategoryEntity>({
+          EntityName: 'MJ: User View Categories',
+          OrderBy: 'Name ASC',
+          ResultType: 'entity_object',
+        });
+        if (catResult.Success && catResult.Results) {
+          this.viewCategories = catResult.Results;
+        }
+      }
+      this.rebuildAccessibleSavedViewModels();
+    } catch {
+      // Offline or constrained permissions — keep Home usable with empty saved views list
     }
   }
 
-  /** @deprecated Use {@link OnOpenRelatedRecordRequested}. */
-  public onOpenRelatedRecordRequested(nav: ViewRelatedRecordNavigation): void {
-    return this.OnOpenRelatedRecordRequested(nav);
+  private async configureViewTypeEngineSafely(forceRefresh: boolean): Promise<void> {
+    try {
+      await ViewTypeEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse);
+    } catch {
+      // Optional when ViewTypeEngine metadata is unavailable (e.g., offline unit tests)
+    }
+  }
+
+  private rebuildAccessibleSavedViewModels(): void {
+    const allowedEntityIds = this.EntityFilter ? new UUIDSet(this.Entities.map(e => e.ID)) : null;
+    const allViews = UserViewEngine.Instance.AllViews ?? [];
+    this.AccessibleSavedViews = BuildSavedViewCardModels({
+      Views: allViews,
+      Entities: this.Entities,
+      Categories: this.viewCategories,
+      CurrentUserId: this.metadata.CurrentUser?.ID ?? null,
+      PinnedViewIds: this.pinnedViewIds,
+      ViewTypeNamesById: BuildViewTypeNameLookup(this.readViewTypesSafely()),
+      AllowedEntityIds: allowedEntityIds,
+    });
+    this.EntityViewCounts = CountSavedViewsByEntity(this.AccessibleSavedViews);
+    if (!this.isDestroyed) {
+      this.cdr.detectChanges();
+    }
+  }
+
+  private readViewTypesSafely(): ReadonlyArray<{ ID: string; Name: string }> {
+    try {
+      return ViewTypeEngine.Instance.ViewTypes ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /** Returns to Command Studio Overview Home from the left rail or breadcrumbs. */
+  public OnOverviewSelected(): void {
+    this.goToEntityBrowser();
+  }
+
+  /** Opens a saved view card or pinned rail view straight into `<mj-view-workspace>`. */
+  public OnSavedViewCardSelected(card: SavedViewCardModel): void {
+    const entity = IndexByUUID(this.Entities).Get(card.EntityID);
+    if (!entity) {
+      return;
+    }
+    this.urlApplyGeneration++;
+    this.resetRecordCounts();
+    this.SelectedAlternateBaseView = null;
+    this.SelectedViewEntity = card.View;
+    this.SelectedEntity = entity;
+    this.reconcileViewModeForEntity(entity);
+    this.StateService.selectEntity(entity.Name);
+    this.StateService.selectView(card.ID);
+    this.StateService.trackEntityAccess(entity.Name, entity.ID);
+    if (card.HasSmartFilter && card.SmartFilterPrompt) {
+      this.StateService.setSmartFilterPrompt(card.SmartFilterPrompt);
+    } else {
+      this.StateService.setSmartFilterPrompt('');
+    }
+    this.cdr.detectChanges();
+  }
+
+  /** Toggles whether a saved view is pinned to the Command Studio rail & Home spotlight (persisted via `UserInfoEngine`). */
+  public async OnToggleSavedViewPin(card: SavedViewCardModel, event: Event): Promise<void> {
+    event.stopPropagation();
+    if (this.pinnedViewIds.Has(card.ID)) {
+      this.pinnedViewIds.Delete(card.ID);
+    } else {
+      this.pinnedViewIds.Add(card.ID);
+    }
+    this.rebuildAccessibleSavedViewModels();
+    await SavePinnedViewIdsToUserSettings(this.pinnedViewIds);
+  }
+
+  /**
+   * Synchronizes the persistent left rail's Pinned Views list and badge count immediately when the
+   * user toggles the favorite star button inside `<mj-view-workspace>`.
+   */
+  public OnWorkspaceViewFavoriteToggled(event: WorkspaceFavoriteViewToggledEvent): void {
+    this.pinnedViewIds = ReadPinnedViewIdsFromUserSettings();
+    this.rebuildAccessibleSavedViewModels();
+    if (event.IsFavorited && !this.AccessibleSavedViews.some(v => UUIDsEqual(v.ID, event.ViewID))) {
+      void this.loadAccessibleSavedViews(true);
+    }
+  }
+
+  /** Switches the scope filter on the Command Studio Home saved views section. */
+  public SetHomeViewsScope(scope: SavedViewScope): void {
+    this.HomeViewsScope = scope;
+    this.cdr.detectChanges();
+  }
+
+  /** Switches the active tab in the Command Studio Home lower Workbench Activity card. */
+  public SetHomeWorkbenchTab(tab: 'recentRecords' | 'recentEntities' | 'favoriteRecords'): void {
+    this.HomeWorkbenchTab = tab;
+    this.cdr.detectChanges();
+  }
+
+  /** Persists left-rail grouping mode (`apps` | `favs` | `flat`) via `UserInfoEngine`. */
+  public OnRailModeChanged(mode: ExplorerRailMode): void {
+    this.RailMode = mode;
+    void SaveExplorerRailModeToUserSettings(mode);
+    this.cdr.detectChanges();
+  }
+
+  /** Navigates to the Data Explorer `Views` tab (optionally pre-scoped to `all` | `mine` | `shared` | `favorites`). */
+  public async OpenViewsLibrary(scope?: SavedViewScope): Promise<void> {
+    const app = this.findDataExplorerApp();
+    if (!app) {
+      return;
+    }
+    const queryParams = scope && scope !== 'all' ? { scope } : undefined;
+    await this.navigationService.SwitchToApp(app.ID, 'Views', queryParams);
+  }
+
+  /** Navigates to the Data Explorer `Queries` tab. */
+  public async OpenQueriesTab(): Promise<void> {
+    const app = this.findDataExplorerApp();
+    if (!app) {
+      return;
+    }
+    await this.navigationService.SwitchToApp(app.ID, 'Queries');
+  }
+
+  private findDataExplorerApp() {
+    const apps = typeof this.appManager.GetAllApps === 'function' ? this.appManager.GetAllApps() : [];
+    return (
+      apps.find(a => a.Name === 'Data Explorer') ??
+      (typeof this.appManager.GetActiveApp === 'function' ? this.appManager.GetActiveApp() : null) ??
+      null
+    );
+  }
+
+  /** Handles related-record navigation from a plug-in renderer by opening the target record tab. */
+  public OnOpenRelatedRecordRequested(nav: ViewRelatedRecordNavigation): void {
+    if (nav?.entityName && nav.recordKey != null) {
+      const entityInfo = this.metadata.Entities.find(e => e.Name === nav.entityName);
+      this.OpenEntityRecord.emit({
+        EntityName: nav.entityName,
+        RecordPKey: CompositeKey.FromURLSegment(entityInfo, String(nav.recordKey)),
+      });
+    }
   }
 }

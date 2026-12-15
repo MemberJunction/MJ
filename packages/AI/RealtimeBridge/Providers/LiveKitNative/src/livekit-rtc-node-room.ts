@@ -48,6 +48,7 @@ import type {
     NativeAvatarMediaChunk,
     NativeAvatarStatus,
     NativeAvatarVideoSupport,
+    NativeDataReceivedEvent,
     NativeRoomModule,
     NativeRoomClient,
     NativeRoomClientOptions,
@@ -58,7 +59,10 @@ import type {
     NativeRoomVideoFrame,
     NativeRoomVideoOptions,
     NativeRoomVideoSourceEnd,
+    NativeRpcHandler,
+    NativeTextStreamEvent,
 } from '@memberjunction/ai-bridge-livekit';
+import { LIVEKIT_CANONICAL_TOPICS, LIVEKIT_LEGACY_TOPICS } from '@memberjunction/ai-bridge-livekit';
 import { AvatarPublisher, type AvatarPublisherOptions, type AvatarVoiceQueue } from './avatar-publisher';
 import { RtcNodeAvatarOutlet } from './avatar-room-outlet';
 import { FfmpegLocator, type FfmpegProbeResult } from './ffmpeg-locator';
@@ -253,12 +257,28 @@ export interface RtcLocalParticipant {
     publishTrack(track: RtcLocalAudioTrack | RtcLocalVideoTrack, options?: RtcTrackPublishOptions): Promise<RtcLocalTrackPublication>;  // case-violation-ok-legacy-back-compat: mirrors @livekit/rtc-node's own member name
     /** Takes a published track down. VERIFY: `unpublishTrack(trackSid, stopOnUnpublish?)`. */
     unpublishTrack?(trackSid: string, stopOnUnpublish?: boolean): Promise<void>;  // case-violation-ok-legacy-back-compat: mirrors @livekit/rtc-node's own member name
+    /** Updates the local participant's attributes (`lk.agent.state`, `mj.agentAvatar`, etc.). */
+    setAttributes?(attributes: Record<string, string>): Promise<void>;
     /** Publishes a reliable data message. VERIFY: `(payload: Uint8Array, options)`. */
-    publishData(payload: Uint8Array, options?: unknownRecord): Promise<void>;
+    publishData(payload: Uint8Array, options?: RtcOptionsBag): Promise<void>;
+    /** Publishes a one-shot UTF-8 text stream (`sendText`). Optional for legacy fakes. */
+    sendText?(text: string, options?: { topic?: string; destinationIdentities?: string[]; attributes?: Record<string, string> }): Promise<{ id?: string } | void>;
+    /** Invokes an RPC method on a remote participant. */
+    performRpc?(params: { destinationIdentity: string; method: string; payload: string; responseTimeout?: number }): Promise<string>;
+    /** Registers an incoming RPC method handler on `@livekit/rtc-node` localParticipant. */
+    registerRpcMethod?(method: string, handler: (data: { requestId: string; callerIdentity: string; payload: string; responseTimeout: number }) => Promise<string>): void;
+    /** Unregisters an incoming RPC method handler from `@livekit/rtc-node` localParticipant. */
+    unregisterRpcMethod?(method: string): void;
 }
 
-/** A loose record for SDK option bags we pass through but don't model field-by-field. */
-type unknownRecord = Record<string, unknown>;
+/** Option bag for `@livekit/rtc-node` `connect` and `publishData` calls. */
+export interface RtcOptionsBag {
+    reliable?: boolean;
+    topic?: string;
+    autoSubscribe?: boolean;
+    dynacast?: boolean;
+    [key: string]: string | number | boolean | object | undefined;
+}
 
 /** The LiveKit `Room` surface this wrapper drives. VERIFY against @livekit/rtc-node. */
 export interface RtcRoom {
@@ -269,11 +289,21 @@ export interface RtcRoom {
     /** Remote participants keyed by identity (or an iterable of them). */
     remoteParticipants: Map<string, RtcParticipant> | RtcParticipant[];
     /** Connects to the room. VERIFY: `(url, token, options?)`. */
-    connect(url: string, token: string, options?: unknownRecord): Promise<void>;
+    connect(url: string, token: string, options?: RtcOptionsBag): Promise<void>;
     /** Disconnects from the room. */
     disconnect(): Promise<void>;
     /** Subscribes to a room event. VERIFY: event names from `RoomEvent`. */
     on(event: string, listener: (...args: never[]) => void): void;
+    /** Registers a handler for incoming LiveKit text streams on a topic. */
+    registerTextStreamHandler?(
+        topic: string,
+        callback: (
+            reader: { info: { id?: string; topic?: string; attributes?: Record<string, string> }; readAll(): Promise<string> },
+            participantInfo: { identity?: string },
+        ) => Promise<void> | void,
+    ): void;
+    /** Unregisters a previously registered text stream handler. */
+    unregisterTextStreamHandler?(topic: string): void;
 }
 
 /** The subset of the `@livekit/rtc-node` module this wrapper constructs from. VERIFY ctor signatures. */
@@ -317,6 +347,7 @@ export interface RtcNodeModule {
         ParticipantDisconnected: string;
         ParticipantAttributesChanged: string;
         ActiveSpeakersChanged: string;
+        DataReceived?: string;
         Disconnected: string;
     };
     /** Track-kind constants. VERIFY: `KIND_AUDIO`, `KIND_VIDEO`. */
@@ -465,10 +496,15 @@ export function participantsToArray(
  * must not force on installs). Throws an actionable error when absent so a misconfigured deployment fails
  * loudly. VERIFY: the module's default/namespace interop shape.
  */
+interface RtcNodeImportInterop {
+    default?: RtcNodeModule;
+    Room?: RtcNodeModule['Room'];
+}
+
 export const DefaultRtcNodeLoader: RtcNodeLoader = async (): Promise<RtcNodeModule> => {
     try {
-        const mod = (await import(/* @vite-ignore */ '@livekit/rtc-node')) as unknownRecord;
-        const resolved = (mod.default && typeof mod.default === 'object' ? mod.default : mod) as unknown as RtcNodeModule;
+        const mod = (await import(/* @vite-ignore */ '@livekit/rtc-node')) as RtcNodeImportInterop;
+        const resolved = (mod.default && typeof mod.default === 'object' ? mod.default : mod) as RtcNodeModule;
         if (typeof resolved.Room !== 'function') {
             throw new Error('resolved @livekit/rtc-node has no Room constructor');
         }
@@ -547,6 +583,11 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
     private disconnectedHandler?: (reason?: string) => void;
     private videoFrameHandler?: (frame: NativeRoomVideoFrame) => void;
     private videoSourceEndedHandler?: (source: NativeRoomVideoSourceEnd) => void;
+    private dataReceivedHandler?: (message: NativeDataReceivedEvent) => void;
+    private textStreamHandler?: (stream: NativeTextStreamEvent) => void;
+    private readonly rpcHandlers = new Map<string, NativeRpcHandler>();
+    private readonly textDecoder = new TextDecoder();
+    private readonly textEncoder = new TextEncoder();
 
     /** What the agent may read; absent when it does not watch the meeting. */
     private readonly videoOptions?: NativeRoomVideoOptions;
@@ -733,7 +774,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
                     });
                 }
             }
-        } catch (err: unknown) {
+        } catch (err) {
             LogError(`[LiveKitRtcNodeRoomClient] captureFrame failed: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
             this.draining = false;
@@ -760,7 +801,7 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
         this.lastCaptureFinishMs = undefined;
         try {
             this.audioSource?.clearQueue();
-        } catch (err: unknown) {
+        } catch (err) {
             LogError(`[LiveKitRtcNodeRoomClient] flushOutbound clearQueue failed: ${err instanceof Error ? err.message : String(err)}`);
         }
         // The avatar's queued frames and in-flight decodes go too; its last frame stays on screen.
@@ -814,14 +855,78 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
         return ParticipantsToArray(room.remoteParticipants).map((p) => ({ identity: p.identity, name: p.name }));
     }
 
-    /** Publishes a reliable text message on the room data channel (the room-native "chat"). */
-    public async publishData(text: string): Promise<void> {
+    /** Publishes a reliable text message on the room data channel (optional topic, e.g. `mj.chat`). */
+    public async publishData(text: string, topic?: string): Promise<void> {
         const room = this.room;
         if (!room) {
             return;
         }
-        // VERIFY against @livekit/rtc-node: publishData(payload: Uint8Array, { reliable: true }).
-        await room.localParticipant.publishData(new TextEncoder().encode(text), { reliable: true });
+        await room.localParticipant.publishData(
+            this.textEncoder.encode(text),
+            topic ? { reliable: true, topic } : { reliable: true },
+        );
+    }
+
+    /** Sends a one-shot UTF-8 text stream (`sendText`) from the bot participant. */
+    public async sendText(text: string, topic?: string, attributes?: Record<string, string>): Promise<void> {
+        const room = this.room;
+        if (!room?.localParticipant.sendText) {
+            return;
+        }
+        await room.localParticipant.sendText(text, { topic, attributes });
+    }
+
+    /** Updates the bot participant's own LiveKit attributes (requires `canUpdateOwnMetadata: true`). */
+    public async setAttributes(attributes: Record<string, string>): Promise<void> {
+        const room = this.room;
+        if (!room?.localParticipant.setAttributes) {
+            return;
+        }
+        await room.localParticipant.setAttributes(attributes);
+    }
+
+    /** Registers the inbound data-channel message handler. */
+    public onDataReceived(cb: (message: NativeDataReceivedEvent) => void): void {
+        this.dataReceivedHandler = cb;
+    }
+
+    /** Registers the inbound completed text-stream handler. */
+    public onTextStream(cb: (stream: NativeTextStreamEvent) => void): void {
+        this.textStreamHandler = cb;
+    }
+
+    /** Registers an incoming LiveKit RPC handler on the bot's local participant. */
+    public registerRpcMethod(method: string, handler: NativeRpcHandler): void {
+        this.rpcHandlers.set(method, handler);
+        const room = this.room;
+        if (room?.localParticipant.registerRpcMethod) {
+            this.bindRpcMethod(room, method, handler);
+        }
+    }
+
+    /** Unregisters an incoming LiveKit RPC handler from the bot's local participant. */
+    public unregisterRpcMethod(method: string): void {
+        this.rpcHandlers.delete(method);
+        this.room?.localParticipant.unregisterRpcMethod?.(method);
+    }
+
+    /** Invokes an RPC method on a remote participant through `@livekit/rtc-node`. */
+    public async performRpc(
+        destinationIdentity: string,
+        method: string,
+        payload: string,
+        responseTimeoutMs?: number,
+    ): Promise<string> {
+        const room = this.room;
+        if (!room?.localParticipant.performRpc) {
+            throw new Error('LiveKitRtcNodeRoomClient.performRpc: not connected or performRpc unavailable.');
+        }
+        return room.localParticipant.performRpc({
+            destinationIdentity,
+            method,
+            payload,
+            responseTimeout: responseTimeoutMs,
+        });
     }
 
     /** Registers the room-disconnected handler. */
@@ -930,15 +1035,69 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
             this.participantDisconnectedHandler?.(participant.identity);
         }) as (...args: never[]) => void);
 
-        room.on(rtc.RoomEvent.Disconnected, ((reason?: unknown) => {
+        room.on(rtc.RoomEvent.Disconnected, ((reason?: string | number) => {
             this.stopHearing('the room disconnected');
             this.videoWatcher?.Stop();
             this.disconnectedHandler?.(reason === undefined ? undefined : String(reason));
         }) as (...args: never[]) => void);
 
+        room.on(rtc.RoomEvent.DataReceived ?? 'dataReceived', ((
+            payload: Uint8Array,
+            participant?: RtcParticipant,
+            _kind?: number | string | object,
+            topic?: string,
+        ) => {
+            const text = this.textDecoder.decode(payload);
+            this.dataReceivedHandler?.({
+                text,
+                bytes: payload,
+                topic,
+                senderIdentity: participant?.identity,
+            });
+        }) as (...args: never[]) => void);
+
+        const textStreamTopics = [
+            LIVEKIT_CANONICAL_TOPICS.Chat,
+            LIVEKIT_LEGACY_TOPICS.Chat,
+            LIVEKIT_CANONICAL_TOPICS.Whiteboard,
+            LIVEKIT_LEGACY_TOPICS.Whiteboard,
+            LIVEKIT_CANONICAL_TOPICS.HandRaised,
+            'lk.transcription',
+        ];
+        if (typeof room.registerTextStreamHandler === 'function') {
+            for (const topic of textStreamTopics) {
+                room.registerTextStreamHandler(topic, async (reader, participantInfo) => {
+                    const text = await reader.readAll();
+                    this.textStreamHandler?.({
+                        streamId: reader.info?.id ?? '',
+                        topic: reader.info?.topic ?? topic,
+                        text,
+                        senderIdentity: participantInfo?.identity,
+                        attributes: reader.info?.attributes,
+                    });
+                });
+            }
+        }
+
+        for (const [method, handler] of this.rpcHandlers) {
+            this.bindRpcMethod(room, method, handler);
+        }
+
         if (this.videoWatcher) {
             this.wireVideoEvents(rtc, room, this.videoWatcher);
         }
+    }
+
+    private bindRpcMethod(room: RtcRoom, method: string, handler: NativeRpcHandler): void {
+        room.localParticipant.registerRpcMethod?.(method, async (data) =>
+            handler({
+                requestId: data.requestId,
+                callerIdentity: data.callerIdentity,
+                method,
+                payload: data.payload,
+                responseTimeoutMs: data.responseTimeout,
+            }),
+        );
     }
 
     /**
@@ -1108,12 +1267,12 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
             return;
         }
         stream.cancelled = true;
-        const logFailure = (err: unknown): void =>
+        const logFailure = (err: Error | string | object): void =>
             LogError(`[LiveKitRtcNodeRoomClient] cancelling the audio stream of '${stream.participant.identity}' failed: ${err instanceof Error ? err.message : String(err)}`);
         try {
-            stream.reader.cancel(reason).catch(logFailure);
+            stream.reader.cancel(reason).catch((err) => logFailure(err instanceof Error ? err : String(err)));
         } catch (err) {
-            logFailure(err);
+            logFailure(err instanceof Error ? err : String(err));
         }
     }
 

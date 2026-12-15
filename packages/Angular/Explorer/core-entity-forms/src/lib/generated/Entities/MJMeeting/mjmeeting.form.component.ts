@@ -16,11 +16,15 @@ export class MJMeetingFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'meetingDetails', sectionName: 'Meeting Details', isExpanded: true },
             { sectionKey: 'meetingStatusAndTimeline', sectionName: 'Meeting Status and Timeline', isExpanded: true },
             { sectionKey: 'accessAndRecording', sectionName: 'Access and Recording', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
-            { sectionKey: 'mJMeetingParticipants', sectionName: 'Meeting Participants', isExpanded: false }
+            { sectionKey: 'mJMeetingParticipants', sectionName: 'Meeting Participants', isExpanded: false },
+            { sectionKey: 'mJMeetingChatMessages', sectionName: 'Meeting Chat Messages', isExpanded: false },
+            { sectionKey: 'mJMeetingWaitingRoomEntries', sectionName: 'Meeting Waiting Room Entries', isExpanded: false },
+            { sectionKey: 'mJMeetingRecordingSegments', sectionName: 'Meeting Recording Segments', isExpanded: false }
         ]);
     }
 }

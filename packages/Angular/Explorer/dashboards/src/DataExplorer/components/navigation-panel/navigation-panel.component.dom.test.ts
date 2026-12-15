@@ -7,8 +7,10 @@ import {
 } from '@memberjunction/ng-ui-components';
 import { renderComponentFixture, query, queryAll, text, capture, createFakeProvider } from '@memberjunction/ng-test-utils';
 import { NavigationPanelComponent } from './navigation-panel.component';
-import type { FavoriteItem, RecentItem } from '../../models/explorer-state.interface';
+import type { AppEntityGroup, FavoriteItem, RecentItem } from '../../models/explorer-state.interface';
+import type { SavedViewCardModel } from '../../views-library/user-views-library.helper';
 import type { EntityInfo } from '@memberjunction/core';
+import { UUIDMap, UUIDSet } from '@memberjunction/global';
 
 /**
  * DOM coverage for <mj-explorer-navigation-panel> (module-declared). The favorites/recent sections
@@ -104,5 +106,82 @@ describe('NavigationPanelComponent (DOM)', () => {
     (query(fixture, '.nav-item') as HTMLElement).click();
     expect(emits.length).toBe(1);
     expect(emits[0].entityName).toBe('Accounts');
+  });
+
+  it('renders Command Studio workspace nav, pinned views, rail mode switcher, and filters entities instantaneously', () => {
+    const accounts = {
+      ID: 'e0000000-0000-4000-8000-000000000001',
+      Name: 'Accounts',
+      DisplayNameOrName: 'Accounts',
+      SchemaName: 'crm',
+      Icon: 'fa-solid fa-building',
+    } as unknown as EntityInfo;
+    const contacts = {
+      ID: 'e0000000-0000-4000-8000-000000000002',
+      Name: 'Contacts',
+      DisplayNameOrName: 'Contacts',
+      SchemaName: 'crm',
+      Icon: 'fa-solid fa-user',
+    } as unknown as EntityInfo;
+    const appGroup: AppEntityGroup = {
+      applicationId: 'a0000000-0000-4000-8000-000000000001',
+      applicationName: 'CRM',
+      applicationIcon: 'fa-solid fa-briefcase',
+      applicationColor: null,
+      entities: [accounts, contacts],
+      isExpanded: true,
+    };
+    const pinnedView = {
+      ID: 'v0000000-0000-4000-8000-000000000001',
+      Name: 'Top Accounts',
+      EntityID: accounts.ID,
+      EntityName: 'Accounts',
+      EntityDisplayName: 'Accounts',
+      ViewTypeKind: 'grid',
+      ViewTypeLabel: 'Grid',
+      ViewTypeIcon: 'fa-solid fa-table',
+    } as unknown as SavedViewCardModel;
+
+    const viewCounts = new UUIDMap<number>();
+    viewCounts.Set(accounts.ID, 3);
+    const favIds = new UUIDSet([accounts.ID]);
+
+    const fixture = render({
+      ShowWorkspaceNav: true,
+      entities: [accounts, contacts],
+      appEntityGroups: [appGroup],
+      PinnedViews: [pinnedView],
+      EntityViewCounts: viewCounts,
+      FavoriteEntityIds: favIds,
+      SharedViewsCount: 2,
+      RailMode: 'apps',
+    });
+
+    // Workspace shortcuts + Pinned view item rendered
+    expect(query(fixture, '[data-testid="rail-overview-btn"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="rail-favorites-views-btn"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="rail-shared-views-btn"]')).not.toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Top Accounts');
+
+    // Clicking Overview emits OverviewSelected
+    const overviewEmits = capture(fixture.componentInstance.OverviewSelected);
+    (query(fixture, '[data-testid="rail-overview-btn"]') as HTMLElement).click();
+    expect(overviewEmits.length).toBe(1);
+
+    // Clicking Pinned Views shortcut emits ViewsLibraryRequested('favorites')
+    const viewsLibEmits = capture(fixture.componentInstance.ViewsLibraryRequested);
+    (query(fixture, '[data-testid="rail-favorites-views-btn"]') as HTMLElement).click();
+    expect(viewsLibEmits).toEqual(['favorites']);
+
+    // Clicking mode button emits RailModeChanged
+    const modeEmits = capture(fixture.componentInstance.RailModeChanged);
+    fixture.componentInstance.SelectRailMode('flat');
+    expect(modeEmits).toEqual(['flat']);
+
+    // Instant rail search filters entity list
+    fixture.componentInstance.EntitySearchTerm = 'cont';
+    fixture.detectChanges();
+    expect(fixture.componentInstance.FilteredRailEntities.map((e) => e.Name)).toEqual(['Contacts']);
+    expect(fixture.componentInstance.FilteredRailAppGroups[0].entities.map((e) => e.Name)).toEqual(['Contacts']);
   });
 });

@@ -1726,6 +1726,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Meeting Chat Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingChatMessages"
+        SectionName="Meeting Chat Messages"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingChatMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Chat Messages','SenderAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Chat Messages','SenderAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingChatMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingChatMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

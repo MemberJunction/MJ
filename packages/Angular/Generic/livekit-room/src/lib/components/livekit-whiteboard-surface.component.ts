@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { RealtimeWhiteboardHostComponent, WhiteboardState } from '@memberjunction/ng-whiteboard';
 import { WhiteboardSyncCoordinator } from '../whiteboard-sync';
+import type { LiveKitWhiteboardArtifactSaveRequest } from '../models';
 
 /**
  * `mj-livekit-whiteboard-surface` — hosts the reusable `@memberjunction/ng-whiteboard` board inside the
@@ -16,17 +18,35 @@ import { WhiteboardSyncCoordinator } from '../whiteboard-sync';
 @Component({
   selector: 'mj-livekit-whiteboard-surface',
   standalone: true,
-  imports: [RealtimeWhiteboardHostComponent],
+  imports: [RealtimeWhiteboardHostComponent, MJButtonDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <mj-realtime-whiteboard-host
-      class="lk-wb"
-      [State]="State"
-      [AgentName]="AgentName"
-      [BoardTitle]="BoardTitle"
-      [ShowFocusToggle]="false"
-      (SceneDelta)="SceneDelta.emit($event)"
-    ></mj-realtime-whiteboard-host>
+    <div style="display: flex; flex-direction: column; width: 100%; height: 100%;">
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 6px 12px; background: var(--mj-bg-surface); border-bottom: 1px solid var(--mj-border-subtle);">
+        <span style="font-size: 0.84rem; font-weight: 600; color: var(--mj-text-primary);">{{ BoardTitle }}</span>
+        <button
+          type="button"
+          mjButton
+          Variant="outline"
+          Size="sm"
+          data-testid="save-whiteboard-artifact-btn"
+          [disabled]="SavingArtifact"
+          (click)="OnSaveToArtifact()"
+        >
+          <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
+          {{ SavingArtifact ? 'Saving…' : 'Save to MJ Artifact' }}
+        </button>
+      </div>
+      <mj-realtime-whiteboard-host
+        class="lk-wb"
+        style="flex: 1; min-height: 0;"
+        [State]="State"
+        [AgentName]="AgentName"
+        [BoardTitle]="BoardTitle"
+        [ShowFocusToggle]="false"
+        (SceneDelta)="SceneDelta.emit($event)"
+      ></mj-realtime-whiteboard-host>
+    </div>
   `,
   // The room has no stage to move the board to: the host's Focus toggle only emits FocusModeChange, which nothing
   // here services, so it is turned off rather than shipped as a button that does nothing.
@@ -53,11 +73,23 @@ export class LiveKitWhiteboardSurfaceComponent implements OnInit, OnDestroy {
   @Input() public BoardTitle = 'Whiteboard';
   /** Debounce (ms) before broadcasting a board snapshot after local changes. */
   @Input() public SyncDebounceMs = 350;
+  /** True while persisting the current snapshot to `MJ: Artifacts`. */
+  @Input() public SavingArtifact = false;
 
   /** Emits a JSON board snapshot to broadcast when the local board changes. */
   @Output() public BoardChanged = new EventEmitter<string>();
   /** Forwards the whiteboard's debounced scene-delta (agent-perception feed). */
   @Output() public SceneDelta = new EventEmitter<string>();
+  /** Emits when the user clicks "Save to MJ Artifact". */
+  @Output() public SaveArtifact = new EventEmitter<LiveKitWhiteboardArtifactSaveRequest>();
+
+  /** Serializes the current whiteboard snapshot and emits {@link SaveArtifact}. */
+  public OnSaveToArtifact(): void {
+    this.SaveArtifact.emit({
+      Title: this.BoardTitle || 'Meeting Whiteboard',
+      SnapshotJson: this.State.ToJSON(),
+    });
+  }
 
   public ngOnInit(): void {
     this.sync = new WhiteboardSyncCoordinator(this.State, this.SyncDebounceMs, (json) => this.BoardChanged.emit(json));

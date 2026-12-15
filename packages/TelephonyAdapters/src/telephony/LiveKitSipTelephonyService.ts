@@ -21,6 +21,7 @@
  * @module @memberjunction/telephony-adapters
  */
 
+import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import type { MJAIBridgeProviderEntity } from '@memberjunction/core-entities';
@@ -28,7 +29,9 @@ import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { ResolveRealtimeCoAgentID } from '@memberjunction/ai-agents';
 import type { BridgeDisconnectReason } from '@memberjunction/ai-bridge-base';
 import {
+    DEFAULT_SIP_CLAIM_TTL_MS,
     LiveKitAgentRoomCoordinator,
+    LiveKitRoomRegistryService,
     LiveKitSipService,
     RoomAudioPlayer,
     RoomAuthorizationService,
@@ -92,6 +95,12 @@ export interface LiveKitSipTelephonyServiceDeps {
     starter?: RoomCallSessionStarter;
     /** Optional custom inbound handler (e.g. for Contact Center entry point routing). */
     inboundHandler?: ILiveKitSipInboundHandler;
+    /** Shared room registry used for multi-instance optimistic CAS SIP room claims (defaults to singleton). */
+    registry?: LiveKitRoomRegistryService;
+    /** Explicit MJAPI host instance ID stamped on SIP room claim leases (defaults to hostname:pid). */
+    instanceId?: string;
+    /** SIP room lease TTL in ms (defaults to {@link DEFAULT_SIP_CLAIM_TTL_MS}). */
+    claimLeaseTtlMs?: number;
 }
 
 /** Admits and places phone calls over LiveKit SIP. One instance per server. */
@@ -104,9 +113,12 @@ export class LiveKitSipTelephonyService {
     private readonly outboundGuard: OutboundGuardDeps;
     private readonly starter: RoomCallSessionStarter;
     private readonly tracker: CallLifecycleTracker;
+    private readonly registry: LiveKitRoomRegistryService;
+    private readonly instanceId: string;
+    private readonly claimLeaseTtlMs: number;
     private readonly roomPrefix: string;
     private inboundHandler?: ILiveKitSipInboundHandler;
-    /** Rooms already handled as a call (inbound admitted/refused, or placed by us), so a retried webhook or a second phone leg starts nothing. */
+    /** In-flight and locally claimed rooms on this process to dedupe same-instance webhooks alongside DB CAS. */
     private readonly handledRooms = new Set<string>();
     /** The room each live agent session's bridge is in (the lifecycle tracker only knows bridge ids). */
     private readonly roomByBridge = new Map<string, string>();
@@ -120,6 +132,9 @@ export class LiveKitSipTelephonyService {
         this.engine = deps.engine ?? AIBridgeEngine.Instance;
         this.coordinator = deps.coordinator ?? LiveKitAgentRoomCoordinator.Instance;
         this.handoff = deps.handoff ?? RoomHandoffEngine.Instance;
+        this.registry = deps.registry ?? LiveKitRoomRegistryService.Instance;
+        this.instanceId = deps.instanceId ?? `${os.hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
+        this.claimLeaseTtlMs = deps.claimLeaseTtlMs ?? DEFAULT_SIP_CLAIM_TTL_MS;
         this.roomPrefix = (config.roomPrefix ?? DEFAULT_LIVEKIT_SIP_ROOM_PREFIX).trim() || DEFAULT_LIVEKIT_SIP_ROOM_PREFIX;
         RoomAuthorizationService.Instance.SetSipRoomPrefix(this.roomPrefix);
         const policy = ResolveOutboundPolicy(config.outbound);
@@ -183,7 +198,7 @@ export class LiveKitSipTelephonyService {
     public async HandleWebhookEvent(event: LiveKitRoomWebhookEvent, contextUser: UserInfo, provider: IMetadataProvider): Promise<LiveKitSipInboundResult> {
         if (event.Event === 'room_finished') {
             void RoomAudioPlayer.Instance.StopAllInRoom(event.RoomName);
-            this.handledRooms.delete(roomKey(event.RoomName));
+            await this.releaseRoomClaim(event.RoomName, contextUser, provider);
             const handler = this.inboundHandler ?? GetLiveKitSipInboundHandler();
             if (handler?.HandleRoomFinished) {
                 try {
@@ -201,7 +216,7 @@ export class LiveKitSipTelephonyService {
                 const remaining = await this.sip.ListParticipants(event.RoomName);
                 if (!remaining.some((p) => p.IsSip)) {
                     void RoomAudioPlayer.Instance.StopAllInRoom(event.RoomName);
-                    this.handledRooms.delete(roomKey(event.RoomName));
+                    await this.releaseRoomClaim(event.RoomName, contextUser, provider);
                     const handler = this.inboundHandler ?? GetLiveKitSipInboundHandler();
                     if (handler?.HandleRoomFinished) {
                         await handler.HandleRoomFinished(event.RoomName, contextUser, provider);
@@ -217,7 +232,7 @@ export class LiveKitSipTelephonyService {
         if (event.Event !== 'participant_joined' || !event.IsSipParticipant || !event.RoomName.startsWith(this.roomPrefix)) {
             return { accepted: false, reason: 'not an inbound call' };
         }
-        if (!this.claimRoom(event.RoomName)) {
+        if (!(await this.claimRoom(event.RoomName, contextUser, provider))) {
             return { accepted: false, reason: 'already handled' };
         }
         try {
@@ -231,7 +246,7 @@ export class LiveKitSipTelephonyService {
 
     /** Hangs up a new inbound phone call that cannot be admitted at all (no run-as user). A repeat event for the same room is ignored. */
     public async RefuseInboundCall(event: LiveKitRoomWebhookEvent): Promise<void> {
-        if (event.RoomName.startsWith(this.roomPrefix) && this.claimRoom(event.RoomName)) {
+        if (event.RoomName.startsWith(this.roomPrefix) && (await this.claimRoom(event.RoomName))) {
             await this.hangUpLeg(event.RoomName, event.ParticipantIdentity);
         }
     }
@@ -265,7 +280,7 @@ export class LiveKitSipTelephonyService {
             throw new OutboundCallRefusedError(verdict.Reason, verdict.Code);
         }
         const roomName = `${this.roomPrefix}out-${randomUUID()}`;
-        this.claimRoom(roomName);
+        await this.claimRoom(roomName, contextUser, provider);
         return this.startAndDial(roomName, identity.AgentID, to, trunkID, lease, contextUser, provider);
     }
 
@@ -619,8 +634,29 @@ export class LiveKitSipTelephonyService {
         return provider;
     }
 
-    /** Remembers a room as handled; returns false when it already was. Bounded so a long-running server cannot grow without limit. */
-    private claimRoom(roomName: string): boolean {
+    /**
+     * Atomically claims `roomName` via optimistic CAS against `LiveKitRoomRegistry` (with a local
+     * in-process guard to coalesce concurrent duplicate webhooks on the same MJAPI instance).
+     */
+    public async ClaimRoom(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        return this.claimRoom(roomName, contextUser, provider);
+    }
+
+    /** Renews an active SIP room claim lease owned by this service instance in `LiveKitRoomRegistry`. */
+    public async RenewRoomClaim(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
+        return this.registry.RenewSipLease(roomKey(roomName), this.instanceId, contextUser, {
+            leaseTtlMs: this.claimLeaseTtlMs,
+            provider,
+        });
+    }
+
+    /** Returns the unique instance identifier used by this service when acquiring CAS leases. */
+    public get InstanceID(): string {
+        return this.instanceId;
+    }
+
+    /** Optimistically claims a room via `LiveKitRoomRegistry` CAS + local single-instance dedupe. */
+    private async claimRoom(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
         const key = roomKey(roomName);
         if (this.handledRooms.has(key)) {
             return false;
@@ -632,7 +668,33 @@ export class LiveKitSipTelephonyService {
             }
         }
         this.handledRooms.add(key);
-        return true;
+
+        try {
+            const result = await this.registry.TryClaimSipRoom(key, this.instanceId, contextUser, {
+                leaseTtlMs: this.claimLeaseTtlMs,
+                ownerUserID: contextUser?.ID ?? null,
+                provider,
+            });
+            if (!result.Acquired) {
+                this.handledRooms.delete(key);
+                return false;
+            }
+            return true;
+        } catch (err) {
+            this.handledRooms.delete(key);
+            LogError(`[Telephony][LiveKitSip] CAS room claim failed for ${roomName}: ${err instanceof Error ? err.message : String(err)}`);
+            return false;
+        }
+    }
+
+    private async releaseRoomClaim(roomName: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        const key = roomKey(roomName);
+        this.handledRooms.delete(key);
+        try {
+            await this.registry.ReleaseSipClaim(key, this.instanceId, contextUser, provider);
+        } catch (err) {
+            LogError(`[Telephony][LiveKitSip] Failed to release SIP claim for ${roomName}: ${err instanceof Error ? err.message : String(err)}`);
+        }
     }
 }
 

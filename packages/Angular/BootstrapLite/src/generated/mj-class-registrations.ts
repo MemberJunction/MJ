@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (611 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -427,6 +427,7 @@ import {
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -458,10 +459,13 @@ import {
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -708,23 +712,22 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (5 classes)
+// @memberjunction/ng-entity-viewer (8 classes)
 import {
     CalendarViewType,
     CardsViewType,
+    ChartViewType,
     GridViewType,
+    KanbanViewType,
     MapViewType,
+    PivotViewType,
     TimelineViewType,
 } from '@memberjunction/ng-entity-viewer';
 
-// @memberjunction/ng-file-storage (1 classes)
-import {
-    FileBrowserResource,
-} from '@memberjunction/ng-file-storage';
-
-// @memberjunction/ng-base-forms (1 classes)
+// @memberjunction/ng-base-forms (2 classes)
 import {
     FieldSuggestionCardComponent,
+    RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
 // @memberjunction/ng-artifacts (17 classes)
@@ -762,11 +765,18 @@ import {
     WebURLPartComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 
-// @memberjunction/ng-explorer-core (11 classes)
+// @memberjunction/ng-mj-livekit-room (2 classes)
+import {
+    MeetQuickLaunchWidgetComponent,
+    MeetUpcomingMeetingsWidgetComponent,
+} from '@memberjunction/ng-mj-livekit-room';
+
+// @memberjunction/ng-explorer-core (12 classes)
 import {
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
     EntityRecordResource,
+    FileBrowserResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -1201,6 +1211,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
 const CLASS_REGISTRATIONS_2: any[] = [
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -1232,10 +1243,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1395,14 +1409,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJVersionInstallationEntity,
     MJVersionLabelEntity,
     MJVersionLabelItemEntity,
-    MJVersionLabelRestoreEntity,
-    MJVideoArchetypeEntity,
-    MJViewTypeEntity,
-    MJWebSearchProviderEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJVersionLabelRestoreEntity,
+    MJVideoArchetypeEntity,
+    MJViewTypeEntity,
+    MJWebSearchProviderEntity,
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
     MJWorkQueueDeliveryEntity,
@@ -1454,11 +1468,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularGraphQLDataProvider,
     CalendarViewType,
     CardsViewType,
+    ChartViewType,
     GridViewType,
+    KanbanViewType,
     MapViewType,
+    PivotViewType,
     TimelineViewType,
-    FileBrowserResource,
     FieldSuggestionCardComponent,
+    RichRecordInspectorDrawerComponent,
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -1486,9 +1503,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ViewPartComponent,
     WebURLConfigPanelComponent,
     WebURLPartComponent,
+    MeetQuickLaunchWidgetComponent,
+    MeetUpcomingMeetingsWidgetComponent,
     ConnectedAccountOAuthConsentCommandHandler,
     DashboardResource,
     EntityRecordResource,
+    FileBrowserResource,
     ListDetailResource,
     OmnibarAgentProvider,
     OmnibarCommandProvider,
@@ -1512,7 +1532,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 695;
+export const CLASS_REGISTRATIONS_COUNT = 705;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -1529,10 +1549,10 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ng-entity-action-ux',
     '@memberjunction/ng-shared-generic',
     '@memberjunction/ng-entity-viewer',
-    '@memberjunction/ng-file-storage',
     '@memberjunction/ng-base-forms',
     '@memberjunction/ng-artifacts',
     '@memberjunction/ng-dashboard-viewer',
+    '@memberjunction/ng-mj-livekit-room',
     '@memberjunction/ng-explorer-core',
     '@memberjunction/rubrics-base',
 ] as const;

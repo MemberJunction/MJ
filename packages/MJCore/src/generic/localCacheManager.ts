@@ -4544,7 +4544,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryName?: string,
         parameters?: Record<string, unknown>,
         connectionPrefix?: string,
-        categoryPath?: string
+        categoryPath?: string,
+        callerScope?: string
     ): string {
         const name = queryName?.trim() || 'Unknown';
         const id = queryId || '_';
@@ -4558,12 +4559,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // when absent/unresolvable, so uncategorized and runtime-created queries keep a stable key.
         const category = (categoryPath && categoryPath.trim()) ? categoryPath.trim().toLowerCase() : '_';
 
-        // Format: QueryName|QueryID|Category|Params[|Connection]
+        // Format: QueryName|QueryID|Category|Params[|Connection][|rls:<hash>]
         const parts = [name, id, category, params];
 
         // Only include connection if provided
         if (connection) {
             parts.push(connection);
+        }
+
+        if (callerScope && callerScope.trim().length > 0) {
+            parts.push(`rls:${this.HashSecuritySegment(callerScope.trim())}`);
         }
 
         return parts.join('|');

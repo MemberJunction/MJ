@@ -11,12 +11,20 @@ import { runRecordArtifactPermissionsCheck } from '../packages/IntegrationTests/
 import { runPromoteAndRecordDocsCheck } from '../packages/IntegrationTests/checks/promote-and-record-docs.check.mjs';
 import { runDelegatedSearchAndCitationsCheck } from '../packages/IntegrationTests/checks/delegated-search-and-citations.check.mjs';
 import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/checks/s1-libs-component-resolution.check.mjs';
+import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
+import { runLiveKitRoomRegistryCheck } from '../packages/IntegrationTests/checks/livekit-room-registry.check.mjs';
+import { runMeetingChatRlsAndCaptionsCheck } from '../packages/IntegrationTests/checks/meeting-chat-rls-and-captions.check.mjs';
+import { runGuestWaitingRoomAndRlsCheck } from '../packages/IntegrationTests/checks/guest-waiting-room-and-rls.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
     'promote-and-record-docs': runPromoteAndRecordDocsCheck,
     'delegated-search-and-citations': runDelegatedSearchAndCitationsCheck,
     's1-libs-component-resolution': runS1LibsComponentResolutionCheck,
+    'data-explorer-user-views': runDataExplorerUserViewsCheck,
+    'livekit-room-registry': runLiveKitRoomRegistryCheck,
+    'meeting-chat-rls-and-captions': runMeetingChatRlsAndCaptionsCheck,
+    'guest-waiting-room-and-rls': runGuestWaitingRoomAndRlsCheck,
 };
 
 function parseArgs(argv) {

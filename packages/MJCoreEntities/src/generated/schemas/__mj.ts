@@ -33864,6 +33864,81 @@ export const MJListSchema = z.object({
 export type MJListEntityType = z.infer<typeof MJListSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Live Kit Room Registries
+ */
+export const MJLiveKitRoomRegistrySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    RoomName: z.string().describe(`
+        * * Field Name: RoomName
+        * * Display Name: Room Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Unique normalized LiveKit room name (or well-known extension lease key) coordinated across MJAPI instances.`),
+    HostInstanceID: z.string().nullable().describe(`
+        * * Field Name: HostInstanceID
+        * * Display Name: Host Instance ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Identifier of the MJAPI host instance (hostname:port:pid:bootId) currently hosting or last updating this room.`),
+    OwnerUserID: z.string().nullable().describe(`
+        * * Field Name: OwnerUserID
+        * * Display Name: Owner User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: Optional MJ: Users ID of the user who created or owns the LiveKit room.`),
+    SessionBridgeCount: z.number().describe(`
+        * * Field Name: SessionBridgeCount
+        * * Display Name: Session Bridge Count
+        * * SQL Data Type: int
+        * * Default Value: 0
+        * * Description: Current count of active AI agent session bridges joined to this LiveKit room.`),
+    SipClaimedBy: z.string().nullable().describe(`
+        * * Field Name: SipClaimedBy
+        * * Display Name: Sip Claimed By
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Host instance ID currently holding the optimistic CAS SIP claim or extension watcher lease for this room.`),
+    SipClaimExpiresAt: z.date().nullable().describe(`
+        * * Field Name: SipClaimExpiresAt
+        * * Display Name: Sip Claim Expires At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the current SIP room claim or extension lease expires and becomes eligible for CAS takeover.`),
+    TurnStateJSON: z.string().nullable().describe(`
+        * * Field Name: TurnStateJSON
+        * * Display Name: Turn State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized compact turn-taking snapshot (mj.turn) for cross-instance observability and fallback queries.`),
+    RoomStateJSON: z.string().nullable().describe(`
+        * * Field Name: RoomStateJSON
+        * * Display Name: Room State JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON-serialized room coordination state including processed egress recording outcomes and active bridge metadata.`),
+    UpdatedAt: z.date().describe(`
+        * * Field Name: UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp of the most recent registry lease or state update.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    OwnerUser: z.string().nullable().describe(`
+        * * Field Name: OwnerUser
+        * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJLiveKitRoomRegistryEntityType = z.infer<typeof MJLiveKitRoomRegistrySchema>;
+
+/**
  * zod schema definition for the entity MJ: MCP Server Connection Permissions
  */
 export const MJMCPServerConnectionPermissionSchema = z.object({
@@ -37083,6 +37158,134 @@ export const MJMaterializedResultSchema = z.object({
 export type MJMaterializedResultEntityType = z.infer<typeof MJMaterializedResultSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Chat Messages
+ */
+export const MJMeetingChatMessageSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: Parent MJ: Meetings record that this chat message belongs to.`),
+    SenderUserID: z.string().nullable().describe(`
+        * * Field Name: SenderUserID
+        * * Display Name: Sender User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MJ: Users ID of the authenticated sender when sent by a user (NULL for AI agents or external participants).`),
+    SenderAgentID: z.string().nullable().describe(`
+        * * Field Name: SenderAgentID
+        * * Display Name: Sender Agent ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+        * * Description: MJ: AI Agents ID when the message was sent by an AI agent participant.`),
+    SenderIdentity: z.string().describe(`
+        * * Field Name: SenderIdentity
+        * * Display Name: Sender Identity
+        * * SQL Data Type: nvarchar(255)
+        * * Description: LiveKit participant identity of the message sender.`),
+    SenderDisplayName: z.string().describe(`
+        * * Field Name: SenderDisplayName
+        * * Display Name: Sender Display Name
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Display name of the sender at the time the message was sent.`),
+    Scope: z.union([z.literal('DM'), z.literal('Everyone')]).describe(`
+        * * Field Name: Scope
+        * * Display Name: Scope
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * DM
+    *   * Everyone
+        * * Description: Message visibility scope: Everyone (all meeting participants) or DM (restricted strictly to sender and recipient).`),
+    RecipientUserID: z.string().nullable().describe(`
+        * * Field Name: RecipientUserID
+        * * Display Name: Recipient User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: MJ: Users ID of the private DM recipient when Scope is DM.`),
+    RecipientIdentity: z.string().nullable().describe(`
+        * * Field Name: RecipientIdentity
+        * * Display Name: Recipient Identity
+        * * SQL Data Type: nvarchar(255)
+        * * Description: LiveKit participant identity of the private DM recipient when Scope is DM.`),
+    ParentMessageID: z.string().nullable().describe(`
+        * * Field Name: ParentMessageID
+        * * Display Name: Parent Message ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Chat Messages (vwMeetingChatMessages.ID)
+        * * Description: Optional parent MeetingChatMessage ID when this message is a threaded reply.`),
+    Body: z.string().describe(`
+        * * Field Name: Body
+        * * Display Name: Body
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: UTF-8 text body of the chat message.`),
+    AttachmentsJSON: z.any().nullable().describe(`
+        * * Field Name: AttachmentsJSON
+        * * Display Name: Attachments JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatAttachment>
+        * * Description: JSON array of attached MJ: Files descriptors conforming to IMeetingChatAttachment.`),
+    ReactionsJSON: z.any().nullable().describe(`
+        * * Field Name: ReactionsJSON
+        * * Display Name: Reactions JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingChatMessageEntity_IMeetingChatReaction>
+        * * Description: JSON array of emoji reactions conforming to IMeetingChatReaction.`),
+    SentAt: z.date().describe(`
+        * * Field Name: SentAt
+        * * Display Name: Sent At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the message was sent.`),
+    EditedAt: z.date().nullable().describe(`
+        * * Field Name: EditedAt
+        * * Display Name: Edited At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the message body was last edited, or NULL if never edited.`),
+    IsDeleted: z.boolean().describe(`
+        * * Field Name: IsDeleted
+        * * Display Name: Is Deleted
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: Soft-delete flag indicating the message was retracted by its sender or host.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    SenderUser: z.string().nullable().describe(`
+        * * Field Name: SenderUser
+        * * Display Name: Sender User
+        * * SQL Data Type: nvarchar(100)`),
+    SenderAgent: z.string().nullable().describe(`
+        * * Field Name: SenderAgent
+        * * Display Name: Sender Agent
+        * * SQL Data Type: nvarchar(255)`),
+    RecipientUser: z.string().nullable().describe(`
+        * * Field Name: RecipientUser
+        * * Display Name: Recipient User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJMeetingChatMessageEntityType = z.infer<typeof MJMeetingChatMessageSchema>;
+
+/**
  * zod schema definition for the entity MJ: Meeting Participants
  */
 export const MJMeetingParticipantSchema = z.object({
@@ -37124,7 +37327,7 @@ export const MJMeetingParticipantSchema = z.object({
         * * Display Name: External Phone
         * * SQL Data Type: nvarchar(20)
         * * Description: E.164 phone number an external guest is dialed at or joins from.`),
-    Role: z.union([z.literal('Agent'), z.literal('Attendee'), z.literal('CoHost'), z.literal('Host')]).describe(`
+    Role: z.union([z.literal('Agent'), z.literal('Attendee'), z.literal('CoHost'), z.literal('Guest'), z.literal('Host')]).describe(`
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(20)
@@ -37134,6 +37337,7 @@ export const MJMeetingParticipantSchema = z.object({
     *   * Agent
     *   * Attendee
     *   * CoHost
+    *   * Guest
     *   * Host
         * * Description: Host, CoHost (same controls as the host), Attendee, or Agent (an AI agent participant).`),
     InviteStatus: z.union([z.literal('Accepted'), z.literal('Declined'), z.literal('Invited'), z.literal('Tentative')]).describe(`
@@ -37168,6 +37372,22 @@ export const MJMeetingParticipantSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    CanShareScreen: z.boolean().describe(`
+        * * Field Name: CanShareScreen
+        * * Display Name: Can Share Screen
+        * * SQL Data Type: bit
+        * * Default Value: 1
+        * * Description: Whether this participant is permitted to publish screen-share tracks.`),
+    PromotedToCoHostAt: z.date().nullable().describe(`
+        * * Field Name: PromotedToCoHostAt
+        * * Display Name: Promoted To Co Host At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the participant was promoted to CoHost by the meeting Host.`),
+    BannedAt: z.date().nullable().describe(`
+        * * Field Name: BannedAt
+        * * Display Name: Banned At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when the participant was removed and banned from rejoining this meeting.`),
     Meeting: z.string().nullable().describe(`
         * * Field Name: Meeting
         * * Display Name: Meeting
@@ -37402,6 +37622,215 @@ export const MJMeetingProviderSchema = z.object({
 export type MJMeetingProviderEntityType = z.infer<typeof MJMeetingProviderSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Recording Segments
+ */
+export const MJMeetingRecordingSegmentSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: FK to the Meeting that owns this recording segment.`),
+    FileID: z.string().nullable().describe(`
+        * * Field Name: FileID
+        * * Display Name: File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional FK to the MJ: Files record created once egress completes and registers the output media.`),
+    EgressID: z.string().describe(`
+        * * Field Name: EgressID
+        * * Display Name: Egress ID
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique LiveKit egress identifier used to correlate pause/resume runs and enforce idempotent egress_ended webhook processing.`),
+    SegmentIndex: z.number().describe(`
+        * * Field Name: SegmentIndex
+        * * Display Name: Segment Index
+        * * SQL Data Type: int
+        * * Description: 1-based chronological segment ordinal within the meeting recording playlist.`),
+    RecordingMode: z.union([z.literal('AudioOnly'), z.literal('Composite'), z.literal('PerTrack')]).describe(`
+        * * Field Name: RecordingMode
+        * * Display Name: Recording Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Composite
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AudioOnly
+    *   * Composite
+    *   * PerTrack
+        * * Description: LiveKit egress capture mode: Composite (audio+video), AudioOnly, or PerTrack.`),
+    Status: z.union([z.literal('Failed'), z.literal('Processing'), z.literal('Ready'), z.literal('Recording')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Recording
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * Processing
+    *   * Ready
+    *   * Recording
+        * * Description: Lifecycle status of the recording segment: Recording, Processing, Ready, or Failed.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp with offset when this recording segment began capturing.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when this recording segment finished or failed.`),
+    DurationSeconds: z.number().nullable().describe(`
+        * * Field Name: DurationSeconds
+        * * Display Name: Duration Seconds
+        * * SQL Data Type: int
+        * * Description: Recorded duration of this segment in whole seconds.`),
+    FileSizeBytes: z.number().nullable().describe(`
+        * * Field Name: FileSizeBytes
+        * * Display Name: File Size Bytes
+        * * SQL Data Type: bigint
+        * * Description: Output media file size in bytes as reported by LiveKit egress.`),
+    MimeType: z.string().nullable().describe(`
+        * * Field Name: MimeType
+        * * Display Name: Mime Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: MIME type of the recorded segment media (e.g., video/mp4 or audio/mp4).`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error message populated when Status is Failed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    File: z.string().nullable().describe(`
+        * * Field Name: File
+        * * Display Name: File
+        * * SQL Data Type: nvarchar(500)`),
+});
+
+export type MJMeetingRecordingSegmentEntityType = z.infer<typeof MJMeetingRecordingSegmentSchema>;
+
+/**
+ * zod schema definition for the entity MJ: Meeting Waiting Room Entries
+ */
+export const MJMeetingWaitingRoomEntrySchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: FK to the Meeting this guest is requesting admission to.`),
+    MeetingParticipantID: z.string().nullable().describe(`
+        * * Field Name: MeetingParticipantID
+        * * Display Name: Meeting Participant ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meeting Participants (vwMeetingParticipants.ID)
+        * * Description: Optional FK to the MeetingParticipant row linked upon admission or denial.`),
+    GuestDisplayName: z.string().describe(`
+        * * Field Name: GuestDisplayName
+        * * Display Name: Guest Display Name
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Self-entered or invited display name shown to the Host in the Waiting Room.`),
+    GuestEmail: z.string().nullable().describe(`
+        * * Field Name: GuestEmail
+        * * Display Name: Guest Email
+        * * SQL Data Type: nvarchar(320)
+        * * Description: Optional email address provided by the guest during waiting room entry.`),
+    SessionNonceHash: z.string().describe(`
+        * * Field Name: SessionNonceHash
+        * * Display Name: Session Nonce Hash
+        * * SQL Data Type: nvarchar(128)
+        * * Description: SHA-256 hash of the guest session nonce used to bind polling and lobby chat to the requesting browser session.`),
+    Status: z.union([z.literal('Admitted'), z.literal('Denied'), z.literal('Left'), z.literal('Waiting')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Waiting
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admitted
+    *   * Denied
+    *   * Left
+    *   * Waiting
+        * * Description: Admission state: Waiting, Admitted, Denied, or Left.`),
+    LobbyMessagesJSON: z.any().nullable().describe(`
+        * * Field Name: LobbyMessagesJSON
+        * * Display Name: Lobby Messages JSON
+        * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>
+        * * Description: JSON array of pre-admission lobby messages exchanged between Host and Waiting guest.`),
+    RequestedAt: z.date().describe(`
+        * * Field Name: RequestedAt
+        * * Display Name: Requested At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()
+        * * Description: UTC timestamp when the guest requested waiting room admission.`),
+    DecidedAt: z.date().nullable().describe(`
+        * * Field Name: DecidedAt
+        * * Display Name: Decided At
+        * * SQL Data Type: datetimeoffset
+        * * Description: UTC timestamp when the Host/CoHost admitted or denied this waiting room entry.`),
+    DecidedByUserID: z.string().nullable().describe(`
+        * * Field Name: DecidedByUserID
+        * * Display Name: Decided By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: FK to User who admitted or denied this waiting room entry.`),
+    DecisionNote: z.string().nullable().describe(`
+        * * Field Name: DecisionNote
+        * * Display Name: Decision Note
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional host message attached when denying or admitting the waiting room guest.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    MeetingParticipant: z.string().nullable().describe(`
+        * * Field Name: MeetingParticipant
+        * * Display Name: Meeting Participant
+        * * SQL Data Type: nvarchar(255)`),
+    DecidedByUser: z.string().nullable().describe(`
+        * * Field Name: DecidedByUser
+        * * Display Name: Decided By User
+        * * SQL Data Type: nvarchar(100)`),
+});
+
+export type MJMeetingWaitingRoomEntryEntityType = z.infer<typeof MJMeetingWaitingRoomEntrySchema>;
+
+/**
  * zod schema definition for the entity MJ: Meetings
  */
 export const MJMeetingSchema = z.object({
@@ -37507,6 +37936,90 @@ export const MJMeetingSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    ChatPolicy: z.union([z.literal('Disabled'), z.literal('Everyone'), z.literal('HostOnly')]).describe(`
+        * * Field Name: ChatPolicy
+        * * Display Name: Chat Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+        * * Description: In-meeting chat posting policy: Everyone (all participants can send), HostOnly (only host/co-hosts can send), or Disabled (chat read-only/disabled).`),
+    TranscriptID: z.string().nullable().describe(`
+        * * Field Name: TranscriptID
+        * * Display Name: Transcript ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Transcripts (vwTranscripts.ID)
+        * * Description: Optional MJ: Transcripts row holding the normalized, speaker-attributed live captions transcript for this meeting.`),
+    CaptionsFileID: z.string().nullable().describe(`
+        * * Field Name: CaptionsFileID
+        * * Display Name: Captions File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional MJ: Files row holding the WebVTT (.vtt) live captions sidecar file generated for this meeting.`),
+    JoinCode: z.string().nullable().describe(`
+        * * Field Name: JoinCode
+        * * Display Name: Join Code
+        * * SQL Data Type: nvarchar(16)
+        * * Description: Short collision-safe alphanumeric join code used in /meet/:code URLs and passcode-protected guest entry.`),
+    AccessPolicy: z.union([z.literal('AuthenticatedOnly'), z.literal('InvitedOnly'), z.literal('MagicLink'), z.literal('Open'), z.literal('Passcode')]).describe(`
+        * * Field Name: AccessPolicy
+        * * Display Name: Access Policy
+        * * SQL Data Type: nvarchar(30)
+        * * Default Value: AuthenticatedOnly
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedOnly
+    *   * InvitedOnly
+    *   * MagicLink
+    *   * Open
+    *   * Passcode
+        * * Description: Access policy governing who can join: AuthenticatedOnly, InvitedOnly, Passcode, MagicLink, or Open.`),
+    WaitingRoomEnabled: z.boolean().describe(`
+        * * Field Name: WaitingRoomEnabled
+        * * Display Name: Waiting Room Enabled
+        * * SQL Data Type: bit
+        * * Default Value: 0
+        * * Description: When 1, guests and non-host entrants must wait in MeetingWaitingRoomEntry until explicitly admitted.`),
+    PasscodeHash: z.string().nullable().describe(`
+        * * Field Name: PasscodeHash
+        * * Display Name: Passcode Hash
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Salted scrypt hash of optional meeting passcode. Never returned to GraphQL or client callers.`),
+    ScreenSharePolicy: z.union([z.literal('Disabled'), z.literal('Everyone'), z.literal('HostOnly')]).describe(`
+        * * Field Name: ScreenSharePolicy
+        * * Display Name: Screen Share Policy
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+        * * Description: Policy governing participant screen sharing: Everyone, HostOnly, or Disabled.`),
+    LockState: z.union([z.literal('Locked'), z.literal('Unlocked')]).describe(`
+        * * Field Name: LockState
+        * * Display Name: Lock State
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Unlocked
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Locked
+    *   * Unlocked
+        * * Description: Live room lock state controlled by Host/CoHost: Unlocked or Locked.`),
+    SourceEntityID: z.string().nullable().describe(`
+        * * Field Name: SourceEntityID
+        * * Display Name: Source Entity ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+        * * Description: Optional FK to Entity identifying the origin domain entity for polymorphic provenance links.`),
+    SourceRecordID: z.string().nullable().describe(`
+        * * Field Name: SourceRecordID
+        * * Display Name: Source Record ID
+        * * SQL Data Type: nvarchar(500)
+        * * Description: Optional record primary key within SourceEntityID for polymorphic provenance links.`),
     HostUser: z.string().nullable().describe(`
         * * Field Name: HostUser
         * * Display Name: Host User
@@ -37518,6 +38031,18 @@ export const MJMeetingSchema = z.object({
     Conversation: z.string().nullable().describe(`
         * * Field Name: Conversation
         * * Display Name: Conversation
+        * * SQL Data Type: nvarchar(255)`),
+    Transcript: z.string().nullable().describe(`
+        * * Field Name: Transcript
+        * * Display Name: Transcript
+        * * SQL Data Type: nvarchar(255)`),
+    CaptionsFile: z.string().nullable().describe(`
+        * * Field Name: CaptionsFile
+        * * Display Name: Captions File
+        * * SQL Data Type: nvarchar(500)`),
+    SourceEntity: z.string().nullable().describe(`
+        * * Field Name: SourceEntity
+        * * Display Name: Source Entity
         * * SQL Data Type: nvarchar(255)`),
 });
 

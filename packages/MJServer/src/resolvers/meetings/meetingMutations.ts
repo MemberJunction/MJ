@@ -10,6 +10,7 @@ import type {
   MJMeetingEntity,
   MJMeetingParticipantEntity,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import {
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
@@ -21,17 +22,43 @@ import {
   MeetingResult,
   StartMeetingResult,
   CreateMeetingInput,
+  CreateInstantMeetingInput,
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingParticipantType,
   MeetingParticipantInput,
 } from './meetingTypes.js';
+import {
+  GenerateUniqueJoinCode,
+  HashMeetingPasscode,
+  NormalizeAccessPolicy,
+  NormalizeLockState,
+  NormalizeScreenSharePolicy,
+} from './meetingSecurityHelpers.js';
 import * as defaultHelpers from './meetingHelpers.js';
 
 export type MeetingHelpers = typeof defaultHelpers;
 
 function resolveHelpers(overrides?: Partial<MeetingHelpers>): MeetingHelpers {
   return { ...defaultHelpers, ...overrides };
+}
+
+/**
+ * Reloads a meeting entity under the System user when available so server-authorized CoHost mutations
+ * (under Host-only Update RLS) and PasscodeHash reads/writes (under FLS) succeed without widening
+ * direct client permissions. Falls back cleanly to `meeting` in unit tests without `UserCache`.
+ */
+async function loadWritableMeetingAsSystem(
+  meeting: MJMeetingEntity,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<MJMeetingEntity> {
+  const sysUser = UserCache.Instance?.GetSystemUser();
+  if (!sysUser) {
+    return meeting;
+  }
+  const reloaded = await h.LoadMeetingEntity(meeting.ID, sysUser, provider);
+  return reloaded ?? meeting;
 }
 
 /**
@@ -108,10 +135,23 @@ export async function ExecuteCreateMeeting(
       }
     }
 
-    // Room name is always unguessable and generated: mj-mtg-<uuid>
-    const roomName = `mj-mtg-${randomUUID()}`;
+    const accessPolicy = NormalizeAccessPolicy(input.AccessPolicy, 'AuthenticatedOnly');
+    const trimmedPasscode = input.Passcode?.trim() ?? '';
+    if (accessPolicy === 'Passcode' && !trimmedPasscode) {
+      return { Success: false, ErrorMessage: 'A passcode is required when AccessPolicy is Passcode.' };
+    }
 
-    const meeting = await provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', user);
+    // Room name is always unguessable and generated: mj-mtg-<uuid>; JoinCode is a 10-char external key
+    const roomName = `mj-mtg-${randomUUID()}`;
+    const joinCode = await GenerateUniqueJoinCode(user, provider);
+    if (!joinCode) {
+      return { Success: false, ErrorMessage: 'Failed to allocate a unique meeting join code.' };
+    }
+
+    // PasscodeHash is FLS-restricted to System; when setting a passcode use System user for the save
+    // while explicitly binding HostUserID to the authenticated creator.
+    const createActor = trimmedPasscode ? (UserCache.Instance?.GetSystemUser() ?? user) : user;
+    const meeting = await provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', createActor);
     meeting.Title = trimmedTitle;
     meeting.Description = input.Description?.trim() || null;
     meeting.HostUserID = user.ID;
@@ -123,6 +163,17 @@ export async function ExecuteCreateMeeting(
     meeting.DialInPhoneNumberID = allowDialIn ? dialInPhoneNumberID! : null;
     meeting.DialInCode = allowDialIn ? dialInCode! : null;
     meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
+    meeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
+    meeting.JoinCode = joinCode;
+    meeting.AccessPolicy = accessPolicy;
+    meeting.WaitingRoomEnabled = Boolean(input.WaitingRoomEnabled);
+    meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, 'Everyone');
+    meeting.LockState = 'Unlocked';
+    meeting.SourceEntityID = input.SourceEntityID?.trim() || null;
+    meeting.SourceRecordID = input.SourceRecordID?.trim() || null;
+    if (trimmedPasscode) {
+      meeting.PasscodeHash = HashMeetingPasscode(trimmedPasscode);
+    }
 
     if (!(await meeting.Save())) {
       const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to save meeting.';
@@ -136,7 +187,19 @@ export async function ExecuteCreateMeeting(
     hostParticipant.UserID = user.ID;
     hostParticipant.Role = 'Host';
     hostParticipant.InviteStatus = 'Accepted';
-    await hostParticipant.Save();
+    const hostSaved = await hostParticipant.Save().catch((err) => {
+      LogError(`[MeetingResolver] CreateMeeting host participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!hostSaved) {
+      if (typeof meeting.Delete === 'function') {
+        await meeting.Delete().catch(() => undefined);
+      }
+      return {
+        Success: false,
+        ErrorMessage: hostParticipant.LatestResult?.CompleteMessage ?? 'Failed to persist host participant record.',
+      };
+    }
 
     // Add other participants
     const participants: MeetingParticipantType[] = [h.MapParticipantToType(hostParticipant, user.Name, user.Email)];
@@ -181,7 +244,7 @@ export async function ExecuteCreateMeeting(
 
     return {
       Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
+      Meeting: h.MapMeetingToType(meeting, participants, { hasPasscode: Boolean(trimmedPasscode), isRecording: false }),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -213,55 +276,105 @@ export async function ExecuteUpdateMeeting(
       return { Success: false, ErrorMessage: `Cannot modify a meeting with status '${meeting.Status}'.` };
     }
 
+    // Reload under system user when caller is a CoHost (Host-only Update RLS) or when reading/writing FLS-protected PasscodeHash.
+    const needsPrivilegedSave =
+      !UUIDsEqual(meeting.HostUserID, user.ID) ||
+      input.ClearPasscode === true ||
+      Boolean(input.Passcode?.trim()) ||
+      input.AccessPolicy !== undefined;
+    const writableMeeting = needsPrivilegedSave ? await loadWritableMeetingAsSystem(meeting, provider, h) : meeting;
+
     if (input.Title !== undefined) {
       const trimmedTitle = input.Title.trim();
       if (!trimmedTitle) {
         return { Success: false, ErrorMessage: 'Meeting title cannot be empty.' };
       }
-      meeting.Title = trimmedTitle;
+      writableMeeting.Title = trimmedTitle;
     }
 
     if (input.Description !== undefined) {
-      meeting.Description = input.Description?.trim() || null;
+      writableMeeting.Description = input.Description?.trim() || null;
     }
 
     if (input.ScheduledStartAt !== undefined) {
-      meeting.ScheduledStartAt = input.ScheduledStartAt;
+      writableMeeting.ScheduledStartAt = input.ScheduledStartAt;
     }
 
     if (input.ScheduledEndAt !== undefined) {
-      meeting.ScheduledEndAt = input.ScheduledEndAt;
+      writableMeeting.ScheduledEndAt = input.ScheduledEndAt;
     }
 
-    if (meeting.ScheduledStartAt && meeting.ScheduledEndAt && meeting.ScheduledEndAt <= meeting.ScheduledStartAt) {
+    if (writableMeeting.ScheduledStartAt && writableMeeting.ScheduledEndAt && writableMeeting.ScheduledEndAt <= writableMeeting.ScheduledStartAt) {
       return { Success: false, ErrorMessage: 'Scheduled end time must be after scheduled start time.' };
     }
 
     if (input.RecordingPolicy !== undefined) {
-      meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
+      writableMeeting.RecordingPolicy = h.NormalizeRecordingPolicy(input.RecordingPolicy);
+    }
+
+    if (input.ChatPolicy !== undefined) {
+      writableMeeting.ChatPolicy = h.NormalizeChatPolicy(input.ChatPolicy);
+    }
+
+    const nextAccessPolicy =
+      input.AccessPolicy !== undefined
+        ? NormalizeAccessPolicy(input.AccessPolicy, writableMeeting.AccessPolicy)
+        : writableMeeting.AccessPolicy;
+
+    const existingHasPasscode = await h.ResolveMeetingHasPasscode(writableMeeting, provider);
+    const trimmedNewPasscode = input.Passcode?.trim() ?? '';
+    const willHavePasscode = input.ClearPasscode ? false : trimmedNewPasscode ? true : existingHasPasscode;
+
+    if (nextAccessPolicy === 'Passcode' && !willHavePasscode) {
+      return {
+        Success: false,
+        ErrorMessage: 'A passcode is required when AccessPolicy is Passcode. Provide a passcode or switch AccessPolicy before clearing it.',
+      };
+    }
+
+    if (input.AccessPolicy !== undefined) {
+      writableMeeting.AccessPolicy = nextAccessPolicy;
+    }
+
+    if (input.WaitingRoomEnabled !== undefined) {
+      writableMeeting.WaitingRoomEnabled = Boolean(input.WaitingRoomEnabled);
+    }
+
+    if (input.ClearPasscode) {
+      writableMeeting.PasscodeHash = null;
+    } else if (trimmedNewPasscode) {
+      writableMeeting.PasscodeHash = HashMeetingPasscode(trimmedNewPasscode);
+    }
+
+    if (input.ScreenSharePolicy !== undefined) {
+      writableMeeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input.ScreenSharePolicy, writableMeeting.ScreenSharePolicy);
+    }
+
+    if (input.LockState !== undefined) {
+      writableMeeting.LockState = NormalizeLockState(input.LockState);
     }
 
     if (input.AllowPhoneDialIn !== undefined) {
-      meeting.AllowPhoneDialIn = input.AllowPhoneDialIn;
-      if (meeting.AllowPhoneDialIn && !meeting.DialInCode) {
-        let phoneID = input.DialInPhoneNumberID?.trim() || meeting.DialInPhoneNumberID;
+      writableMeeting.AllowPhoneDialIn = input.AllowPhoneDialIn;
+      if (writableMeeting.AllowPhoneDialIn && !writableMeeting.DialInCode) {
+        let phoneID = input.DialInPhoneNumberID?.trim() || writableMeeting.DialInPhoneNumberID;
         if (!phoneID) {
           const defPhone = await h.ResolveDefaultPhoneNumber(user, provider);
           phoneID = defPhone?.ID;
         }
         if (phoneID) {
-          meeting.DialInPhoneNumberID = phoneID;
-          meeting.DialInCode = await h.GenerateUniqueDialInCode(phoneID, user, provider);
+          writableMeeting.DialInPhoneNumberID = phoneID;
+          writableMeeting.DialInCode = await h.GenerateUniqueDialInCode(phoneID, user, provider);
         }
       }
     }
 
     if (input.DialInPhoneNumberID !== undefined && input.DialInPhoneNumberID.trim()) {
-      meeting.DialInPhoneNumberID = input.DialInPhoneNumberID.trim();
+      writableMeeting.DialInPhoneNumberID = input.DialInPhoneNumberID.trim();
     }
 
-    if (!(await meeting.Save())) {
-      const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting.';
+    if (!(await writableMeeting.Save())) {
+      const err = writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting.';
       return { Success: false, ErrorMessage: err };
     }
 
@@ -322,10 +435,11 @@ export async function ExecuteUpdateMeeting(
       }
     }
 
-    const updatedParticipants = await h.LoadParticipants(meeting.ID, user, provider);
+    const updatedParticipants = await h.LoadParticipants(writableMeeting.ID, user, provider);
+    const isRecording = await h.IsMeetingRoomRecordingActive(writableMeeting);
     return {
       Success: true,
-      Meeting: h.MapMeetingToType(meeting, updatedParticipants),
+      Meeting: h.MapMeetingToType(writableMeeting, updatedParticipants, { hasPasscode: willHavePasscode, isRecording }),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -376,18 +490,22 @@ export async function ExecuteStartMeeting(
       return await mintStartMeetingResult(tokenService, meeting, liveParticipants, user, h);
     }
 
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID)
+      ? await loadWritableMeetingAsSystem(meeting, provider, h)
+      : meeting;
+
     const now = new Date();
-    meeting.Status = 'Live';
-    meeting.StartedAt = meeting.StartedAt ?? now;
-    if (!(await meeting.Save())) {
-      return { Success: false, ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting status to Live.' };
+    writableMeeting.Status = 'Live';
+    writableMeeting.StartedAt = writableMeeting.StartedAt ?? now;
+    if (!(await writableMeeting.Save())) {
+      return { Success: false, ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting status to Live.' };
     }
 
     // 1. Create or get Interaction row for this meeting
-    const interaction = await h.EnsureMeetingInteraction(meeting, user, provider);
+    const interaction = await h.EnsureMeetingInteraction(writableMeeting, user, provider);
 
     // 2. Start all AI agent participants
-    const participants = await h.LoadParticipants(meeting.ID, user, provider);
+    const participants = await h.LoadParticipants(writableMeeting.ID, user, provider);
     const agentParticipants = participants.filter((p) => p.Role === 'Agent' && p.AgentID);
 
     for (const ap of agentParticipants) {
@@ -402,7 +520,7 @@ export async function ExecuteStartMeeting(
         createdSessionID = createdSession.ID;
         await LiveKitAgentRoomCoordinator.Instance.StartAgentRoomSession({
           AgentSessionID: createdSession.ID,
-          RoomName: meeting.RoomName,
+          RoomName: writableMeeting.RoomName,
           AgentID: ap.AgentID!,
           ContextUser: user,
           MetadataProvider: provider,
@@ -417,7 +535,7 @@ export async function ExecuteStartMeeting(
           },
         });
       } catch (agentErr) {
-        LogError(`[MeetingResolver] Failed to start agent participant ${ap.AgentID} in room ${meeting.RoomName}: ${agentErr instanceof Error ? agentErr.message : String(agentErr)}`);
+        LogError(`[MeetingResolver] Failed to start agent participant ${ap.AgentID} in room ${writableMeeting.RoomName}: ${agentErr instanceof Error ? agentErr.message : String(agentErr)}`);
         // The agent never joined, so the hook above never runs: close its session now (Error), not when the janitor finds
         // it idle. The coordinator has already closed any model session the start opened (#5308).
         if (createdSessionID) {
@@ -427,24 +545,55 @@ export async function ExecuteStartMeeting(
     }
 
     // 3. Initiate recording if RecordingPolicy is 'Automatic'
-    if (meeting.RecordingPolicy === 'Automatic') {
-      try {
-        const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
-        if (egress && egress.EgressID) {
-          if (interaction) {
-            await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
-          }
-        }
-      } catch (recErr) {
-        LogError(`[MeetingResolver] Automatic recording initiation failed for room ${meeting.RoomName}: ${recErr instanceof Error ? recErr.message : String(recErr)}`);
-      }
+    const recordingStart = await startAutomaticMeetingRecordingIfNeeded(writableMeeting, interaction, user, provider, h);
+    if (!recordingStart.Success) {
+      writableMeeting.Status = 'Scheduled';
+      writableMeeting.StartedAt = null;
+      writableMeeting.RecordingPolicy = 'Allowed';
+      await writableMeeting.Save().catch(() => undefined);
+      return {
+        Success: false,
+        ErrorMessage: recordingStart.ErrorMessage ?? 'Failed to start automatic recording for meeting.',
+      };
     }
 
     // 4. Mint LiveKit client token for the caller
-    return await mintStartMeetingResult(tokenService, meeting, participants, user, h);
+    return await mintStartMeetingResult(tokenService, writableMeeting, participants, user, h, Boolean(recordingStart.EgressID));
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] StartMeeting exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Shared recording startup lifecycle used by both `ExecuteStartMeeting` and `ExecuteCreateInstantMeeting`.
+ * Initiates recording exactly once when `meeting.RecordingPolicy === 'Automatic'` and surfaces failures cleanly.
+ */
+async function startAutomaticMeetingRecordingIfNeeded(
+  meeting: MJMeetingEntity,
+  interaction: Awaited<ReturnType<MeetingHelpers['EnsureMeetingInteraction']>>,
+  user: UserInfo,
+  provider: IMetadataProvider,
+  h: MeetingHelpers,
+): Promise<{ Success: boolean; EgressID?: string; ErrorMessage?: string }> {
+  if (meeting.RecordingPolicy !== 'Automatic') {
+    return { Success: true };
+  }
+  try {
+    const egress = await StartMeetingRoomRecording(meeting.RoomName, user, provider);
+    if (!egress || !egress.EgressID) {
+      const msg = 'Automatic recording did not return an EgressID.';
+      LogError(`[MeetingResolver] ${msg} (room ${meeting.RoomName})`);
+      return { Success: false, ErrorMessage: msg };
+    }
+    if (interaction) {
+      await h.RecordInteractionEvent(interaction.ID, 'RecordingStarted', user, provider, { EgressID: egress.EgressID });
+    }
+    return { Success: true, EgressID: egress.EgressID };
+  } catch (recErr) {
+    const msg = recErr instanceof Error ? recErr.message : String(recErr);
+    LogError(`[MeetingResolver] Automatic recording initiation failed for room ${meeting.RoomName}: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
 }
@@ -456,12 +605,28 @@ async function mintStartMeetingResult(
   participants: Awaited<ReturnType<MeetingHelpers['LoadParticipants']>>,
   user: UserInfo,
   h: MeetingHelpers,
+  isRecordingOverride?: boolean,
 ): Promise<StartMeetingResult> {
   const identity = LiveKitUserIdentity(user.ID);
-  const mintedToken = await tokenService.MintClientToken(meeting.RoomName, identity, user.Name ?? user.Email);
+  const isHost = UUIDsEqual(meeting.HostUserID, user.ID);
+  const displayName = user.Name ?? user.Email;
+  const mintedToken = isHost
+    ? typeof tokenService.MintToken === 'function'
+      ? await tokenService.MintToken({
+          RoomName: meeting.RoomName,
+          Identity: identity,
+          DisplayName: displayName,
+          Role: 'host',
+          CanPublish: true,
+          CanSubscribe: true,
+          CanPublishData: true,
+        })
+      : await tokenService.MintClientToken(meeting.RoomName, identity, displayName, undefined, 'host')
+    : await tokenService.MintClientToken(meeting.RoomName, identity, displayName);
+  const isRecording = isRecordingOverride ?? (await h.IsMeetingRoomRecordingActive(meeting));
   return {
     Success: true,
-    Meeting: h.MapMeetingToType(meeting, participants),
+    Meeting: h.MapMeetingToType(meeting, participants, { isRecording }),
     RoomName: meeting.RoomName,
     ClientToken: mintedToken.Token,
   };
@@ -485,27 +650,31 @@ export async function ExecuteEndMeeting(
       return { Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may end this meeting.' };
     }
 
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID)
+      ? await loadWritableMeetingAsSystem(meeting, provider, h)
+      : meeting;
+
     const now = new Date();
-    meeting.Status = 'Ended';
-    meeting.EndedAt = now;
-    if (!(await meeting.Save())) {
-      return { Success: false, ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting status to Ended.' };
+    writableMeeting.Status = 'Ended';
+    writableMeeting.EndedAt = now;
+    if (!(await writableMeeting.Save())) {
+      return { Success: false, ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update meeting status to Ended.' };
     }
 
     // 1. Stop all AI agents in room
     try {
-      await LiveKitAgentRoomCoordinator.Instance.StopAllAgentsInRoom(meeting.RoomName, 'Explicit', user, provider);
+      await LiveKitAgentRoomCoordinator.Instance.StopAllAgentsInRoom(writableMeeting.RoomName, 'Explicit', user, provider);
     } catch (err) {
-      LogError(`[MeetingResolver] Error stopping agents for room ${meeting.RoomName}: ${err instanceof Error ? err.message : String(err)}`);
+      LogError(`[MeetingResolver] Error stopping agents for room ${writableMeeting.RoomName}: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     // 2. Close Interaction record if exists
-    await h.CloseMeetingInteraction(meeting.RoomName, user, provider);
+    await h.CloseMeetingInteraction(writableMeeting.RoomName, user, provider);
 
-    const participants = await h.LoadParticipants(meeting.ID, user, provider);
+    const participants = await h.LoadParticipants(writableMeeting.ID, user, provider);
     return {
       Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
+      Meeting: h.MapMeetingToType(writableMeeting, participants, { isRecording: false }),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -532,15 +701,19 @@ export async function ExecuteCancelMeeting(
       return { Success: false, ErrorMessage: 'Unauthorized: only the host or co-host may cancel this meeting.' };
     }
 
-    meeting.Status = 'Cancelled';
-    if (!(await meeting.Save())) {
-      return { Success: false, ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to cancel meeting.' };
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID)
+      ? await loadWritableMeetingAsSystem(meeting, provider, h)
+      : meeting;
+
+    writableMeeting.Status = 'Cancelled';
+    if (!(await writableMeeting.Save())) {
+      return { Success: false, ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to cancel meeting.' };
     }
 
-    const participants = await h.LoadParticipants(meeting.ID, user, provider);
+    const participants = await h.LoadParticipants(writableMeeting.ID, user, provider);
     return {
       Success: true,
-      Meeting: h.MapMeetingToType(meeting, participants),
+      Meeting: h.MapMeetingToType(writableMeeting, participants, { isRecording: false }),
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -583,9 +756,25 @@ export async function ExecuteRSVPMeeting(
     }
 
     const participant = pResult.Results[0];
-    participant.InviteStatus = matchedStatus;
-    if (!(await participant.Save())) {
-      return { Success: false, ErrorMessage: participant.LatestResult?.CompleteMessage ?? 'Failed to save RSVP response.' };
+    // Preserve host-only write RLS on MeetingParticipant by performing validated RSVP status save as system user when available
+    let targetToSave = participant;
+    const systemUser = UserCache.Instance?.GetSystemUser();
+    if (systemUser) {
+      const sysRes = await rv.RunView<MJMeetingParticipantEntity>(
+        {
+          EntityName: 'MJ: Meeting Participants',
+          ExtraFilter: `ID = '${EscapeSQLString(participant.ID)}'`,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (sysRes.Success && sysRes.Results && sysRes.Results.length > 0) {
+        targetToSave = sysRes.Results[0];
+      }
+    }
+    targetToSave.InviteStatus = matchedStatus;
+    if (!(await targetToSave.Save())) {
+      return { Success: false, ErrorMessage: targetToSave.LatestResult?.CompleteMessage ?? 'Failed to save RSVP response.' };
     }
 
     const meeting = await h.LoadMeetingEntity(input.MeetingID, user, provider);
@@ -601,6 +790,126 @@ export async function ExecuteRSVPMeeting(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] RSVPMeeting exception: ${msg}`);
+    return { Success: false, ErrorMessage: msg };
+  }
+}
+
+/**
+ * Creates an instant ad-hoc Live meeting with zero required AI agent and a collision-safe
+ * 10-character JoinCode, immediately minting the Host's LiveKit JWT so the caller enters
+ * the live room in a single round-trip.
+ */
+export async function ExecuteCreateInstantMeeting(
+  provider: IMetadataProvider,
+  user: UserInfo,
+  input?: CreateInstantMeetingInput,
+  helpers?: Partial<MeetingHelpers>,
+): Promise<StartMeetingResult> {
+  const h = resolveHelpers(helpers);
+  try {
+    const trimmedPasscode = input?.Passcode?.trim() ?? '';
+    const accessPolicy = NormalizeAccessPolicy(input?.AccessPolicy, trimmedPasscode ? 'Passcode' : 'Open');
+    if (accessPolicy === 'Passcode' && !trimmedPasscode) {
+      return { Success: false, ErrorMessage: 'A passcode is required when AccessPolicy is Passcode.' };
+    }
+
+    const tokenService = new LiveKitTokenService();
+    tokenService.AssertConfigured();
+
+    const joinCode = await GenerateUniqueJoinCode(user, provider);
+    if (!joinCode) {
+      return { Success: false, ErrorMessage: 'Failed to generate a unique join code for this instant meeting.' };
+    }
+
+    const now = new Date();
+    const roomName = `mj-mtg-${randomUUID()}`;
+    const hostDisplay = user.Name?.trim() || user.Email?.trim() || 'Host';
+    const title = input?.Title?.trim() || `${hostDisplay}'s Instant Meeting`;
+
+    const createActor = trimmedPasscode ? (UserCache.Instance?.GetSystemUser() ?? user) : user;
+    const meeting = await provider.GetEntityObject<MJMeetingEntity>('MJ: Meetings', createActor);
+    meeting.Title = title;
+    meeting.Description = input?.Description?.trim() || null;
+    meeting.HostUserID = user.ID;
+    meeting.RoomName = roomName;
+    meeting.Status = 'Live';
+    meeting.StartedAt = now;
+    meeting.AllowPhoneDialIn = false;
+    meeting.RecordingPolicy = h.NormalizeRecordingPolicy(input?.RecordingPolicy);
+    meeting.ChatPolicy = h.NormalizeChatPolicy(input?.ChatPolicy);
+    meeting.JoinCode = joinCode;
+    // Default instant meetings to Open + WaitingRoomEnabled so shared /meet/:code links work cleanly while holding external guests behind the host admission gate.
+    meeting.AccessPolicy = accessPolicy;
+    meeting.WaitingRoomEnabled = input?.WaitingRoomEnabled ?? true;
+    meeting.ScreenSharePolicy = NormalizeScreenSharePolicy(input?.ScreenSharePolicy, 'Everyone');
+    meeting.LockState = 'Unlocked';
+    meeting.SourceEntityID = input?.SourceEntityID?.trim() || null;
+    meeting.SourceRecordID = input?.SourceRecordID?.trim() || null;
+    if (trimmedPasscode) {
+      meeting.PasscodeHash = HashMeetingPasscode(trimmedPasscode);
+    }
+
+    if (!(await meeting.Save())) {
+      const err = meeting.LatestResult?.CompleteMessage ?? 'Failed to create instant meeting.';
+      LogError(`[MeetingResolver] CreateInstantMeeting save failed: ${err}`);
+      return { Success: false, ErrorMessage: err };
+    }
+
+    const hostParticipant = await provider.GetEntityObject<MJMeetingParticipantEntity>('MJ: Meeting Participants', user);
+    hostParticipant.MeetingID = meeting.ID;
+    hostParticipant.UserID = user.ID;
+    hostParticipant.Role = 'Host';
+    hostParticipant.InviteStatus = 'Accepted';
+    hostParticipant.JoinedAt = now;
+    const hostSaved = await hostParticipant.Save().catch((err) => {
+      LogError(`[MeetingResolver] CreateInstantMeeting host participant save threw: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    });
+    if (!hostSaved) {
+      if (typeof meeting.Delete === 'function') {
+        await meeting.Delete().catch(() => undefined);
+      }
+      return {
+        Success: false,
+        ErrorMessage: hostParticipant.LatestResult?.CompleteMessage ?? 'Failed to persist host participant record.',
+      };
+    }
+
+    const interaction = await h.EnsureMeetingInteraction(meeting, user, provider);
+    const recordingStart = await startAutomaticMeetingRecordingIfNeeded(meeting, interaction, user, provider, h);
+    if (!recordingStart.Success) {
+      meeting.Status = 'Cancelled';
+      meeting.RecordingPolicy = 'Allowed';
+      await meeting.Save().catch(() => undefined);
+      return {
+        Success: false,
+        ErrorMessage: recordingStart.ErrorMessage ?? 'Failed to start automatic recording for instant meeting.',
+      };
+    }
+
+    const participants = [h.MapParticipantToType(hostParticipant, user.Name, user.Email)];
+    const tokenResult = await tokenService.MintToken({
+      RoomName: meeting.RoomName,
+      Identity: LiveKitUserIdentity(user.ID),
+      DisplayName: hostDisplay,
+      Role: 'host',
+      CanPublish: true,
+      CanSubscribe: true,
+      CanPublishData: true,
+    });
+
+    return {
+      Success: true,
+      RoomName: meeting.RoomName,
+      ClientToken: tokenResult.Token,
+      Meeting: h.MapMeetingToType(meeting, participants, {
+        hasPasscode: Boolean(trimmedPasscode),
+        isRecording: Boolean(recordingStart.EgressID),
+      }),
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    LogError(`[MeetingResolver] CreateInstantMeeting exception: ${msg}`);
     return { Success: false, ErrorMessage: msg };
   }
 }
