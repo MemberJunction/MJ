@@ -68,12 +68,13 @@ class MockExternalConsentBridgeA extends BaseCommunicationConsentBridge {
 
   public async OnConsentChanged(event: ConsentChangeEvent, contextUser: UserInfo): Promise<void> {
     BRIDGE_STATE.BridgeAReceivedEvents.push(event);
-    // Simulate a bridge that tries to echo back into MJ with its own OriginBridgeKey:
-    // loop prevention MUST stop re-notifying BridgeA!
+    // Simulate a bridge that echoes back into MJ with a newer timestamp and its own OriginBridgeKey:
+    // loop prevention MUST stop re-notifying BridgeA while still allowing peer notification!
     if (BRIDGE_STATE.BridgeAEchoEnabled && event.PreferenceID) {
       await SyncExternalConsent(
         {
           ...event,
+          ConsentAt: new Date(event.ConsentAt.getTime() + 1_000),
           OriginBridgeKey: this.BridgeKey,
         },
         contextUser,
@@ -358,6 +359,56 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     // Both bridges received the webhook unsubscribe exactly once — no infinite loop!
     expect(BRIDGE_STATE.BridgeAReceivedEvents).toHaveLength(1);
     expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(1);
+
+    // Preference-scoped unsubscribe triggers BridgeA's active echo-back via SyncExternalConsent
+    // with a strictly newer timestamp — OriginBridgeKey still prevents re-notifying BridgeA!
+    BRIDGE_STATE.BridgeAReceivedEvents.length = 0;
+    BRIDGE_STATE.BridgeBReceivedEvents.length = 0;
+    const seededLog = db.Seed(ENTITY.Logs, {
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      CommunicationSenderID: IDS.Sender,
+      CommunicationEndpointID: String(ep.ID),
+      CommunicationPreferenceID: IDS.Preference,
+      RecipientAddress: 'unsub-loop@example.test',
+      EntityID: IDS.ContactsEntity,
+      RecordID: 'loop-rec-pref-1',
+      MessageClass: 'Marketing',
+      Direction: 'Sending',
+      Status: 'Complete',
+      MessageDate: new Date('2026-12-01T09:00:00Z'),
+      IsDryRun: false,
+    });
+
+    const prefBatch = await worker.ProcessActivityBatch(
+      [
+        {
+          CommunicationProviderID: IDS.Provider,
+          CommunicationEndpointID: String(ep.ID),
+          CommunicationSenderID: IDS.Sender,
+          CommunicationLogID: String(seededLog.ID),
+          NormalizedAddress: 'unsub-loop@example.test',
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'loop-rec-pref-1' },
+          EventType: 'Unsubscribed',
+          OccurredAt: new Date('2026-12-01T11:00:00Z'),
+          Source: 'Provider Webhook',
+          ProviderEventID: 'evt-unsub-pref-loop-1',
+          IsMachineEvent: false,
+        },
+      ],
+      users.CallerUser,
+    );
+
+    expect(prefBatch.ErrorCount).toBe(0);
+    // BridgeA received the webhook event once and echoed back with OriginBridgeKey='mock-external-bridge-a';
+    // loop prevention ensured BridgeA was NOT re-notified (length === 1), while BridgeB received both
+    // the nested echo-sync (OriginBridgeKey='mock-external-bridge-a') and the original webhook fan-out.
+    expect(BRIDGE_STATE.BridgeAReceivedEvents).toHaveLength(1);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(2);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents.map((e) => e.OriginBridgeKey)).toEqual([
+      'mock-external-bridge-a',
+      undefined,
+    ]);
   });
 
   it('contains ZERO bizapps-* references anywhere in Communication base-types or engine source', () => {
