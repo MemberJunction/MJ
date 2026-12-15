@@ -199,6 +199,19 @@ export interface BrowserExtensionDomainPolicyEntry {
 // ─── 2. Page State, Coach-Marks & Browser Adapter Contract ───────────────────
 
 /**
+ * Extension of {@link InteractiveElement} carrying optional HTML form metadata so
+ * {@link SensitivePageGuard.SanitizePageSnapshot} can deterministically redact
+ * unlabeled password, credit-card, OTP, and `<textarea>` secret inputs.
+ */
+export type BrowserInteractiveElement = InteractiveElement & {
+    TagName?: string;
+    InputType?: string;
+    Autocomplete?: string;
+    ElementId?: string;
+    ElementName?: string;
+};
+
+/**
  * Sanitized snapshot of the active browser tab's DOM state, interactive elements, and metadata signals.
  */
 export interface BrowserPageStateSnapshot {
@@ -212,8 +225,8 @@ export interface BrowserPageStateSnapshot {
     ViewportWidth: number;
     /** Viewport height in CSS pixels. */
     ViewportHeight: number;
-    /** Grounded interactive elements from `INTERACTIVITYPROBE` (with sensitive values masked to `'[REDACTED]'`). */
-    InteractiveElements: InteractiveElement[];
+    /** Grounded interactive elements from `INTERACTIVITYPROBE` (with sensitive values masked to `REDACTED_SENTINEL`). */
+    InteractiveElements: BrowserInteractiveElement[];
     /** Sanitized visible text excerpt from the page. */
     VisibleTextExcerpt: string;
     /** OpenGraph metadata (`og:title`, `og:site_name`, `og:description`, etc.). */
@@ -695,6 +708,8 @@ export interface ModelBlindSecretVaultRequest {
     VaultCredentialName: string;
     CredentialTypeName?: string;
     VaultTargetFieldName: string;
+    /** Optional execution cancellation and original-tab guard checked right before extraction & write. */
+    ExecutionGuard?: BrowserExecutionGuard;
 }
 
 /**
@@ -760,7 +775,7 @@ export interface ExtensionOAuthProviderConfig {
  * by `RuntimeBrandKitHydrator`.
  */
 export interface ExtensionBrandProfile {
-    /** Unique brand slug (`'mj-copilot'`, `'betty'`, `'sidecar'`). */
+    /** Unique brand slug (`'mj-copilot'`, `'acme-assist'`, `'northwind-portal'`). */
     BrandSlug: string;
     /** Store/package display name (max 45 chars). */
     BrandName: string;
@@ -770,7 +785,7 @@ export interface ExtensionBrandProfile {
     Version: string;
     /** Store/package description (max 132 chars). */
     Description: string;
-    /** Assistant persona display name (e.g. `'MJ Agent'`, `'Betty'`, `'Sidecar'`). */
+    /** Assistant persona display name (e.g. `'MJ Agent'`, `'Acme Assist'`, `'Northwind'`). */
     AssistantDisplayName: string;
     /** Brandable label for the conversational agent tab in the Side Panel (defaults to `'Agent'`). */
     AgentTabLabel?: string;

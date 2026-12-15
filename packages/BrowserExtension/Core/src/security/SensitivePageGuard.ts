@@ -13,7 +13,7 @@
  */
 
 import { BoundingBox, InteractiveElement } from '@memberjunction/computer-use/browser-probe';
-import type { BrowserPageStateSnapshot } from '../types/extension-types.js';
+import type { BrowserInteractiveElement, BrowserPageStateSnapshot } from '../types/extension-types.js';
 
 /** Sentinel string used to mask redacted password, credit-card, and OTP values. */
 export const REDACTED_SENTINEL = '••••••••';
@@ -76,6 +76,118 @@ export function MatchWildcardPattern(pattern: string, candidate: string): boolea
 }
 
 /**
+ * Evaluates a candidate URL against Chrome Manifest V3 `externally_connectable.matches` patterns.
+ * Handles exact schemes (`http`, `https`, wildcard), subdomain wildcards (`https://*.example.com/...`),
+ * localhost wildcard ports (`http://localhost:port/...`), and rejects arbitrary origins, `<all_urls>`,
+ * wildcard-all hosts, and non-`http(s):` schemes.
+ */
+export function MatchesExternallyConnectable(
+    rawUrl: string,
+    patterns: readonly string[]
+): boolean {
+    const trimmedUrl = (rawUrl ?? '').trim();
+    if (!trimmedUrl || !Array.isArray(patterns) || patterns.length === 0) {
+        return false;
+    }
+
+    let parsedUrl: URL;
+    try {
+        parsedUrl = new URL(trimmedUrl);
+    } catch {
+        return false;
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        return false;
+    }
+
+    const urlScheme = parsedUrl.protocol.slice(0, -1).toLowerCase();
+    const urlHost = parsedUrl.hostname.toLowerCase();
+    const urlPort = parsedUrl.port;
+    const effectiveUrlPort = urlPort || (urlScheme === 'https' ? '443' : '80');
+    const urlPathAndQuery = `${parsedUrl.pathname}${parsedUrl.search}`;
+
+    for (const rawPattern of patterns) {
+        if (typeof rawPattern !== 'string') {
+            continue;
+        }
+        const pattern = rawPattern.trim();
+        if (!pattern || pattern === '<all_urls>') {
+            continue;
+        }
+
+        const match = /^(https?|\*):\/\/([^/:]+)(?::(\d+|\*))?(\/.*)$/i.exec(pattern);
+        if (!match) {
+            continue;
+        }
+
+        const patScheme = match[1].toLowerCase();
+        const patHost = match[2].toLowerCase();
+        const patPort = match[3] ?? '';
+        const patPath = match[4];
+
+        if (patScheme !== '*' && patScheme !== urlScheme) {
+            continue;
+        }
+
+        // Never permit wildcard-all host patterns on externally_connectable
+        if (patHost === '*') {
+            continue;
+        }
+
+        let hostMatched = false;
+        if (patHost.startsWith('*.')) {
+            const suffix = patHost.slice(2);
+            if (!suffix || !suffix.includes('.') || suffix.includes('*')) {
+                continue;
+            }
+            hostMatched = urlHost === suffix || urlHost.endsWith(`.${suffix}`);
+        } else if (!patHost.includes('*')) {
+            hostMatched = urlHost === patHost;
+        }
+
+        if (!hostMatched) {
+            continue;
+        }
+
+        if (patPort === '*') {
+            // Wildcard port matches any port (explicit or default)
+        } else if (patPort.length > 0) {
+            if (effectiveUrlPort !== patPort) {
+                continue;
+            }
+        } else if (urlPort.length > 0) {
+            const defaultPort = urlScheme === 'https' ? '443' : '80';
+            if (urlPort !== defaultPort) {
+                continue;
+            }
+        }
+
+        if (patPath === '/*' || MatchWildcardPattern(patPath, urlPathAndQuery)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Returns `true` only when `rawUrl` parses as an absolute `http://` or `https://` URL.
+ * Rejects `javascript:`, `data:`, `file:`, `blob:`, `view-source:`, `chrome:`, and malformed URLs.
+ */
+export function IsAllowedNavigationUrlScheme(rawUrl: string): boolean {
+    const trimmed = (rawUrl ?? '').trim();
+    if (!trimmed) {
+        return false;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0;
+    } catch {
+        return false;
+    }
+}
+
+/**
  * Options for constructing {@link SensitivePageGuard}.
  */
 export interface SensitivePageGuardOptions {
@@ -114,41 +226,63 @@ export class SensitivePageGuard {
     }
 
     /**
-     * Returns `true` when the given URL or hostname matches a blocked domain or internal browser scheme.
+     * Returns `true` when the given URL or hostname matches a blocked domain or non-`http(s):` scheme.
+     * Wildcard patterns such as `*.1password.com` also match apex domains (`https://1password.com`),
+     * and non-`http:`/`https:` schemes (`blob:`, `view-source:`, `file:`, `javascript:`, `data:`, `chrome:`)
+     * fail closed (`true`).
      */
     public IsDomainBlocked(url: string): boolean {
         const raw = (url ?? '').trim().toLowerCase();
         if (!raw) {
             return true;
         }
-        if (
-            raw.startsWith('chrome://') ||
-            raw.startsWith('edge://') ||
-            raw.startsWith('brave://') ||
-            raw.startsWith('chrome-extension://') ||
-            raw.startsWith('devtools://')
-        ) {
-            return true;
+
+        const looksLikeHostPort = /^[a-z0-9.-]+:\d+(?:\/|$)/i.test(raw);
+        const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(raw) && !looksLikeHostPort;
+
+        let host = '';
+        if (hasScheme) {
+            try {
+                const parsed = new URL(raw);
+                if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+                    return true;
+                }
+                host = parsed.hostname.toLowerCase();
+            } catch {
+                return true;
+            }
+        } else {
+            host = raw.split('/')[0].split(':')[0].trim();
         }
 
-        const host = this.ExtractHostname(raw);
-        if (!host) {
-            return false;
+        if (!host || !/^[a-z0-9.-]+$/.test(host)) {
+            return true;
         }
 
         for (const pattern of this.blockedPatterns) {
             let cleanPattern = pattern.trim().toLowerCase();
             if (cleanPattern.startsWith('*://')) {
                 cleanPattern = cleanPattern.slice(4);
+            } else if (cleanPattern.startsWith('https://')) {
+                cleanPattern = cleanPattern.slice(8);
+            } else if (cleanPattern.startsWith('http://')) {
+                cleanPattern = cleanPattern.slice(7);
             }
-            if (cleanPattern.endsWith('/*')) {
-                cleanPattern = cleanPattern.slice(0, -2);
+            const slashIdx = cleanPattern.indexOf('/');
+            if (slashIdx >= 0) {
+                cleanPattern = cleanPattern.slice(0, slashIdx);
             }
             if (!cleanPattern) {
                 continue;
             }
             if (MatchWildcardPattern(cleanPattern, host)) {
                 return true;
+            }
+            if (cleanPattern.startsWith('*.')) {
+                const apexPattern = cleanPattern.slice(2);
+                if (apexPattern && MatchWildcardPattern(apexPattern, host)) {
+                    return true;
+                }
             }
         }
         return false;
@@ -214,7 +348,7 @@ export class SensitivePageGuard {
             .join(' ')
             .toLowerCase();
 
-        return /\b(password|passcode|passphrase|one[-_]?time[-_]?code|otp|totp|2fa|mfa[-_]?code|cvv|cvc|card[-_]?number|cc[-_]?num|ssn|social[-_]?security|client[-_]?secret|api[-_]?secret)\b/.test(
+        return /\b(password|passcode|passphrase|one[-_]?time[-_]?code|otp|totp|2fa|mfa[-_]?code|cvv|cvc|card[-_]?number|cc[-_]?num|ssn|social[-_]?security|client[-_]?secret|api[-_]?secret|private[-_]?key|recovery[-_]?code|secret[-_]?key)\b/.test(
             combined
         );
     }
@@ -290,8 +424,8 @@ export class SensitivePageGuard {
      * Returns a sanitized copy of a {@link BrowserPageStateSnapshot} with sensitive element values masked.
      */
     public SanitizePageSnapshot(snapshot: BrowserPageStateSnapshot): BrowserPageStateSnapshot {
-        const sanitizedElements = snapshot.InteractiveElements.map((el) => {
-            const clone = new InteractiveElement();
+        const sanitizedElements: BrowserInteractiveElement[] = snapshot.InteractiveElements.map((el) => {
+            const clone = new InteractiveElement() as BrowserInteractiveElement;
             clone.Index = el.Index;
             clone.Role = el.Role;
             clone.Name = el.Name;
@@ -299,6 +433,21 @@ export class SensitivePageGuard {
             clone.Scope = el.Scope;
             clone.Scrollable = el.Scrollable;
             clone.Disabled = el.Disabled;
+            if (el.TagName !== undefined) {
+                clone.TagName = el.TagName;
+            }
+            if (el.InputType !== undefined) {
+                clone.InputType = el.InputType;
+            }
+            if (el.Autocomplete !== undefined) {
+                clone.Autocomplete = el.Autocomplete;
+            }
+            if (el.ElementId !== undefined) {
+                clone.ElementId = el.ElementId;
+            }
+            if (el.ElementName !== undefined) {
+                clone.ElementName = el.ElementName;
+            }
             if (el.BoundingBox) {
                 const box = new BoundingBox();
                 box.XMin = el.BoundingBox.XMin;
@@ -308,8 +457,12 @@ export class SensitivePageGuard {
                 clone.BoundingBox = box;
             }
             const isSensitive = this.IsSensitiveFieldDescriptor({
-                Name: el.Name,
-                AriaLabel: el.Scope,
+                TagName: el.TagName,
+                InputType: el.InputType,
+                Autocomplete: el.Autocomplete,
+                Name: el.ElementName ?? el.Name,
+                Id: el.ElementId,
+                AriaLabel: [el.Name, el.Scope].filter(Boolean).join(' '),
             });
             clone.Value = isSensitive && el.Value ? REDACTED_SENTINEL : el.Value;
             return clone;

@@ -24,7 +24,7 @@ import type {
     IBrowserControlAdapter,
     IContentScriptDomBridge,
 } from '../types/extension-types.js';
-import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsAllowedNavigationUrlScheme, SensitivePageGuard } from '../security/SensitivePageGuard.js';
 import { IsExecutionIdentityBlocked } from './ExecutionGuardHelper.js';
 
 /**
@@ -76,6 +76,15 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     ): Promise<BrowserOperationResult<{ Url: string }>> {
         if (await this.isIdentityBlocked(executionGuard)) {
             return this.cancelledResult('Navigate');
+        }
+        if (!IsAllowedNavigationUrlScheme(url)) {
+            return {
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                ErrorCode: 'unsafe_url_scheme',
+                ErrorMessage: `Navigation to "${url}" is rejected: only http:// and https:// URLs are permitted.`,
+            };
         }
         if (this.guard.IsDomainBlocked(url)) {
             return {
@@ -207,7 +216,8 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
     }
 
     /**
-     * Captures a viewport screenshot via `chrome.tabs.captureVisibleTab`.
+     * Captures a viewport screenshot via `chrome.tabs.captureVisibleTab` after enforcing
+     * {@link SensitivePageGuard} blocked-domain and Auth/MFA screen suppression checks.
      */
     public async CaptureScreenshot(): Promise<BrowserOperationResult<{ Base64Jpeg: string }>> {
         if (!this.captureVisibleTab) {
@@ -219,6 +229,87 @@ export class ContentScriptBrowserAdapter implements IBrowserControlAdapter {
                 ErrorMessage: 'CaptureVisibleTab callback is not configured.',
             };
         }
+
+        if (this.getActiveTabId && this.getActiveTabMetadata) {
+            try {
+                const tabId = await this.getActiveTabId();
+                const meta = await this.getActiveTabMetadata(tabId);
+                if (this.guard.IsDomainBlocked(meta.Url)) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'domain_blocked',
+                        ErrorMessage: `Screenshot capture on "${meta.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+                if (
+                    this.guard.DetectAuthOrMfaScreen({
+                        Url: meta.Url,
+                        Title: meta.Title,
+                        VisibleText: '',
+                        HasPasswordInput: false,
+                        HasOtpInput: false,
+                    })
+                ) {
+                    return {
+                        Success: false,
+                        BackendUsed: 'content-script',
+                        EscalatedToDebugger: false,
+                        ErrorCode: 'auth_screen_paused',
+                        ErrorMessage: 'Screenshot capture is paused on login/MFA screens.',
+                    };
+                }
+            } catch {
+                return {
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'domain_blocked',
+                    ErrorMessage: 'Screenshot capture blocked: unable to verify active tab safety.',
+                };
+            }
+        }
+
+        try {
+            const snapshot = await this.domBridge.GetPageState();
+            if (this.guard.IsDomainBlocked(snapshot.Url)) {
+                return {
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'domain_blocked',
+                    ErrorMessage: `Screenshot capture on "${snapshot.Url}" is blocked by SensitivePageGuard policy.`,
+                };
+            }
+            if (
+                snapshot.IsAuthOrMfaScreen ||
+                this.guard.DetectAuthOrMfaScreen({
+                    Url: snapshot.Url,
+                    Title: snapshot.Title,
+                    VisibleText: snapshot.VisibleTextExcerpt,
+                    HasPasswordInput: false,
+                    HasOtpInput: false,
+                })
+            ) {
+                return {
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'auth_screen_paused',
+                    ErrorMessage: 'Screenshot capture is paused on login/MFA screens.',
+                };
+            }
+        } catch {
+            return {
+                Success: false,
+                BackendUsed: 'content-script',
+                EscalatedToDebugger: false,
+                ErrorCode: 'domain_blocked',
+                ErrorMessage: 'Screenshot capture blocked: unable to inspect active page safety.',
+            };
+        }
+
         const raw = await this.captureVisibleTab();
         const cleaned = raw.startsWith('data:') && raw.includes(',')
             ? raw.slice(raw.indexOf(',') + 1)

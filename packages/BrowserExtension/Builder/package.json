@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/browser-extension-builder",
   "version": "6.3.0-edge.4",
-  "description": "White-label Chrome Extension brand-stamping CLI (mj-ext-build) and programmatic builder for MemberJunction Browser Extensions (MJ Co-Pilot, Betty, Sidecar, and custom tenant brands).",
+  "description": "White-label Chrome Extension brand-stamping CLI (mj-ext-build) and programmatic builder for MemberJunction Browser Extensions (MJ Co-Pilot and custom tenant brands).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {

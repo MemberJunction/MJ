@@ -4,11 +4,11 @@
  *
  * Includes declarative rules and cross-app facets for:
  * - Anchor Entities: `Organizations` (by domain/website) and `People` / `Contacts` (by LinkedIn URL)
- * - Sales / CRM Open App (`Deals`, `Activities`)
- * - Recruiting / ATS Open App (`Job Applications`, `Interviews`)
- * - Caliber / Talent Assessment Open App (`Assessments`, `Coaching Sessions`)
- * - Productivity / Tasks Open App (`MJ: Tasks`)
- * - Betty / Association Intelligence Open App (`Memberships`, `Event Registrations`, `Committee Roles`)
+ * - CRM Open App (`Deals`, `Activities`)
+ * - Recruiting Open App (`Job Applications`, `Interviews`)
+ * - Assessments Open App (`Assessments`, `Coaching Sessions`)
+ * - Tasks Open App (`MJ: Tasks`)
+ * - Portal Open App (`Memberships`, `Event Registrations`, `Committee Roles`)
  *
  * @module @memberjunction/browser-extension-core
  */
@@ -123,7 +123,7 @@ export const REFERENCE_BROWSER_ENTITY_FACETS: BrowserEntityFacetSpec[] = [
         },
     },
 
-    // 3. Caliber / Coaching & Talent Assessment Open App Facets
+    // 3. Assessments Open App Facets
     {
         AnchorEntityName: 'People',
         FacetEntityName: 'Assessments',
@@ -131,7 +131,7 @@ export const REFERENCE_BROWSER_ENTITY_FACETS: BrowserEntityFacetSpec[] = [
         OrderBy: 'CompletedAt DESC',
         MaxRecords: 3,
         CardTemplate: {
-            HeaderTitle: 'Caliber Assessments',
+            HeaderTitle: 'Assessments',
             Icon: 'fa-solid fa-chart-line',
             TitleField: 'AssessmentType',
             SubtitleField: 'SummaryLevel',
@@ -174,7 +174,7 @@ export const REFERENCE_BROWSER_ENTITY_FACETS: BrowserEntityFacetSpec[] = [
         },
     },
 
-    // 5. Betty / Association & Community Intelligence Open App Facets
+    // 5. Portal Open App Facets
     {
         AnchorEntityName: 'People',
         FacetEntityName: 'Memberships',
@@ -182,7 +182,7 @@ export const REFERENCE_BROWSER_ENTITY_FACETS: BrowserEntityFacetSpec[] = [
         OrderBy: 'RenewalDate DESC',
         MaxRecords: 3,
         CardTemplate: {
-            HeaderTitle: 'Association Memberships',
+            HeaderTitle: 'Portal Memberships',
             Icon: 'fa-solid fa-id-card',
             TitleField: 'MembershipTier',
             SubtitleField: 'ChapterName',
@@ -213,7 +213,7 @@ export const REFERENCE_BROWSER_ENTITY_FACETS: BrowserEntityFacetSpec[] = [
         MaxRecords: 3,
         CardTemplate: {
             HeaderTitle: 'Organizational Membership & Sponsorship',
-            Icon: 'fa-solid fa-building-Columns',
+            Icon: 'fa-solid fa-building-columns',
             TitleField: 'MembershipTier',
             SubtitleField: 'SponsorshipLevel',
             BadgeField: 'Status',

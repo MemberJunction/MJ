@@ -20,6 +20,7 @@ import type {
     BrowserClickRequest,
     BrowserCoachMarkRequest,
     BrowserFillInputRequest,
+    BrowserInteractiveElement,
     BrowserOperationResult,
     BrowserPageStateSnapshot,
     BrowserScrollRequest,
@@ -59,7 +60,31 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
      * OpenGraph / Schema.org / meta signals, and sanitizes sensitive fields via {@link SensitivePageGuard}.
      */
     public async GetPageState(): Promise<BrowserPageStateSnapshot> {
-        const rawElements = ProbeDomInteractiveElements();
+        const rawElements: BrowserInteractiveElement[] = ProbeDomInteractiveElements().map((el) => {
+            const enriched = el as BrowserInteractiveElement;
+            const domEl = el.Selector ? ResolveDomSelector(el.Selector, this.doc) : null;
+            if (domEl) {
+                enriched.TagName = domEl.tagName.toLowerCase();
+                const inputType = domEl.getAttribute('type');
+                if (inputType) {
+                    enriched.InputType = inputType.toLowerCase();
+                } else if (domEl instanceof HTMLInputElement && domEl.type) {
+                    enriched.InputType = domEl.type.toLowerCase();
+                }
+                const autocomplete = domEl.getAttribute('autocomplete');
+                if (autocomplete) {
+                    enriched.Autocomplete = autocomplete;
+                }
+                if (domEl.id) {
+                    enriched.ElementId = domEl.id;
+                }
+                const elemName = domEl.getAttribute('name');
+                if (elemName) {
+                    enriched.ElementName = elemName;
+                }
+            }
+            return enriched;
+        });
         const url = this.win.location?.href ?? 'https://localhost/';
         const title = this.doc.title ?? '';
         const visibleText = (this.doc.body?.innerText ?? this.doc.body?.textContent ?? '').trim().slice(0, 12000);
@@ -340,6 +365,10 @@ export class InPageContentScriptExecutor implements IContentScriptDomBridge {
      * Reads a secret string from a DOM selector for model-blind vault transport.
      */
     public async ExtractSecretValue(selector: string): Promise<string | null> {
+        const currentUrl = this.win.location?.href ?? '';
+        if (currentUrl && this.guard.IsDomainBlocked(currentUrl)) {
+            return null;
+        }
         const el = ResolveDomSelector(selector, this.doc);
         if (!el) {
             return null;

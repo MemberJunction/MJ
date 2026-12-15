@@ -19,20 +19,24 @@ interface RgbColor {
 }
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MIN_ICON_PIXEL_SIZE = 1; // Minimum valid 1x1 pixel icon dimension
+const MAX_ICON_PIXEL_SIZE = 1024; // Upper PNG rasterization bound (standard WebExtension / store icon max is 1024px)
+const PNG_IHDR_DATA_LENGTH = 13; // PNG specification fixed IHDR chunk payload length (13 bytes)
+const PNG_MIN_HEADER_BYTES = 33; // 8-byte PNG signature + 4-byte length + 4-byte 'IHDR' + 13-byte data + 4-byte CRC
 
 /**
- * Parses a `#RGB` or `#RRGGBB` hex color string into 8-bit RGB channels.
+ * Parses a `#RGB`, `#RGBA`, `#RRGGBB`, or `#RRGGBBAA` hex color string into 8-bit RGB channels.
  */
 function parseHexRgb(hex: string, fallback: RgbColor): RgbColor {
-    const clean = hex.trim().replace(/^#/, '');
-    if (clean.length === 3 && /^[0-9a-fA-F]{3}$/.test(clean)) {
+    const clean = (hex ?? '').trim().replace(/^#/, '');
+    if ((clean.length === 3 || clean.length === 4) && /^[0-9a-fA-F]{3,4}$/.test(clean)) {
         return {
             r: parseInt(clean[0] + clean[0], 16),
             g: parseInt(clean[1] + clean[1], 16),
             b: parseInt(clean[2] + clean[2], 16),
         };
     }
-    if (clean.length === 6 && /^[0-9a-fA-F]{6}$/.test(clean)) {
+    if ((clean.length === 6 || clean.length === 8) && /^[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?$/.test(clean)) {
         return {
             r: parseInt(clean.slice(0, 2), 16),
             g: parseInt(clean.slice(2, 4), 16),
@@ -76,7 +80,18 @@ export function RasterizeBrandIconPng(
     primaryHex: string,
     accentHex?: string
 ): Buffer {
-    const dim = Math.max(16, Math.round(size));
+    if (
+        typeof size !== 'number' ||
+        !Number.isFinite(size) ||
+        !Number.isInteger(size) ||
+        size < MIN_ICON_PIXEL_SIZE ||
+        size > MAX_ICON_PIXEL_SIZE
+    ) {
+        throw new RangeError(
+            `Icon size must be a finite integer between ${MIN_ICON_PIXEL_SIZE} and ${MAX_ICON_PIXEL_SIZE} (received ${String(size)}).`
+        );
+    }
+    const dim = size;
     const primary = parseHexRgb(primaryHex, { r: 0, g: 118, b: 182 });
     const accent = parseHexRgb(accentHex ?? primaryHex, {
         r: Math.min(255, primary.r + 48),
@@ -166,18 +181,33 @@ export function RasterizeBrandIconPng(
 }
 
 /**
- * Reads the PNG header and returns `{ Width, Height }` after verifying the PNG signature and `IHDR` chunk.
+ * Reads the PNG header and returns `{ Width, Height }` after verifying the full 33-byte
+ * PNG signature + `IHDR` length (`13`) + chunk type + CRC32.
  */
 export function ParsePngDimensions(pngBuffer: Buffer): { Width: number; Height: number } {
-    if (pngBuffer.length < 24 || !pngBuffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
-        throw new Error('Invalid PNG binary signature.');
+    if (pngBuffer.length < PNG_MIN_HEADER_BYTES || !pngBuffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
+        throw new Error('Invalid PNG binary signature or truncated IHDR header.');
+    }
+    const ihdrLength = pngBuffer.readUInt32BE(8);
+    if (ihdrLength !== PNG_IHDR_DATA_LENGTH) {
+        throw new Error(`Invalid IHDR chunk length: expected ${PNG_IHDR_DATA_LENGTH}, found ${ihdrLength}.`);
     }
     const chunkType = pngBuffer.subarray(12, 16).toString('ascii');
     if (chunkType !== 'IHDR') {
         throw new Error(`Expected IHDR chunk, found "${chunkType}".`);
     }
+    const expectedCrc = computeCrc32(pngBuffer.subarray(12, 29));
+    const actualCrc = pngBuffer.readUInt32BE(29);
+    if (expectedCrc !== actualCrc) {
+        throw new Error('Invalid IHDR CRC32 checksum.');
+    }
+    const width = pngBuffer.readUInt32BE(16);
+    const height = pngBuffer.readUInt32BE(20);
+    if (width === 0 || height === 0) {
+        throw new Error(`Invalid PNG dimensions: ${width}x${height}.`);
+    }
     return {
-        Width: pngBuffer.readUInt32BE(16),
-        Height: pngBuffer.readUInt32BE(20),
+        Width: width,
+        Height: height,
     };
 }

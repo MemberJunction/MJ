@@ -82,6 +82,7 @@ export interface ChromeTabsApi {
  * Strongly typed `chrome.windows` Manifest V3 WebExtension API surface.
  */
 export interface ChromeWindowsApi {
+  getCurrent?(): Promise<ChromeWindowCreateResult>;
   create(createData: {
     url: string;
     type?: 'popup' | 'normal';
@@ -143,6 +144,8 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
   HandoffGeneration?: number;
   /** Authoritative publication channel marker used by the worker to prevent duplicate/superseded storage deliveries. */
   AuthoritativeEventChannel?: 'MJ_EXT_HANDOFF_COMMITTED';
+  /** False while staged transiently before commit; side panel rejects uncommitted entries during bootstrap. */
+  Committed?: boolean;
 }
 
 /**
@@ -260,6 +263,7 @@ export interface ChromeExtensionNamespace {
   identity?: ChromeIdentityApi;
   storage?: {
     local?: ChromeStorageAreaApi;
+    session?: ChromeStorageAreaApi;
     managed?: ChromeStorageManagedApi;
     onChanged?: {
       addListener(
@@ -279,4 +283,5 @@ export interface ChromeExtensionNamespace {
 export interface SidePanelWindowGlobals {
   __MJ_EXTENSION_BRAND_PROFILE__?: ExtensionBrandProfile;
   chrome?: ChromeExtensionNamespace;
+  browser?: ChromeExtensionNamespace;
 }

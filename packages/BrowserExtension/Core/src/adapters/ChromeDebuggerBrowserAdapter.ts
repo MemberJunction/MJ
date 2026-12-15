@@ -26,6 +26,7 @@ import type {
     BrowserCoachMarkRequest,
     BrowserExecutionGuard,
     BrowserFillInputRequest,
+    BrowserInteractiveElement,
     BrowserOperationResult,
     BrowserPageStateSnapshot,
     BrowserScrollRequest,
@@ -34,8 +35,8 @@ import type {
     IChromeDebuggerTransport,
     IContentScriptDomBridge,
 } from '../types/extension-types.js';
-import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
-import { IsExecutionIdentityBlocked } from './ExecutionGuardHelper.js';
+import { IsAllowedNavigationUrlScheme, SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsExecutionIdentityBlocked, NormalizeExecutionIdentityUrl } from './ExecutionGuardHelper.js';
 
 /** Default idle timeout (ms) before automatically detaching `chrome.debugger`. */
 export const DEFAULT_DEBUGGER_IDLE_DETACH_MS = 15_000;
@@ -82,6 +83,30 @@ interface CdpGetDocumentResult {
     root?: CdpDomNode;
 }
 
+interface CdpBoxModelResult {
+    model?: {
+        border?: number[];
+        content?: number[];
+        width?: number;
+        height?: number;
+    };
+}
+
+interface CdpTabSessionState {
+    ActiveCalls: number;
+    IdleTimer: ReturnType<typeof setTimeout> | null;
+    AttachPromise: Promise<void> | null;
+    PendingDetach: boolean;
+}
+
+interface RawInteractiveElementWithFormMeta extends RawInteractiveElement {
+    tagName?: string;
+    inputType?: string;
+    autocomplete?: string;
+    elementId?: string;
+    elementName?: string;
+}
+
 /**
  * Options for constructing {@link ChromeDebuggerBrowserAdapter}.
  */
@@ -119,9 +144,11 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     private readonly guard: SensitivePageGuard;
     private readonly idleDetachMs: number;
 
-    private attachedTabId: number | null = null;
-    private idleTimer: ReturnType<typeof setTimeout> | null = null;
-    private lastElements: InteractiveElement[] = [];
+    private readonly tabSessions = new Map<number, CdpTabSessionState>();
+    private readonly lastElementsByTab = new Map<
+        number,
+        { NormalizedUrl: string; Elements: BrowserInteractiveElement[] }
+    >();
 
     public constructor(options: ChromeDebuggerBrowserAdapterOptions) {
         this.debuggerTransport = options.DebuggerTransport;
@@ -133,10 +160,15 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     }
 
     /**
-     * Whether `chrome.debugger` is currently attached to a tab.
+     * Whether `chrome.debugger` is currently attached to any tracked tab.
      */
     public get IsAttached(): boolean {
-        return this.attachedTabId !== null && this.debuggerTransport.IsAttached(this.attachedTabId);
+        for (const tabId of this.tabSessions.keys()) {
+            if (this.debuggerTransport.IsAttached(tabId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -148,6 +180,15 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     ): Promise<BrowserOperationResult<{ Url: string }>> {
         if (this.isGuardBlocked(null, executionGuard)) {
             return this.cancelledResult('Navigate');
+        }
+        if (!IsAllowedNavigationUrlScheme(url)) {
+            return {
+                Success: false,
+                BackendUsed: 'debugger-cdp',
+                EscalatedToDebugger: false,
+                ErrorCode: 'unsafe_url_scheme',
+                ErrorMessage: `Navigation to "${url}" is rejected: only http:// and https:// URLs are permitted.`,
+            };
         }
         if (this.guard.IsDomainBlocked(url)) {
             return {
@@ -205,10 +246,27 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
             await this.debuggerTransport.SendCommand(tabId, 'DOM.enable');
             await this.debuggerTransport.SendCommand(tabId, 'Runtime.enable');
 
-            // 1. Evaluate INTERACTIVITYPROBE + metadata collection inside page context
+            // 1. Evaluate INTERACTIVITYPROBE + form attribute metadata collection inside page context
             const evalExpr = `(function() {
                 const probeFn = ${INTERACTIVITYPROBE};
-                const rawElements = probeFn();
+                const rawElements = probeFn().map(function(el) {
+                    try {
+                        if (el && el.xpath) {
+                            const node = document.evaluate(el.xpath, document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue;
+                            if (node && node.nodeType === 1) {
+                                el.tagName = (node.tagName || '').toLowerCase();
+                                const t = node.getAttribute('type') || (node.tagName === 'INPUT' ? node.type : '');
+                                if (t) el.inputType = String(t).toLowerCase();
+                                const ac = node.getAttribute('autocomplete');
+                                if (ac) el.autocomplete = ac;
+                                if (node.id) el.elementId = node.id;
+                                const nm = node.getAttribute('name');
+                                if (nm) el.elementName = nm;
+                            }
+                        }
+                    } catch {}
+                    return el;
+                });
                 const textContent = (document.body ? document.body.innerText : '').slice(0, 12000);
                 const hasPasswordInput = document.querySelectorAll('input[type="password"]').length > 0;
                 const hasOtpInput = document.querySelectorAll('input[autocomplete="one-time-code"]').length > 0;
@@ -229,7 +287,7 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 Title: string;
                 ViewportWidth: number;
                 ViewportHeight: number;
-                RawElements: RawInteractiveElement[];
+                RawElements: RawInteractiveElementWithFormMeta[];
                 VisibleText: string;
                 HasPasswordInput: boolean;
                 HasOtpInput: boolean;
@@ -267,13 +325,35 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 { depth: -1, pierce: true }
             );
 
-            const baseElements = val.RawElements.map(MapRawToInteractiveElement);
+            const baseElements: BrowserInteractiveElement[] = val.RawElements.map((raw, idx) => {
+                const mapped = MapRawToInteractiveElement(raw, idx) as BrowserInteractiveElement;
+                if (raw.tagName) {
+                    mapped.TagName = raw.tagName;
+                }
+                if (raw.inputType) {
+                    mapped.InputType = raw.inputType;
+                }
+                if (raw.autocomplete) {
+                    mapped.Autocomplete = raw.autocomplete;
+                }
+                if (raw.elementId) {
+                    mapped.ElementId = raw.elementId;
+                }
+                if (raw.elementName) {
+                    mapped.ElementName = raw.elementName;
+                }
+                return mapped;
+            });
             const piercedExtras = docTree?.root
-                ? this.extractPiercedShadowAndFrameNodes(docTree.root, baseElements.length)
+                ? await this.extractPiercedShadowAndFrameNodes(tabId, docTree.root, baseElements.length)
                 : [];
 
-            const combinedElements = [...baseElements, ...piercedExtras];
-            this.lastElements = combinedElements;
+            const combinedElements: BrowserInteractiveElement[] = [...baseElements, ...piercedExtras];
+            const normalizedUrl = NormalizeExecutionIdentityUrl(val.Url) ?? val.Url;
+            this.lastElementsByTab.set(tabId, {
+                NormalizedUrl: normalizedUrl,
+                Elements: combinedElements,
+            });
 
             const isAuthOrMfa = this.guard.DetectAuthOrMfaScreen({
                 Url: val.Url,
@@ -642,7 +722,8 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     }
 
     /**
-     * Captures a JPEG screenshot via CDP `Page.captureScreenshot`.
+     * Captures a JPEG screenshot via CDP `Page.captureScreenshot` after enforcing
+     * {@link SensitivePageGuard} blocked-domain and Auth/MFA screen checks.
      */
     public async CaptureScreenshot(): Promise<BrowserOperationResult<{ Base64Jpeg: string }>> {
         const tabId = await this.getActiveTabId();
@@ -655,6 +736,23 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                     EscalatedToDebugger: false,
                     ErrorCode: 'domain_blocked',
                     ErrorMessage: `Screenshot capture on "${meta.Url}" is blocked by SensitivePageGuard policy.`,
+                };
+            }
+            if (
+                this.guard.DetectAuthOrMfaScreen({
+                    Url: meta.Url,
+                    Title: meta.Title,
+                    VisibleText: '',
+                    HasPasswordInput: false,
+                    HasOtpInput: false,
+                })
+            ) {
+                return {
+                    Success: false,
+                    BackendUsed: 'debugger-cdp',
+                    EscalatedToDebugger: false,
+                    ErrorCode: 'auth_screen_paused',
+                    ErrorMessage: 'Screenshot capture is paused on login/MFA screens.',
                 };
             }
         }
@@ -685,19 +783,25 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
     }
 
     /**
-     * Explicitly detaches `chrome.debugger` from any attached tab and clears the idle timer.
+     * Detaches `chrome.debugger` from tracked tab(s). If a tab currently has active in-flight CDP
+     * calls (`ActiveCalls > 0`), defers detach (`PendingDetach = true`) until the final in-flight
+     * call completes so concurrent operations are never corrupted mid-sequence.
      */
-    public async DetachDebugger(): Promise<void> {
-        if (this.idleTimer) {
-            clearTimeout(this.idleTimer);
-            this.idleTimer = null;
-        }
-        if (this.attachedTabId !== null) {
-            const tabId = this.attachedTabId;
-            this.attachedTabId = null;
-            if (this.debuggerTransport.IsAttached(tabId)) {
-                await this.debuggerTransport.Detach(tabId);
+    public async DetachDebugger(tabId?: number): Promise<void> {
+        const targetTabIds = tabId !== undefined ? [tabId] : Array.from(this.tabSessions.keys());
+        for (const id of targetTabIds) {
+            const session = this.tabSessions.get(id);
+            if (!session) {
+                if (this.debuggerTransport.IsAttached(id)) {
+                    await this.debuggerTransport.Detach(id);
+                }
+                continue;
             }
+            if (session.ActiveCalls > 0) {
+                session.PendingDetach = true;
+                continue;
+            }
+            await this.detachTabNow(id);
         }
     }
 
@@ -751,26 +855,79 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         };
     }
 
+    private getOrCreateTabSession(tabId: number): CdpTabSessionState {
+        let session = this.tabSessions.get(tabId);
+        if (!session) {
+            session = {
+                ActiveCalls: 0,
+                IdleTimer: null,
+                AttachPromise: null,
+                PendingDetach: false,
+            };
+            this.tabSessions.set(tabId, session);
+        }
+        return session;
+    }
+
+    private async detachTabNow(tabId: number): Promise<void> {
+        const session = this.tabSessions.get(tabId);
+        if (session?.IdleTimer) {
+            clearTimeout(session.IdleTimer);
+            session.IdleTimer = null;
+        }
+        if (session) {
+            session.PendingDetach = false;
+            this.tabSessions.delete(tabId);
+        }
+        if (this.debuggerTransport.IsAttached(tabId)) {
+            await this.debuggerTransport.Detach(tabId);
+        }
+    }
+
+    private async detachOtherIdleTabs(activeTabId: number): Promise<void> {
+        for (const [otherTabId, otherSession] of Array.from(this.tabSessions.entries())) {
+            if (otherTabId === activeTabId) {
+                continue;
+            }
+            if (otherSession.ActiveCalls === 0) {
+                await this.detachTabNow(otherTabId);
+            } else {
+                otherSession.PendingDetach = true;
+            }
+        }
+    }
+
+    private async ensureTabAttached(tabId: number, session: CdpTabSessionState): Promise<void> {
+        if (this.debuggerTransport.IsAttached(tabId)) {
+            return;
+        }
+        if (!session.AttachPromise) {
+            session.AttachPromise = this.debuggerTransport.Attach(tabId).finally(() => {
+                session.AttachPromise = null;
+            });
+        }
+        await session.AttachPromise;
+    }
+
     private async withDebuggerSession<TData>(
         tabId: number,
         fn: () => Promise<BrowserOperationResult<TData>>
     ): Promise<BrowserOperationResult<TData>> {
-        if (this.idleTimer) {
-            clearTimeout(this.idleTimer);
-            this.idleTimer = null;
+        await this.detachOtherIdleTabs(tabId);
+        const session = this.getOrCreateTabSession(tabId);
+        if (session.IdleTimer) {
+            clearTimeout(session.IdleTimer);
+            session.IdleTimer = null;
         }
+        session.ActiveCalls += 1;
 
+        let failed = false;
         try {
-            if (!this.debuggerTransport.IsAttached(tabId)) {
-                await this.debuggerTransport.Attach(tabId);
-            }
-            this.attachedTabId = tabId;
-
-            const result = await fn();
-            await this.scheduleOrImmediateDetach();
-            return result;
+            await this.ensureTabAttached(tabId, session);
+            return await fn();
         } catch (err) {
-            await this.DetachDebugger();
+            failed = true;
+            session.PendingDetach = true;
             return {
                 Success: false,
                 BackendUsed: 'debugger-cdp',
@@ -778,16 +935,28 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
                 ErrorCode: 'cdp_error',
                 ErrorMessage: err instanceof Error ? err.message : String(err),
             };
+        } finally {
+            session.ActiveCalls = Math.max(0, session.ActiveCalls - 1);
+            if (session.ActiveCalls === 0) {
+                if (failed || session.PendingDetach || this.idleDetachMs <= 0) {
+                    await this.detachTabNow(tabId);
+                } else {
+                    this.scheduleIdleDetach(tabId, session);
+                }
+            }
         }
     }
 
-    private async scheduleOrImmediateDetach(): Promise<void> {
-        if (this.idleDetachMs <= 0) {
-            await this.DetachDebugger();
-            return;
+    private scheduleIdleDetach(tabId: number, session: CdpTabSessionState): void {
+        if (session.IdleTimer) {
+            clearTimeout(session.IdleTimer);
         }
-        this.idleTimer = setTimeout(() => {
-            void this.DetachDebugger();
+        session.IdleTimer = setTimeout(() => {
+            if (session.ActiveCalls === 0) {
+                void this.detachTabNow(tabId);
+            } else {
+                session.PendingDetach = true;
+            }
         }, this.idleDetachMs);
     }
 
@@ -812,7 +981,22 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         }
 
         if (typeof request.Index === 'number') {
-            const cached = this.lastElements.find((e) => e.Index === request.Index);
+            const tabEntry = this.lastElementsByTab.get(tabId);
+            let urlMatches = true;
+            if (tabEntry && this.getActiveTabMetadata) {
+                try {
+                    const meta = await this.getActiveTabMetadata(tabId);
+                    const liveUrl = NormalizeExecutionIdentityUrl(meta?.Url);
+                    if (liveUrl && liveUrl !== tabEntry.NormalizedUrl) {
+                        urlMatches = false;
+                    }
+                } catch {
+                    urlMatches = false;
+                }
+            }
+            const cached = urlMatches
+                ? tabEntry?.Elements.find((e) => e.Index === request.Index)
+                : undefined;
             if (cached && cached.BoundingBox) {
                 return {
                     X: (cached.BoundingBox.XMin + cached.BoundingBox.XMax) / 2,
@@ -858,33 +1042,25 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
 
     /**
      * Traverses a CDP `DOM.getDocument({ depth: -1, pierce: true })` tree to surface interactive elements
-     * living inside closed Shadow DOM roots (`shadowRoots`) or cross-origin `contentDocument` subtrees.
+     * living inside closed Shadow DOM roots (`shadowRoots`) or cross-origin `contentDocument` subtrees,
+     * resolving real viewport coordinates via `DOM.getBoxModel` (with safe undefined fallback when unavailable).
      */
-    private extractPiercedShadowAndFrameNodes(
+    private async extractPiercedShadowAndFrameNodes(
+        tabId: number,
         root: CdpDomNode,
         startIndex: number
-    ): InteractiveElement[] {
-        const discovered: InteractiveElement[] = [];
-        let nextIndex = startIndex + 1;
+    ): Promise<BrowserInteractiveElement[]> {
+        const candidates: Array<{ Node: CdpDomNode; Tag: string; Attrs: Record<string, string> }> = [];
 
         const walk = (node: CdpDomNode, inShadowOrFrame: boolean): void => {
             if (inShadowOrFrame && node.nodeType === 1) {
                 const tag = (node.localName || node.nodeName || '').toLowerCase();
                 if (tag === 'button' || tag === 'input' || tag === 'a' || tag === 'select' || tag === 'textarea') {
-                    const attrs = this.parseCdpAttributes(node.attributes ?? []);
-                    const el = new InteractiveElement();
-                    el.Index = nextIndex++;
-                    el.Role = attrs['role'] ?? tag;
-                    el.Name = attrs['aria-label'] ?? attrs['name'] ?? attrs['id'] ?? tag;
-                    el.Selector = attrs['id'] ? `#${attrs['id']}` : `${tag}[data-cdp-backend-node="${node.backendNodeId}"]`;
-                    const box = new BoundingBox();
-                    box.XMin = 0;
-                    box.YMin = 0;
-                    box.XMax = 100;
-                    box.YMax = 32;
-                    el.BoundingBox = box;
-                    el.Disabled = 'disabled' in attrs;
-                    discovered.push(el);
+                    candidates.push({
+                        Node: node,
+                        Tag: tag,
+                        Attrs: this.parseCdpAttributes(node.attributes ?? []),
+                    });
                 }
             }
 
@@ -904,7 +1080,78 @@ export class ChromeDebuggerBrowserAdapter implements IBrowserControlAdapter {
         };
 
         walk(root, false);
+
+        const discovered: BrowserInteractiveElement[] = [];
+        let nextIndex = startIndex + 1;
+        for (const item of candidates) {
+            const { Node: node, Tag: tag, Attrs: attrs } = item;
+            const el = new InteractiveElement() as BrowserInteractiveElement;
+            el.Index = nextIndex++;
+            el.Role = attrs['role'] ?? tag;
+            el.Name = attrs['aria-label'] ?? attrs['name'] ?? attrs['id'] ?? tag;
+            el.Selector = attrs['id'] ? `#${attrs['id']}` : `${tag}[data-cdp-backend-node="${node.backendNodeId}"]`;
+            el.TagName = tag;
+            if (attrs['type']) {
+                el.InputType = attrs['type'].toLowerCase();
+            }
+            if (attrs['autocomplete']) {
+                el.Autocomplete = attrs['autocomplete'];
+            }
+            if (attrs['id']) {
+                el.ElementId = attrs['id'];
+            }
+            if (attrs['name']) {
+                el.ElementName = attrs['name'];
+            }
+            if (attrs['value'] !== undefined) {
+                el.Value = attrs['value'];
+            }
+            el.Disabled = 'disabled' in attrs;
+            const box = await this.resolvePiercedNodeBoxModel(tabId, node.backendNodeId);
+            if (box) {
+                el.BoundingBox = box;
+            }
+            discovered.push(el);
+        }
+
         return discovered;
+    }
+
+    private async resolvePiercedNodeBoxModel(
+        tabId: number,
+        backendNodeId: number
+    ): Promise<BoundingBox | undefined> {
+        if (!Number.isFinite(backendNodeId) || backendNodeId <= 0) {
+            return undefined;
+        }
+        try {
+            const res = await this.debuggerTransport.SendCommand<CdpBoxModelResult>(
+                tabId,
+                'DOM.getBoxModel',
+                { backendNodeId }
+            );
+            const quad = res?.model?.border ?? res?.model?.content;
+            if (!Array.isArray(quad) || quad.length < 8) {
+                return undefined;
+            }
+            const xs = [quad[0], quad[2], quad[4], quad[6]];
+            const ys = [quad[1], quad[3], quad[5], quad[7]];
+            const xMin = Math.round(Math.min(...xs));
+            const xMax = Math.round(Math.max(...xs));
+            const yMin = Math.round(Math.min(...ys));
+            const yMax = Math.round(Math.max(...ys));
+            if (xMax <= xMin || yMax <= yMin) {
+                return undefined;
+            }
+            const box = new BoundingBox();
+            box.XMin = xMin;
+            box.YMin = yMin;
+            box.XMax = xMax;
+            box.YMax = yMax;
+            return box;
+        } catch {
+            return undefined;
+        }
     }
 
     private parseCdpAttributes(flatAttrs: string[]): Record<string, string> {

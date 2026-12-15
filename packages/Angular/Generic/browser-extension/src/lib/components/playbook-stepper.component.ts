@@ -77,7 +77,7 @@ export interface PlaybookStepExecuteEvent {
                                 <div class="mj-step-content">
                                     <div class="mj-step-title-row">
                                         <span class="mj-step-title">{{ step.Title }}</span>
-                                        <span class="mj-step-action-pill">{{ step.Kind }}</span>
+                                        <span class="mj-step-action-pill">{{ GetStepKindLabel(step.Kind) }}</span>
                                     </div>
                                     <p class="mj-step-instruction">{{ step.Instruction }}</p>
 
@@ -155,7 +155,7 @@ export interface PlaybookStepExecuteEvent {
         `
             :host {
                 display: block;
-                font-family: var(--mj-font-family-base, system-ui, -apple-system, sans-serif);
+                font-family: var(--mj-font-family, system-ui, -apple-system, sans-serif);
             }
             .mj-playbook-stepper {
                 display: flex;
@@ -230,7 +230,7 @@ export interface PlaybookStepExecuteEvent {
                 height: 22px;
                 border-radius: var(--mj-radius-full, 9999px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 font-size: var(--mj-text-xs, 11px);
                 font-weight: 700;
                 display: inline-flex;
@@ -300,7 +300,7 @@ export interface PlaybookStepExecuteEvent {
                 border: none;
                 border-radius: var(--mj-radius-sm, 6px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 font-size: var(--mj-text-xs, 12px);
                 font-weight: 600;
                 padding: 6px 12px;
@@ -339,6 +339,28 @@ export class MJExtensionPlaybookStepperComponent extends BaseAngularComponent {
 
     /** Emitted when the user triggers or confirms execution of the active playbook step. */
     @Output() public readonly ExecuteStep = new EventEmitter<PlaybookStepExecuteEvent>();
+
+    /**
+     * Format a human-friendly, white-label-safe badge label for a playbook step kind.
+     */
+    public GetStepKindLabel(kind: BrowserPlaybookStep['Kind']): string {
+        switch (kind) {
+            case 'Navigate':
+                return 'Navigate';
+            case 'HighlightElement':
+                return 'Highlight Element';
+            case 'WaitForUserAction':
+                return 'User Checkpoint';
+            case 'ClickElement':
+                return 'Click Element';
+            case 'FillInput':
+                return 'Fill Input';
+            case 'CopySecretToMJVault':
+                return `Vault Secret (${this.PlatformDisplayName || 'Workspace'})`;
+            default:
+                return kind;
+        }
+    }
 
     /**
      * Confirm a step's confirmation gate and emit execution.

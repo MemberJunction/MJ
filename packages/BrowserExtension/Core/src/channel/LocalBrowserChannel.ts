@@ -42,6 +42,8 @@ import type {
     BrowserCoachMarkCalloutPosition,
     BrowserExecutionGuard,
     BrowserPageStateSnapshot,
+    BrowserPlaybookDefinition,
+    BrowserPlaybookStep,
     BrowserPlaybookStepOutcome,
     EnterpriseManagedPolicy,
     ExtensionRunPrivacyMode,
@@ -53,6 +55,7 @@ import {
     BuildPreActSupervisorContext,
     type PreActSupervisorHook,
 } from '../security/PreActSupervisorHook.js';
+import { SensitivePageGuard } from '../security/SensitivePageGuard.js';
 import { SupportPermissionLadder } from '../security/SupportPermissionLadder.js';
 
 /**
@@ -72,6 +75,11 @@ export interface IPlaybookStepExecutor {
         stepId: string,
         options?: PlaybookStepExecutionOptions
     ): Promise<BrowserPlaybookStepOutcome>;
+    /** Optional metadata resolver allowing `LocalBrowserChannel` to enrich `PreActSupervisorHook` context before execution. */
+    ResolveStepMetadata?(
+        playbookId: string,
+        stepId: string
+    ): { Playbook: BrowserPlaybookDefinition; Step: BrowserPlaybookStep } | null;
 }
 
 /**
@@ -82,8 +90,8 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
     Version: REALTIME_CHANNEL_CONTRACT_VERSION,
     DisplayName: 'Local Browser',
     Instructions:
-        'A bidirectional channel connected to the user\'s active browser tab via the MemberJunction Browser Extension. ' +
-        'You perceive the current URL, title, interactive DOM elements, and braided MemberJunction CRM/Open App entity context. ' +
+        'A bidirectional channel connected to the user\'s active browser tab via the Browser Extension. ' +
+        'You perceive the current URL, title, interactive DOM elements, and braided workspace CRM/Open App entity context. ' +
         'Prefer HighlightElement + WaitForUserAction to coach the user through sensitive or administrative workflows, ' +
         'or use ClickElement / FillInput / Navigate when the user asks you to act directly on the page. ' +
         'Never ask the user to paste passwords, credit cards, or OAuth client secrets into chat; use guided playbook secret vault capture instead.',
@@ -120,7 +128,7 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
         },
         {
             Name: 'braidedAnchorCount',
-            Description: 'Number of MemberJunction Anchor Entities matched to the active page.',
+            Description: 'Number of workspace Anchor Entities matched to the active page.',
             Schema: { type: 'integer' },
         },
         {
@@ -145,7 +153,7 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
         },
         {
             Name: 'GetPageContext',
-            Description: 'Read the active tab URL, title, interactive DOM element summary, and braided MemberJunction entity context.',
+            Description: 'Read the active tab URL, title, interactive DOM element summary, and braided workspace entity context.',
             ParametersSchema: {
                 type: 'object',
                 properties: {
@@ -359,6 +367,7 @@ export const LOCAL_BROWSER_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
 export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IChannelFrameProvider {
     private adapter: IBrowserControlAdapter | null = null;
     private playbookExecutor: IPlaybookStepExecutor | null = null;
+    private sensitivePageGuard: SensitivePageGuard = new SensitivePageGuard();
     private lastPageState: BrowserPageStateSnapshot | null = null;
     private lastBraidedContext: BraidedPageContextPayload | null = null;
     private preActSupervisorHook: PreActSupervisorHook | null = null;
@@ -422,6 +431,13 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
      */
     public GetPlaybookExecutor(): IPlaybookStepExecutor | null {
         return this.playbookExecutor;
+    }
+
+    /**
+     * Attaches a custom {@link SensitivePageGuard} (e.g. configured with brand `BlockedDomains`).
+     */
+    public SetSensitivePageGuard(guard: SensitivePageGuard): void {
+        this.sensitivePageGuard = guard;
     }
 
     /**
@@ -658,6 +674,9 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             return;
         }
         this.invalidatePendingPageReads(options?.SourceReadSeq);
+        if (snapshot.IsAuthOrMfaScreen || this.sensitivePageGuard.IsDomainBlocked(snapshot.Url)) {
+            this.visualCaptureGeneration += 1;
+        }
         this.lastPageState = snapshot;
         if (isNavigation) {
             this.lastBraidedContext = null;
@@ -762,6 +781,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             const activeBackend =
                 this.lastPageState?.ActiveBackend ??
                 (this.adapter?.BackendMode === 'debugger-cdp' ? 'debugger-cdp' : 'content-script');
+            const playbookStepMetadata = this.resolvePlaybookStepMetadataForSupervisor(verb, args);
             const supervisorContext = BuildPreActSupervisorContext({
                 Verb: verb,
                 Args: args,
@@ -773,15 +793,32 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 TenantOrganizationID: this.managedPolicy?.TenantOrganizationID?.trim() || null,
                 RunPrivacyMode: this.runPrivacyMode,
                 ActiveTabUrl: this.lastPageState?.Url,
+                PlaybookStepMetadata: playbookStepMetadata,
             });
-            const supervisorDecision = await this.preActSupervisorHook(supervisorContext);
-            if (!supervisorDecision.Allow) {
+            let supervisorDecision: Awaited<ReturnType<PreActSupervisorHook>>;
+            try {
+                supervisorDecision = await this.preActSupervisorHook(supervisorContext);
+            } catch (err: unknown) {
                 return {
                     Success: false,
-                    ErrorCode: supervisorDecision.ErrorCode ?? 'supervisor_denied',
+                    ErrorCode: 'supervisor_error',
                     Error:
-                        supervisorDecision.Reason ??
-                        `Verb "${verb}" denied by PreActSupervisorHook.`,
+                        err instanceof Error
+                            ? `PreActSupervisorHook threw an error: ${err.message}`
+                            : `PreActSupervisorHook threw an error: ${String(err)}`,
+                };
+            }
+            if (supervisorDecision?.Allow !== true) {
+                return {
+                    Success: false,
+                    ErrorCode:
+                        typeof supervisorDecision?.ErrorCode === 'string' && supervisorDecision.ErrorCode
+                            ? supervisorDecision.ErrorCode
+                            : 'supervisor_denied',
+                    Error:
+                        typeof supervisorDecision?.Reason === 'string' && supervisorDecision.Reason
+                            ? supervisorDecision.Reason
+                            : `Verb "${verb}" denied by PreActSupervisorHook.`,
                 };
             }
 
@@ -844,16 +881,66 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
         this.EnableVisualPerception(this);
     }
 
+    private resolvePlaybookStepMetadataForSupervisor(
+        verb: string,
+        args: JSONObject
+    ):
+        | {
+              NavigateUrl?: string;
+              ActionKind?: string;
+              HasSelector?: boolean;
+              HasInputValue?: boolean;
+              InputValueLength?: number;
+          }
+        | undefined {
+        if (verb.trim().toLowerCase() !== 'runplaybookstep' || !this.playbookExecutor?.ResolveStepMetadata) {
+            return undefined;
+        }
+        const playbookId = typeof args['playbookId'] === 'string' ? args['playbookId'] : '';
+        const stepId = typeof args['stepId'] === 'string' ? args['stepId'] : '';
+        if (!playbookId || !stepId) {
+            return undefined;
+        }
+        const resolved = this.playbookExecutor.ResolveStepMetadata(playbookId, stepId);
+        if (!resolved?.Step) {
+            return undefined;
+        }
+        const { Playbook: playbook, Step: step } = resolved;
+        const navigateUrl =
+            step.Kind === 'Navigate'
+                ? (step.NavigateUrl ?? playbook.StartUrl)
+                : step.NavigateUrl;
+        return {
+            NavigateUrl: navigateUrl,
+            ActionKind: step.Kind,
+            HasSelector: typeof step.TargetSelector === 'string' && step.TargetSelector.trim().length > 0,
+            HasInputValue: typeof step.InputValue === 'string',
+            InputValueLength: typeof step.InputValue === 'string' ? step.InputValue.length : undefined,
+        };
+    }
+
+    private isCurrentPageSuppressedForVisuals(): boolean {
+        if (!this.lastPageState) {
+            return false;
+        }
+        return (
+            Boolean(this.lastPageState.IsAuthOrMfaScreen) ||
+            (Boolean(this.lastPageState.Url) && this.sensitivePageGuard.IsDomainBlocked(this.lastPageState.Url))
+        );
+    }
+
     /**
      * Produces the latest visible tab screenshot as a base64 JPEG for `ChannelInboundVideoBridge` /
-     * `VideoSourceArbiter` when `Exposure === 'pixels'` and support permission is not `'Disabled'`.
+     * `VideoSourceArbiter` when `Exposure === 'pixels'`, support permission is not `'Disabled'`,
+     * and the active page is neither a blocked domain nor an Auth/MFA screen.
      */
     public async GetLatestFrame(): Promise<string | null> {
         const captureGen = this.visualCaptureGeneration;
         if (
             this.Exposure !== 'pixels' ||
             this.GetEffectiveSupportPermission() === 'Disabled' ||
-            !this.adapter
+            !this.adapter ||
+            this.isCurrentPageSuppressedForVisuals()
         ) {
             return null;
         }
@@ -862,6 +949,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             captureGen !== this.visualCaptureGeneration ||
             this.Exposure !== 'pixels' ||
             this.GetEffectiveSupportPermission() === 'Disabled' ||
+            this.isCurrentPageSuppressedForVisuals() ||
             !shot.Success ||
             !shot.Data?.Base64Jpeg
         ) {
@@ -1014,7 +1102,7 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
             case 'WaitForUserAction':
                 return this.handleWaitForUserAction(args, effectiveGuard);
             case 'RunPlaybookStep':
-                return this.handleRunPlaybookStep(args, effectiveGuard);
+                return this.handleRunPlaybookStep(args, actor, effectiveGuard);
             default:
                 return {
                     Success: false,
@@ -1199,6 +1287,25 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
                 Success: false,
                 ErrorCode: 'operation_superseded',
                 Error: 'GetPageText was superseded or downgraded during execution.',
+            };
+        }
+        if (this.sensitivePageGuard.IsDomainBlocked(pageRes.Data.Url)) {
+            return {
+                Success: false,
+                ErrorCode: 'domain_blocked',
+                Error: `Page text reading on "${pageRes.Data.Url}" is blocked by SensitivePageGuard policy.`,
+            };
+        }
+        if (pageRes.Data.IsAuthOrMfaScreen) {
+            return {
+                Success: true,
+                Result: {
+                    url: pageRes.Data.Url,
+                    title: pageRes.Data.Title,
+                    text: '',
+                    isAuthOrMfaScreen: true,
+                    textSuppressed: true,
+                },
             };
         }
         const maxChars = typeof args['maxChars'] === 'number' ? Math.max(100, args['maxChars']) : 8000;
@@ -1479,8 +1586,16 @@ export class LocalBrowserChannel extends BaseRealtimeChannelClient implements IC
 
     private async handleRunPlaybookStep(
         args: JSONObject,
+        actor: RealtimeChannelActor,
         executionGuard?: BrowserExecutionGuard
     ): Promise<RealtimeChannelVerbResult> {
+        if (this.lastPageState?.IsAuthOrMfaScreen && actor === 'agent') {
+            return {
+                Success: false,
+                ErrorCode: 'auth_screen_paused',
+                Error: 'Autonomous playbook steps are paused on login/MFA screens. Use HighlightElement and WaitForUserAction instead.',
+            };
+        }
         if (!this.playbookExecutor) {
             return {
                 Success: false,

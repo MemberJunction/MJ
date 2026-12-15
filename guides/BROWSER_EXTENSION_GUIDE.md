@@ -5,7 +5,7 @@ This guide covers the architecture, configuration, extensibility, and build pipe
 - [`@memberjunction/browser-extension-core`](../packages/BrowserExtension/Core/README.md) — Dual-mode + Auto browser control adapters (`ContentScriptBrowserAdapter`, `ChromeDebuggerBrowserAdapter`, `ExtensionBrowserAdapter`), `LocalBrowserChannel` (Channels v2), `BrowserContextEngine` (2-stage batched `RunViews()` Multi-App Context Braiding), `ExtensionSessionHandoffCoordinator` (Topology A 0ms daemon & Topology B warm resume), `GuidedPlaybookRunner` + `ModelBlindSecretVaultPipe`, and `RuntimeBrandKitHydrator`.
 - [`@memberjunction/ng-browser-extension`](../packages/Angular/Generic/browser-extension/README.md) — Standalone Angular 21 Side Panel UI components (`<mj-extension-side-panel>`, `<mj-extension-trust-bar>`, `<mj-braided-context-drawer>`, `<mj-extension-playbook-stepper>`) and `MJExtensionBridgeService`.
 - [`@memberjunction/browser-extension-host`](../packages/BrowserExtension/Host/README.md) — Manifest V3 Chrome Extension entry points (`service-worker.ts`, `content-script.ts`, `offscreen-audio.ts`, `sidepanel-bootstrap.ts`, and `manifest.template.json`).
-- [`@memberjunction/browser-extension-builder`](../packages/BrowserExtension/Builder/README.md) — White-Label Brand Stamping Factory (`mj-ext-build` CLI and `ExtensionBrandBuilder`) plus the reference brand profiles in `packages/BrowserExtension/Brands/` (`mj-copilot`, `betty`, `sidecar`).
+- [`@memberjunction/browser-extension-builder`](../packages/BrowserExtension/Builder/README.md) — White-Label Brand Stamping Factory (`mj-ext-build` CLI and `ExtensionBrandBuilder`) compiling metadata-driven brand profiles (`mj-copilot`, `acme-assist`, `northwind-portal`, `contoso-ops`).
 
 ---
 
@@ -63,7 +63,7 @@ Chrome displays a persistent top-of-window warning bar (`"Started debugging this
 1. **Layer 1 — Code Default:** `'content-script'` (Zero-Banner Mode).
 2. **Layer 2 — Brand / App Default:** `mj-extension-brand.json` (`DefaultControlBackend`).
 3. **Layer 3 — Agent / Playbook / Domain Policy:** `IAgentSettings.BrowserExtension.DefaultControlBackend` or `GuidedPlaybookSpec.PreferredBackend`.
-4. **Layer 4 — User Per-Domain Runtime Toggle:** Stored via `DomainPolicyPreferencesStore` using `UserInfoEngine.Instance` (`MJ: User Settings` key `'BrowserExtension.DomainPolicies'`).
+4. **Layer 4 — User Per-Domain Runtime Toggle:** Stored via `DomainPolicyPreferencesStore` using `UserInfoEngine.Instance` (`MJ: User Settings` key `'mj.browserExtension.domainPolicy.v1'`).
 
 > **Enterprise Safety Ceiling:** When `IAgentSettings.BrowserExtension.AllowDebuggerCDP === false` (or `IncludeDebuggerPermission === false` in `mj-extension-brand.json`), Layers 3 and 4 are strictly clamped to `'content-script'`.
 
@@ -78,7 +78,7 @@ When a user views a web page (e.g., a LinkedIn profile or company website), `Bro
    - Runs `@RegisterClass`-registered `BaseBrowserPageExtractor` plugins (`StandardPageExtractor` for URL, hostname root, OpenGraph, Schema.org JSON-LD, meta tags, and CSS/XPath selectors; `LinkedInPageExtractor` for canonicalized `/in/<slug>` and `/company/<slug>` URLs).
    - Executes **one batched `RunViews()` call** across all matching rules to resolve Anchor Entities (e.g., `People`, `Organizations`).
 2. **Stage 2 — Cross-App Facet Braiding (`BrowserEntityFacetSpec`):**
-   - Collects all `BrowserEntityFacetSpec` declarations targeting each matched `AnchorEntityName` across installed Open Apps (Sales, Recruiting/ATS, Caliber Assessments, Tasks, and Betty/Association Memberships & Events).
+   - Collects all `BrowserEntityFacetSpec` declarations targeting each matched `AnchorEntityName` across installed Open Apps (Sales, Recruiting/ATS, Assessments, Tasks, and Association Memberships & Events).
    - Executes **one second batched `RunViews()` call** in parallel so every Open App's context renders in a single unified drawer (`<mj-braided-context-drawer>`).
 3. **Page-to-Entity Field Diffing & 1-Click Capture:**
    - Compares extracted page signals against the matched MJ record to produce `BrowserEntityFieldDiff[]` (`'add' | 'update' | 'unchanged'`), or surfaces an `UnmatchedPageEntityCandidate` when no record exists yet (`AllowCreateIfUnmatched: true`).
@@ -135,7 +135,7 @@ When a user is conversing with an agent (via voice or text) in **MJ Central** or
 
 ### Model-Blind Secret Vault Pipe (`CopySecretToMJVault`)
 
-During OAuth app setup playbooks (`HUBSPOT_OAUTH_PLAYBOOK`, `ENTRA_ID_OAUTH_PLAYBOOK`), `ModelBlindSecretVaultPipe.CopySecretToMJVault()` reads generated client secrets directly from the page DOM in the content script and writes them straight into the MemberJunction Credential Vault (`MJ: Credentials`), returning only a redacted receipt (`[REDACTED-BY-MJ-EXTENSION-GUARD]`) so plaintext secrets **never** enter LLM prompts, context windows, or conversation transcripts.
+During OAuth app setup playbooks (`HUBSPOT_OAUTH_PLAYBOOK`, `ENTRA_ID_OAUTH_PLAYBOOK`), `ModelBlindSecretVaultPipe.CopySecretToMJVault()` reads generated client secrets directly from the page DOM in the content script and writes them straight into the MemberJunction Credential Vault (`MJ: Credentials`), returning only a redacted receipt (`REDACTED_SENTINEL`, `'••••••••'`) so plaintext secrets **never** enter LLM prompts, context windows, or conversation transcripts.
 
 ---
 
@@ -146,7 +146,7 @@ Extension brands are defined natively as `mj-sync` metadata rows rather than sta
 2. **`MJ: Applications` (`metadata/app-agent-settings/`):** Stores `AgentSettings.BrowserExtension`, linking `"BrandKitID": "@lookup:MJ: Brand Kits.Name=MemberJunction"` alongside package metadata (`BrandSlug`, `ExtensionName`, `ShortName`, `Description`, `Version`, `AssistantDisplayName`, `SidePanelHeaderTitle`, `DefaultServerUrl`, `DefaultAuthProvider`, `FirefoxExtensionID`, `SafariBundleIdentifier`, `SupportedBrowsers`, `DefaultControlBackend`, `AllowDebuggerCDP`, `ContextRules`, and `EntityFacets`).
 
 - **In MJ Core (`metadata/`):** Ships the canonical **MemberJunction Co-Pilot** (`mj-copilot`) configuration in `metadata/app-agent-settings/.data-explorer-agent-settings.json` linked to the `MemberJunction` brand kit (`ID: DBBE8BC2-8FEF-4DA9-B24A-C6038129B696`).
-- **In Downstream Repositories (`Betty`, `Sidecar`, custom Open Apps):** Each downstream repository defines its own `MJ: Brand Kits` row and `MJ: Applications` (`AgentSettings.BrowserExtension`) row in its own `metadata/` directory and invokes `mj-ext-build --metadata-dir ./metadata --app-name "Betty"`.
+- **In Downstream Repositories (`acme-assist`, `northwind-portal`, `contoso-ops`, custom Open Apps):** Each downstream repository defines its own `MJ: Brand Kits` row and `MJ: Applications` (`AgentSettings.BrowserExtension`) row in its own `metadata/` directory and invokes `mj-ext-build --metadata-dir ./metadata --app-name "Acme Assist"`.
 
 ---
 

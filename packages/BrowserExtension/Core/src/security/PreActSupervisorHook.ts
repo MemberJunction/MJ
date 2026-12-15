@@ -107,14 +107,33 @@ export function BuildPreActSupervisorContext(params: {
     TenantOrganizationID: string | null;
     RunPrivacyMode: ExtensionRunPrivacyMode;
     ActiveTabUrl?: string;
+    PlaybookStepMetadata?: {
+        NavigateUrl?: string;
+        ActionKind?: string;
+        HasSelector?: boolean;
+        HasInputValue?: boolean;
+        InputValueLength?: number;
+    };
 }): PreActSupervisorContext {
     const isMutating = SupportPermissionLadder.IsMutatingVerb(params.Verb);
-    const hasSelector = typeof params.Args['selector'] === 'string' && params.Args['selector'].trim().length > 0;
+    const stepMeta = params.PlaybookStepMetadata;
+    const hasSelector =
+        (typeof params.Args['selector'] === 'string' && params.Args['selector'].trim().length > 0) ||
+        stepMeta?.HasSelector === true;
     const hasElementIndex =
         typeof params.Args['index'] === 'number' && Number.isFinite(params.Args['index']);
     const targetHostname =
-        extractHostnameSafe(params.Args['url']) ?? extractHostnameSafe(params.ActiveTabUrl);
+        extractHostnameSafe(params.Args['url']) ??
+        extractHostnameSafe(stepMeta?.NavigateUrl) ??
+        extractHostnameSafe(params.ActiveTabUrl);
     const rawValue = typeof params.Args['value'] === 'string' ? params.Args['value'] : undefined;
+    const hasInputValue = rawValue !== undefined || stepMeta?.HasInputValue === true;
+    const inputValueLength =
+        rawValue !== undefined
+            ? rawValue.length
+            : typeof stepMeta?.InputValueLength === 'number'
+              ? stepMeta.InputValueLength
+              : undefined;
     const playbookId =
         typeof params.Args['playbookId'] === 'string'
             ? params.Args['playbookId'].slice(0, MAX_SUPERVISOR_ID_CHARS)
@@ -123,9 +142,13 @@ export function BuildPreActSupervisorContext(params: {
         typeof params.Args['stepId'] === 'string'
             ? params.Args['stepId'].slice(0, MAX_SUPERVISOR_ID_CHARS)
             : undefined;
-    const actionKind =
+    const rawActionKind =
         typeof params.Args['actionKind'] === 'string'
-            ? params.Args['actionKind'].slice(0, MAX_SUPERVISOR_ID_CHARS)
+            ? params.Args['actionKind']
+            : stepMeta?.ActionKind;
+    const actionKind =
+        typeof rawActionKind === 'string'
+            ? rawActionKind.slice(0, MAX_SUPERVISOR_ID_CHARS)
             : undefined;
 
     const sanitizedMetadata: PreActSupervisorContext['SanitizedMetadata'] = {};
@@ -138,9 +161,11 @@ export function BuildPreActSupervisorContext(params: {
     if (hasElementIndex) {
         sanitizedMetadata.HasElementIndex = true;
     }
-    if (rawValue !== undefined) {
+    if (hasInputValue) {
         sanitizedMetadata.HasInputValue = true;
-        sanitizedMetadata.InputValueLength = rawValue.length;
+        if (inputValueLength !== undefined) {
+            sanitizedMetadata.InputValueLength = inputValueLength;
+        }
     }
     if (playbookId !== undefined) {
         sanitizedMetadata.PlaybookId = playbookId;

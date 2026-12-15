@@ -19,7 +19,8 @@ import type {
     ModelBlindSecretVaultRequest,
     ModelBlindSecretVaultResult,
 } from '../types/extension-types.js';
-import { REDACTED_SENTINEL } from '../security/SensitivePageGuard.js';
+import { REDACTED_SENTINEL, SensitivePageGuard } from '../security/SensitivePageGuard.js';
+import { IsExecutionIdentityBlocked } from '../adapters/ExecutionGuardHelper.js';
 
 /**
  * Interface for persisting a captured secret directly into the MemberJunction Credential Vault.
@@ -39,23 +40,92 @@ export interface IMJCredentialVaultWriter {
 export class ModelBlindSecretVaultPipe {
     private readonly domBridge: IContentScriptDomBridge;
     private readonly vaultWriter: IMJCredentialVaultWriter;
+    private readonly guard: SensitivePageGuard;
+    private readonly getActiveTabId?: () => Promise<number>;
+    private readonly getActiveTabMetadata?: (tabId: number) => Promise<{ Url: string; Title: string }>;
 
     public constructor(options: {
         DomBridge: IContentScriptDomBridge;
         VaultWriter: IMJCredentialVaultWriter;
+        Guard?: SensitivePageGuard;
+        GetActiveTabId?: () => Promise<number>;
+        GetActiveTabMetadata?: (tabId: number) => Promise<{ Url: string; Title: string }>;
     }) {
         this.domBridge = options.DomBridge;
         this.vaultWriter = options.VaultWriter;
+        this.guard = options.Guard ?? new SensitivePageGuard();
+        this.getActiveTabId = options.GetActiveTabId;
+        this.getActiveTabMetadata = options.GetActiveTabMetadata;
     }
 
     /**
      * Reads a secret from `request.SourceSelector` via the Content Script DOM bridge and writes it
-     * directly to the MemberJunction Credential Vault without exposing the plaintext secret in the
-     * returned result object.
+     * directly to the Credential Vault without exposing the plaintext secret in the returned result
+     * object, enforcing {@link BrowserExecutionGuard} and {@link SensitivePageGuard}.
      */
     public async CopySecretToMJVault(
         request: ModelBlindSecretVaultRequest
     ): Promise<ModelBlindSecretVaultResult> {
+        if (
+            await IsExecutionIdentityBlocked({
+                TabId: null,
+                Guard: request.ExecutionGuard,
+                GetActiveTabId: this.getActiveTabId,
+                GetActiveTabMetadata: this.getActiveTabMetadata,
+            })
+        ) {
+            return {
+                Success: false,
+                VaultTargetFieldName: request.VaultTargetFieldName,
+                SecretByteLength: 0,
+                RedactedPreview: REDACTED_SENTINEL,
+                ModelBlindVerified: true,
+                ErrorMessage: 'CopySecretToMJVault was superseded or blocked by ExecutionGuard.',
+            };
+        }
+
+        if (this.getActiveTabId && this.getActiveTabMetadata) {
+            try {
+                const tabId = await this.getActiveTabId();
+                const meta = await this.getActiveTabMetadata(tabId);
+                if (this.guard.IsDomainBlocked(meta.Url)) {
+                    return {
+                        Success: false,
+                        VaultTargetFieldName: request.VaultTargetFieldName,
+                        SecretByteLength: 0,
+                        RedactedPreview: REDACTED_SENTINEL,
+                        ModelBlindVerified: true,
+                        ErrorMessage: `Secret capture on "${meta.Url}" is blocked by SensitivePageGuard policy.`,
+                    };
+                }
+            } catch {
+                return {
+                    Success: false,
+                    VaultTargetFieldName: request.VaultTargetFieldName,
+                    SecretByteLength: 0,
+                    RedactedPreview: REDACTED_SENTINEL,
+                    ModelBlindVerified: true,
+                    ErrorMessage: 'Secret capture blocked: unable to verify active tab safety.',
+                };
+            }
+        }
+
+        try {
+            const pageState = await this.domBridge.GetPageState();
+            if (pageState?.Url && this.guard.IsDomainBlocked(pageState.Url)) {
+                return {
+                    Success: false,
+                    VaultTargetFieldName: request.VaultTargetFieldName,
+                    SecretByteLength: 0,
+                    RedactedPreview: REDACTED_SENTINEL,
+                    ModelBlindVerified: true,
+                    ErrorMessage: `Secret capture on "${pageState.Url}" is blocked by SensitivePageGuard policy.`,
+                };
+            }
+        } catch {
+            // If GetPageState is unavailable on a minimal test bridge, fall through only when no active tab metadata check failed
+        }
+
         const extracted = await this.domBridge.ExtractSecretValue(request.SourceSelector);
         if (!extracted || extracted.trim().length === 0) {
             return {
@@ -65,6 +135,24 @@ export class ModelBlindSecretVaultPipe {
                 RedactedPreview: REDACTED_SENTINEL,
                 ModelBlindVerified: true,
                 ErrorMessage: `No secret value found at selector "${request.SourceSelector}".`,
+            };
+        }
+
+        if (
+            await IsExecutionIdentityBlocked({
+                TabId: null,
+                Guard: request.ExecutionGuard,
+                GetActiveTabId: this.getActiveTabId,
+                GetActiveTabMetadata: this.getActiveTabMetadata,
+            })
+        ) {
+            return {
+                Success: false,
+                VaultTargetFieldName: request.VaultTargetFieldName,
+                SecretByteLength: 0,
+                RedactedPreview: REDACTED_SENTINEL,
+                ModelBlindVerified: true,
+                ErrorMessage: 'CopySecretToMJVault was superseded or cancelled before writing to vault.',
             };
         }
 

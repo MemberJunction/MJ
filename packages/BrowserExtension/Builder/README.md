@@ -4,7 +4,7 @@ White-Label Brand Stamping Factory (`mj-ext-build` CLI and `ExtensionBrandBuilde
 
 Produces ready-to-load unpacked Manifest V3 directories and store-ready `.zip` packages for:
 1. **`mj-copilot`** — *MemberJunction Co-Pilot* (canonical brand defined in MJ Core's `metadata/app-agent-settings/.data-explorer-agent-settings.json` + `metadata/brand-kits/.brand-kits.json`)
-2. **Downstream Open App Brands** — *Betty*, *Sidecar*, and custom enterprise brands defined in each downstream repository's own `metadata/` folder (`MJ: Brand Kits` + `MJ: Applications`)
+2. **Downstream Open App Brands** — *Acme Assist* (`acme-assist`), *Northwind Portal* (`northwind-portal`), *Contoso Ops* (`contoso-ops`), and custom enterprise brands defined in each downstream repository's own `metadata/` folder (`MJ: Brand Kits` + `MJ: Applications`)
 
 ---
 

@@ -3,7 +3,7 @@
  * for the MemberJunction Browser Extension.
  *
  * Composes:
- * 1. White-Label Brand Header (MJ Co-Pilot, Betty, Sidecar, or custom tenant `MJ: Brand Kits`)
+ * 1. White-Label Brand Header (MJ Co-Pilot, Acme Assist, Northwind Portal, or custom tenant `MJ: Brand Kits`)
  *    + Zero-Blip Session Continuity indicator
  * 2. `<mj-extension-trust-bar>` (Domain pause, 3-state Exposure, Dual-Mode Control Backend)
  * 3. `<mj-braided-context-drawer>` (Multi-App Context Braiding + Page-to-Entity Diff Preview)
@@ -202,7 +202,7 @@ export interface ExtensionChatMessage {
                 display: block;
                 height: 100%;
                 width: 100%;
-                font-family: var(--mj-font-family-base, system-ui, -apple-system, sans-serif);
+                font-family: var(--mj-font-family, system-ui, -apple-system, sans-serif);
             }
             .mj-ext-side-panel {
                 display: flex;
@@ -231,7 +231,7 @@ export interface ExtensionChatMessage {
                 height: 30px;
                 border-radius: var(--mj-radius-md, 8px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 font-weight: 700;
                 font-size: var(--mj-text-sm, 14px);
                 display: inline-flex;
@@ -288,7 +288,7 @@ export interface ExtensionChatMessage {
             }
             .mj-voice-btn.mj-voice-active {
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 border-color: var(--mj-brand-primary);
             }
             .mj-ext-conversation-region {
@@ -314,7 +314,7 @@ export interface ExtensionChatMessage {
             .mj-chat-user {
                 align-self: flex-end;
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 border-color: var(--mj-brand-primary);
             }
             .mj-chat-assistant {
@@ -353,7 +353,7 @@ export interface ExtensionChatMessage {
                 border: none;
                 border-radius: var(--mj-radius-md, 6px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 font-size: var(--mj-text-xs, 12px);
                 font-weight: 600;
                 padding: 7px 12px;
@@ -369,8 +369,8 @@ export interface ExtensionChatMessage {
 export class MJExtensionSidePanelComponent extends BaseAngularComponent {
     private readonly cdr = inject(ChangeDetectorRef);
 
-    /** Brand assistant display name (`'MJ Agent'`, `'Betty'`, `'Sidecar'`, etc.). */
-    @Input() public AssistantDisplayName = 'MJ Agent';
+    /** Brand assistant display name (`'Workspace Assistant'`, `'MJ Co-Pilot'`, `'Acme Assist'`, `'Northwind Portal'`, etc.). */
+    @Input() public AssistantDisplayName = 'Workspace Assistant';
 
     /** Brandable label for the conversational agent tab (defaults to `'Agent'`). */
     @Input() public AgentTabLabel = 'Agent';

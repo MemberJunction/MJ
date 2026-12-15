@@ -38,7 +38,7 @@ export interface ExtensionPingResponse {
     Installed: boolean;
     /** Installed extension version string. */
     Version: string;
-    /** Active brand slug (`'mj-copilot'`, `'betty'`, `'sidecar'`, etc.). */
+    /** Active brand slug (`'mj-copilot'`, `'acme-assist'`, `'northwind-portal'`, `'contoso-ops'`, etc.). */
     BrandSlug: string;
     /** Active session topology if a daemon is already running. */
     ActiveTopology?: ExtensionSessionTopology;

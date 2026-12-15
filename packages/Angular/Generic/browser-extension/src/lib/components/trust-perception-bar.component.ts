@@ -174,7 +174,7 @@ export interface SupportPermissionChangeEvent {
         `
             :host {
                 display: block;
-                font-family: var(--mj-font-family-base, system-ui, -apple-system, sans-serif);
+                font-family: var(--mj-font-family, system-ui, -apple-system, sans-serif);
             }
             .mj-trust-bar {
                 display: flex;
@@ -290,7 +290,7 @@ export interface SupportPermissionChangeEvent {
             }
             .mj-pill-btn.mj-pill-active {
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
             }
             .mj-pill-btn:disabled {
                 opacity: 0.45;

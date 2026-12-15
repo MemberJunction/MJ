@@ -1,12 +1,12 @@
 /**
- * @fileoverview Reference Guided Cross-Site Playbooks for MemberJunction Central OAuth &
+ * @fileoverview Reference Guided Cross-Site Playbooks for Workspace OAuth &
  * Integration Setup (`HubSpot OAuth 2.0` and `Microsoft Entra ID App Registration`).
  *
  * Demonstrates:
  * - Coach-Mark Spotlight visual guidance (`HighlightElement` + `WaitForUserAction` on login/MFA/consent)
  * - `ComputerUse` DOM replay with `ExpectedFingerprint` target healing (`ReresolveTarget` + `ShouldAcceptHeal`)
  * - Model-Blind Secret Vault Pipe (`CopySecretToMJVault`) capturing `ClientID` and `ClientSecret`
- *   directly into the MemberJunction Credential Vault without entering LLM context.
+ *   directly into the Workspace Credential Vault without entering LLM context.
  *
  * @module @memberjunction/browser-extension-core
  */
@@ -14,13 +14,13 @@
 import type { BrowserPlaybookDefinition } from '../types/extension-types.js';
 
 /**
- * Reference Guided Playbook 1: HubSpot OAuth 2.0 Developer App Registration & MJ Vault Setup.
+ * Reference Guided Playbook 1: HubSpot OAuth 2.0 Developer App Registration & Credential Vault Setup.
  */
 export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
     Id: 'hubspot-oauth-setup',
     Name: 'HubSpot OAuth 2.0 App Registration',
     Description:
-        'Guides an administrator through creating a HubSpot Developer OAuth 2.0 App, configuring the MemberJunction OAuth Redirect URI and CRM scopes, and securely vaulting the Client ID and Client Secret into MJ Central.',
+        'Guides an administrator through creating a HubSpot Developer OAuth 2.0 App, configuring the Workspace OAuth Redirect URI and CRM scopes, and securely vaulting the Client ID and Client Secret into the Workspace Credential Vault.',
     StartUrl: 'https://app.hubspot.com/developer',
     PreferredBackend: 'content-script',
     Steps: [
@@ -48,7 +48,7 @@ export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
         },
         {
             StepId: 'hubspot-step-3-click-create-app',
-            Title: 'Create or Open MemberJunction Integration App',
+            Title: 'Create or Open Workspace Integration App',
             Instruction: 'Click "Create app" to initialize a new HubSpot OAuth application.',
             Kind: 'ClickElement',
             TargetSelector: 'button[data-test-id="create-app-btn"], button.create-app',
@@ -60,11 +60,11 @@ export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
         },
         {
             StepId: 'hubspot-step-4-fill-redirect-uri',
-            Title: 'Configure MemberJunction OAuth Redirect URI',
-            Instruction: 'Set the Redirect URL to your MemberJunction OAuth callback endpoint.',
+            Title: 'Configure Workspace OAuth Redirect URI',
+            Instruction: 'Set the Redirect URL to your Workspace OAuth callback endpoint.',
             Kind: 'FillInput',
             TargetSelector: 'input[name="redirectUrl"], input[data-test-id="redirect-url-input"]',
-            InputValue: 'https://api.memberjunction.example.com/oauth/callback/hubspot',
+            InputValue: 'https://api.workspace.example.com/oauth/callback/hubspot',
             ExpectedFingerprint: {
                 Role: 'textbox',
                 Name: 'Redirect URL',
@@ -73,8 +73,8 @@ export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
         },
         {
             StepId: 'hubspot-step-5-vault-client-id',
-            Title: 'Save HubSpot Client ID to MJ Credential Vault',
-            Instruction: 'Copy the generated HubSpot Client ID directly into the MemberJunction Credential Vault.',
+            Title: 'Save HubSpot Client ID to Credential Vault',
+            Instruction: 'Copy the generated HubSpot Client ID directly into the Workspace Credential Vault.',
             Kind: 'CopySecretToMJVault',
             TargetSelector: '[data-test-id="client-id-value"], input#hubspot-client-id',
             VaultCredentialName: 'HubSpot CRM OAuth Production',
@@ -84,7 +84,7 @@ export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
             StepId: 'hubspot-step-6-vault-client-secret',
             Title: 'Vault HubSpot Client Secret (Model-Blind)',
             Instruction:
-                'Securely pipe the HubSpot Client Secret directly from the page into the MemberJunction Credential Vault without exposing it to the AI model.',
+                'Securely pipe the HubSpot Client Secret directly from the page into the Workspace Credential Vault without exposing it to the AI model.',
             Kind: 'CopySecretToMJVault',
             TargetSelector: '[data-test-id="client-secret-value"], input#hubspot-client-secret',
             RequiresConfirmationGate: true,
@@ -95,13 +95,13 @@ export const HUBSPOT_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
 };
 
 /**
- * Reference Guided Playbook 2: Microsoft Entra ID (Azure AD) App Registration & MJ Vault Setup.
+ * Reference Guided Playbook 2: Microsoft Entra ID (Azure AD) App Registration & Credential Vault Setup.
  */
 export const ENTRA_ID_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
     Id: 'entra-id-oauth-setup',
     Name: 'Microsoft Entra ID OAuth App Registration',
     Description:
-        'Guides an administrator through registering a new application in Microsoft Entra ID (Azure Portal), configuring Web Redirect URIs, generating a Client Secret, and piping the Tenant ID, Client ID, and Client Secret into MJ Central.',
+        'Guides an administrator through registering a new application in Microsoft Entra ID (Azure Portal), configuring Web Redirect URIs, generating a Client Secret, and piping the Tenant ID, Client ID, and Client Secret into the Workspace Credential Vault.',
     StartUrl: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
     PreferredBackend: 'auto',
     Steps: [
@@ -130,10 +130,10 @@ export const ENTRA_ID_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
         {
             StepId: 'entra-step-3-fill-app-name',
             Title: 'Enter Application Display Name',
-            Instruction: 'Enter "MemberJunction Enterprise SSO & Graph Integration" as the display name.',
+            Instruction: 'Enter "Workspace Enterprise SSO & Graph Integration" as the display name.',
             Kind: 'FillInput',
             TargetSelector: 'input[aria-label*="Name"], input[placeholder*="display name"]',
-            InputValue: 'MemberJunction Enterprise SSO & Graph Integration',
+            InputValue: 'Workspace Enterprise SSO & Graph Integration',
             RequireTrustedInput: true,
             ExpectedFingerprint: {
                 Role: 'textbox',
@@ -143,8 +143,8 @@ export const ENTRA_ID_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
         },
         {
             StepId: 'entra-step-4-vault-client-id',
-            Title: 'Save Application (Client) ID to MJ Vault',
-            Instruction: 'Pipe the Entra Application (client) ID into the MemberJunction Credential Vault.',
+            Title: 'Save Application (Client) ID to Credential Vault',
+            Instruction: 'Pipe the Entra Application (client) ID into the Workspace Credential Vault.',
             Kind: 'CopySecretToMJVault',
             TargetSelector: '[data-bind*="applicationId"], input#entra-client-id',
             VaultCredentialName: 'Microsoft Entra ID OAuth Production',
@@ -154,7 +154,7 @@ export const ENTRA_ID_OAUTH_PLAYBOOK: BrowserPlaybookDefinition = {
             StepId: 'entra-step-5-vault-client-secret',
             Title: 'Vault Entra Client Secret Value (Model-Blind)',
             Instruction:
-                'Pipe the newly generated Client Secret Value directly into the MemberJunction Credential Vault without exposing it to the AI model.',
+                'Pipe the newly generated Client Secret Value directly into the Workspace Credential Vault without exposing it to the AI model.',
             Kind: 'CopySecretToMJVault',
             TargetSelector: '[data-test-id="secret-value-cell"], input#entra-client-secret',
             VaultCredentialName: 'Microsoft Entra ID OAuth Production',

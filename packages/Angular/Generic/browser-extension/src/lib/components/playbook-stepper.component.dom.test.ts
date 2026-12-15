@@ -107,7 +107,10 @@ describe('MJExtensionPlaybookStepperComponent (DOM TestBed)', () => {
 
         const host = fixture.nativeElement as HTMLElement;
         const btnText = host.querySelector('.mj-primary-step-btn')?.textContent?.trim() ?? '';
+        const pillText = host.querySelector('.mj-step-action-pill')?.textContent?.trim() ?? '';
         expect(btnText).toBe('Vault Secret to Acme Workspace (Model-Blind)');
+        expect(pillText).toBe('Vault Secret (Acme Workspace)');
         expect(host.textContent).not.toContain('Vault Secret to MJ');
+        expect(host.textContent).not.toContain('CopySecretToMJVault');
     });
 });

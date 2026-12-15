@@ -5,7 +5,7 @@ Standalone Angular 21 Side Panel UI components and `MJExtensionBridgeService` fo
 Designed for the L1/L2 `"widgets"` UI layer (`"mjUILayer": "widgets"`):
 - **Zero Router dependencies** (`@angular/router` is never imported; record navigation uses the cancelable `BeforeOpenRecord` / `AfterOpenRecord` event contract).
 - **Multi-Provider ready**: Every component extends `BaseAngularComponent` (`@Input() Provider: IMetadataProvider | null = null`) and threads `[Provider]="Provider"` to child components.
-- **100% `--mj-*` Design Tokens**: Automatically adapts to `"MJ Co-Pilot"`, `"Betty"`, `"Sidecar"`, and runtime `MJ: Brand Kits` overlays with zero hardcoded hex colors.
+- **100% `--mj-*` Design Tokens**: Automatically adapts to `"MJ Co-Pilot"`, `"Acme Assist"`, `"Northwind Portal"`, `"Contoso Ops"`, and runtime `MJ: Brand Kits` overlays with zero hardcoded hex colors.
 
 ---
 
@@ -55,8 +55,8 @@ import {
     imports: [MJExtensionSidePanelComponent],
     template: `
         <mj-extension-side-panel
-            [AssistantDisplayName]="'Betty'"
-            [Tagline]="'Association & Community Intelligence'"
+            [AssistantDisplayName]="'Acme Assist'"
+            [Tagline]="'Enterprise CRM & Operations Assistant'"
             [CurrentHostname]="CurrentHostname"
             [BraidedContext]="BraidedContext"
             (BeforeOpenRecord)="OnBeforeOpenRecord($event)"

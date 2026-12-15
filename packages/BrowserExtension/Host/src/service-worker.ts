@@ -20,9 +20,40 @@ import {
     ExtensionSessionHandoffCoordinator,
     ExtensionSessionHandoffPayload,
     IChromeDebuggerTransport,
+    MatchesExternallyConnectable,
 } from '@memberjunction/browser-extension-core';
 import { ExtensionOffscreenAudioDaemon } from './offscreen-audio.js';
 import { WebExtensionBrowserBridge } from './web-extension-bridge.js';
+
+/**
+ * Strongly-typed Chrome/WebExtension `runtime.MessageSender` subset used for sender verification.
+ */
+export interface ServiceWorkerMessageSender {
+    id?: string;
+    url?: string;
+    origin?: string;
+    tab?: {
+        id?: number;
+        url?: string;
+        windowId?: number;
+    };
+}
+
+/**
+ * Privileged extension-internal runtime message envelope accepted ONLY from non-tab extension contexts
+ * (`sender.id === chrome.runtime.id && !sender.tab && (!sender.url || sender.url.startsWith(chrome.runtime.getURL('')))`).
+ */
+export interface ServiceWorkerInternalMessage {
+    Type: string;
+    Payload?: Record<string, unknown>;
+}
+
+const PORTAL_HANDOFF_MESSAGE_TYPES: ReadonlySet<string> = new Set([
+    'MJ_EXT_PING',
+    'MJ_EXT_SESSION_HANDOFF',
+    'MJ_EXT_START_SHARED_DAEMON',
+    'MJ_EXT_LAUNCH_PLAYBOOK',
+]);
 
 /**
  * External message sent by MJ Central / MJ Explorer over `chrome.runtime.sendMessage(extensionId, msg)`.
@@ -44,47 +75,79 @@ export interface ServiceWorkerExternalMessage {
  */
 export class ChromeDebuggerServiceWorkerTransport implements IChromeDebuggerTransport {
     private readonly attachedTabs = new Set<number>();
+    private readonly pendingAttach = new Map<number, Promise<void>>();
+    private readonly tabLifecycleChain = new Map<number, Promise<void>>();
 
     /**
      * Request optional `"debugger"` permission if not already granted and attach CDP 1.3 to `tabId`.
+     * Serializes concurrent attach/detach transitions per tab and coalesces overlapping attaches.
      */
     public async Attach(tabId: number): Promise<void> {
         if (this.attachedTabs.has(tabId)) {
             return;
         }
-        const chromeObj = this.getChromeApi();
-        if (chromeObj?.permissions?.contains && chromeObj.permissions.request) {
-            const hasPerm = await chromeObj.permissions.contains({ permissions: ['debugger'] });
-            if (!hasPerm) {
-                // raw-pool-ok: Chrome MV3 permissions.request() API, not an mssql pool
-                const granted = await chromeObj.permissions.request({ permissions: ['debugger'] });
-                if (!granted) {
-                    throw new Error('User declined optional "debugger" permission for Mode 2 CDP Power Mode.');
+        const existingAttach = this.pendingAttach.get(tabId);
+        if (existingAttach) {
+            return existingAttach;
+        }
+        const attachPromise = this.enqueueTabTransition(tabId, async () => {
+            if (this.attachedTabs.has(tabId)) {
+                return;
+            }
+            const chromeObj = this.getChromeApi();
+            if (chromeObj?.permissions?.contains && chromeObj.permissions.request) {
+                const hasPerm = await chromeObj.permissions.contains({ permissions: ['debugger'] });
+                if (!hasPerm) {
+                    // raw-pool-ok: Chrome MV3 permissions.request() API, not an mssql pool
+                    const granted = await chromeObj.permissions.request({ permissions: ['debugger'] });
+                    if (!granted) {
+                        throw new Error('User declined optional "debugger" permission for Mode 2 CDP Power Mode.');
+                    }
                 }
             }
-        }
-        if (chromeObj?.debugger?.attach) {
-            await chromeObj.debugger.attach({ tabId }, '1.3');
-        }
-        this.attachedTabs.add(tabId);
+            if (chromeObj?.debugger?.attach) {
+                await chromeObj.debugger.attach({ tabId }, '1.3');
+            }
+            this.attachedTabs.add(tabId);
+        }).finally(() => {
+            if (this.pendingAttach.get(tabId) === attachPromise) {
+                this.pendingAttach.delete(tabId);
+            }
+        });
+        this.pendingAttach.set(tabId, attachPromise);
+        return attachPromise;
     }
 
     /**
-     * Detach CDP 1.3 from `tabId`.
+     * Detach CDP 1.3 from `tabId`, serialized after any in-flight attach on the same tab.
      */
     public async Detach(tabId: number): Promise<void> {
-        if (!this.attachedTabs.has(tabId)) {
-            return;
-        }
-        const chromeObj = this.getChromeApi();
-        if (chromeObj?.debugger?.detach) {
-            try {
-                await chromeObj.debugger.detach({ tabId });
-            } catch {
-                // Ignore if tab closed or already detached
+        return this.enqueueTabTransition(tabId, async () => {
+            if (!this.attachedTabs.has(tabId)) {
+                return;
             }
-        }
-        this.attachedTabs.delete(tabId);
+            const chromeObj = this.getChromeApi();
+            if (chromeObj?.debugger?.detach) {
+                try {
+                    await chromeObj.debugger.detach({ tabId });
+                } catch {
+                    // Ignore if tab closed or already detached
+                }
+            }
+            this.attachedTabs.delete(tabId);
+        });
+    }
+
+    private enqueueTabTransition(tabId: number, work: () => Promise<void>): Promise<void> {
+        const previous = this.tabLifecycleChain.get(tabId) ?? Promise.resolve();
+        const next = previous.catch(() => undefined).then(work);
+        const settled = next.finally(() => {
+            if (this.tabLifecycleChain.get(tabId) === settled) {
+                this.tabLifecycleChain.delete(tabId);
+            }
+        });
+        this.tabLifecycleChain.set(tabId, settled);
+        return next;
     }
 
     /**
@@ -140,6 +203,7 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
     private brandSlug = '';
     private version = '';
     private runPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+    private externallyConnectableMatches: string[] = [];
     private externalHandoffSeq = 0;
 
     protected constructor() {
@@ -174,9 +238,20 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         if (source?.RunPrivacyMode) {
             this.runPrivacyMode = source.RunPrivacyMode;
         }
+        if (Array.isArray(source?.ExternallyConnectableMatches)) {
+            this.externallyConnectableMatches = [...source.ExternallyConnectableMatches];
+        }
 
         const chromeObj = globalObj['chrome'] as
-            | { runtime?: { getManifest?: () => { version?: string; short_name?: string } } }
+            | {
+                  runtime?: {
+                      getManifest?: () => {
+                          version?: string;
+                          short_name?: string;
+                          externally_connectable?: { matches?: string[] };
+                      };
+                  };
+              }
             | undefined;
         const manifest = chromeObj?.runtime?.getManifest?.();
         if (!this.version && manifest?.version) {
@@ -184,6 +259,12 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         }
         if (!this.brandSlug && manifest?.short_name) {
             this.brandSlug = manifest.short_name.toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+        }
+        if (
+            this.externallyConnectableMatches.length === 0 &&
+            Array.isArray(manifest?.externally_connectable?.matches)
+        ) {
+            this.externallyConnectableMatches = [...manifest.externally_connectable.matches];
         }
     }
 
@@ -194,6 +275,7 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         BrandSlug?: string;
         Version?: string;
         RunPrivacyMode?: ExtensionRunPrivacyMode;
+        ExternallyConnectableMatches?: string[];
         BrandConfig?: Partial<ExtensionBrandProfile>;
     }): void {
         this.HydrateFromBrandConfig(config?.BrandConfig);
@@ -205,6 +287,9 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         }
         if (config?.RunPrivacyMode) {
             this.runPrivacyMode = config.RunPrivacyMode;
+        }
+        if (Array.isArray(config?.ExternallyConnectableMatches)) {
+            this.externallyConnectableMatches = [...config.ExternallyConnectableMatches];
         }
         this.externalHandoffSeq += 1;
 
@@ -225,10 +310,89 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
     }
 
     /**
-     * Handle an incoming `externally_connectable` message from MJ Central or MJ Explorer.
+     * Verifies whether `sender` is a privileged extension-internal context (e.g. `sidepanel.html` or
+     * offscreen document) — never a web tab (`!sender.tab`).
+     */
+    public IsAuthorizedInternalSender(sender?: ServiceWorkerMessageSender | null): boolean {
+        const runtimeInfo = this.getRuntimeIdentity();
+        if (!sender || !runtimeInfo.RuntimeId || sender.id !== runtimeInfo.RuntimeId) {
+            return false;
+        }
+        if (sender.tab) {
+            return false;
+        }
+        if (sender.url && runtimeInfo.ExtensionBaseUrl && !sender.url.startsWith(runtimeInfo.ExtensionBaseUrl)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Verifies whether `sender` is allowed to deliver portal handoff commands (`MJ_EXT_PING`,
+     * `MJ_EXT_SESSION_HANDOFF`, `MJ_EXT_START_SHARED_DAEMON`, `MJ_EXT_LAUNCH_PLAYBOOK`) over
+     * `runtime.onMessage`: requires matching `sender.id === chrome.runtime.id` AND either a
+     * non-tab extension context or a URL matching `ExternallyConnectableMatches`.
+     */
+    public IsAuthorizedPortalRuntimeSender(sender?: ServiceWorkerMessageSender | null): boolean {
+        if (this.IsAuthorizedInternalSender(sender)) {
+            return true;
+        }
+        const runtimeInfo = this.getRuntimeIdentity();
+        if (!sender || !runtimeInfo.RuntimeId || sender.id !== runtimeInfo.RuntimeId) {
+            return false;
+        }
+        const senderUrl = sender.url || sender.tab?.url || '';
+        return MatchesExternallyConnectable(senderUrl, this.externallyConnectableMatches);
+    }
+
+    /**
+     * Verifies whether an external `onMessageExternal` sender URL matches `ExternallyConnectableMatches`.
+     */
+    public IsAuthorizedExternalSender(sender?: ServiceWorkerMessageSender | null): boolean {
+        const senderUrl = sender?.url || sender?.tab?.url || '';
+        return MatchesExternallyConnectable(senderUrl, this.externallyConnectableMatches);
+    }
+
+    /**
+     * Authorizes and routes an incoming `chrome.runtime.onMessage` message, enforcing strict
+     * sender checks for privileged internal commands vs portal handoff commands.
+     */
+    public async HandleRuntimeMessage(
+        message: ServiceWorkerInternalMessage,
+        sender?: ServiceWorkerMessageSender | null
+    ): Promise<Record<string, unknown> | ExtensionSessionHandoffAck> {
+        const msgType = message?.Type;
+        if (typeof msgType !== 'string' || !msgType) {
+            return { Success: false, Error: 'invalid_message' };
+        }
+        if (PORTAL_HANDOFF_MESSAGE_TYPES.has(msgType)) {
+            if (!this.IsAuthorizedPortalRuntimeSender(sender)) {
+                return { Success: false, Accepted: false, Error: 'unauthorized_sender' };
+            }
+            return this.HandleExternalMessage({
+                Type: msgType as ServiceWorkerExternalMessage['Type'],
+                Payload: message.Payload as unknown as ExtensionSessionHandoffPayload | undefined,
+            });
+        }
+        if (!this.IsAuthorizedInternalSender(sender)) {
+            return { Success: false, Error: 'unauthorized_sender' };
+        }
+        if (msgType === 'MJ_EXT_SIGN_OUT') {
+            this.externalHandoffSeq += 1;
+            ExtensionOffscreenAudioDaemon.Instance.StopSession();
+            ExtensionSessionHandoffCoordinator.Instance.Reset();
+            return { Success: true, SignedOut: true };
+        }
+        return { Success: false, Error: `unsupported_message:${msgType}` };
+    }
+
+    /**
+     * Handle an incoming `externally_connectable` message from an allowed host portal.
+     * When `sender` is provided, verifies `sender.url` against `ExternallyConnectableMatches`.
      */
     public async HandleExternalMessage(
-        message: ServiceWorkerExternalMessage
+        message: ServiceWorkerExternalMessage,
+        sender?: ServiceWorkerMessageSender
     ): Promise<
         | {
               Installed: true;
@@ -236,8 +400,20 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
               BrandSlug: string;
               ActiveTopology: string;
           }
+        | {
+              Success: false;
+              Accepted?: false;
+              Error: 'unauthorized_sender';
+          }
         | ExtensionSessionHandoffAck
     > {
+        if (sender !== undefined && !this.IsAuthorizedExternalSender(sender)) {
+            return {
+                Success: false,
+                Accepted: false,
+                Error: 'unauthorized_sender',
+            };
+        }
         const coordinator = ExtensionSessionHandoffCoordinator.Instance;
 
         if (message.Type === 'MJ_EXT_PING') {
@@ -321,6 +497,29 @@ export class ExtensionServiceWorkerRuntime extends BaseSingleton<ExtensionServic
         return coordinator.HandleExternalHandoffRequest(normalizedPayload, {
             ExpectedGeneration: coordinatorGeneration,
         });
+    }
+
+    private getRuntimeIdentity(): { RuntimeId: string | null; ExtensionBaseUrl: string } {
+        const globalObj = globalThis as Record<string, unknown>;
+        const extObj = (globalObj['browser'] ?? globalObj['chrome']) as
+            | {
+                  runtime?: {
+                      id?: string;
+                      getURL?: (path: string) => string;
+                  };
+              }
+            | undefined;
+        const runtimeId =
+            typeof extObj?.runtime?.id === 'string' && extObj.runtime.id.length > 0
+                ? extObj.runtime.id
+                : null;
+        const extensionBaseUrl =
+            typeof extObj?.runtime?.getURL === 'function'
+                ? extObj.runtime.getURL('')
+                : runtimeId
+                  ? `chrome-extension://${runtimeId}/`
+                  : '';
+        return { RuntimeId: runtimeId, ExtensionBaseUrl: extensionBaseUrl };
     }
 
     private configureSidePanelBehavior(): void {

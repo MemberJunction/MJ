@@ -17,8 +17,8 @@ describe('MJExtensionSidePanelComponent & Subcomponents (DOM TestBed)', () => {
         const fixture = TestBed.createComponent(MJExtensionSidePanelComponent);
         const comp = fixture.componentInstance;
 
-        comp.AssistantDisplayName = 'Betty';
-        comp.Tagline = 'Association & Community Intelligence';
+        comp.AssistantDisplayName = 'Acme Assist';
+        comp.Tagline = 'Enterprise CRM & Operations Assistant';
         comp.CurrentHostname = 'www.linkedin.com';
         comp.Exposure = 'pixels';
         comp.ControlMode = 'content-script';
@@ -92,8 +92,8 @@ describe('MJExtensionSidePanelComponent & Subcomponents (DOM TestBed)', () => {
         fixture.detectChanges();
         const host = fixture.nativeElement as HTMLElement;
 
-        expect(host.querySelector('aside')?.getAttribute('aria-label')).toBe('Betty');
-        expect(host.querySelector('.mj-ext-title')?.textContent).toBe('Betty');
+        expect(host.querySelector('aside')?.getAttribute('aria-label')).toBe('Acme Assist');
+        expect(host.querySelector('.mj-ext-title')?.textContent).toBe('Acme Assist');
         expect(host.querySelector('.mj-session-zero-blip')?.textContent).toContain('Live Daemon (0ms)');
 
         const beforeEvents: BeforeOpenExtensionRecordEvent[] = [];
@@ -124,7 +124,7 @@ describe('MJExtensionSidePanelComponent & Subcomponents (DOM TestBed)', () => {
         const fixture = TestBed.createComponent(MJExtensionSidePanelComponent);
         const comp = fixture.componentInstance;
 
-        comp.AssistantDisplayName = 'Sidecar';
+        comp.AssistantDisplayName = 'Northwind Portal';
         comp.CurrentHostname = 'en.wikipedia.org';
         comp.Exposure = 'pixels';
         comp.ControlMode = 'content-script';
@@ -198,5 +198,16 @@ describe('MJExtensionSidePanelComponent & Subcomponents (DOM TestBed)', () => {
         expect(voiceStates).toEqual([true]);
         expect(voiceBtn.classList.contains('mj-voice-active')).toBe(true);
         expect(voiceBtn.getAttribute('aria-pressed')).toBe('true');
+    });
+
+    it('defaults AssistantDisplayName to brand-neutral Workspace Assistant (no hardcoded MJ Agent)', () => {
+        const fixture = TestBed.createComponent(MJExtensionSidePanelComponent);
+        const comp = fixture.componentInstance;
+        fixture.detectChanges();
+
+        const host = fixture.nativeElement as HTMLElement;
+        expect(comp.AssistantDisplayName).toBe('Workspace Assistant');
+        expect(host.querySelector('.mj-ext-title')?.textContent?.trim()).toBe('Workspace Assistant');
+        expect(host.textContent).not.toContain('MJ Agent');
     });
 });

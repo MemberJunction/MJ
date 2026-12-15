@@ -4,19 +4,36 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
 import {
+    REDACTED_SENTINEL,
     ValidateBrandProfileSchema,
 } from '@memberjunction/browser-extension-core';
 import {
     ExtensionBrandBuilder,
+    ParsePngDimensions,
+    RasterizeBrandIconPng,
     RunMjExtBuildCli,
     ValidateExtensionBrandProfile,
 } from '../index.js';
 
 const REPO_METADATA_DIR = path.resolve(__dirname, '../../../../../metadata');
+const TEST_EXT_ID = 'mj-test-extension-id';
+const TEST_INTERNAL_SENDER = {
+    id: TEST_EXT_ID,
+    url: `chrome-extension://${TEST_EXT_ID}/sidepanel.html`,
+};
+const TEST_PORTAL_SENDER = {
+    id: TEST_EXT_ID,
+    url: 'https://app.memberjunction.com/workspace',
+    tab: { id: 101, url: 'https://app.memberjunction.com/workspace', windowId: 1 },
+};
+const TEST_EXTERNAL_PORTAL_SENDER = {
+    url: 'https://acme.example.com/portal',
+    tab: { id: 102, url: 'https://acme.example.com/portal', windowId: 1 },
+};
 
 /**
  * Creates a temporary downstream repository `metadata/` directory containing `MJ: Brand Kits`
- * and `MJ: Applications` (`AgentSettings.BrowserExtension`) rows for `Betty` and `Sidecar`.
+ * and `MJ: Applications` (`AgentSettings.BrowserExtension`) rows for `Acme Assist` and `Northwind Portal`.
  */
 function createDownstreamMetadataFixture(baseDir: string): string {
     const metadataDir = path.join(baseDir, 'downstream-metadata');
@@ -31,8 +48,8 @@ function createDownstreamMetadataFixture(baseDir: string): string {
             [
                 {
                     fields: {
-                        Name: 'Betty Association Brand',
-                        Description: 'Association & Community Intelligence Sidekick for member engagement.',
+                        Name: 'Acme Assist Brand',
+                        Description: 'Enterprise Community Intelligence Sidekick for member engagement.',
                         Style: {
                             Palette: [
                                 { Name: 'Primary', Value: '#7c3aed' },
@@ -50,7 +67,7 @@ function createDownstreamMetadataFixture(baseDir: string): string {
                 },
                 {
                     fields: {
-                        Name: 'Sidecar Learning Brand',
+                        Name: 'Northwind Portal Brand',
                         Description: 'Continuous Learning & Workflow Companion for micro-learning and playbooks.',
                         Style: {
                             Palette: [
@@ -79,55 +96,57 @@ function createDownstreamMetadataFixture(baseDir: string): string {
             [
                 {
                     fields: {
-                        Name: 'Betty',
+                        Name: 'Acme Assist',
                         AgentSettings: {
                             BrowserExtension: {
-                                BrandSlug: 'betty',
-                                ExtensionName: 'Betty — Association Intelligence Sidekick',
-                                ShortName: 'Betty',
+                                BrandSlug: 'acme-assist',
+                                ExtensionName: 'Acme Assist — Workspace Sidekick',
+                                ShortName: 'AcmeAssist',
                                 Description:
-                                    'Association & Community Intelligence Sidekick for member engagement and committee workflows.',
+                                    'Workspace Intelligence Sidekick for member engagement and committee workflows.',
                                 Version: '6.2.0',
-                                AssistantDisplayName: 'Betty',
-                                SidePanelHeaderTitle: 'Betty — Association Sidekick',
-                                DefaultServerUrl: 'https://api.association.org/graphql',
+                                AssistantDisplayName: 'Acme Assist',
+                                SidePanelHeaderTitle: 'Acme Assist — Workspace Sidekick',
+                                DefaultServerUrl: 'https://api.acme.example.org/graphql',
+                                DefaultPortalUrl: 'https://portal.acme.example.org',
                                 DefaultAuthProvider: 'auth0',
-                                FirefoxExtensionID: 'betty@association.org',
-                                SafariBundleIdentifier: 'org.association.betty.extension',
+                                FirefoxExtensionID: 'acme-assist@acme.example.org',
+                                SafariBundleIdentifier: 'org.example.acme.assist.extension',
                                 SupportedBrowsers: ['chrome', 'edge', 'firefox', 'safari'],
                                 DefaultControlBackend: 'content-script',
                                 AllowDebuggerCDP: false,
-                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Betty Association Brand',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Acme Assist Brand',
                             },
                         },
                     },
-                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Betty' },
+                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Acme Assist' },
                 },
                 {
                     fields: {
-                        Name: 'Sidecar',
+                        Name: 'Northwind Portal',
                         AgentSettings: {
                             BrowserExtension: {
-                                BrandSlug: 'sidecar',
-                                ExtensionName: 'Sidecar — Continuous Learning Companion',
-                                ShortName: 'Sidecar',
+                                BrandSlug: 'northwind-portal',
+                                ExtensionName: 'Northwind — Workflow Companion',
+                                ShortName: 'Northwind',
                                 Description:
-                                    'Continuous Learning & Workflow Companion delivering contextual micro-learning and playbooks.',
+                                    'Continuous Workflow Companion delivering contextual micro-learning and playbooks.',
                                 Version: '6.2.0',
-                                AssistantDisplayName: 'Sidecar',
-                                SidePanelHeaderTitle: 'Sidecar — Learning Companion',
-                                DefaultServerUrl: 'https://api.sidecarlearning.com/graphql',
+                                AssistantDisplayName: 'Northwind',
+                                SidePanelHeaderTitle: 'Northwind — Workflow Companion',
+                                DefaultServerUrl: 'https://api.northwind.example.com/graphql',
+                                DefaultPortalUrl: 'https://portal.northwind.example.com',
                                 DefaultAuthProvider: 'okta',
-                                FirefoxExtensionID: 'sidecar@sidecarlearning.com',
-                                SafariBundleIdentifier: 'com.sidecarlearning.extension',
+                                FirefoxExtensionID: 'northwind@northwind.example.com',
+                                SafariBundleIdentifier: 'com.example.northwind.extension',
                                 SupportedBrowsers: ['chrome', 'edge', 'firefox', 'safari'],
                                 DefaultControlBackend: 'auto',
                                 AllowDebuggerCDP: true,
-                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Sidecar Learning Brand',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Northwind Portal Brand',
                             },
                         },
                     },
-                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Sidecar' },
+                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Northwind Portal' },
                 },
             ],
             null,
@@ -140,7 +159,7 @@ function createDownstreamMetadataFixture(baseDir: string): string {
 }
 
 describe('@memberjunction/browser-extension-builder', () => {
-    it('loads MemberJunction Co-Pilot from MJ Core metadata/ and downstream Betty & Sidecar from metadata rows', () => {
+    it('loads MemberJunction Co-Pilot from MJ Core metadata/ and downstream Acme Assist & Northwind Portal from metadata rows', () => {
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-meta-test-'));
         try {
             const builder = new ExtensionBrandBuilder();
@@ -159,23 +178,25 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(copilot.IncludeDebuggerPermission).toBe(true);
             expect(copilot.BrandKitID).toBe('DBBE8BC2-8FEF-4DA9-B24A-C6038129B696');
 
-            // 2. Downstream Betty & Sidecar from downstream metadata rows
+            // 2. Downstream Acme Assist & Northwind Portal from downstream metadata rows
             const downstreamMetaDir = createDownstreamMetadataFixture(tmpDir);
-            const betty = builder.LoadBrandProfileFromMetadata({
+            const acme = builder.LoadBrandProfileFromMetadata({
                 MetadataDir: downstreamMetaDir,
-                ApplicationName: 'Betty',
+                ApplicationName: 'Acme Assist',
             });
-            expect(betty.BrandSlug).toBe('betty');
-            expect(betty.IncludeDebuggerPermission).toBe(false);
-            expect(betty.ThemeSeeds.primary).toBe('#7c3aed');
+            expect(acme.BrandSlug).toBe('acme-assist');
+            expect(acme.IncludeDebuggerPermission).toBe(false);
+            expect(acme.ThemeSeeds.primary).toBe('#7c3aed');
+            expect(acme.ExternallyConnectableMatches).toEqual(['https://portal.acme.example.org/*']);
 
-            const sidecar = builder.LoadBrandProfileFromMetadata({
+            const northwind = builder.LoadBrandProfileFromMetadata({
                 MetadataDir: downstreamMetaDir,
-                ApplicationName: 'Sidecar',
+                ApplicationName: 'Northwind Portal',
             });
-            expect(sidecar.BrandSlug).toBe('sidecar');
-            expect(sidecar.DefaultControlBackend).toBe('auto');
-            expect(sidecar.ThemeSeeds.primary).toBe('#0ea5e9');
+            expect(northwind.BrandSlug).toBe('northwind-portal');
+            expect(northwind.DefaultControlBackend).toBe('auto');
+            expect(northwind.ThemeSeeds.primary).toBe('#0ea5e9');
+            expect(northwind.ExternallyConnectableMatches).toEqual(['https://portal.northwind.example.com/*']);
 
             expect(() =>
                 ValidateExtensionBrandProfile({
@@ -235,7 +256,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                 expect(sidePanelHtml).not.toContain('<iframe');
             }
 
-            // Verify Firefox manifest has sidebar_action, background.scripts, gecko ID, and NO debugger/offscreen
+            // Verify Firefox manifest has sidebar_action, background.scripts, gecko ID, identity + managed_schema, and NO debugger/offscreen
             const firefoxManifest = JSON.parse(
                 fs.readFileSync(path.join(tmpDir, 'mj-copilot', 'firefox', 'manifest.json'), 'utf8')
             ) as {
@@ -243,6 +264,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                 side_panel?: unknown;
                 background: { scripts?: string[] };
                 browser_specific_settings?: { gecko?: { id: string } };
+                storage?: { managed_schema?: string };
                 optional_permissions?: string[];
                 permissions: string[];
             };
@@ -250,21 +272,25 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(firefoxManifest.side_panel).toBeUndefined();
             expect(firefoxManifest.background.scripts).toEqual(['service-worker.js']);
             expect(firefoxManifest.browser_specific_settings?.gecko?.id).toBe('mj-copilot@memberjunction.org');
+            expect(firefoxManifest.permissions).toContain('identity');
+            expect(firefoxManifest.storage?.managed_schema).toBe('managed-schema.json');
             expect(firefoxManifest.optional_permissions).toBeUndefined();
             expect(firefoxManifest.permissions).not.toContain('offscreen');
             expect(firefoxManifest.permissions).not.toContain('debugger');
 
-            // Verify Safari manifest has action.default_popup, no debugger, and emits safari-extension-metadata.json
+            // Verify Safari manifest has action.default_popup, externally_connectable, no debugger, and emits safari-extension-metadata.json
             const safariManifest = JSON.parse(
                 fs.readFileSync(path.join(tmpDir, 'mj-copilot', 'safari', 'manifest.json'), 'utf8')
             ) as {
                 action: { default_popup?: string };
                 side_panel?: unknown;
+                externally_connectable?: { matches: string[] };
                 optional_permissions?: string[];
                 permissions: string[];
             };
             expect(safariManifest.action.default_popup).toBe('sidepanel.html');
             expect(safariManifest.side_panel).toBeUndefined();
+            expect(safariManifest.externally_connectable?.matches.length).toBeGreaterThan(0);
             expect(safariManifest.optional_permissions).toBeUndefined();
             expect(safariManifest.permissions).not.toContain('debugger');
 
@@ -277,21 +303,21 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(safariMeta.BundleIdentifier).toBe('org.memberjunction.copilot.extension');
             expect(safariMeta.XcodeConverterCommand).toContain('safari-web-extension-converter');
 
-            // Verify downstream Betty (AllowDebuggerCDP: false) omits debugger on Chrome too
-            const bettyCli = RunMjExtBuildCli([
+            // Verify downstream Acme Assist (AllowDebuggerCDP: false) omits debugger on Chrome too
+            const acmeCli = RunMjExtBuildCli([
                 '--metadata-dir',
                 downstreamMetaDir,
                 '--app-name',
-                'Betty',
+                'Acme Assist',
                 '--out',
                 tmpDir,
             ]);
-            expect(bettyCli.ExitCode).toBe(0);
-            const bettyManifest = JSON.parse(
-                fs.readFileSync(path.join(tmpDir, 'betty', 'manifest.json'), 'utf8')
+            expect(acmeCli.ExitCode).toBe(0);
+            const acmeManifest = JSON.parse(
+                fs.readFileSync(path.join(tmpDir, 'acme-assist', 'manifest.json'), 'utf8')
             ) as { optional_permissions?: string[]; permissions: string[] };
-            expect(bettyManifest.optional_permissions).toBeUndefined();
-            expect(bettyManifest.permissions).not.toContain('debugger');
+            expect(acmeManifest.optional_permissions).toBeUndefined();
+            expect(acmeManifest.permissions).not.toContain('debugger');
         } finally {
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
@@ -462,8 +488,11 @@ describe('@memberjunction/browser-extension-builder', () => {
             const vmContext = vm.createContext({
                 globalThis: {},
                 console,
+                URL,
                 chrome: {
                     runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
                         getManifest: () => ({ version: '1.0.0' }),
                         onMessage: { addListener: (fn: ExtMessageListener) => runtimeListeners.push(fn) },
                         onMessageExternal: { addListener: (fn: ExtMessageListener) => externalListeners.push(fn) },
@@ -475,8 +504,11 @@ describe('@memberjunction/browser-extension-builder', () => {
                                     await nextSetBehavior(items);
                                     return;
                                 }
-                                storedUpdates.push(items);
+                                if (items['mj_ext_handoff_session']) {
+                                    storedUpdates.push(items);
+                                }
                             },
+                            remove: async () => {},
                         },
                     },
                 },
@@ -491,7 +523,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                     Type: 'MJ_EXT_SESSION_HANDOFF',
                     Payload: { SessionID: 's1', ConversationID: 'c1', Topology: 'topology-a-shared-daemon' },
                 },
-                {},
+                TEST_EXTERNAL_PORTAL_SENDER,
                 (res) => {
                     ackDefault = res;
                 }
@@ -510,7 +542,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                     Type: 'MJ_EXT_HOST_SYNC',
                     Payload: { ConversationID: 'c2', RunPrivacyMode: 'Standard' },
                 },
-                {},
+                { id: TEST_EXT_ID, url: 'https://acme.example.com/portal' },
                 () => {}
             );
             externalListeners[0](
@@ -523,7 +555,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                         RunPrivacyMode: 'Standard',
                     },
                 },
-                {},
+                TEST_EXTERNAL_PORTAL_SENDER,
                 (res) => {
                     ackExplicit = res;
                 }
@@ -533,34 +565,35 @@ describe('@memberjunction/browser-extension-builder', () => {
             expect(ackExplicit?.['ActiveTopology']).toBe('topology-b-warm-resume');
             expect(ackExplicit?.['ZeroBlipGuaranteed']).toBe(false);
             expect(ackExplicit?.['RunPrivacyMode']).toBe('Standard');
-            expect((storedUpdates[1]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
-                'Standard'
-            );
-            expect((storedUpdates[2]?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
+            expect((storedUpdates.at(-1)?.['mj_ext_handoff_session'] as { RunPrivacyMode?: string })?.RunPrivacyMode).toBe(
                 'Standard'
             );
 
             // Delayed storage write must delay ack until storage resolves
             let releaseDelayedWrite!: () => void;
-            nextSetBehavior = (items) =>
-                new Promise<void>((resolve) => {
-                    releaseDelayedWrite = () => {
-                        storedUpdates.push(items);
-                        resolve();
-                    };
-                });
+            nextSetBehavior = (items) => {
+                if (items['mj_ext_handoff_session']) {
+                    return new Promise<void>((resolve) => {
+                        releaseDelayedWrite = () => {
+                            storedUpdates.push(items);
+                            resolve();
+                        };
+                    });
+                }
+                return Promise.resolve();
+            };
             let delayedAck: Record<string, string | boolean> | null = null;
             externalListeners[0](
                 {
                     Type: 'MJ_EXT_SESSION_HANDOFF',
                     Payload: { SessionID: 's3', ConversationID: 'c3', Topology: 'topology-a-shared-daemon' },
                 },
-                {},
+                TEST_EXTERNAL_PORTAL_SENDER,
                 (res) => {
                     delayedAck = res;
                 }
             );
-            await Promise.resolve();
+            await vi.waitFor(() => expect(releaseDelayedWrite).toBeTypeOf('function'));
             expect(delayedAck).toBeNull();
             releaseDelayedWrite();
             await vi.waitFor(() => expect(delayedAck).not.toBeNull());
@@ -576,7 +609,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                     Type: 'MJ_EXT_SESSION_HANDOFF',
                     Payload: { SessionID: 's4', ConversationID: 'c4', Topology: 'topology-a-shared-daemon' },
                 },
-                {},
+                TEST_EXTERNAL_PORTAL_SENDER,
                 (res) => {
                     failedAck = res;
                 }
@@ -597,12 +630,15 @@ describe('@memberjunction/browser-extension-builder', () => {
             ApplicationName: 'Data Explorer',
         });
         const script = builder['generateContentScriptBundle'](profile);
-        const win: { top?: object } = {};
+        const win: { top?: object; location?: { href: string } } = {
+            location: { href: 'https://app.memberjunction.com/explorer' },
+        };
         win.top = win;
         type Listener = (msg: object, sender: object, reply: (ack: object) => void) => boolean;
         let listener!: Listener;
         let sendMode: 'reject-obj' | 'reject-throw' | 'accept' = 'reject-obj';
         const runtime = {
+            id: TEST_EXT_ID,
             onMessage: { addListener: (fn: Listener) => { listener = fn; } },
             sendMessage: async () => {
                 if (sendMode === 'reject-obj') {
@@ -625,6 +661,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             }
         }
         vm.runInNewContext(script, {
+            URL,
             window: win,
             chrome: { runtime },
             CustomEvent: FakeCustomEvent,
@@ -648,7 +685,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                     Type: 'MJ_EXT_SESSION_HANDOFF',
                     Payload: { SessionID: 's', ConversationID: 'c', Topology: 'topology-b-warm-resume' },
                 },
-                {},
+                TEST_INTERNAL_SENDER,
                 resolve
             )
         );
@@ -998,6 +1035,8 @@ describe('@memberjunction/browser-extension-builder', () => {
         const persistedIds: string[] = [];
         const storageEvents: Array<{ ConversationID?: string; AuthoritativeEventChannel?: string; HandoffGeneration?: number }> = [];
         const runtime = {
+            id: TEST_EXT_ID,
+            getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
             onMessage: {
                 addListener: (fn: Listener) => {
                     receive = fn;
@@ -1011,14 +1050,19 @@ describe('@memberjunction/browser-extension-builder', () => {
         };
         const local = {
             set: async (v: {
-                mj_ext_handoff_session: {
+                mj_ext_handoff_staging?: { ConversationID: string };
+                mj_ext_handoff_session?: {
                     ConversationID: string;
                     AuthoritativeEventChannel?: string;
                     HandoffGeneration?: number;
                 };
             }) => {
-                if (v.mj_ext_handoff_session.ConversationID === 'A') {
+                if (v.mj_ext_handoff_staging?.ConversationID === 'A') {
                     await gate;
+                    return;
+                }
+                if (!v.mj_ext_handoff_session) {
+                    return;
                 }
                 persistedIds.push(v.mj_ext_handoff_session.ConversationID);
                 storageEvents.push(v.mj_ext_handoff_session);
@@ -1026,13 +1070,17 @@ describe('@memberjunction/browser-extension-builder', () => {
                     cb({ mj_ext_handoff_session: { newValue: v.mj_ext_handoff_session } }, 'local');
                 }
             },
-            remove: async () => {
-                for (const cb of storageListeners) {
-                    cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+            remove: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                if (list.includes('mj_ext_handoff_session')) {
+                    for (const cb of storageListeners) {
+                        cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+                    }
                 }
             },
         };
         vm.runInNewContext(source, {
+            URL,
             chrome: {
                 runtime,
                 storage: {
@@ -1045,7 +1093,7 @@ describe('@memberjunction/browser-extension-builder', () => {
         });
         const send = (id: string) =>
             new Promise<object>((resolve) =>
-                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, TEST_PORTAL_SENDER, resolve)
             );
         const first = send('A');
         const second = send('B');
@@ -1056,14 +1104,13 @@ describe('@memberjunction/browser-extension-builder', () => {
         expect(resA).toMatchObject({ Accepted: false, Superseded: true });
         expect(resB).toMatchObject({ Accepted: false, Superseded: true });
         expect(resC).toMatchObject({ Accepted: true });
-        // Already-obsolete queued write 'B' was skipped completely
-        expect(persistedIds).toEqual(['A', 'C']);
+        // Two-phase staging prevents superseded 'A' and obsolete 'B' from ever touching mj_ext_handoff_session
+        expect(persistedIds).toEqual(['C']);
         expect(updates).toEqual(['C']);
         expect(storageEvents.map((e) => e.AuthoritativeEventChannel)).toEqual([
             'MJ_EXT_HANDOFF_COMMITTED',
-            'MJ_EXT_HANDOFF_COMMITTED',
         ]);
-        expect(storageEvents.map((e) => e.HandoffGeneration)).toEqual([1, 3]);
+        expect(storageEvents.map((e) => e.HandoffGeneration)).toEqual([3]);
     });
 
     it('invalidates cached worker handoff state and supersedes queued handoffs on sign-out', async () => {
@@ -1088,25 +1135,34 @@ describe('@memberjunction/browser-extension-builder', () => {
         const gate = new Promise<void>((resolve) => {
             releaseGate = resolve;
         });
-        let stored: Record<string, object> = {};
+        let stored: Record<string, unknown> = {};
         const sendMessage = vi.fn(async () => {});
         const local = {
-            set: async (v: Record<string, object>) => {
-                if ((v['mj_ext_handoff_session'] as { ConversationID?: string })?.ConversationID === 'inflight') {
+            set: async (v: Record<string, unknown>) => {
+                const staged = v['mj_ext_handoff_staging'] as { ConversationID?: string } | undefined;
+                if (staged?.ConversationID === 'inflight') {
                     await gate;
                 }
-                stored = v;
+                stored = { ...stored, ...v };
             },
-            remove: async () => {
-                stored = {};
-                for (const cb of storageListeners) {
-                    cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+            remove: async (keys: string | string[]) => {
+                const list = Array.isArray(keys) ? keys : [keys];
+                for (const k of list) {
+                    delete stored[k];
+                }
+                if (list.includes('mj_ext_handoff_session')) {
+                    for (const cb of storageListeners) {
+                        cb({ mj_ext_handoff_session: { newValue: undefined } }, 'local');
+                    }
                 }
             },
         };
         vm.runInNewContext(source, {
+            URL,
             chrome: {
                 runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
                     onMessage: { addListener: (fn: Listener) => { receive = fn; } },
                     sendMessage,
                 },
@@ -1118,18 +1174,19 @@ describe('@memberjunction/browser-extension-builder', () => {
         });
         const send = (id: string) =>
             new Promise<object>((resolve) =>
-                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+                receive({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, TEST_PORTAL_SENDER, resolve)
             );
         const inflight = send('inflight');
         const queued = send('queued');
         await new Promise<void>((resolve) => setImmediate(resolve));
-        receive({ Type: 'MJ_EXT_SIGN_OUT' }, {}, vi.fn());
+        receive({ Type: 'MJ_EXT_SIGN_OUT' }, TEST_INTERNAL_SENDER, vi.fn());
         releaseGate();
         const [inflightRes, queuedRes] = await Promise.all([inflight, queued]);
         expect(inflightRes).toMatchObject({ Accepted: false, Superseded: true });
         expect(queuedRes).toMatchObject({ Accepted: false, Superseded: true });
         expect(sendMessage).not.toHaveBeenCalled();
-        expect(stored).toEqual({});
+        expect(stored['mj_ext_handoff_session']).toBeUndefined();
+        expect(stored['mj_ext_handoff_staging']).toBeUndefined();
     });
 
     it('serializes external handoffs and MJ_EXT_HOST_SYNC updates and preserves newest successful handoff on later write failure', async () => {
@@ -1154,6 +1211,8 @@ describe('@memberjunction/browser-extension-builder', () => {
         let committedStorage: Record<string, unknown> | null = null;
         let failNextWrite = false;
         const runtime = {
+            id: TEST_EXT_ID,
+            getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
             onMessage: { addListener: (fn: Listener) => { receiveInternal = fn; } },
             onMessageExternal: { addListener: (fn: Listener) => { receiveExternal = fn; } },
             sendMessage: async (m: { Type: string; Payload: { ConversationID: string } }) => {
@@ -1163,17 +1222,23 @@ describe('@memberjunction/browser-extension-builder', () => {
             },
         };
         const local = {
-            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
-                if (v.mj_ext_handoff_session.ConversationID === 'ext-1') {
+            set: async (v: {
+                mj_ext_handoff_staging?: { ConversationID: string };
+                mj_ext_handoff_session?: { ConversationID: string };
+            }) => {
+                const sess = v.mj_ext_handoff_session;
+                if (sess?.ConversationID === 'ext-1') {
                     await extGate;
                 }
                 if (failNextWrite) {
                     throw new Error('QuotaExceededError');
                 }
-                committedStorage = v.mj_ext_handoff_session;
+                if (sess) {
+                    committedStorage = sess;
+                }
             },
         };
-        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+        vm.runInNewContext(source, { URL, chrome: { runtime, storage: { local } } });
 
         const sendExt = (id: string) =>
             new Promise<Record<string, unknown>>((resolve) =>
@@ -1182,13 +1247,13 @@ describe('@memberjunction/browser-extension-builder', () => {
                         Type: 'MJ_EXT_SESSION_HANDOFF',
                         Payload: { ConversationID: id, Topology: 'topology-a-shared-daemon' },
                     },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
         const sendSync = (id: string) =>
             new Promise<Record<string, unknown>>((resolve) =>
-                receiveInternal({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, {}, resolve)
+                receiveInternal({ Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } }, TEST_PORTAL_SENDER, resolve)
             );
 
         // External handoff 'ext-1' stalls on storage; internal sync 'sync-2' supersedes it
@@ -1267,19 +1332,28 @@ describe('@memberjunction/browser-extension-builder', () => {
         type Listener = (m: object, sender: object, reply: (r: object) => void) => void;
         let receive!: Listener;
         const sendMessage = vi.fn(async () => {});
-        let stored: object = {};
+        let stored: Record<string, unknown> = {};
         let fail = false;
         const local = {
             get: async () => stored,
-            set: async (v: object) => {
+            set: async (v: Record<string, unknown>) => {
                 if (fail) throw new Error('quota');
-                stored = v;
+                stored = { ...stored, ...v };
             },
-            remove: async () => {
-                stored = {};
+            remove: async (keys?: string | string[]) => {
+                if (!keys) {
+                    stored = {};
+                    return;
+                }
+                const list = Array.isArray(keys) ? keys : [keys];
+                for (const k of list) {
+                    delete stored[k];
+                }
             },
         };
         const runtime = {
+            id: TEST_EXT_ID,
+            getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
             onMessage: {
                 addListener: (fn: Listener) => {
                     receive = fn;
@@ -1287,7 +1361,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             },
             sendMessage,
         };
-        vm.runInNewContext(source, { chrome: { runtime, storage: { local } } });
+        vm.runInNewContext(source, { URL, chrome: { runtime, storage: { local } } });
         const send = (id: string) =>
             new Promise<object>((resolve) =>
                 receive(
@@ -1295,7 +1369,7 @@ describe('@memberjunction/browser-extension-builder', () => {
                         Type: 'MJ_EXT_HOST_SYNC',
                         Payload: { ConversationID: id, RunPrivacyMode: 'Standard' },
                     },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1341,15 +1415,21 @@ describe('@memberjunction/browser-extension-builder', () => {
                 }
             };
             vm.runInNewContext(src, {
+                URL,
                 chrome: {
                     storage: { local },
-                    runtime: { onMessage: { addListener }, sendMessage },
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                        onMessage: { addListener },
+                        sendMessage,
+                    },
                 },
             });
             const ack = await new Promise((resolve) =>
                 addListener.mock.calls[0][0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1371,22 +1451,32 @@ describe('@memberjunction/browser-extension-builder', () => {
         const db: Record<string, unknown> = {};
         const local = {
             get: async () => db,
-            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
-                if (v.mj_ext_handoff_session.ConversationID === 'B') throw Error('write failed');
+            set: async (v: {
+                mj_ext_handoff_staging?: { ConversationID: string };
+                mj_ext_handoff_session?: { ConversationID: string };
+            }) => {
+                const rec = v.mj_ext_handoff_session ?? v.mj_ext_handoff_staging;
+                if (rec?.ConversationID === 'B') throw Error('write failed');
                 Object.assign(db, v);
             },
         };
         vm.runInNewContext(src, {
+            URL,
             chrome: {
                 storage: { local },
-                runtime: { onMessage: { addListener }, sendMessage: async () => {} },
+                runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                    onMessage: { addListener },
+                    sendMessage: async () => {},
+                },
             },
         });
         const send = (id: string) =>
             new Promise((resolve) =>
                 addListener.mock.calls[0][0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1413,9 +1503,13 @@ describe('@memberjunction/browser-extension-builder', () => {
         let failIds = new Set<string>();
         const local = {
             get: async () => db,
-            set: async (v: { mj_ext_handoff_session: { ConversationID: string } }) => {
-                const id = v.mj_ext_handoff_session.ConversationID;
-                if (id === 'A-gated' && gate) {
+            set: async (v: {
+                mj_ext_handoff_staging?: { ConversationID: string };
+                mj_ext_handoff_session?: { ConversationID: string };
+            }) => {
+                const rec = v.mj_ext_handoff_session ?? v.mj_ext_handoff_staging;
+                const id = rec?.ConversationID ?? '';
+                if (v.mj_ext_handoff_session && id === 'A-gated' && gate) {
                     await gate;
                 }
                 if (failIds.has(id)) {
@@ -1431,16 +1525,22 @@ describe('@memberjunction/browser-extension-builder', () => {
             },
         };
         vm.runInNewContext(src, {
+            URL,
             chrome: {
                 storage: { local },
-                runtime: { onMessage: { addListener }, sendMessage: async () => {} },
+                runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                    onMessage: { addListener },
+                    sendMessage: async () => {},
+                },
             },
         });
         const send = (id: string) =>
             new Promise<Record<string, unknown>>((resolve) =>
                 addListener.mock.calls[0][0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1515,9 +1615,12 @@ describe('@memberjunction/browser-extension-builder', () => {
         const addListener = vi.fn();
         const emitted: Array<{ ConversationID: string; HandoffGeneration: number }> = [];
         vm.runInNewContext(src, {
+            URL,
             chrome: {
                 storage: { local },
                 runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
                     onMessage: { addListener },
                     sendMessage: async (m: { Payload: { ConversationID: string; HandoffGeneration: number } }) => {
                         emitted.push(m.Payload);
@@ -1529,7 +1632,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             new Promise<Record<string, unknown>>((resolve) =>
                 addListener.mock.calls[0][0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1586,12 +1689,20 @@ describe('@memberjunction/browser-extension-builder', () => {
             set: vi.fn(async () => {}),
         };
         vm.runInNewContext(src, {
-            chrome: { storage: { local }, runtime: { onMessage: { addListener } } },
+            URL,
+            chrome: {
+                storage: { local },
+                runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                    onMessage: { addListener },
+                },
+            },
         });
         const ack = await new Promise((resolve) =>
             addListener.mock.calls[0][0](
                 { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'new' } },
-                {},
+                TEST_PORTAL_SENDER,
                 resolve
             )
         );
@@ -1612,9 +1723,13 @@ describe('@memberjunction/browser-extension-builder', () => {
         const cbAddListener = vi.fn();
         const cbSet = vi.fn(async () => {});
         const cbRuntime: {
+            id: string;
+            getURL: (p: string) => string;
             lastError?: { message: string };
             onMessage: { addListener: typeof cbAddListener };
         } = {
+            id: TEST_EXT_ID,
+            getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
             onMessage: { addListener: cbAddListener },
         };
         const cbLocal = {
@@ -1626,12 +1741,13 @@ describe('@memberjunction/browser-extension-builder', () => {
             set: cbSet,
         };
         vm.runInNewContext(src, {
+            URL,
             chrome: { storage: { local: cbLocal }, runtime: cbRuntime },
         });
         const cbAck = await new Promise((resolve) =>
             cbAddListener.mock.calls[0][0](
                 { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: 'cb-fail' } },
-                {},
+                TEST_PORTAL_SENDER,
                 resolve
             )
         );
@@ -1658,9 +1774,12 @@ describe('@memberjunction/browser-extension-builder', () => {
             }),
         };
         vm.runInNewContext(src, {
+            URL,
             chrome: {
                 storage: { local },
                 runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
                     onMessage: { addListener },
                     sendMessage: async (m: {
                         Type?: string;
@@ -1677,7 +1796,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             new Promise<Record<string, unknown>>((resolve) =>
                 addListener.mock.calls[0][0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1687,10 +1806,11 @@ describe('@memberjunction/browser-extension-builder', () => {
         expect(local.set).not.toHaveBeenCalled();
 
         // Storage recovers; next handoff recovers base 12 and writes a strictly greater generation
+        // (1 staging write + 1 authoritative commit write)
         storageHealthy = true;
         const recoveredAck = await send('after-recovery');
         expect(recoveredAck).toMatchObject({ Accepted: true });
-        expect(local.set).toHaveBeenCalledTimes(1);
+        expect(local.set).toHaveBeenCalledTimes(2);
         expect(Number(db['mj_ext_handoff_generation'])).toBeGreaterThan(12);
         expect(emitted).toHaveLength(1);
         expect(emitted[0].ConversationID).toBe('after-recovery');
@@ -1764,10 +1884,11 @@ describe('@memberjunction/browser-extension-builder', () => {
             get: async () => ({ ...db }),
             set: async (entries: Record<string, unknown>) => {
                 const sess = entries['mj_ext_handoff_session'] as { ConversationID?: string } | undefined;
+                const staged = entries['mj_ext_handoff_staging'] as { ConversationID?: string } | undefined;
                 if (sess?.ConversationID === 'delayed-superseded-A') {
                     await delayedWriteGate;
                 }
-                if (sess?.ConversationID === 'rejected-replacement-B') {
+                if ((sess ?? staged)?.ConversationID === 'rejected-replacement-B') {
                     throw new Error('rejected replacement');
                 }
                 const changes: Record<string, { oldValue?: unknown; newValue?: unknown }> = {};
@@ -1793,6 +1914,7 @@ describe('@memberjunction/browser-extension-builder', () => {
         };
 
         vm.runInNewContext(src, {
+            URL,
             chrome: {
                 storage: {
                     local,
@@ -1801,6 +1923,8 @@ describe('@memberjunction/browser-extension-builder', () => {
                     },
                 },
                 runtime: {
+                    id: TEST_EXT_ID,
+                    getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
                     onMessage: {
                         addListener: (fn: (typeof runtimeListeners)[number]) => runtimeListeners.push(fn),
                     },
@@ -1824,7 +1948,7 @@ describe('@memberjunction/browser-extension-builder', () => {
             new Promise<Record<string, unknown>>((resolve) =>
                 runtimeListeners[0](
                     { Type: 'MJ_EXT_HOST_SYNC', Payload: { ConversationID: id } },
-                    {},
+                    TEST_PORTAL_SENDER,
                     resolve
                 )
             );
@@ -1849,5 +1973,714 @@ describe('@memberjunction/browser-extension-builder', () => {
         await local.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(panelSignedIn).toBe(false);
+    });
+
+    describe('Slice 2 Adversarial Review Pass A Regressions (P0-1, P0-3, P0-4, P0-7, P0-8, P1-2, P1-7)', () => {
+        it('P0-1: content-script does not attach DOM bridge on arbitrary origins and blocks non-portal commands on portal origins', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const csSource = builder['generateContentScriptBundle'](profile);
+
+            // 1. Arbitrary origin https://evil.example/phish MUST attach ZERO DOM bridge listeners
+            const evilListeners: Record<string, Array<(ev: unknown) => void>> = {};
+            const evilSendMessage = vi.fn(async () => ({ Accepted: true }));
+            const evilDocEl = { setAttribute: vi.fn(), getAttribute: () => null };
+            vm.runInNewContext(csSource, {
+                URL,
+                window: {
+                    top: null,
+                    location: { href: 'https://evil.example/phish', hostname: 'evil.example', origin: 'https://evil.example' },
+                    innerWidth: 1280,
+                    innerHeight: 800,
+                },
+                document: {
+                    documentElement: evilDocEl,
+                    title: 'Evil Site',
+                    body: { innerText: 'Evil' },
+                    querySelectorAll: () => [],
+                    querySelector: () => null,
+                    addEventListener: (name: string, fn: (ev: unknown) => void) => {
+                        (evilListeners[name] ??= []).push(fn);
+                    },
+                    dispatchEvent: vi.fn(),
+                },
+                CustomEvent: class {
+                    public readonly type: string;
+                    public readonly detail: unknown;
+                    public constructor(type: string, init?: { detail?: unknown }) {
+                        this.type = type;
+                        this.detail = init?.detail;
+                    }
+                },
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        sendMessage: evilSendMessage,
+                        onMessage: { addListener: vi.fn() },
+                    },
+                },
+            });
+            expect(evilListeners['mj-ext-command']).toBeUndefined();
+            expect(evilListeners['mj-ext-host-sync']).toBeUndefined();
+            expect(evilSendMessage).not.toHaveBeenCalled();
+
+            // 2. Authorized portal origin attaches bridge ONLY for the 4 portal handoff commands
+            const portalListeners: Record<string, Array<(ev: unknown) => void>> = {};
+            const portalResponses: Array<{ RequestId: string; Result: Record<string, unknown> }> = [];
+            const portalSendMessage = vi.fn(async () => ({ Accepted: true }));
+            const portalWindow: Record<string, unknown> = {
+                location: {
+                    href: 'https://app.memberjunction.com/workspace',
+                    hostname: 'app.memberjunction.com',
+                    origin: 'https://app.memberjunction.com',
+                },
+                innerWidth: 1280,
+                innerHeight: 800,
+            };
+            portalWindow['top'] = portalWindow;
+            vm.runInNewContext(csSource, {
+                URL,
+                window: portalWindow,
+                document: {
+                    documentElement: { setAttribute: vi.fn(), getAttribute: () => null },
+                    title: 'Workspace',
+                    body: { innerText: 'Workspace' },
+                    querySelectorAll: () => [],
+                    querySelector: () => null,
+                    addEventListener: (name: string, fn: (ev: unknown) => void) => {
+                        (portalListeners[name] ??= []).push(fn);
+                    },
+                    dispatchEvent: (ev: { detail?: { RequestId: string; Result: Record<string, unknown> } }) => {
+                        if (ev.detail) portalResponses.push(ev.detail);
+                    },
+                },
+                CustomEvent: class {
+                    public readonly type: string;
+                    public readonly detail: unknown;
+                    public constructor(type: string, init?: { detail?: unknown }) {
+                        this.type = type;
+                        this.detail = init?.detail;
+                    }
+                },
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        sendMessage: portalSendMessage,
+                        onMessage: { addListener: vi.fn() },
+                    },
+                },
+            });
+
+            expect(portalListeners['mj-ext-command']).toHaveLength(1);
+            expect(portalListeners['mj-ext-host-sync']).toHaveLength(1);
+
+            for (const forbiddenType of [
+                'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                'MJ_EXT_GET_ACTIVE_TAB',
+                'MJ_CS_GET_MJ_HOST_SESSION',
+                'MJ_CS_EXTRACT_SECRET_VALUE',
+                'MJ_EXT_CDP_ATTACH',
+            ]) {
+                portalListeners['mj-ext-command'][0]({
+                    detail: { RequestId: `req-${forbiddenType}`, Type: forbiddenType, Payload: {} },
+                });
+            }
+            expect(portalResponses).toHaveLength(5);
+            for (const resp of portalResponses) {
+                expect(resp.Result).toMatchObject({ Success: false, Error: 'unauthorized_command' });
+            }
+            expect(portalSendMessage).not.toHaveBeenCalled();
+        });
+
+        it('P0-1: service-worker rejects sender.tab on privileged internal commands and rejects evil origins on portal & external channels', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const swSource = builder['generateServiceWorkerBundle'](profile).replace("import './brand-config.js';", '');
+
+            type MsgListener = (msg: object, sender: object, sendResponse: (r: Record<string, unknown>) => void) => void;
+            let onMessage!: MsgListener;
+            let onMessageExternal!: MsgListener;
+            const tabsSendMessage = vi.fn(async () => ({ Success: true }));
+            const debuggerAttach = vi.fn(async () => {});
+
+            vm.runInNewContext(swSource, {
+                URL,
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                        onMessage: { addListener: (fn: MsgListener) => { onMessage = fn; } },
+                        onMessageExternal: { addListener: (fn: MsgListener) => { onMessageExternal = fn; } },
+                        sendMessage: vi.fn(async () => {}),
+                    },
+                    tabs: {
+                        query: vi.fn(async () => [{ id: 5, url: 'https://example.com' }]),
+                        sendMessage: tabsSendMessage,
+                    },
+                    debugger: {
+                        attach: debuggerAttach,
+                    },
+                    storage: {
+                        local: {
+                            get: async () => ({}),
+                            set: async () => {},
+                            remove: async () => {},
+                        },
+                    },
+                },
+            });
+
+            const invokeInternal = (msg: object, sender: object) =>
+                new Promise<Record<string, unknown>>((resolve) => onMessage(msg, sender, resolve));
+            const invokeExternal = (msg: object, sender: object) =>
+                new Promise<Record<string, unknown>>((resolve) => onMessageExternal(msg, sender, resolve));
+
+            // Even an authorized portal tab (sender.tab present) MUST be rejected for privileged internal commands
+            for (const privMsg of [
+                { Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB', CommandType: 'MJ_CS_GET_MJ_HOST_SESSION' },
+                { Type: 'MJ_EXT_GET_ACTIVE_TAB' },
+                { Type: 'MJ_EXT_NAVIGATE_ACTIVE_TAB', Url: 'https://example.com' },
+                { Type: 'MJ_EXT_GET_HANDOFF_SESSION' },
+                { Type: 'MJ_EXT_SIGN_OUT' },
+                { Type: 'MJ_EXT_CDP_ATTACH', TabId: 5 },
+                { Type: 'MJ_EXT_CDP_COMMAND', TabId: 5, Method: 'Page.captureScreenshot' },
+            ]) {
+                const res = await invokeInternal(privMsg, TEST_PORTAL_SENDER);
+                expect(res).toMatchObject({ Success: false, Error: 'unauthorized_sender' });
+            }
+            expect(tabsSendMessage).not.toHaveBeenCalled();
+            expect(debuggerAttach).not.toHaveBeenCalled();
+
+            // Evil origin tab MUST be rejected on portal handoff commands over BOTH onMessage & onMessageExternal
+            const evilTabSender = {
+                id: TEST_EXT_ID,
+                url: 'https://evil.example/attack',
+                tab: { id: 99, url: 'https://evil.example/attack', windowId: 1 },
+            };
+            for (const portalType of [
+                'MJ_EXT_HOST_SYNC',
+                'MJ_EXT_SESSION_HANDOFF',
+                'MJ_EXT_START_SHARED_DAEMON',
+                'MJ_EXT_LAUNCH_PLAYBOOK',
+            ]) {
+                const intRes = await invokeInternal({ Type: portalType, Payload: { ConversationID: 'evil' } }, evilTabSender);
+                expect(intRes).toMatchObject({ Success: false, Error: 'unauthorized_sender' });
+
+                const extRes = await invokeExternal({ Type: portalType, Payload: { ConversationID: 'evil' } }, evilTabSender);
+                expect(extRes).toMatchObject({ Success: false, Error: 'unauthorized_sender' });
+            }
+
+            // Internal extension page (sidepanel.html, !sender.tab) succeeds on privileged commands
+            const okTabRes = await invokeInternal({ Type: 'MJ_EXT_GET_ACTIVE_TAB' }, TEST_INTERNAL_SENDER);
+            expect(okTabRes['Success']).toBe(true);
+        });
+
+        it('P0-3: highlightElement builds coach-mark via DOM APIs + textContent with zero shadow.innerHTML XSS injection', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const csSource = builder['generateContentScriptBundle'](profile);
+
+            type FakeNode = {
+                tagName: string;
+                className: string;
+                textContent: string;
+                id: string;
+                style: { cssText: string };
+                attrs: Record<string, string>;
+                children: FakeNode[];
+                setAttribute: (k: string, v: string) => void;
+                getAttribute: (k: string) => string | null;
+                appendChild: (child: FakeNode) => FakeNode;
+                remove: () => void;
+            };
+            const createNode = (tagName: string): FakeNode => {
+                const node: FakeNode = {
+                    tagName: tagName.toUpperCase(),
+                    className: '',
+                    textContent: '',
+                    id: '',
+                    style: { cssText: '' },
+                    attrs: {},
+                    children: [],
+                    setAttribute(k: string, v: string) {
+                        this.attrs[k] = v;
+                    },
+                    getAttribute(k: string) {
+                        return this.attrs[k] ?? null;
+                    },
+                    appendChild(child: FakeNode) {
+                        this.children.push(child);
+                        return child;
+                    },
+                    remove() {},
+                };
+                return node;
+            };
+
+            let shadowInnerHtmlSet = false;
+            const shadowChildren: FakeNode[] = [];
+            const mockTarget = {
+                scrollIntoView: vi.fn(),
+                getBoundingClientRect: () => ({ left: 40, top: 60, width: 120, height: 36 }),
+            };
+            let runtimeListener!: (msg: object, sender: object, reply: (r: Record<string, unknown>) => void) => void;
+
+            const hostWindow: Record<string, unknown> = {
+                location: { href: 'https://portal.example.com/', hostname: 'portal.example.com', origin: 'https://portal.example.com' },
+                innerWidth: 1280,
+                innerHeight: 800,
+                scrollX: 0,
+                scrollY: 0,
+            };
+            hostWindow['top'] = hostWindow;
+
+            vm.runInNewContext(csSource, {
+                URL,
+                window: hostWindow,
+                document: {
+                    documentElement: {
+                        setAttribute: vi.fn(),
+                        getAttribute: () => null,
+                        appendChild: vi.fn(),
+                    },
+                    title: 'Test',
+                    body: { innerText: 'Test', appendChild: vi.fn() },
+                    getElementById: () => null,
+                    querySelectorAll: () => [],
+                    querySelector: (sel: string) => (sel === '#target-btn' ? mockTarget : null),
+                    createElement: (tag: string) => {
+                        const el = createNode(tag);
+                        return Object.assign(el, {
+                            attachShadow: () => {
+                                const shadow = {
+                                    appendChild: (c: FakeNode) => {
+                                        shadowChildren.push(c);
+                                        return c;
+                                    },
+                                };
+                                Object.defineProperty(shadow, 'innerHTML', {
+                                    set: () => {
+                                        shadowInnerHtmlSet = true;
+                                    },
+                                    get: () => '',
+                                });
+                                return shadow;
+                            },
+                        });
+                    },
+                    addEventListener: vi.fn(),
+                    dispatchEvent: vi.fn(),
+                },
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        onMessage: { addListener: (fn: typeof runtimeListener) => { runtimeListener = fn; } },
+                    },
+                },
+            });
+
+            const xssLabel = '<img src=x onerror="window.__xss=1"><style>body{display:none}</style>';
+            const xssBadge = '<svg onload="alert(1)">Step 1</svg>';
+            const res = await new Promise<Record<string, unknown>>((resolve) =>
+                runtimeListener(
+                    {
+                        Type: 'MJ_CS_HIGHLIGHT_ELEMENT',
+                        Payload: { Selector: '#target-btn', Label: xssLabel, StepBadge: xssBadge },
+                    },
+                    TEST_INTERNAL_SENDER,
+                    resolve
+                )
+            );
+            expect(res['Success']).toBe(true);
+            expect(shadowInnerHtmlSet).toBe(false);
+
+            // Walk all created shadow DOM nodes: zero IMG/SVG/SCRIPT, exactly one static STYLE, inert textContent
+            const allNodes: FakeNode[] = [];
+            const walk = (n: FakeNode) => {
+                allNodes.push(n);
+                for (const c of n.children) walk(c);
+            };
+            for (const root of shadowChildren) walk(root);
+
+            expect(allNodes.some((n) => n.tagName === 'IMG' || n.tagName === 'SVG' || n.tagName === 'SCRIPT')).toBe(false);
+            expect(allNodes.filter((n) => n.tagName === 'STYLE')).toHaveLength(1);
+            expect(allNodes.some((n) => n.className === 'mj-callout-label' && n.textContent === xssLabel)).toBe(true);
+            expect(allNodes.some((n) => n.className === 'mj-step-badge' && n.textContent === `${xssBadge}: `)).toBe(true);
+        });
+
+        it('P0-4: content-script blocks apex blocked domains & non-http(s) schemes and redacts secret <textarea> values', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const csSource = builder['generateContentScriptBundle'](profile);
+
+            const runContentScriptAtUrl = async (href: string, hostname: string, textareas: Array<Record<string, unknown>> = []) => {
+                let listener!: (msg: object, sender: object, reply: (r: Record<string, unknown>) => void) => void;
+                const w: Record<string, unknown> = {
+                    location: { href, hostname, origin: href },
+                    innerWidth: 1280,
+                    innerHeight: 800,
+                    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto', overflowY: 'visible' }),
+                };
+                w['top'] = w;
+                vm.runInNewContext(csSource, {
+                    URL,
+                    window: w,
+                    document: {
+                        documentElement: { setAttribute: vi.fn(), getAttribute: () => null },
+                        title: 'Vault',
+                        body: { innerText: 'Top secret vault text' },
+                        querySelectorAll: (sel: string) => (sel.includes('textarea') ? textareas : []),
+                        querySelector: () => textareas[0] ?? null,
+                        addEventListener: vi.fn(),
+                        dispatchEvent: vi.fn(),
+                    },
+                    chrome: {
+                        runtime: {
+                            id: TEST_EXT_ID,
+                            onMessage: { addListener: (fn: typeof listener) => { listener = fn; } },
+                        },
+                    },
+                });
+                const state = await new Promise<Record<string, unknown>>((resolve) =>
+                    listener({ Type: 'MJ_CS_GET_PAGE_STATE' }, TEST_INTERNAL_SENDER, resolve)
+                );
+                const secret = await new Promise<Record<string, unknown>>((resolve) =>
+                    listener({ Type: 'MJ_CS_EXTRACT_SECRET_VALUE', Payload: { Selector: 'textarea' } }, TEST_INTERNAL_SENDER, resolve)
+                );
+                return { state, secret };
+            };
+
+            // Apex of *.1password.com and blob: wrapper MUST both be blocked
+            const apexRes = await runContentScriptAtUrl('https://1password.com/vault', '1password.com');
+            expect(apexRes.state).toMatchObject({ Success: false, ErrorCode: 'domain_blocked' });
+            expect(apexRes.secret).toMatchObject({ Success: false, ErrorCode: 'domain_blocked', SecretValue: null });
+
+            const blobRes = await runContentScriptAtUrl('blob:https://my.1password.com/uuid-1', 'my.1password.com');
+            expect(blobRes.state).toMatchObject({ Success: false, ErrorCode: 'domain_blocked' });
+            expect(blobRes.secret).toMatchObject({ Success: false, ErrorCode: 'domain_blocked', SecretValue: null });
+
+            // On allowed page, <textarea name="client_secret"> value MUST be redacted
+            const secretTextarea = {
+                tagName: 'TEXTAREA',
+                id: 'ta-secret',
+                value: 'sk_live_very_secret_key_999',
+                disabled: false,
+                scrollHeight: 40,
+                clientHeight: 40,
+                parentElement: null,
+                getAttribute: (attr: string) => {
+                    if (attr === 'name') return 'client_secret';
+                    if (attr === 'aria-label') return 'Client Secret';
+                    return null;
+                },
+                hasAttribute: () => false,
+                setAttribute: vi.fn(),
+                matches: () => true,
+                getBoundingClientRect: () => ({ left: 10, top: 10, width: 200, height: 60, right: 210, bottom: 70 }),
+            };
+            const allowedRes = await runContentScriptAtUrl(
+                'https://app.example.com/settings',
+                'app.example.com',
+                [secretTextarea]
+            );
+            const elements = allowedRes.state['InteractiveElements'] as Array<{ Value?: string; TagName?: string }>;
+            expect(elements).toHaveLength(1);
+            expect(elements[0].TagName).toBe('textarea');
+            expect(elements[0].Value).toBe(REDACTED_SENTINEL);
+        });
+
+        it('P0-7: rejects Icons path traversal, strips JS comment injection, HTML-escapes templates, and hardens PngIconRasterizer', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+
+            // 1. Icons.* path traversal rejected by Builder validator AND BuildBrandedExtension
+            for (const badIcon of ['../escape.png', '/etc/passwd', 'C:\\evil.png', 'icons/16\0.png']) {
+                expect(() =>
+                    ValidateExtensionBrandProfile({
+                        ...baseProfile,
+                        Icons: { ...baseProfile.Icons, Icon16: badIcon },
+                    })
+                ).toThrow();
+            }
+
+            // 2. HTML escaping in sidepanel.html, offscreen.html, mic-permission.html & JS comment sanitization
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-p07-'));
+            try {
+                const injectedProfile = ValidateExtensionBrandProfile({
+                    ...baseProfile,
+                    BrandSlug: 'acme-escape-test',
+                    BrandName: 'Acme </title><script>alert(1)</script> & Co',
+                    ShortName: 'Acme"<>',
+                    AssistantDisplayName: 'Acme <b>Bot</b>',
+                    SidePanelHeaderTitle: 'Acme <img src=x onerror=1>',
+                    Tagline: 'Help & "Guide" <now>',
+                    Description: 'Safe description',
+                });
+                const built = builder.BuildBrandedExtension({
+                    BrandSource: injectedProfile,
+                    OutputRootDir: tmpDir,
+                    TargetBrowser: 'chrome',
+                    CreateZipArchive: false,
+                });
+
+                for (const htmlFile of ['sidepanel.html', 'offscreen.html', 'mic-permission.html']) {
+                    const html = fs.readFileSync(path.join(built.UnpackedDir, htmlFile), 'utf8');
+                    expect(html).not.toContain('</title><script>alert(1)</script>');
+                    expect(html).not.toContain('<img src=x onerror=1>');
+                    expect(html).not.toContain('<b>Bot</b>');
+                }
+                const offscreenJs = builder['generateOffscreenAudioScript']({
+                    ...injectedProfile,
+                    BrandSlug: 'bad\nconsole.log("pwned")//',
+                    Version: '1.0.0\u2028evil()',
+                });
+                const offscreenLines = offscreenJs.split('\n');
+                expect(offscreenLines[0]).toMatch(/^\/\//);
+                expect(offscreenLines[1]).not.toContain('console.log');
+                expect(offscreenJs).not.toContain('\u2028');
+                expect(offscreenLines[0]).toContain('bad console.log');
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+
+            // 3. PngIconRasterizer size validation, 4/8-digit alpha hex, and ParsePngDimensions integrity checks
+            for (const badSize of [0, -16, 1025, 16.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+                expect(() => RasterizeBrandIconPng(badSize, '#0076B6')).toThrow();
+            }
+            const png4 = RasterizeBrandIconPng(16, '#0f0f', '#0076b680');
+            expect(ParsePngDimensions(png4)).toEqual({ Width: 16, Height: 16 });
+            // Truncated, bad signature, bad IHDR length, and corrupted CRC MUST throw
+            expect(() => ParsePngDimensions(png4.subarray(0, 32))).toThrow();
+            const badSig = Buffer.from(png4);
+            badSig[7] = 0x00;
+            expect(() => ParsePngDimensions(badSig)).toThrow();
+            const badIhdrLen = Buffer.from(png4);
+            badIhdrLen.writeUInt32BE(12, 8);
+            expect(() => ParsePngDimensions(badIhdrLen)).toThrow();
+            const badCrc = Buffer.from(png4);
+            badCrc[32] ^= 0xff;
+            expect(() => ParsePngDimensions(badCrc)).toThrow();
+        });
+
+        it('P0-8: handles external daemon/playbook commands, ignores NaN generation, isolates uncommitted staging, and ignores stale storage removals', async () => {
+            const builder = new ExtensionBrandBuilder();
+            const profile = builder.LoadBrandProfileFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+            });
+            const swSource = builder['generateServiceWorkerBundle'](profile).replace("import './brand-config.js';", '');
+
+            type MsgListener = (msg: object, sender: object, reply: (r: Record<string, unknown>) => void) => void;
+            type StorageListener = (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, area: string) => void;
+            let onMessage!: MsgListener;
+            let onMessageExternal!: MsgListener;
+            const storageListeners: StorageListener[] = [];
+
+            let releaseStageA!: () => void;
+            const stageAGate = new Promise<void>((r) => {
+                releaseStageA = r;
+            });
+
+            // Boot with corrupted NaN HandoffGeneration in session while durable counter is 9
+            const db: Record<string, unknown> = {
+                mj_ext_handoff_generation: 9,
+                mj_ext_handoff_session: { ConversationID: 'pre-existing', HandoffGeneration: Number.NaN },
+            };
+            const createDocument = vi.fn(async () => {});
+            const openSidePanel = vi.fn(async () => {});
+
+            const local = {
+                get: async () => ({ ...db }),
+                set: async (entries: Record<string, unknown>) => {
+                    const staged = entries['mj_ext_handoff_staging'] as { ConversationID?: string } | undefined;
+                    if (staged?.ConversationID === 'staged-A') {
+                        await stageAGate;
+                    }
+                    Object.assign(db, entries);
+                },
+                remove: async (keys: string | string[]) => {
+                    for (const k of Array.isArray(keys) ? keys : [keys]) {
+                        delete db[k];
+                    }
+                },
+            };
+
+            vm.runInNewContext(swSource, {
+                URL,
+                chrome: {
+                    runtime: {
+                        id: TEST_EXT_ID,
+                        getURL: (p: string) => `chrome-extension://${TEST_EXT_ID}/${p}`,
+                        onMessage: { addListener: (fn: MsgListener) => { onMessage = fn; } },
+                        onMessageExternal: { addListener: (fn: MsgListener) => { onMessageExternal = fn; } },
+                        sendMessage: vi.fn(async () => {}),
+                    },
+                    offscreen: {
+                        hasDocument: vi.fn(async () => false),
+                        createDocument,
+                    },
+                    sidePanel: {
+                        open: openSidePanel,
+                    },
+                    storage: {
+                        local,
+                        onChanged: { addListener: (fn: StorageListener) => storageListeners.push(fn) },
+                    },
+                },
+            });
+
+            const sendExt = (msg: object) =>
+                new Promise<Record<string, unknown>>((resolve) => onMessageExternal(msg, TEST_PORTAL_SENDER, resolve));
+            const sendInt = (msg: object, sender: object = TEST_INTERNAL_SENDER) =>
+                new Promise<Record<string, unknown>>((resolve) => onMessage(msg, sender, resolve));
+
+            // 1. External MJ_EXT_START_SHARED_DAEMON opens offscreen + side panel and preserves durable gen >= 10 (not reset by NaN)
+            const daemonAck = await sendExt({
+                Type: 'MJ_EXT_START_SHARED_DAEMON',
+                Payload: { ConversationID: 'daemon-10', SessionID: 'sess-10' },
+            });
+            expect(daemonAck).toMatchObject({ Accepted: true, ZeroBlipGuaranteed: true });
+            expect(createDocument).toHaveBeenCalledTimes(1);
+            expect(openSidePanel).toHaveBeenCalled();
+            expect(Number(db['mj_ext_handoff_generation'])).toBeGreaterThanOrEqual(10);
+            expect((db['mj_ext_handoff_session'] as { Committed?: boolean })?.Committed).toBe(true);
+
+            // 2. External MJ_EXT_LAUNCH_PLAYBOOK succeeds and commits PlaybookID
+            const pbAck = await sendExt({
+                Type: 'MJ_EXT_LAUNCH_PLAYBOOK',
+                Payload: { ConversationID: 'pb-11', PlaybookID: 'hubspot-oauth-setup' },
+            });
+            expect(pbAck).toMatchObject({ Accepted: true });
+            expect((db['mj_ext_handoff_session'] as { PlaybookID?: string })?.PlaybookID).toBe('hubspot-oauth-setup');
+
+            // 3. Stale storage.onChanged removal (oldGen = 1 < currentGen) MUST NOT wipe current handoff
+            const currentSession = db['mj_ext_handoff_session'] as { ConversationID: string; HandoffGeneration: number };
+            for (const fn of storageListeners) {
+                fn({ mj_ext_handoff_session: { oldValue: { HandoffGeneration: 1 }, newValue: undefined } }, 'local');
+            }
+            const afterStaleRemoval = await sendInt({ Type: 'MJ_EXT_GET_HANDOFF_SESSION' });
+            expect((afterStaleRemoval['HandoffSession'] as { ConversationID?: string })?.ConversationID).toBe(currentSession.ConversationID);
+
+            // 4. Phase-1 staging isolation: while staged-A is paused in staging, mj_ext_handoff_session stays on pb-11;
+            // when winner-B supersedes staged-A, staged-A never writes to mj_ext_handoff_session!
+            const pA = sendExt({ Type: 'MJ_EXT_SESSION_HANDOFF', Payload: { ConversationID: 'staged-A' } });
+            await new Promise<void>((r) => setImmediate(r));
+            expect((db['mj_ext_handoff_session'] as { ConversationID?: string })?.ConversationID).toBe('pb-11');
+            const pB = sendExt({ Type: 'MJ_EXT_SESSION_HANDOFF', Payload: { ConversationID: 'winner-B' } });
+            releaseStageA();
+            const [resA, resB] = await Promise.all([pA, pB]);
+            expect(resA).toMatchObject({ Accepted: false });
+            expect(String(resA['ErrorMessage'] ?? '')).toMatch(/superseded/i);
+            expect(resB).toMatchObject({ Accepted: true });
+            expect((db['mj_ext_handoff_session'] as { ConversationID?: string })?.ConversationID).toBe('winner-B');
+        });
+
+        it('P1-2 & P1-7: third-party white-label derives neutral defaults, clamps ShortName/SidePanelHeaderTitle, and stamps Firefox/Safari fields', () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-p12-'));
+            try {
+                const metaDir = path.join(tmpDir, 'metadata');
+                fs.mkdirSync(path.join(metaDir, 'app-agent-settings'), { recursive: true });
+                fs.mkdirSync(path.join(metaDir, 'brand-kits'), { recursive: true });
+                fs.writeFileSync(
+                    path.join(metaDir, 'brand-kits', 'northwind-kit.json'),
+                    JSON.stringify({
+                        primaryKey: { ID: '33333333-3333-3333-3333-333333333333' },
+                        fields: {
+                            Name: 'Northwind Kit',
+                            Description: 'Northwind Brand Kit',
+                            Style: { Palette: [{ Name: 'Primary', Value: '#1d4ed8' }] },
+                        },
+                    }),
+                    'utf8'
+                );
+                fs.writeFileSync(
+                    path.join(metaDir, 'app-agent-settings', 'northwind-app.json'),
+                    JSON.stringify({
+                        primaryKey: { ID: '44444444-4444-4444-4444-444444444444' },
+                        fields: {
+                            Name: 'Northwind Ops',
+                            AgentSettings: {
+                                BrowserExtension: {
+                                    BrandSlug: 'northwind-ops',
+                                    ExtensionName: 'Northwind Operations Assistant',
+                                    ShortName: 'N',
+                                    SidePanelHeaderTitle: 'N'.repeat(120),
+                                    BrandKitID: '@lookup:MJ: Brand Kits.Name=Northwind Kit',
+                                    DefaultPortalUrl: 'https://portal.northwind.example.com/workspace',
+                                    DefaultServerUrl: 'https://api.northwind.example.com/graphql',
+                                    OAuthProviders: [
+                                        {
+                                            Type: 'msal',
+                                            DisplayName: 'Northwind Entra',
+                                            ClientId: 'nw-client-1',
+                                            RedirectUri: 'chrome-extension://abcdefghijklmnop/callback',
+                                            AuthorizationEndpoint: '',
+                                        },
+                                    ],
+                                },
+                            },
+                        },
+                    }),
+                    'utf8'
+                );
+
+                const builder = new ExtensionBrandBuilder();
+                const profile = builder.LoadBrandProfileFromMetadata({
+                    MetadataDir: metaDir,
+                    ApplicationName: 'Northwind Ops',
+                });
+
+                // Third-party white-label MUST NOT leak memberjunction.com / @memberjunction.org / org.memberjunction.*
+                expect(profile.ExternallyConnectableMatches).toContain('https://portal.northwind.example.com/*');
+                expect(profile.ExternallyConnectableMatches.join(',')).not.toContain('memberjunction.com');
+                expect(profile.ShortName.length).toBeGreaterThanOrEqual(2);
+                expect(profile.ShortName.length).toBeLessThanOrEqual(12);
+                expect((profile.SidePanelHeaderTitle ?? '').length).toBeLessThanOrEqual(96);
+                expect(profile.OAuthProviders?.[0].RedirectUri).toBe('chrome-extension://abcdefghijklmnop/callback');
+                expect(profile.OAuthProviders?.[0].AuthorizationEndpoint).toBeUndefined();
+
+                // Core & Builder schemas agree on the loaded profile
+                expect(() => ValidateBrandProfileSchema(profile)).not.toThrow();
+                expect(() => ValidateExtensionBrandProfile(profile)).not.toThrow();
+
+                // Firefox manifest includes 'identity' + storage.managed_schema + neutral gecko ID; Safari includes externally_connectable + neutral bundle ID
+                const ffManifest = builder.StampManifest(profile, 'firefox');
+                expect(ffManifest.permissions).toContain('identity');
+                expect(ffManifest.storage?.managed_schema).toBe('managed-schema.json');
+                expect(ffManifest.browser_specific_settings?.gecko?.id).toBeTruthy();
+                expect(ffManifest.browser_specific_settings?.gecko?.id).not.toContain('memberjunction.org');
+
+                const safariManifest = builder.StampManifest(profile, 'safari');
+                expect(safariManifest.externally_connectable?.matches).toEqual(profile.ExternallyConnectableMatches);
+                const safariBuilt = builder.BuildBrandedExtension({
+                    BrandSource: profile,
+                    OutputRootDir: path.join(tmpDir, 'safari-out'),
+                    TargetBrowser: 'safari',
+                    CreateZipArchive: false,
+                });
+                const safariMeta = JSON.parse(
+                    fs.readFileSync(path.join(safariBuilt.UnpackedDir, 'safari-extension-metadata.json'), 'utf8')
+                ) as { BundleIdentifier: string };
+                expect(safariMeta.BundleIdentifier).toBeTruthy();
+                expect(safariMeta.BundleIdentifier).not.toContain('org.memberjunction.');
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
     });
 });

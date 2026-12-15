@@ -733,7 +733,7 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                                         Type: 'MJ_EXT_HOST_SYNC',
                                         Payload: { ConversationID: convId, RunPrivacyMode: 'EphemeralPayload' },
                                     },
-                                    {},
+                                    { id: 'test', url: 'chrome-extension://test/sidepanel.html' },
                                     resolve
                                 );
                             }
@@ -792,13 +792,14 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                                         },
                                     }),
                                 set: async (items: Record<string, { ConversationID?: string }>) => {
+                                    if (items['mj_ext_handoff_staging']?.ConversationID === 'conv-superseded-A') {
+                                        await firstWriteGate;
+                                        return;
+                                    }
                                     if (!('mj_ext_handoff_session' in items)) {
                                         return;
                                     }
                                     const convId = items['mj_ext_handoff_session']?.ConversationID ?? '';
-                                    if (convId === 'conv-superseded-A') {
-                                        await firstWriteGate;
-                                    }
                                     persistedIds.push(convId);
                                     observedStorageChanges.push(convId);
                                     for (const cb of storageListeners) {
@@ -820,13 +821,14 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                             onUpdated: { addListener: () => {} },
                         },
                         runtime: {
+                            id: 'test',
                             getURL: (p: string) => `chrome-extension://test/${p}`,
                             sendMessage: async (msg: { Type?: string; Payload?: { ConversationID?: string } }) => {
                                 if (msg.Type === 'MJ_EXT_HANDOFF_COMMITTED' && msg.Payload?.ConversationID) {
                                     observedPanelHandoffs.push(msg.Payload.ConversationID);
                                 }
                                 for (const fn of runtimeListeners) {
-                                    fn(msg, {}, () => {});
+                                    fn(msg, { id: 'test', url: 'chrome-extension://test/service-worker.js' }, () => {});
                                 }
                             },
                             onMessage: {
@@ -880,7 +882,7 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
                 expect(history.ackA).toMatchObject({ Accepted: false, Superseded: true });
                 expect(history.ackB).toMatchObject({ Accepted: false, Superseded: true });
                 expect(history.ackC).toMatchObject({ Accepted: true });
-                expect(history.persistedIds).toEqual(['conv-superseded-A', 'conv-winner-C']);
+                expect(history.persistedIds).toEqual(['conv-winner-C']);
                 expect(history.observedPanelHandoffs).toEqual(['conv-winner-C']);
                 expect(history.observedPanelFetchedConvs).toEqual(['conv-winner-C']);
             } finally {

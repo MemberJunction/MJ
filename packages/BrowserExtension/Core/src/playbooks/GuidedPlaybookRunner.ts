@@ -102,6 +102,24 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
     }
 
     /**
+     * Resolves a registered playbook and step for pre-act supervision metadata enrichment.
+     */
+    public ResolveStepMetadata(
+        playbookId: string,
+        stepId: string
+    ): { Playbook: BrowserPlaybookDefinition; Step: BrowserPlaybookStep } | null {
+        const playbook = this.playbooks.get(playbookId);
+        if (!playbook) {
+            return null;
+        }
+        const step = playbook.Steps.find((s) => s.StepId === stepId);
+        if (!step) {
+            return null;
+        }
+        return { Playbook: playbook, Step: step };
+    }
+
+    /**
      * Executes a single playbook step by `playbookId` and `stepId` (implementing {@link IPlaybookStepExecutor}).
      */
     public async ExecuteStepById(
@@ -159,9 +177,31 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
             };
         }
 
-        // Enforce Pre-Execution Confirmation Gate on DOM-mutating steps
-        if (this.requiresConfirmation(step.Kind) && !this.autoApproveDomMutations && this.confirmationGate) {
-            const approved = await this.confirmationGate(playbook, step);
+        // Enforce Pre-Execution Confirmation Gate on DOM-mutating steps, secret capture steps,
+        // and any step explicitly declaring RequiresConfirmationGate: true. Fail closed when
+        // confirmation is required and no ConfirmationGate callback is configured.
+        const mustConfirm = this.requiresConfirmation(step);
+        const canAutoApprove =
+            this.autoApproveDomMutations &&
+            step.RequiresConfirmationGate !== true &&
+            step.Kind !== 'CopySecretToMJVault';
+        if (mustConfirm && !canAutoApprove) {
+            if (!this.confirmationGate) {
+                return {
+                    StepId: step.StepId,
+                    Kind: step.Kind,
+                    Success: false,
+                    BackendUsed: 'content-script',
+                    EscalatedToDebugger: false,
+                    ErrorMessage: `Confirmation gate is required for step "${step.Title}" (${step.Kind}), but no ConfirmationGate callback is configured.`,
+                };
+            }
+            let approved = false;
+            try {
+                approved = (await this.confirmationGate(playbook, step)) === true;
+            } catch {
+                approved = false;
+            }
             if (!approved) {
                 return {
                     StepId: step.StepId,
@@ -305,6 +345,7 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
                     SourceSelector: step.TargetSelector ?? '',
                     VaultCredentialName: step.VaultCredentialName ?? playbook.Name,
                     VaultTargetFieldName: step.VaultTargetFieldName ?? 'ClientSecret',
+                    ExecutionGuard: executionGuard,
                 });
                 return {
                     StepId: step.StepId,
@@ -330,7 +371,15 @@ export class GuidedPlaybookRunner implements IPlaybookStepExecutor {
         }
     }
 
-    private requiresConfirmation(kind: BrowserPlaybookStep['Kind']): boolean {
-        return kind === 'ClickElement' || kind === 'FillInput' || kind === 'Navigate';
+    private requiresConfirmation(step: BrowserPlaybookStep): boolean {
+        if (step.RequiresConfirmationGate === true) {
+            return true;
+        }
+        return (
+            step.Kind === 'ClickElement' ||
+            step.Kind === 'FillInput' ||
+            step.Kind === 'Navigate' ||
+            step.Kind === 'CopySecretToMJVault'
+        );
     }
 }

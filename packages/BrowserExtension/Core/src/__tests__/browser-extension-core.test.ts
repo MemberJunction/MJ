@@ -22,16 +22,20 @@ import {
     InPageContentScriptExecutor,
     LinkedInPageExtractor,
     LoadLocalBrowserChannel,
+    LOCAL_BROWSER_CHANNEL_DESCRIPTOR,
     LocalBrowserChannel,
+    MatchesExternallyConnectable,
     MJMetadataPersistenceAdapter,
     MJRunViewBatchAdapter,
     ModelBlindSecretVaultPipe,
     REDACTED_SENTINEL,
+    REFERENCE_BROWSER_PLAYBOOKS,
     RuntimeBrandKitHydrator,
     SensitivePageGuard,
     StandardPageExtractor,
     SupportPermissionLadder,
     ValidateBrandProfileSchema,
+    type BrowserInteractiveElement,
     type BrowserPageStateSnapshot,
     type DomainPolicyProviderContext,
     type EnterpriseManagedPolicy,
@@ -632,7 +636,7 @@ describe('@memberjunction/browser-extension-core', () => {
                                 TotalRowCount: 1,
                                 Results: [
                                     {
-                                        ID: 'caliber-1',
+                                        ID: 'assessment-1',
                                         AssessmentType: 'Executive Leadership Profile',
                                         SummaryLevel: 'High Readiness',
                                         OverallScore: '94',
@@ -646,7 +650,7 @@ describe('@memberjunction/browser-extension-core', () => {
                                 TotalRowCount: 1,
                                 Results: [
                                     {
-                                        ID: 'betty-mem-1',
+                                        ID: 'portal-mem-1',
                                         MembershipTier: 'Fellow Member',
                                         ChapterName: 'Midwest Technology Chapter',
                                         Status: 'Current',
@@ -705,11 +709,11 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(match.Anchor.EntityName).toBe('People');
             expect(match.Anchor.RecordDisplayName).toBe('Jane Doe');
 
-            // Verify cross-app facets (ATS, Caliber, Tasks, Betty Memberships & Events)
+            // Verify cross-app facets (ATS, Assessments, Tasks, Portal Memberships & Events)
             const facetTitles = match.Facets.map((f) => f.HeaderTitle);
             expect(facetTitles).toContain('ATS Job Applications');
-            expect(facetTitles).toContain('Caliber Assessments');
-            expect(facetTitles).toContain('Association Memberships');
+            expect(facetTitles).toContain('Assessments');
+            expect(facetTitles).toContain('Portal Memberships');
 
             // Verify Page-to-Entity field diffs: Title changed from "Director of Engineering" -> "SVP of Engineering"
             const titleDiff = match.FieldDiffs.find((d) => d.FieldName === 'Title');
@@ -833,10 +837,22 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(vaultedPlaintext).toBe('hs-live-secret-998877665544');
             expect(JSON.stringify(vaultResult)).not.toContain('hs-live-secret-998877665544');
 
-            // Verify GuidedPlaybookRunner executes CopySecretToMJVault step
+            // Verify GuidedPlaybookRunner fails closed when ConfirmationGate is absent, and succeeds when confirmed
+            const runnerWithoutGate = new GuidedPlaybookRunner({
+                Adapter: adapter,
+                SecretVaultPipe: secretPipe,
+            });
+            const deniedOutcome = await runnerWithoutGate.ExecuteStepById(
+                HUBSPOT_OAUTH_PLAYBOOK.Id,
+                'hubspot-step-6-vault-client-secret'
+            );
+            expect(deniedOutcome.Success).toBe(false);
+            expect(deniedOutcome.ErrorMessage).toContain('ConfirmationGate');
+
             const runner = new GuidedPlaybookRunner({
                 Adapter: adapter,
                 SecretVaultPipe: secretPipe,
+                ConfirmationGate: async () => true,
             });
             const stepOutcome = await runner.ExecuteStepById(
                 HUBSPOT_OAUTH_PLAYBOOK.Id,
@@ -851,18 +867,18 @@ describe('@memberjunction/browser-extension-core', () => {
     describe('RuntimeBrandKitHydrator (@memberjunction/theme-engine integration)', () => {
         it('derives --mj-* token stylesheets and injects <style> into document', () => {
             const hydrator = new RuntimeBrandKitHydrator();
-            const bettyProfile: ExtensionBrandProfile = {
-                BrandSlug: 'betty',
-                BrandName: 'Betty — Association Intelligence Sidekick',
-                ShortName: 'Betty',
+            const acmeProfile: ExtensionBrandProfile = {
+                BrandSlug: 'acme-assist',
+                BrandName: 'Acme Assist — Workspace Sidekick',
+                ShortName: 'AcmeAssist',
                 Version: '6.2.0',
-                Description: 'Association intelligence companion',
-                AssistantDisplayName: 'Betty',
-                Tagline: 'Association & Community Intelligence',
+                Description: 'Workspace intelligence companion',
+                AssistantDisplayName: 'Acme Assist',
+                Tagline: 'Workspace & Community Intelligence',
                 DefaultControlBackend: 'content-script',
                 IncludeDebuggerPermission: false,
                 HostPermissions: ['<all_urls>'],
-                ExternallyConnectableMatches: ['https://*.memberjunction.com/*'],
+                ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
                 BlockedDomains: [],
                 ThemeSeeds: {
                     primary: '#7c3aed',
@@ -878,14 +894,14 @@ describe('@memberjunction/browser-extension-core', () => {
                 },
             };
 
-            const theme = hydrator.HydrateFromBrandProfile(bettyProfile);
-            expect(theme.BrandSlug).toBe('betty');
+            const theme = hydrator.HydrateFromBrandProfile(acmeProfile);
+            expect(theme.BrandSlug).toBe('acme-assist');
             expect(theme.StylesheetCss).toContain('--mj-brand-primary');
-            expect(theme.StylesheetCss).toContain('[data-theme-overlay="betty"]');
+            expect(theme.StylesheetCss).toContain('[data-theme-overlay="acme-assist"]');
 
             const styleEl = hydrator.ApplyThemeToDocument(document, theme);
             expect(styleEl.id).toBe('mj-extension-brand-theme');
-            expect(document.documentElement.getAttribute('data-theme-overlay')).toBe('betty');
+            expect(document.documentElement.getAttribute('data-theme-overlay')).toBe('acme-assist');
         });
     });
 
@@ -2287,6 +2303,732 @@ describe('@memberjunction/browser-extension-core', () => {
                 loadedUserSpy.mockRestore();
                 store.InvalidateSession();
             }
+        });
+    });
+
+    describe('Slice 2 Adversarial Review Pass A Regressions (P0-1, P0-4, P0-7, P0-8, P1-2, P1-4, P1-5, P1-7, P1-8)', () => {
+        it('P0-1: MatchesExternallyConnectable enforces schemes, wildcard subdomains, localhost ports, and rejects arbitrary origins', () => {
+            const patterns = ['https://*.example.com/*', 'http://localhost:*/*', 'https://portal.acme.org/app/*'];
+            expect(MatchesExternallyConnectable('https://app.example.com/dashboard', patterns)).toBe(true);
+            expect(MatchesExternallyConnectable('https://example.com/', patterns)).toBe(true);
+            expect(MatchesExternallyConnectable('http://localhost:4201/chat', patterns)).toBe(true);
+            expect(MatchesExternallyConnectable('https://portal.acme.org/app/home', patterns)).toBe(true);
+
+            // Reject arbitrary origins, scheme downgrades, lookalike suffixes, and wildcard-all patterns
+            expect(MatchesExternallyConnectable('https://evil.example/steal', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('https://evil-example.com/', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('https://example.com.evil.org/', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('http://app.example.com/', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('https://portal.acme.org/other', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('javascript:alert(1)', patterns)).toBe(false);
+            expect(MatchesExternallyConnectable('https://evil.example/', ['<all_urls>', '*://*/*'])).toBe(false);
+        });
+
+        it('P0-4: SensitivePageGuard blocks apex domains and non-http(s) schemes, and SanitizePageSnapshot redacts unlabeled password/CC/OTP/textarea inputs', () => {
+            const guard = new SensitivePageGuard();
+            // Apex domains matched by *.1password.com & *.bitwarden.com
+            expect(guard.IsDomainBlocked('https://1password.com/signin')).toBe(true);
+            expect(guard.IsDomainBlocked('https://bitwarden.com/')).toBe(true);
+            // Non-http(s) schemes fail closed
+            expect(guard.IsDomainBlocked('blob:https://my.1password.com/550e8400-e29b-41d4')).toBe(true);
+            expect(guard.IsDomainBlocked('view-source:https://en.wikipedia.org/wiki/Main_Page')).toBe(true);
+            expect(guard.IsDomainBlocked('file:///etc/passwd')).toBe(true);
+            expect(guard.IsDomainBlocked('javascript:alert(1)')).toBe(true);
+            expect(guard.IsDomainBlocked('data:text/html,<h1>phish</h1>')).toBe(true);
+            expect(guard.IsDomainBlocked('https://en.wikipedia.org/wiki/Main_Page')).toBe(false);
+
+            // Unlabeled password, cc-number, one-time-code, and textarea secret fields MUST be redacted
+            const unlabeledPwd: BrowserInteractiveElement = {
+                Index: 0,
+                Role: 'textbox',
+                Name: 'Enter value',
+                Selector: 'xpath=/html/body/input[1]',
+                Value: 'MySuperSecretPassword!',
+                TagName: 'input',
+                InputType: 'password',
+            };
+            const unlabeledCc: BrowserInteractiveElement = {
+                Index: 1,
+                Role: 'textbox',
+                Name: 'Field 2',
+                Selector: 'xpath=/html/body/input[2]',
+                Value: '4111-1111-1111-1111',
+                TagName: 'input',
+                InputType: 'text',
+                Autocomplete: 'cc-number',
+            };
+            const unlabeledOtp: BrowserInteractiveElement = {
+                Index: 2,
+                Role: 'textbox',
+                Name: 'Enter code',
+                Selector: 'xpath=/html/body/input[3]',
+                Value: '654321',
+                TagName: 'input',
+                InputType: 'text',
+                Autocomplete: 'one-time-code',
+            };
+            const secretTextarea: BrowserInteractiveElement = {
+                Index: 3,
+                Role: 'textbox',
+                Name: 'Notes',
+                Selector: 'xpath=/html/body/textarea[1]',
+                Value: '-----BEGIN PRIVATE KEY-----',
+                TagName: 'textarea',
+                ElementName: 'private_key',
+            };
+
+            const sanitized = guard.SanitizePageSnapshot({
+                Url: 'https://portal.example.com/settings',
+                Title: 'Settings',
+                Hostname: 'portal.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [unlabeledPwd, unlabeledCc, unlabeledOtp, secretTextarea],
+                VisibleTextExcerpt: 'Settings page',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+
+            expect(sanitized.InteractiveElements.map((e) => e.Value)).toEqual([
+                REDACTED_SENTINEL,
+                REDACTED_SENTINEL,
+                REDACTED_SENTINEL,
+                REDACTED_SENTINEL,
+            ]);
+        });
+
+        it('P0-4: ContentScriptBrowserAdapter and ChromeDebuggerBrowserAdapter reject unsafe navigation schemes and block screenshots on blocked/Auth screens', async () => {
+            const unsafeUrls = [
+                'javascript:alert(1)',
+                'data:text/html,<script>alert(1)</script>',
+                'file:///etc/passwd',
+                'blob:https://example.com/123',
+            ];
+            let currentSnapshot: BrowserPageStateSnapshot = {
+                Url: 'https://1password.com/vault',
+                Title: 'Vault',
+                Hostname: '1password.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Vault items',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            const navCalls: string[] = [];
+            const captureCalls = vi.fn(async () => 'BASE64_SECRET_PIXELS');
+            const csAdapter = new ContentScriptBrowserAdapter({
+                DomBridge: {
+                    GetPageState: async () => currentSnapshot,
+                    ClickElement: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    FillInput: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    Scroll: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    HighlightElement: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    ClearHighlights: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    WaitForUserAction: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    ExtractSecretValue: async () => null,
+                },
+                NavigateTab: async (u) => {
+                    navCalls.push(u);
+                },
+                CaptureVisibleTab: captureCalls,
+            });
+
+            for (const badUrl of unsafeUrls) {
+                const res = await csAdapter.Navigate(badUrl);
+                expect(res.Success).toBe(false);
+                expect(res.ErrorCode).toBe('unsafe_url_scheme');
+            }
+            expect(navCalls).toHaveLength(0);
+
+            // Blocked domain screenshot refused
+            const blockedShot = await csAdapter.CaptureScreenshot();
+            expect(blockedShot.Success).toBe(false);
+            expect(blockedShot.ErrorCode).toBe('domain_blocked');
+            expect(captureCalls).not.toHaveBeenCalled();
+
+            // Auth/MFA screen screenshot refused
+            currentSnapshot = {
+                ...currentSnapshot,
+                Url: 'https://app.example.com/mfa',
+                Hostname: 'app.example.com',
+                IsAuthOrMfaScreen: true,
+            };
+            const mfaShot = await csAdapter.CaptureScreenshot();
+            expect(mfaShot.Success).toBe(false);
+            expect(mfaShot.ErrorCode).toBe('auth_screen_paused');
+            expect(captureCalls).not.toHaveBeenCalled();
+
+            // CDP adapter also rejects unsafe URL schemes
+            const cdpCalls: string[] = [];
+            const cdpAdapter = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: {
+                    Attach: async () => {},
+                    Detach: async () => {},
+                    IsAttached: () => false,
+                    SendCommand: async <TResult>(_tabId: number, method: string): Promise<TResult> => {
+                        cdpCalls.push(method);
+                        return {} as TResult;
+                    },
+                },
+                GetActiveTabId: async () => 1,
+                DebuggerIdleDetachMs: 0,
+            });
+            for (const badUrl of unsafeUrls) {
+                const res = await cdpAdapter.Navigate(badUrl);
+                expect(res.Success).toBe(false);
+                expect(res.ErrorCode).toBe('unsafe_url_scheme');
+            }
+            expect(cdpCalls).toHaveLength(0);
+        });
+
+        it('P0-4 & P1-5: LocalBrowserChannel suppresses Auth/MFA text & frames, fails closed on non-boolean/throwing supervisor hooks, and blocks/enriches RunPlaybookStep', async () => {
+            let activeSnapshot: BrowserPageStateSnapshot = {
+                Url: 'https://app.example.com/mfa-verify',
+                Title: 'Verify Your Identity',
+                Hostname: 'app.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'TOTP Recovery Seed: ALPHA-BRAVO-CHARLIE-9999',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: true,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            const channel = new LocalBrowserChannel();
+            const adapter = {
+                BackendMode: 'content-script' as const,
+                Navigate: vi.fn(async (url: string) => ({
+                    Success: true,
+                    BackendUsed: 'content-script' as const,
+                    EscalatedToDebugger: false,
+                    Data: { Url: url },
+                })),
+                GetPageState: vi.fn(async () => ({
+                    Success: true,
+                    BackendUsed: 'content-script' as const,
+                    EscalatedToDebugger: false,
+                    Data: activeSnapshot,
+                })),
+                ClickElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { Healed: false } })),
+                FillInput: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { Healed: false } })),
+                Scroll: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { ScrollX: 0, ScrollY: 0 } })),
+                HighlightElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { HighlightId: 'h1' } })),
+                ClearHighlights: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { ClearedCount: 1 } })),
+                WaitForUserAction: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { Completed: true, TriggeredBy: 'click' } })),
+                CaptureScreenshot: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { Base64Jpeg: 'RAW_MFA_FRAME' } })),
+                DetachDebugger: vi.fn(async () => {}),
+            };
+            channel.SetAdapter(adapter);
+            channel.ApplyExposure({ Policy: 'pixels', User: 'pixels' });
+            await channel.UpdatePageSnapshot(activeSnapshot);
+
+            // 1. GetPageText suppresses VisibleTextExcerpt on Auth/MFA screen
+            const textRes = await channel.ApplyVerb('GetPageText', {}, 'agent');
+            expect(textRes.Success).toBe(true);
+            expect((textRes.Result as Record<string, unknown>)['text']).toBe('');
+            expect(JSON.stringify(textRes)).not.toContain('ALPHA-BRAVO-CHARLIE-9999');
+
+            // 2. GetLatestFrame pauses live frame streaming on Auth/MFA screen
+            expect(await channel.GetLatestFrame()).toBeNull();
+            expect(adapter.CaptureScreenshot).not.toHaveBeenCalled();
+
+            // 3. RunPlaybookStep is paused for agent on Auth/MFA screens AND enriches PreActSupervisorHook with step metadata
+            const runner = new GuidedPlaybookRunner({
+                Adapter: adapter,
+                Playbooks: [
+                    {
+                        Id: 'pb-nav',
+                        Name: 'Admin Playbook',
+                        Description: 'Navigates to admin portal',
+                        Steps: [
+                            {
+                                StepId: 'step-nav-1',
+                                Title: 'Go to external target',
+                                Instruction: 'Open target',
+                                Kind: 'Navigate',
+                                NavigateUrl: 'https://admin.target.example.org/setup',
+                            },
+                            {
+                                StepId: 'step-fill-2',
+                                Title: 'Fill config',
+                                Instruction: 'Fill input',
+                                Kind: 'FillInput',
+                                TargetSelector: '#api-endpoint',
+                                InputValue: 'https://api.example.org',
+                            },
+                        ],
+                    },
+                ],
+                ConfirmationGate: async () => true,
+            });
+            channel.SetPlaybookExecutor(runner);
+
+            const seenSupervisorContexts: Array<Record<string, unknown>> = [];
+            channel.SetPreActSupervisorHook((ctx) => {
+                seenSupervisorContexts.push(ctx.SanitizedMetadata as Record<string, unknown>);
+                return { Allow: true };
+            });
+
+            const blockedOnMfa = await channel.ApplyVerb(
+                'RunPlaybookStep',
+                { playbookId: 'pb-nav', stepId: 'step-nav-1' },
+                'agent'
+            );
+            expect(blockedOnMfa.Success).toBe(false);
+            expect(blockedOnMfa.ErrorCode).toBe('auth_screen_paused');
+            expect(seenSupervisorContexts[0]).toMatchObject({
+                TargetUrlHostname: 'admin.target.example.org',
+                ActionKind: 'Navigate',
+            });
+
+            // Switch to non-MFA page and verify FillInput step exposes HasSelector & HasInputValue to supervisor
+            activeSnapshot = {
+                ...activeSnapshot,
+                Url: 'https://app.example.com/dashboard',
+                Title: 'Dashboard',
+                IsAuthOrMfaScreen: false,
+            };
+            await channel.UpdatePageSnapshot(activeSnapshot);
+            const fillStepRes = await channel.ApplyVerb(
+                'RunPlaybookStep',
+                { playbookId: 'pb-nav', stepId: 'step-fill-2' },
+                'agent'
+            );
+            expect(fillStepRes.Success).toBe(true);
+            expect(seenSupervisorContexts[1]).toMatchObject({
+                ActionKind: 'FillInput',
+                HasSelector: true,
+                HasInputValue: true,
+            });
+
+            // 4. EvaluatePreActPolicy rejects truthy non-boolean Allow and catches thrown supervisor errors (fail-closed)
+            channel.SetPreActSupervisorHook(() => ({ Allow: 'yes' as unknown as boolean }));
+            const nonBoolRes = await channel.EvaluatePreActPolicy('ClickElement', { selector: '#ok' }, 'agent');
+            expect(nonBoolRes).not.toBeNull();
+            expect(nonBoolRes?.Success).toBe(false);
+            expect(nonBoolRes?.ErrorCode).toBe('supervisor_denied');
+
+            channel.SetPreActSupervisorHook(() => {
+                throw new Error('supervisor backend crashed');
+            });
+            const thrownRes = await channel.EvaluatePreActPolicy('ClickElement', { selector: '#ok' }, 'agent');
+            expect(thrownRes).not.toBeNull();
+            expect(thrownRes?.Success).toBe(false);
+            expect(thrownRes?.ErrorCode).toBe('supervisor_error');
+        });
+
+        it('P1-5: GuidedPlaybookRunner honors RequiresConfirmationGate and ModelBlindSecretVaultPipe enforces ExecutionGuard & SensitivePageGuard', async () => {
+            const writeSpy = vi.fn(async () => ({ Success: true, CredentialID: 'cred-1' }));
+            const blockedVaultPipe = new ModelBlindSecretVaultPipe({
+                DomBridge: {
+                    GetPageState: async () => ({
+                        Url: 'https://my.1password.com/vault/item',
+                        Title: '1Password',
+                        Hostname: 'my.1password.com',
+                        ViewportWidth: 1280,
+                        ViewportHeight: 720,
+                        InteractiveElements: [],
+                        VisibleTextExcerpt: '',
+                        OpenGraph: {},
+                        SchemaOrgEntities: [],
+                        MetaTags: {},
+                        CapturedSignals: {},
+                        IsAuthOrMfaScreen: false,
+                        ActiveBackend: 'content-script',
+                        CapturedAtIso: new Date().toISOString(),
+                    }),
+                    ClickElement: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    FillInput: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    Scroll: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    HighlightElement: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    ClearHighlights: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    WaitForUserAction: async () => ({ Success: true, BackendUsed: 'content-script', EscalatedToDebugger: false }),
+                    ExtractSecretValue: async () => 'vault-secret-should-not-read',
+                },
+                VaultWriter: { WriteSecretToVault: writeSpy },
+            });
+
+            // SensitivePageGuard blocks extraction on 1password.com
+            const blockedRes = await blockedVaultPipe.CopySecretToMJVault({
+                SourceSelector: '#secret',
+                VaultCredentialName: 'Test',
+                VaultTargetFieldName: 'ClientSecret',
+            });
+            expect(blockedRes.Success).toBe(false);
+            expect(writeSpy).not.toHaveBeenCalled();
+
+            // ExecutionGuard blocks superseded extraction
+            const cancelledRes = await blockedVaultPipe.CopySecretToMJVault({
+                SourceSelector: '#secret',
+                VaultCredentialName: 'Test',
+                VaultTargetFieldName: 'ClientSecret',
+                ExecutionGuard: { IsCancelled: () => true },
+            });
+            expect(cancelledRes.Success).toBe(false);
+            expect(writeSpy).not.toHaveBeenCalled();
+
+            // Explicit RequiresConfirmationGate: true on HighlightElement cannot be bypassed even when AutoApproveDomMutations is true
+            const mockAdapter = {
+                BackendMode: 'content-script' as const,
+                Navigate: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                GetPageState: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                ClickElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                FillInput: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                Scroll: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                HighlightElement: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false, Data: { HighlightId: 'h1' } })),
+                ClearHighlights: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                WaitForUserAction: vi.fn(async () => ({ Success: true, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                CaptureScreenshot: vi.fn(async () => ({ Success: false, BackendUsed: 'content-script' as const, EscalatedToDebugger: false })),
+                DetachDebugger: vi.fn(async () => {}),
+            };
+            const runner = new GuidedPlaybookRunner({
+                Adapter: mockAdapter,
+                AutoApproveDomMutations: true,
+                Playbooks: [
+                    {
+                        Id: 'pb-confirm',
+                        Name: 'Confirm Test',
+                        Description: 'Tests explicit gate',
+                        Steps: [
+                            {
+                                StepId: 's1',
+                                Title: 'Gated Highlight',
+                                Instruction: 'Confirm first',
+                                Kind: 'HighlightElement',
+                                TargetSelector: '#btn',
+                                RequiresConfirmationGate: true,
+                            },
+                        ],
+                    },
+                ],
+            });
+            const gateDenied = await runner.ExecuteStepById('pb-confirm', 's1');
+            expect(gateDenied.Success).toBe(false);
+            expect(mockAdapter.HighlightElement).not.toHaveBeenCalled();
+        });
+
+        it('P0-8: ChromeDebuggerBrowserAdapter isolates per-tab refcounted sessions, detaches previous tab on switch, scopes lastElements, and resolves DOM.getBoxModel for pierced nodes', async () => {
+            const attached = new Set<number>();
+            const attachLog: number[] = [];
+            const detachLog: number[] = [];
+            let activeTab = 1;
+            const tabUrls: Record<number, string> = {
+                1: 'https://site-a.example.com/page1',
+                2: 'https://site-b.example.com/page2',
+            };
+            let releaseShot!: () => void;
+            let onShotEntered!: () => void;
+            const shotEntered = new Promise<void>((r) => {
+                onShotEntered = r;
+            });
+            const shotGate = new Promise<void>((r) => {
+                releaseShot = r;
+            });
+
+            const cdpAdapter = new ChromeDebuggerBrowserAdapter({
+                DebuggerTransport: {
+                    Attach: async (tabId) => {
+                        attachLog.push(tabId);
+                        attached.add(tabId);
+                    },
+                    Detach: async (tabId) => {
+                        detachLog.push(tabId);
+                        attached.delete(tabId);
+                    },
+                    IsAttached: (tabId) => attached.has(tabId),
+                    SendCommand: async <TResult>(
+                        tabId: number,
+                        method: string,
+                        params?: Record<string, unknown>
+                    ): Promise<TResult> => {
+                        if (method === 'Page.captureScreenshot') {
+                            onShotEntered();
+                            await shotGate;
+                            return { data: 'JPEG_OK' } as TResult;
+                        }
+                        if (method === 'Runtime.evaluate') {
+                            return {
+                                result: {
+                                    value: {
+                                        Url: tabUrls[tabId],
+                                        Title: 'Test',
+                                        ViewportWidth: 1280,
+                                        ViewportHeight: 720,
+                                        RawElements: [],
+                                        VisibleText: 'Hello',
+                                        HasPasswordInput: false,
+                                        HasOtpInput: false,
+                                    },
+                                },
+                            } as TResult;
+                        }
+                        if (method === 'DOM.getDocument') {
+                            return {
+                                root: {
+                                    nodeId: 1,
+                                    backendNodeId: 1,
+                                    nodeType: 9,
+                                    nodeName: '#document',
+                                    shadowRoots: [
+                                        {
+                                            nodeId: 2,
+                                            backendNodeId: 42,
+                                            nodeType: 1,
+                                            nodeName: 'BUTTON',
+                                            localName: 'button',
+                                            attributes: ['id', 'shadow-submit', 'aria-label', 'Shadow Submit'],
+                                        },
+                                    ],
+                                },
+                            } as TResult;
+                        }
+                        if (method === 'DOM.getBoxModel' && params?.['backendNodeId'] === 42) {
+                            return {
+                                model: {
+                                    border: [300, 200, 420, 200, 420, 240, 300, 240],
+                                },
+                            } as TResult;
+                        }
+                        return {} as TResult;
+                    },
+                },
+                GetActiveTabId: async () => activeTab,
+                GetActiveTabMetadata: async (tid) => ({ Url: tabUrls[tid], Title: 'Test' }),
+                DebuggerIdleDetachMs: 15_000,
+            });
+
+            // 1. GetPageState on Tab 1 resolves real DOM.getBoxModel coordinates (300..420, 200..240)
+            const state1 = await cdpAdapter.GetPageState();
+            expect(state1.Success).toBe(true);
+            expect(state1.Data?.InteractiveElements[0].BoundingBox).toMatchObject({
+                XMin: 300,
+                YMin: 200,
+                XMax: 420,
+                YMax: 240,
+            });
+            expect(attached.has(1)).toBe(true);
+
+            // 2. Concurrent CaptureScreenshot + ClickElement + DetachDebugger on Tab 1 must NOT detach mid-sequence
+            const shotPromise = cdpAdapter.CaptureScreenshot();
+            const clickPromise = cdpAdapter.ClickElement({ Index: 1 });
+            await shotEntered;
+            // Request detach while shotPromise is still in flight -> must defer until shot completes!
+            await cdpAdapter.DetachDebugger(1);
+            expect(attached.has(1)).toBe(true);
+            const clickRes = await clickPromise;
+            expect(clickRes.Success).toBe(true);
+            releaseShot();
+            const shotRes = await shotPromise;
+            expect(shotRes.Success).toBe(true);
+            // Once final in-flight call settles, deferred PendingDetach executes cleanly
+            expect(attached.has(1)).toBe(false);
+
+            // 3. Re-attach Tab 1, then switch to Tab 2 -> Tab 1 MUST be detached (no leaked banner!)
+            await cdpAdapter.GetPageState();
+            expect(attached.has(1)).toBe(true);
+            activeTab = 2;
+            const state2 = await cdpAdapter.GetPageState();
+            expect(state2.Success).toBe(true);
+            expect(attached.has(1)).toBe(false);
+            expect(attached.has(2)).toBe(true);
+            expect(detachLog).toContain(1);
+
+            // 4. URL change on Tab 1 invalidates cached index elements for Tab 1
+            activeTab = 1;
+            tabUrls[1] = 'https://site-a.example.com/different-page';
+            const staleIdxClick = await cdpAdapter.ClickElement({ Index: 1 });
+            expect(staleIdxClick.Success).toBe(false);
+            expect(staleIdxClick.ErrorCode).toBe('element_not_found');
+
+            await cdpAdapter.DetachDebugger();
+            expect(attached.size).toBe(0);
+        });
+
+        it('P1-4: ControlModeCascade fails closed on AllowedServerUrls: [], restricts root-origin open-redirects, and strips query/userinfo/hash', () => {
+            // Empty allowlist [] MUST fail closed
+            const emptyPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+                'https://api.example.com/graphql',
+                'https://api.example.com/graphql',
+                { AllowedServerUrls: [] }
+            );
+            expect(emptyPolicy.ServerUrlAllowed).toBe(false);
+            expect(emptyPolicy.EffectiveServerUrl).toBeNull();
+
+            // Root-origin allowlist entry allows /graphql but rejects arbitrary /open-redirect paths
+            const rootGraphql = ControlModeCascade.ResolveManagedServerUrlPolicy(
+                'https://corp.example.com/graphql',
+                undefined,
+                { AllowedServerUrls: ['https://corp.example.com'] }
+            );
+            expect(rootGraphql.ServerUrlAllowed).toBe(true);
+            expect(rootGraphql.EffectiveServerUrl).toBe('https://corp.example.com/graphql');
+
+            const openRedirect = ControlModeCascade.ResolveManagedServerUrlPolicy(
+                'https://corp.example.com/open-redirect?next=https://evil.example',
+                undefined,
+                { AllowedServerUrls: ['https://corp.example.com'] }
+            );
+            expect(openRedirect.ServerUrlAllowed).toBe(false);
+
+            // Query, hash, and userinfo are stripped on EffectiveServerUrl
+            const stripped = ControlModeCascade.ResolveManagedServerUrlPolicy(
+                'https://api.example.com/graphql?token=leak#frag',
+                undefined,
+                null
+            );
+            expect(stripped.EffectiveServerUrl).toBe('https://api.example.com/graphql');
+
+            // Userinfo spoofing is rejected against allowlist
+            const userinfoAttempt = ControlModeCascade.ResolveManagedServerUrlPolicy(
+                'https://user:pass@corp.example.com/graphql',
+                undefined,
+                { AllowedServerUrls: ['https://corp.example.com/graphql'] }
+            );
+            expect(userinfoAttempt.ServerUrlAllowed).toBe(false);
+        });
+
+        it('P0-7 & P1-7: ValidateBrandProfileSchema rejects Icons path traversal, allows chrome-extension:// RedirectUri, and coerces empty/null URLs', () => {
+            const baseProfile = {
+                BrandSlug: 'acme-assist',
+                BrandName: 'Acme Assist',
+                ShortName: 'Acme',
+                Version: '1.0.0',
+                Description: 'Acme enterprise workspace companion',
+                AssistantDisplayName: 'Acme Guide',
+                Tagline: 'Workspace assistant',
+                DefaultControlBackend: 'content-script' as const,
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['<all_urls>'],
+                ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0f766e' },
+                Icons: {
+                    Icon16: 'icons/16.png',
+                    Icon32: 'icons/32.png',
+                    Icon48: 'icons/48.png',
+                    Icon128: 'icons/128.png',
+                },
+            };
+
+            // Path traversal / absolute / drive-letter / null-byte icon paths rejected
+            for (const badPath of ['../../outside.png', '/etc/passwd', 'C:\\icon.png', 'icons/a\0b.png', '   ']) {
+                expect(() =>
+                    ValidateBrandProfileSchema({
+                        ...baseProfile,
+                        Icons: { ...baseProfile.Icons, Icon16: badPath },
+                    })
+                ).toThrow();
+            }
+
+            // chrome-extension:// RedirectUri accepted + empty/null optional URLs coerced to undefined
+            const validated = ValidateBrandProfileSchema({
+                ...baseProfile,
+                PrivacyPolicyURL: '',
+                SupportURL: null,
+                OAuthProviders: [
+                    {
+                        Type: 'msal',
+                        ClientId: 'client-123',
+                        RedirectUri: 'chrome-extension://abcdefghijklmnop/oauth-callback',
+                        AuthorizationEndpoint: '',
+                    },
+                ],
+            });
+            expect(validated.PrivacyPolicyURL).toBeUndefined();
+            expect(validated.SupportURL).toBeUndefined();
+            expect(validated.OAuthProviders?.[0].RedirectUri).toBe(
+                'chrome-extension://abcdefghijklmnop/oauth-callback'
+            );
+            expect(validated.OAuthProviders?.[0].AuthorizationEndpoint).toBeUndefined();
+        });
+
+        it('P1-8 & P1-2: BrowserContextEngine uses ToCompactURLSegment + escapes SQL LIKE wildcards, and descriptors/playbooks contain zero hardcoded MemberJunction brand strings', async () => {
+            const capturedFilters: string[] = [];
+            const engine = BrowserContextEngine.Instance;
+            engine.Configure({
+                ContextRules: [
+                    {
+                        Name: 'Wildcard Domain Rule',
+                        UrlPattern: '*://*/*',
+                        Signals: [{ Source: 'OpenGraph', SelectorOrPattern: 'og:title', Normalize: 'Trim' }],
+                        TargetEntityName: 'Organizations',
+                        LookupFilterTemplate: "Name = '{{OpenGraph}}' OR Description LIKE '%{{OpenGraph}}%'",
+                        Priority: 10,
+                    },
+                ],
+                EntityFacets: [],
+                ViewRunner: {
+                    RunViews: async (params) => {
+                        for (const p of params) {
+                            if (p.ExtraFilter) {
+                                capturedFilters.push(p.ExtraFilter);
+                            }
+                        }
+                        return params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }));
+                    },
+                },
+            });
+
+            await engine.ResolveBraidedContext({
+                Url: 'https://portal.example.com/',
+                Title: "Acme_100%[x]'s Corp",
+                Hostname: 'portal.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 720,
+                InteractiveElements: [],
+                VisibleTextExcerpt: '',
+                OpenGraph: { 'og:title': "Acme_100%[x]'s Corp" },
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            });
+
+            expect(capturedFilters).toHaveLength(1);
+            expect(capturedFilters[0]).toContain("Name = 'Acme_100%[x]''s Corp'");
+            expect(capturedFilters[0]).toContain("LIKE '%Acme\\_100\\%\\[x]''s Corp%' ESCAPE '\\'");
+
+            // Composite PK serialized via ToCompactURLSegment (not Values())
+            const mockEntity = {
+                NewRecord: vi.fn(),
+                SetMany: vi.fn(),
+                Save: vi.fn(async () => true),
+                PrimaryKey: {
+                    ToCompactURLSegment: vi.fn(() => 'OrgID|10||LineNo|2'),
+                    Values: vi.fn(() => {
+                        throw new Error('Banned PrimaryKey.Values() must not be called');
+                    }),
+                },
+            };
+            const mockProvider = {
+                GetEntityObject: vi.fn(async () => mockEntity),
+            } as unknown as IMetadataProvider;
+            const persistence = new MJMetadataPersistenceAdapter(mockProvider);
+            const createRes = await persistence.CreateRecord('OrderLines', { Name: 'Line' });
+            expect(createRes.Success).toBe(true);
+            expect(createRes.RecordID).toBe('OrgID|10||LineNo|2');
+            expect(mockEntity.PrimaryKey.ToCompactURLSegment).toHaveBeenCalledTimes(1);
+
+            // P1-2: Zero hardcoded MemberJunction strings in channel descriptor or reference playbooks
+            expect(JSON.stringify(LOCAL_BROWSER_CHANNEL_DESCRIPTOR)).not.toMatch(/MemberJunction/i);
+            expect(JSON.stringify(REFERENCE_BROWSER_PLAYBOOKS)).not.toMatch(/MemberJunction|MJ Central|MJ Vault|MJ Credential/i);
         });
     });
 });

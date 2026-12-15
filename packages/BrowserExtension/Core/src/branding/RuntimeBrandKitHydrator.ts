@@ -27,11 +27,11 @@ import type { ExtensionBrandProfile } from '../types/extension-types.js';
  * and Content Script Coach-Mark Shadow DOM.
  */
 export interface HydratedExtensionBrandTheme {
-    /** Brand slug (e.g. `'mj-copilot'`, `'betty'`, `'sidecar'`). */
+    /** Brand slug (e.g. `'mj-copilot'`, `'acme-assist'`, `'northwind-portal'`). */
     BrandSlug: string;
     /** Display name of the extension brand. */
     BrandName: string;
-    /** Assistant persona display name (e.g. `'MJ Co-Pilot'`, `'Betty'`, `'Sidecar'`). */
+    /** Assistant persona display name (e.g. `'MJ Co-Pilot'`, `'Acme Assist'`, `'Northwind'`). */
     AssistantDisplayName: string;
     /** Tagline or subtitle displayed in the Side Panel header. */
     Tagline: string;

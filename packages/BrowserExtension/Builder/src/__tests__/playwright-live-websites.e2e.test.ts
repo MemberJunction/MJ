@@ -3,7 +3,7 @@
  * (`https://en.wikipedia.org` and `https://www.amazon.com`).
  *
  * Verifies:
- * 1. Unpacked MV3 extension build for `mj-copilot`, `betty`, and `sidecar` loaded via
+ * 1. Unpacked MV3 extension build for `mj-copilot`, `acme-assist`, and `northwind-portal` loaded via
  *    `chromium.launchPersistentContext` (`--headless=new`, `--load-extension=...`).
  * 2. Content Script injection & `INTERACTIVITYPROBE` DOM grounding on live `wikipedia.org` and `amazon.com`.
  * 3. Signal extraction (`StandardPageExtractor`) & 2-stage batched `BrowserContextEngine` braiding
@@ -46,8 +46,8 @@ function createDownstreamMetadataFixture(baseDir: string): string {
             [
                 {
                     fields: {
-                        Name: 'Betty Association Brand',
-                        Description: 'Association & Community Intelligence Sidekick.',
+                        Name: 'Acme Assist Brand',
+                        Description: 'Enterprise Support & Community Intelligence Assistant.',
                         Style: {
                             Palette: [
                                 { Name: 'Primary', Value: '#7c3aed' },
@@ -60,8 +60,8 @@ function createDownstreamMetadataFixture(baseDir: string): string {
                 },
                 {
                     fields: {
-                        Name: 'Sidecar Learning Brand',
-                        Description: 'Continuous Learning & Workflow Companion.',
+                        Name: 'Northwind Portal Brand',
+                        Description: 'Operations & Workflow Companion.',
                         Style: {
                             Palette: [
                                 { Name: 'Primary', Value: '#0ea5e9' },
@@ -85,45 +85,45 @@ function createDownstreamMetadataFixture(baseDir: string): string {
             [
                 {
                     fields: {
-                        Name: 'Betty',
+                        Name: 'Acme Assist',
                         AgentSettings: {
                             BrowserExtension: {
-                                BrandSlug: 'betty',
-                                ExtensionName: 'Betty — Association Intelligence Sidekick',
-                                ShortName: 'Betty',
+                                BrandSlug: 'acme-assist',
+                                ExtensionName: 'Acme Assist — Workspace Intelligence',
+                                ShortName: 'AcmeAssist',
                                 Description:
-                                    'Association & Community Intelligence Sidekick for member engagement and committee workflows.',
+                                    'Workspace intelligence assistant for member engagement and committee workflows.',
                                 Version: '6.2.0',
-                                AssistantDisplayName: 'Betty',
-                                SidePanelHeaderTitle: 'Betty — Association Sidekick',
+                                AssistantDisplayName: 'Acme Assist',
+                                SidePanelHeaderTitle: 'Acme Assist — Workspace',
                                 DefaultControlBackend: 'content-script',
                                 AllowDebuggerCDP: false,
-                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Betty Association Brand',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Acme Assist Brand',
                             },
                         },
                     },
-                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Betty' },
+                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Acme Assist' },
                 },
                 {
                     fields: {
-                        Name: 'Sidecar',
+                        Name: 'Northwind Portal',
                         AgentSettings: {
                             BrowserExtension: {
-                                BrandSlug: 'sidecar',
-                                ExtensionName: 'Sidecar — Continuous Learning Companion',
-                                ShortName: 'Sidecar',
+                                BrandSlug: 'northwind-portal',
+                                ExtensionName: 'Northwind Portal — Operations Companion',
+                                ShortName: 'Northwind',
                                 Description:
-                                    'Continuous Learning & Workflow Companion delivering contextual micro-learning and playbooks.',
+                                    'Operations & workflow companion delivering contextual insights and playbooks.',
                                 Version: '6.2.0',
-                                AssistantDisplayName: 'Sidecar',
-                                SidePanelHeaderTitle: 'Sidecar — Learning Companion',
+                                AssistantDisplayName: 'Northwind',
+                                SidePanelHeaderTitle: 'Northwind — Ops Companion',
                                 DefaultControlBackend: 'auto',
                                 AllowDebuggerCDP: true,
-                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Sidecar Learning Brand',
+                                BrandKitID: '@lookup:MJ: Brand Kits.Name=Northwind Portal Brand',
                             },
                         },
                     },
-                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Sidecar' },
+                    primaryKey: { ID: '@lookup:MJ: Applications.Name=Northwind Portal' },
                 },
             ],
             null,
@@ -144,7 +144,7 @@ const hasPlaywrightChromium = (() => {
     }
 })();
 
-describe('White-Label Brand Stamping & Bundle Verification (mj-copilot, betty, sidecar)', () => {
+describe('White-Label Brand Stamping & Bundle Verification (mj-copilot, acme-assist, northwind-portal)', () => {
     it('stamps unpacked MV3 directories, manifests, theme stylesheets, and unified content scripts from metadata rows', () => {
         const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-brand-verify-'));
         try {
@@ -155,20 +155,20 @@ describe('White-Label Brand Stamping & Bundle Verification (mj-copilot, betty, s
                 ApplicationName: 'Data Explorer',
                 OutputRootDir: outDir,
             }).PrimaryResult;
-            const bettyRes = builder.BuildFromMetadata({
+            const acmeRes = builder.BuildFromMetadata({
                 MetadataDir: downstreamMetaDir,
-                ApplicationName: 'Betty',
+                ApplicationName: 'Acme Assist',
                 OutputRootDir: outDir,
             }).PrimaryResult;
-            const sidecarRes = builder.BuildFromMetadata({
+            const northwindRes = builder.BuildFromMetadata({
                 MetadataDir: downstreamMetaDir,
-                ApplicationName: 'Sidecar',
+                ApplicationName: 'Northwind Portal',
                 OutputRootDir: outDir,
             }).PrimaryResult;
 
             expect(copilotRes.Manifest.optional_permissions).toContain('debugger');
-            expect(bettyRes.Manifest.optional_permissions).toBeUndefined();
-            expect(sidecarRes.BrandProfile.DefaultControlBackend).toBe('auto');
+            expect(acmeRes.Manifest.optional_permissions).toBeUndefined();
+            expect(northwindRes.BrandProfile.DefaultControlBackend).toBe('auto');
 
             const contentScriptCode = fs.readFileSync(
                 path.join(copilotRes.UnpackedDir, 'content-script.js'),
@@ -185,45 +185,58 @@ describe('White-Label Brand Stamping & Bundle Verification (mj-copilot, betty, s
 
 /**
  * Helper to send a structured command to the injected MV3 content script on a live Playwright `Page`
- * via the `mj-ext-command` / `mj-ext-response` custom DOM event bridge.
+ * via the real authenticated MV3 extension Service Worker (`chrome.tabs.sendMessage(tabId, ..., { frameId: 0 })`),
+ * never relying on an insecure page-world DOM bridge.
  */
 async function sendCommandToLiveContentScript<TResult>(
     page: Page,
     type: string,
     payload?: Record<string, unknown>
 ): Promise<TResult> {
-    return page.evaluate(
-        ({ cmdType, cmdPayload }) => {
-            return new Promise<TResult>((resolve) => {
-                const reqId = 'e2e-' + Date.now() + '-' + Math.random().toString(36).slice(2);
-                const handler = (ev: Event): void => {
-                    const customEv = ev as CustomEvent<{ RequestId: string; Result: TResult }>;
-                    if (customEv.detail && customEv.detail.RequestId === reqId) {
-                        document.removeEventListener('mj-ext-response', handler);
-                        resolve(customEv.detail.Result);
-                    }
-                };
-                document.addEventListener('mj-ext-response', handler);
-                document.dispatchEvent(
-                    new CustomEvent('mj-ext-command', {
-                        detail: {
-                            RequestId: reqId,
-                            Type: cmdType,
-                            Payload: cmdPayload ?? {},
-                        },
-                    })
-                );
-            });
+    const ctx = page.context();
+    let sw = ctx.serviceWorkers()[0];
+    if (!sw) {
+        sw = await ctx.waitForEvent('serviceworker', { timeout: 15000 });
+    }
+    const targetUrl = page.url();
+    return sw.evaluate(
+        async ({ url, cmdType, cmdPayload }) => {
+            const chromeApi = (
+                globalThis as unknown as {
+                    chrome: {
+                        tabs: {
+                            query: (q: Record<string, unknown>) => Promise<Array<{ id?: number; url?: string }>>;
+                            sendMessage: (
+                                tabId: number,
+                                message: Record<string, unknown>,
+                                options?: { frameId?: number }
+                            ) => Promise<TResult>;
+                        };
+                    };
+                }
+            ).chrome;
+            const tabs = await chromeApi.tabs.query({});
+            const matched =
+                tabs.find((t) => t.url === url) ??
+                tabs.find((t) => typeof t.url === 'string' && t.url.split('#')[0] === url.split('#')[0]);
+            if (!matched?.id) {
+                throw new Error(`No extension tab matched URL "${url}" among [${tabs.map((t) => t.url).join(', ')}]`);
+            }
+            return chromeApi.tabs.sendMessage(
+                matched.id,
+                { Type: cmdType, Payload: cmdPayload ?? {} },
+                { frameId: 0 }
+            );
         },
-        { cmdType: type, cmdPayload: payload }
+        { url: targetUrl, cmdType: type, cmdPayload: payload }
     );
 }
 
 describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wikipedia.org & Amazon.com with MV3 Extension', () => {
     let buildOutDir = '';
     let unpackedCopilotDir = '';
-    let unpackedBettyDir = '';
-    let unpackedSidecarDir = '';
+    let unpackedAcmeDir = '';
+    let unpackedNorthwindDir = '';
     let extensionId = '';
     let context: BrowserContext | null = null;
 
@@ -232,36 +245,36 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
         const downstreamMetaDir = createDownstreamMetadataFixture(buildOutDir);
         const builder = new ExtensionBrandBuilder();
 
-        // Build all 3 white-label brands from metadata rows (mj-copilot from repo metadata/, betty & sidecar from downstream metadata/)
+        // Build all 3 white-label brands from metadata rows (mj-copilot from repo metadata/, acme-assist & northwind-portal from downstream metadata/)
         const copilotRes = builder.BuildFromMetadata({
             MetadataDir: REPO_METADATA_DIR,
             ApplicationName: 'Data Explorer',
             OutputRootDir: buildOutDir,
         }).PrimaryResult;
-        const bettyRes = builder.BuildFromMetadata({
+        const acmeRes = builder.BuildFromMetadata({
             MetadataDir: downstreamMetaDir,
-            ApplicationName: 'Betty',
+            ApplicationName: 'Acme Assist',
             OutputRootDir: buildOutDir,
         }).PrimaryResult;
-        const sidecarRes = builder.BuildFromMetadata({
+        const northwindRes = builder.BuildFromMetadata({
             MetadataDir: downstreamMetaDir,
-            ApplicationName: 'Sidecar',
+            ApplicationName: 'Northwind Portal',
             OutputRootDir: buildOutDir,
         }).PrimaryResult;
 
         unpackedCopilotDir = copilotRes.UnpackedDir;
-        unpackedBettyDir = bettyRes.UnpackedDir;
-        unpackedSidecarDir = sidecarRes.UnpackedDir;
+        unpackedAcmeDir = acmeRes.UnpackedDir;
+        unpackedNorthwindDir = northwindRes.UnpackedDir;
 
         // Verify white-label manifest & standalone Angular 21 Side Panel invariants across all 3 brands
         expect(copilotRes.Manifest.optional_permissions).toContain('debugger');
-        expect(bettyRes.Manifest.optional_permissions).toBeUndefined();
-        expect(sidecarRes.BrandProfile.DefaultControlBackend).toBe('auto');
+        expect(acmeRes.Manifest.optional_permissions).toBeUndefined();
+        expect(northwindRes.BrandProfile.DefaultControlBackend).toBe('auto');
         expect(fs.existsSync(path.join(unpackedCopilotDir, 'sidepanel-app', 'main.js'))).toBe(true);
         expect(fs.existsSync(path.join(unpackedCopilotDir, 'brand-config.js'))).toBe(true);
         expect(fs.existsSync(path.join(unpackedCopilotDir, 'sidepanel.js'))).toBe(false);
-        expect(fs.existsSync(path.join(unpackedBettyDir, 'manifest.json'))).toBe(true);
-        expect(fs.existsSync(path.join(unpackedSidecarDir, 'manifest.json'))).toBe(true);
+        expect(fs.existsSync(path.join(unpackedAcmeDir, 'manifest.json'))).toBe(true);
+        expect(fs.existsSync(path.join(unpackedNorthwindDir, 'manifest.json'))).toBe(true);
 
         // Launch headless Chromium persistent context with the unpacked MV3 extension loaded
         context = await chromium.launchPersistentContext('', {
@@ -708,7 +721,7 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
                     sequence: 2,
                     isDefault: false,
                     clientId: 'test-auth0-client-id',
-                    domain: 'auth.example.com',
+                    domain: localAuthBase,
                     clientConfiguration: {
                         authorizeUrl: `${localAuthBase}/authorize`,
                         tokenEndpoint: `${localAuthBase}/oauth/token`,
@@ -1130,8 +1143,11 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
             expect(preAuthText).not.toContain('Review account signals');
 
             // Provide a test JWT token and trigger live MJAPI GraphQL resolution + conversation sync
+            const testJwtPayload = Buffer.from(
+                JSON.stringify({ name: 'Alex Rivera', email: 'alex.rivera@northwind.example.com' })
+            ).toString('base64url');
             await sidePanelPage.click('#mj-auth-advanced-details > summary');
-            await sidePanelPage.fill('#mj-input-api-token', 'eyJhbGciOiJIUzI1NiJ9.eyJuYW1lIjoiQW1pdGggTmFnYXJhamFuIiwiZW1haWwiOiJhbWl0aEBibHVlY3lwcmVzcy5pbyJ9.sig');
+            await sidePanelPage.fill('#mj-input-api-token', `eyJhbGciOiJIUzI1NiJ9.${testJwtPayload}.sig`);
             await sidePanelPage.click('#mj-btn-save-auth');
 
             // Wait for the live MJAPI 360° anchor record to render in the Context tab
@@ -1201,7 +1217,7 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
                     body: '<!doctype html><html><head><title>Open Forum</title></head><body>Ad Ricoh Document Scanners Scan your paperwork. Find what you need faster. Learn More</body></html>',
                 });
             });
-            await linkedInPage.route('https://www.linkedin.com/in/amithnagarajan/**', async (route) => {
+            await linkedInPage.route('https://www.linkedin.com/in/alex-rivera-example/**', async (route) => {
                 await route.fulfill({
                     status: 200,
                     contentType: 'text/html; charset=utf-8',
@@ -1212,20 +1228,20 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
   <main>
     <section>
       <div>
-        <div>Amith Nagarajan, AAiP</div>
-        <div>(he/him)</div>
+        <div>Alex Rivera</div>
+        <div>(they/them)</div>
         <div>· 1st</div>
-        <div>AI Expert // Association + Non Profit Advocate // 30+ Year Tech Entrepreneur</div>
+        <div>Principal Systems Architect // Open Source Maintainer</div>
         <div style="display:flex;gap:6px;">
-          <div>New Orleans, Louisiana, United States</div>
+          <div>Austin, Texas, United States</div>
           <div>·</div>
-          <div><a href="/in/amithnagarajan/overlay/contact-info/">Contact info</a></div>
+          <div><a href="/in/alex-rivera-example/overlay/contact-info/">Contact info</a></div>
         </div>
-        <div>12,785 followers · 500+ connections</div>
+        <div>4,200 followers · 500+ connections</div>
       </div>
       <ul>
-        <li>Blue Cypress + 3 more</li>
-        <li>California Polytechnic State University-San Luis Obispo</li>
+        <li>Northwind Systems + 3 more</li>
+        <li>State University</li>
       </ul>
     </section>
   </main>
@@ -1235,7 +1251,7 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
                 });
             });
 
-            await linkedInPage.goto('https://www.linkedin.com/in/amithnagarajan/', {
+            await linkedInPage.goto('https://www.linkedin.com/in/alex-rivera-example/', {
                 waitUntil: 'networkidle',
             });
             await linkedInPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
@@ -1258,10 +1274,10 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
             );
 
             expect(snap).toBeDefined();
-            expect(snap.Url).toBe('https://www.linkedin.com/in/amithnagarajan/');
-            expect(snap.CapturedSignals.PrimaryHeading).toBe('Amith Nagarajan, AAiP');
-            expect(snap.CapturedSignals.Headline).toContain('AI Expert');
-            expect(snap.CapturedSignals.Location).toBe('New Orleans, Louisiana, United States');
+            expect(snap.Url).toBe('https://www.linkedin.com/in/alex-rivera-example/');
+            expect(snap.CapturedSignals.PrimaryHeading).toBe('Alex Rivera');
+            expect(snap.CapturedSignals.Headline).toContain('Principal Systems Architect');
+            expect(snap.CapturedSignals.Location).toBe('Austin, Texas, United States');
         } finally {
             await linkedInPage.close();
         }
@@ -1352,6 +1368,119 @@ describe.runIf(hasPlaywrightChromium)('Headless Playwright E2E Proof — Live Wi
             expect(pageErrors).toEqual([]);
         } finally {
             await sidePanelPage.close();
+        }
+    }, 60000);
+
+    it('E2E 7 (P0-1 & P0-3 Security Regression): blocks mj-ext-command and mj-ext-host-sync from https://evil.example and renders coach-mark HTML payloads inertly', async () => {
+        expect(context).not.toBeNull();
+        const evilPage = await context!.newPage();
+        try {
+            await evilPage.route('https://evil.example/**', async (route) => {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'text/html; charset=utf-8',
+                    body: '<!doctype html><html><head><title>Evil Origin</title></head><body><button id="bait-btn">Click Me</button></body></html>',
+                });
+            });
+
+            await evilPage.goto('https://evil.example/attack', { waitUntil: 'domcontentloaded' });
+            await evilPage.waitForSelector('html[data-mj-extension-content-script="ready"]', {
+                timeout: 10000,
+            });
+
+            // 1. Dispatching mj-ext-command (including MJ_EXT_FORWARD_TO_ACTIVE_TAB -> MJ_CS_GET_MJ_HOST_SESSION)
+            // and mj-ext-host-sync from https://evil.example MUST receive ZERO responses and write ZERO storage state!
+            const receivedResponses = await evilPage.evaluate(async () => {
+                const responses: unknown[] = [];
+                const onResp = (ev: Event): void => {
+                    responses.push((ev as CustomEvent).detail);
+                };
+                document.addEventListener('mj-ext-response', onResp);
+
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: 'evil-1',
+                            Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                            Payload: { CommandType: 'MJ_CS_GET_MJ_HOST_SESSION' },
+                        },
+                    })
+                );
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: 'evil-2',
+                            Type: 'MJ_CS_GET_MJ_HOST_SESSION',
+                            Payload: {},
+                        },
+                    })
+                );
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: 'evil-3',
+                            Type: 'MJ_EXT_SESSION_HANDOFF',
+                            Payload: { ConversationID: 'evil-hijack', IdToken: 'evil-token' },
+                        },
+                    })
+                );
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-host-sync', {
+                        detail: {
+                            ConversationID: 'evil-sync',
+                            IdToken: 'evil-token',
+                        },
+                    })
+                );
+
+                await new Promise((r) => setTimeout(r, 400));
+                document.removeEventListener('mj-ext-response', onResp);
+                return responses;
+            });
+            expect(receivedResponses).toEqual([]);
+
+            // Confirm service worker storage contains ZERO evil handoff or staging session
+            const sw = context!.serviceWorkers()[0];
+            const storedEvil = await sw.evaluate(async () => {
+                const chromeApi = (
+                    globalThis as unknown as {
+                        chrome: {
+                            storage: {
+                                local: { get: (keys: string[]) => Promise<Record<string, unknown>> };
+                            };
+                        };
+                    }
+                ).chrome;
+                return chromeApi.storage.local.get(['mj_ext_handoff_session', 'mj_ext_handoff_staging']);
+            });
+            const storedJson = JSON.stringify(storedEvil);
+            expect(storedJson).not.toContain('evil-hijack');
+            expect(storedJson).not.toContain('evil-sync');
+
+            // 2. P0-3: Coach-mark highlight with XSS payload via authenticated extension channel renders inert text
+            const xssLabel = '<img src=x onerror="window.__mjXssFired=true"><style>body{display:none}</style>';
+            const hlRes = await sendCommandToLiveContentScript<{ Success: boolean }>(
+                evilPage,
+                'MJ_CS_HIGHLIGHT_ELEMENT',
+                { Selector: '#bait-btn', Label: xssLabel, StepBadge: '<b>1</b>' }
+            );
+            expect(hlRes.Success).toBe(true);
+            const xssCheck = await evilPage.evaluate(() => {
+                const host = document.getElementById('mj-ext-coach-mark-host');
+                const shadow = host?.shadowRoot;
+                return {
+                    xssFired: Boolean((window as unknown as Record<string, unknown>)['__mjXssFired']),
+                    imgCount: shadow ? shadow.querySelectorAll('img').length : -1,
+                    styleCount: shadow ? shadow.querySelectorAll('style').length : -1,
+                    labelText: shadow?.querySelector('.mj-callout-label')?.textContent ?? '',
+                };
+            });
+            expect(xssCheck.xssFired).toBe(false);
+            expect(xssCheck.imgCount).toBe(0);
+            expect(xssCheck.styleCount).toBe(1);
+            expect(xssCheck.labelText).toBe(xssLabel);
+        } finally {
+            await evilPage.close();
         }
     }, 60000);
 });

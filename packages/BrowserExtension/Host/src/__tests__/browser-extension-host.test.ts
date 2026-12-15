@@ -58,32 +58,49 @@ describe('@memberjunction/browser-extension-host', () => {
 
     it('handles externally_connectable ping & Topology A 0ms session handoff in ExtensionServiceWorkerRuntime', async () => {
         const sw = ExtensionServiceWorkerRuntime.Instance;
-        sw.Initialize({ BrandSlug: 'betty', Version: '6.2.0' });
+        sw.Initialize({
+            BrandSlug: 'acme-assist',
+            Version: '6.2.0',
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+        });
 
-        const ping = await sw.HandleExternalMessage({ Type: 'MJ_EXT_PING' });
+        const ping = await sw.HandleExternalMessage(
+            { Type: 'MJ_EXT_PING' },
+            { url: 'https://portal.acme.example.com/app' }
+        );
         expect('Installed' in ping && ping.Installed).toBe(true);
         if ('BrandSlug' in ping) {
-            expect(ping.BrandSlug).toBe('betty');
+            expect(ping.BrandSlug).toBe('acme-assist');
         }
 
-        const ack = await sw.HandleExternalMessage({
-            Type: 'MJ_EXT_SESSION_HANDOFF',
-            Payload: {
-                Topology: 'topology-a-shared-daemon',
-                SessionID: 'sess-betty-1',
-                ConversationID: 'conv-betty-1',
-                AgentID: 'agent-betty',
-                HostOrigin: 'https://central.association.org',
+        const ack = await sw.HandleExternalMessage(
+            {
+                Type: 'MJ_EXT_SESSION_HANDOFF',
+                Payload: {
+                    Topology: 'topology-a-shared-daemon',
+                    SessionID: 'sess-acme-1',
+                    ConversationID: 'conv-acme-1',
+                    AgentID: 'agent-acme',
+                    HostOrigin: 'https://portal.acme.example.com',
+                },
             },
-        });
+            { url: 'https://portal.acme.example.com/app' }
+        );
         expect('Accepted' in ack && ack.Accepted).toBe(true);
         if ('ZeroBlipGuaranteed' in ack) {
             expect(ack.ZeroBlipGuaranteed).toBe(true);
         }
 
+        // Reject untrusted external origin
+        const blocked = await sw.HandleExternalMessage(
+            { Type: 'MJ_EXT_PING' },
+            { url: 'https://evil.example/phish' }
+        );
+        expect(blocked).toMatchObject({ Success: false, Error: 'unauthorized_sender' });
+
         const audioStatus = ExtensionOffscreenAudioDaemon.Instance.RecordZeroBlipNavigation();
         expect(audioStatus.Running).toBe(true);
-        expect(audioStatus.ActiveSessionID).toBe('sess-betty-1');
+        expect(audioStatus.ActiveSessionID).toBe('sess-acme-1');
         expect(audioStatus.ZeroBlipTransitionsCount).toBe(1);
     });
 
@@ -122,18 +139,18 @@ describe('@memberjunction/browser-extension-host', () => {
     });
 
     it('mounts ExtensionSidePanelController and hydrates BrandKit CSS tokens', () => {
-        const sidecarBrand: ExtensionBrandProfile = {
-            BrandSlug: 'sidecar',
-            BrandName: 'Sidecar — Continuous Learning Companion',
-            ShortName: 'Sidecar',
+        const northwindBrand: ExtensionBrandProfile = {
+            BrandSlug: 'northwind-portal',
+            BrandName: 'Northwind — Continuous Learning Companion',
+            ShortName: 'Northwind',
             Version: '6.2.0',
             Description: 'Continuous learning companion',
-            AssistantDisplayName: 'Sidecar',
+            AssistantDisplayName: 'Northwind',
             Tagline: 'Continuous Learning & Workflow Companion',
             DefaultControlBackend: 'content-script',
             IncludeDebuggerPermission: true,
             HostPermissions: ['<all_urls>'],
-            ExternallyConnectableMatches: ['https://*.memberjunction.com/*'],
+            ExternallyConnectableMatches: ['https://portal.northwind.example.com/*'],
             BlockedDomains: [],
             ThemeSeeds: {
                 primary: '#0ea5e9',
@@ -148,12 +165,12 @@ describe('@memberjunction/browser-extension-host', () => {
             },
         };
 
-        const controller = new ExtensionSidePanelController(sidecarBrand);
+        const controller = new ExtensionSidePanelController(northwindBrand);
         const theme = controller.Mount(document);
-        expect(theme.BrandSlug).toBe('sidecar');
+        expect(theme.BrandSlug).toBe('northwind-portal');
         const root = document.getElementById('mj-extension-sidepanel-root');
-        expect(root?.getAttribute('data-brand-slug')).toBe('sidecar');
-        expect(root?.textContent).toContain('Sidecar');
+        expect(root?.getAttribute('data-brand-slug')).toBe('northwind-portal');
+        expect(root?.textContent).toContain('Northwind');
 
         expect(controller.SetExposure('state')).toBe('state');
         expect(controller.SetControlMode('auto')).toBe('auto');

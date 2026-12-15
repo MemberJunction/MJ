@@ -11,7 +11,7 @@
  *   `People`, etc.).
  * - **Stage 2 (Cross-App Facet Braiding):** For every matched Anchor Entity, collects all
  *   {@link BrowserEntityFacetSpec} declarations targeting that `AnchorEntityName` across all
- *   installed Open Apps (Sales, Recruiting/ATS, Caliber, Tasks, Betty/Association) and executes
+ *   installed Open Apps (CRM, Recruiting, Assessments, Tasks, Portal) and executes
  *   a second single batched `RunViews()` call in parallel.
  * - **Page-to-Entity Diffing & 1-Click Capture:** Computes field-level diffs (`add`, `update`,
  *   `unchanged`) between extracted page metadata and the MJ entity record, or surfaces a 1-click
@@ -30,7 +30,7 @@ import {
     type RunViewParams,
     type UserInfo,
 } from '@memberjunction/core';
-import { BaseSingleton, MJGlobal } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, MJGlobal } from '@memberjunction/global';
 import type {
     BraidedEntityContextMatch,
     BraidedEntityFacetItem,
@@ -158,7 +158,7 @@ export class MJMetadataPersistenceAdapter implements IBrowserEntityPersistenceAd
                         `Failed to create "${entityName}" record.`,
                 };
             }
-            const pkVal = entity.PrimaryKey.Values();
+            const pkVal = entity.PrimaryKey.ToCompactURLSegment();
             return {
                 Success: true,
                 RecordID: pkVal || undefined,
@@ -407,7 +407,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 (f) => f.AnchorEntityName.toLowerCase() === item.Anchor.EntityName.toLowerCase()
             );
             for (const facet of matchingFacets) {
-                const safeId = this.escapeSqlLiteral(item.Anchor.RecordID);
+                const safeId = EscapeSQLString(item.Anchor.RecordID);
                 const fkFilter = `${facet.ForeignKeyField} = '${safeId}'`;
                 const extraFilter = facet.ExtraFilter
                     ? `(${fkFilter}) AND (${facet.ExtraFilter})`
@@ -610,22 +610,41 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
     /**
      * Safely interpolates `{{signal_0}}` / `{{HostnameRoot}}` placeholders in `LookupFilterTemplate`
-     * with SQL-escaped values. Returns `null` if any referenced placeholder is missing or empty.
+     * with SQL-escaped values. Placeholders inside `LIKE '...'` clauses also have SQL `LIKE`
+     * wildcards (`\`, `%`, `_`, `[`) escaped and `ESCAPE '\'` appended. Returns `null` if any
+     * referenced placeholder is missing or empty.
      */
     private interpolateFilterTemplate(
         template: string,
         signalsByKey: Record<string, string>
     ): string | null {
         let missingSignal = false;
-        const interpolated = template.replace(/\{\{([^}]{1,80})\}\}/g, (_match, rawKey: string) => {
-            const key = rawKey.trim();
-            const val = signalsByKey[key];
-            if (!val || val.trim().length === 0) {
-                missingSignal = true;
-                return '';
+        const replacePlaceholders = (segment: string, isLikeClause: boolean): string =>
+            segment.replace(/\{\{([^}]{1,80})\}\}/g, (_match, rawKey: string) => {
+                const key = rawKey.trim();
+                const val = signalsByKey[key];
+                if (!val || val.trim().length === 0) {
+                    missingSignal = true;
+                    return '';
+                }
+                const trimmedVal = val.trim();
+                return isLikeClause ? this.escapeLikeLiteral(trimmedVal) : EscapeSQLString(trimmedVal);
+            });
+
+        // Handle LIKE '...' clauses containing placeholders first so wildcards (%, _, [, \) are escaped
+        const afterLike = template.replace(
+            /\bLIKE\s+'((?:[^']|'')*)'(\s+ESCAPE\s+'(?:[^']|'')*')?/gi,
+            (fullMatch, patternBody: string, existingEscape: string | undefined) => {
+                if (!patternBody.includes('{{')) {
+                    return fullMatch;
+                }
+                const escapedBody = replacePlaceholders(patternBody, true);
+                const escapeSuffix = existingEscape ?? " ESCAPE '\\'";
+                return `LIKE '${escapedBody}'${escapeSuffix}`;
             }
-            return this.escapeSqlLiteral(val.trim());
-        });
+        );
+
+        const interpolated = replacePlaceholders(afterLike, false);
 
         if (missingSignal || !interpolated.trim()) {
             return null;
@@ -633,8 +652,13 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         return interpolated;
     }
 
-    private escapeSqlLiteral(val: string): string {
-        return val.replace(/'/g, "''");
+    private escapeLikeLiteral(val: string): string {
+        const escapedWildcards = val
+            .replace(/\\/g, '\\\\')
+            .replace(/%/g, '\\%')
+            .replace(/_/g, '\\_')
+            .replace(/\[/g, '\\[');
+        return EscapeSQLString(escapedWildcards);
     }
 
     private normalizeRowToStringMap(

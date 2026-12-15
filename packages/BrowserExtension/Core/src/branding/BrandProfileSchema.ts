@@ -55,7 +55,7 @@ const VALID_BROWSER_TARGETS: ReadonlySet<BrowserTarget> = new Set(['chrome', 'ed
  * `UseChromeIdentityRedirect`).
  */
 export const BrandProfileSchema = {
-    /** Unique lowercase brand slug (`'mj-copilot'`, `'betty'`, `'sidecar'`). */
+    /** Unique lowercase brand slug (`'mj-copilot'`, `'acme-assist'`, `'northwind-portal'`). */
     BrandSlug: {
         Name: 'BrandSlug',
         Type: 'string',
@@ -260,6 +260,42 @@ export const BrandProfileSchema = {
     },
 } as const satisfies Partial<Record<keyof ExtensionBrandProfile, BrandProfileFieldDescriptor>>;
 
+/**
+ * Validates that an extension-relative asset path (such as `Icons.Icon16..Icon128` or a relative
+ * `HeaderLogoUrl`) contains no path traversal (`..`), leading `/`, backslashes, Windows drive
+ * letters, URI schemes, null bytes, or control characters.
+ */
+export function ValidateExtensionRelativeAssetPath(rawPath: unknown, fieldName: string): string {
+    if (typeof rawPath !== 'string') {
+        throw new Error(`${fieldName} must be a non-empty extension-relative path.`);
+    }
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+        throw new Error(`${fieldName} must be a non-empty extension-relative path.`);
+    }
+    if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+        throw new Error(`${fieldName} contains disallowed control characters or null bytes.`);
+    }
+    if (trimmed.startsWith('/') || trimmed.includes('\\') || /^[a-zA-Z]:/.test(trimmed)) {
+        throw new Error(
+            `${fieldName} "${trimmed}" must be a valid extension-relative path without path traversal.`
+        );
+    }
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+        throw new Error(
+            `${fieldName} "${trimmed}" must be a relative path, not a URI scheme.`
+        );
+    }
+    const normalized = trimmed.replace(/^(?:\.\/)+/, '');
+    const segments = normalized.split('/');
+    if (!normalized || segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+        throw new Error(
+            `${fieldName} "${trimmed}" must be a valid extension-relative path without path traversal.`
+        );
+    }
+    return normalized;
+}
+
 function isRecord(val: unknown): val is Record<string, unknown> {
     return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
@@ -271,36 +307,51 @@ function assertNonEmptyString(
     maxLen?: number
 ): string {
     const val = record[key];
-    if (typeof val !== 'string' || val.trim().length < minLen) {
+    if (typeof val !== 'string') {
         throw new Error(`BrandProfile.${key} must be a non-empty string (min length ${minLen}).`);
     }
-    if (maxLen !== undefined && val.length > maxLen) {
+    const trimmed = val.trim();
+    if (trimmed.length < minLen) {
+        throw new Error(`BrandProfile.${key} must be a non-empty string (min length ${minLen}).`);
+    }
+    if (maxLen !== undefined && trimmed.length > maxLen) {
         throw new Error(`BrandProfile.${key} exceeds maximum length ${maxLen}.`);
     }
-    return val;
+    return trimmed;
 }
 
 function assertOptionalUrlString(
     record: Record<string, unknown>,
     key: string,
-    contextPrefix = 'BrandProfile'
+    contextPrefix = 'BrandProfile',
+    allowChromeExtensionScheme = false
 ): string | undefined {
     const val = record[key];
-    if (val === undefined || val === null || val === '') {
+    if (val === undefined || val === null) {
         return undefined;
     }
     if (typeof val !== 'string') {
         throw new Error(`${contextPrefix}.${key} must be a string URL when provided.`);
     }
+    const trimmed = val.trim();
+    if (trimmed.length === 0) {
+        return undefined;
+    }
     try {
-        const parsed = new URL(val);
-        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        const parsed = new URL(trimmed);
+        const allowedProtocols = allowChromeExtensionScheme
+            ? ['https:', 'http:', 'chrome-extension:']
+            : ['https:', 'http:'];
+        if (!allowedProtocols.includes(parsed.protocol) || !parsed.hostname) {
             throw new Error(`Unsupported protocol "${parsed.protocol}"`);
         }
     } catch {
-        throw new Error(`${contextPrefix}.${key} must be a valid http:// or https:// URL.`);
+        const expected = allowChromeExtensionScheme
+            ? 'http://, https://, or chrome-extension://'
+            : 'http:// or https://';
+        throw new Error(`${contextPrefix}.${key} must be a valid ${expected} URL.`);
     }
-    return val.trim();
+    return trimmed;
 }
 
 function assertOptionalStringField(
@@ -309,7 +360,7 @@ function assertOptionalStringField(
     contextPrefix = 'BrandProfile',
     maxLen?: number,
     allowEmpty = false,
-    trimValue = false
+    trimValue = true
 ): string | undefined {
     const val = record[key];
     if (val === undefined) {
@@ -333,10 +384,10 @@ function assertOptionalStringArray(record: Record<string, unknown>, key: string,
         }
         return undefined;
     }
-    if (!Array.isArray(val) || val.some((item) => typeof item !== 'string' || item.length === 0)) {
+    if (!Array.isArray(val) || val.some((item) => typeof item !== 'string' || item.trim().length === 0)) {
         throw new Error(`BrandProfile.${key} must be an array of non-empty strings.`);
     }
-    return [...val];
+    return val.map((item) => item.trim());
 }
 
 function validateOAuthScopes(raw: unknown, contextPrefix: string): string[] | undefined {
@@ -375,7 +426,7 @@ function validateOAuthProviders(raw: unknown): ExtensionOAuthProviderConfig[] | 
         const issuer = assertOptionalStringField(entry, 'Issuer', prefix)?.trim();
         const authorizationEndpoint = assertOptionalUrlString(entry, 'AuthorizationEndpoint', prefix);
         const tokenEndpoint = assertOptionalUrlString(entry, 'TokenEndpoint', prefix);
-        const redirectUri = assertOptionalUrlString(entry, 'RedirectUri', prefix);
+        const redirectUri = assertOptionalUrlString(entry, 'RedirectUri', prefix, true);
         const scopes = validateOAuthScopes(entry['Scopes'], prefix);
         return {
             Type: providerType as ExtensionOAuthProviderKind,
@@ -504,15 +555,13 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     const themeSeeds = validateThemeSeeds(input['ThemeSeeds']);
 
     const rawIcons = input['Icons'];
-    if (
-        !isRecord(rawIcons) ||
-        typeof rawIcons['Icon16'] !== 'string' ||
-        typeof rawIcons['Icon32'] !== 'string' ||
-        typeof rawIcons['Icon48'] !== 'string' ||
-        typeof rawIcons['Icon128'] !== 'string'
-    ) {
+    if (!isRecord(rawIcons)) {
         throw new Error('BrandProfile.Icons must define Icon16, Icon32, Icon48, and Icon128 paths.');
     }
+    const icon16 = ValidateExtensionRelativeAssetPath(rawIcons['Icon16'], 'BrandProfile.Icons.Icon16');
+    const icon32 = ValidateExtensionRelativeAssetPath(rawIcons['Icon32'], 'BrandProfile.Icons.Icon32');
+    const icon48 = ValidateExtensionRelativeAssetPath(rawIcons['Icon48'], 'BrandProfile.Icons.Icon48');
+    const icon128 = ValidateExtensionRelativeAssetPath(rawIcons['Icon128'], 'BrandProfile.Icons.Icon128');
 
     const runPrivacyModeRaw = input['RunPrivacyMode'];
     let runPrivacyMode: ExtensionRunPrivacyMode | undefined;
@@ -567,14 +616,14 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         Version: version,
         Description: description,
         AssistantDisplayName: assistantDisplayName,
-        AgentTabLabel: assertOptionalStringField(input, 'AgentTabLabel', 'BrandProfile', 32),
-        SidePanelHeaderTitle: assertOptionalStringField(input, 'SidePanelHeaderTitle', 'BrandProfile', 60),
+        AgentTabLabel: assertOptionalStringField(input, 'AgentTabLabel', 'BrandProfile', 32, false, true),
+        SidePanelHeaderTitle: assertOptionalStringField(input, 'SidePanelHeaderTitle', 'BrandProfile', 96, false, true),
         PortalDisplayName: assertOptionalStringField(input, 'PortalDisplayName', 'BrandProfile', 60, false, true),
         PlatformDisplayName: assertOptionalStringField(input, 'PlatformDisplayName', 'BrandProfile', 60, false, true),
         HeaderLogoUrl: assertOptionalStringField(input, 'HeaderLogoUrl', 'BrandProfile', undefined, false, true),
         Tagline: tagline,
-        DefaultServerUrl: assertOptionalStringField(input, 'DefaultServerUrl', 'BrandProfile', undefined, true),
-        DefaultPortalUrl: assertOptionalStringField(input, 'DefaultPortalUrl', 'BrandProfile', undefined, true),
+        DefaultServerUrl: assertOptionalStringField(input, 'DefaultServerUrl', 'BrandProfile', undefined, true, true),
+        DefaultPortalUrl: assertOptionalStringField(input, 'DefaultPortalUrl', 'BrandProfile', undefined, true, true),
         DefaultAuthProvider: defaultAuthProvider,
         OAuthProviders: oauthProviders,
         UseChromeIdentityRedirect: useChromeIdentityRedirect,
@@ -583,11 +632,11 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         HomepageURL: homepageUrl,
         MinimumChromeVersion: minimumChromeVersion,
         RunPrivacyMode: runPrivacyMode,
-        KeyboardShortcut: assertOptionalStringField(input, 'KeyboardShortcut', 'BrandProfile', undefined, true),
-        FirefoxExtensionID: assertOptionalStringField(input, 'FirefoxExtensionID', 'BrandProfile', undefined, true),
-        SafariBundleIdentifier: assertOptionalStringField(input, 'SafariBundleIdentifier', 'BrandProfile', undefined, true),
+        KeyboardShortcut: assertOptionalStringField(input, 'KeyboardShortcut', 'BrandProfile', undefined, true, true),
+        FirefoxExtensionID: assertOptionalStringField(input, 'FirefoxExtensionID', 'BrandProfile', undefined, true, true),
+        SafariBundleIdentifier: assertOptionalStringField(input, 'SafariBundleIdentifier', 'BrandProfile', undefined, true, true),
         SupportedBrowsers: validateSupportedBrowsers(input['SupportedBrowsers']),
-        BrandKitID: assertOptionalStringField(input, 'BrandKitID', 'BrandProfile', undefined, true),
+        BrandKitID: assertOptionalStringField(input, 'BrandKitID', 'BrandProfile', undefined, true, true),
         DefaultControlBackend: defaultBackend,
         IncludeDebuggerPermission: input['IncludeDebuggerPermission'],
         HostPermissions: hostPermissions,
@@ -595,10 +644,10 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         BlockedDomains: [...(blockedRaw as string[])],
         ThemeSeeds: themeSeeds,
         Icons: {
-            Icon16: rawIcons['Icon16'],
-            Icon32: rawIcons['Icon32'],
-            Icon48: rawIcons['Icon48'],
-            Icon128: rawIcons['Icon128'],
+            Icon16: icon16,
+            Icon32: icon32,
+            Icon48: icon48,
+            Icon128: icon128,
         },
         SuggestedPrompts: assertOptionalStringArray(input, 'SuggestedPrompts'),
     };

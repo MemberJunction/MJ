@@ -4,7 +4,7 @@
  *
  * Renders:
  * 1. Anchor Entity Match header (`People`, `Organizations`, etc.)
- * 2. Cross-Open-App Braided Facet Cards (Sales, ATS, Caliber, Tasks, Betty Association)
+ * 2. Cross-Open-App Braided Facet Cards (Sales, Recruiting/ATS, Assessments, Tasks, Association Memberships)
  * 3. Page-to-Entity Field Diff Preview & 1-Click Capture / Enrichment
  *
  * Follows MJ's L1/L2 UI Layering standard (`BeforeOpenRecord` / `AfterOpenRecord` cancelable event contract —
@@ -227,7 +227,7 @@ export interface ApplyPageEntityDiffsEvent {
         `
             :host {
                 display: block;
-                font-family: var(--mj-font-family-base, system-ui, -apple-system, sans-serif);
+                font-family: var(--mj-font-family, system-ui, -apple-system, sans-serif);
             }
             .mj-braided-drawer {
                 background: var(--mj-bg-surface-card, var(--mj-bg-surface));
@@ -305,7 +305,7 @@ export interface ApplyPageEntityDiffsEvent {
                 padding: 2px 7px;
                 border-radius: var(--mj-radius-sm, 4px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
             }
             .mj-record-link {
                 border: none;
@@ -345,7 +345,7 @@ export interface ApplyPageEntityDiffsEvent {
                 border: none;
                 border-radius: var(--mj-radius-sm, 4px);
                 background: var(--mj-brand-primary);
-                color: var(--mj-text-inverse, var(--mj-bg-surface));
+                color: var(--mj-brand-on-primary);
                 font-size: var(--mj-text-xs, 11px);
                 font-weight: 600;
                 padding: 4px 8px;

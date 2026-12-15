@@ -127,11 +127,16 @@ describe('@memberjunction/ng-browser-extension DOM Components', () => {
         ];
         for (const file of componentFiles) {
             const src = fs.readFileSync(path.resolve(__dirname, file), 'utf8');
-            const styleMatch = src.match(/styles:\s*\[\s*`([\s\S]*?)`\s*\]/);
+            const styleMatch = src.match(/styles:\s*\[\s*`([\s\S]*?)`[\s,]*\]/);
             const styleBlock = styleMatch?.[1] ?? '';
+            expect(styleBlock.length).toBeGreaterThan(100);
             expect(styleBlock).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
             expect(styleBlock).not.toMatch(/\brgba?\s*\(/i);
             expect(styleBlock).not.toMatch(/\bhsla?\s*\(/i);
+            expect(styleBlock).not.toContain('--mj-font-family-base');
+            expect(styleBlock).toContain('--mj-font-family');
+            expect(styleBlock).not.toContain('--mj-text-inverse');
+            expect(styleBlock).toContain('--mj-brand-on-primary');
         }
     });
 });

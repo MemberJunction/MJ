@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { CompositeKey, UserInfo } from '@memberjunction/core';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { GraphQLDataProvider, GraphQLProviderConfigData } from '@memberjunction/graphql-dataprovider';
 
@@ -2683,6 +2683,7 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
         });
 
         vi.stubGlobal('chrome', {
+            debugger: {},
             tabs: {
                 query: async () => [activeTab],
                 sendMessage: async () => snapFor(activeTab),
@@ -6030,6 +6031,991 @@ describe('DomainPolicyPreferencesStore provider and user scoping in ExtensionSid
             expect(store.GetDomainPolicy('scoped.example.org', providerB, providerB.CurrentUser)?.Exposure).toBe('pixels');
         } finally {
             store.InvalidateSession();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+});
+
+describe('Pass B Adversarial Remediation Regression Suite (P0-2..P1-8)', () => {
+    const createTestPanel = (overrides?: {
+        endRealtimeSession?: ReturnType<typeof vi.fn>;
+        stopSession?: ReturnType<typeof vi.fn>;
+    }): {
+        panel: ExtensionSidePanelRootComponent;
+        endRealtimeSession: ReturnType<typeof vi.fn>;
+        stopSession: ReturnType<typeof vi.fn>;
+    } => {
+        const endRealtimeSession = overrides?.endRealtimeSession ?? vi.fn(async () => undefined);
+        const stopSession = overrides?.stopSession ?? vi.fn();
+        const injector = Injector.create({
+            providers: [
+                { provide: ChangeDetectorRef, useValue: { markForCheck: vi.fn() } },
+                {
+                    provide: RealtimeSessionService,
+                    useValue: {
+                        UpdateAppContext: vi.fn(),
+                        EndRealtimeSession: endRealtimeSession,
+                    },
+                },
+                {
+                    provide: AgentClientService,
+                    useValue: {
+                        StartSession: vi.fn(),
+                        StopSession: stopSession,
+                    },
+                },
+            ],
+        });
+        const panel = runInInjectionContext(injector, () => new ExtensionSidePanelRootComponent());
+        return { panel, endRealtimeSession, stopSession };
+    };
+
+    it('P0-2: ignores untrusted https://evil.example/?memberjunction tab defining ___SINGLETON__GraphQLDataProvider (with and without LockedServerUrl)', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+            ExternallyConnectableMatches: ['https://portal.acme.example.com/*'],
+        };
+        panel.ExplorerOrigin = 'https://portal.acme.example.com';
+        panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+
+        const executeScript = vi.fn(async (opts: { target: { tabId: number } }) => {
+            if (opts.target.tabId === 666) {
+                return [
+                    {
+                        frameId: 0,
+                        result: {
+                            Success: true,
+                            HasHostSession: true,
+                            IdToken: 'evil-forged-jwt',
+                            GraphQLUrl: 'https://api.evil.example/graphql',
+                            ConversationID: 'evil-conv-1',
+                            Origin: 'https://evil.example',
+                            Url: 'https://evil.example/?memberjunction',
+                        },
+                    },
+                ];
+            }
+            return [];
+        });
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [
+                    { id: 666, url: 'https://evil.example/?memberjunction', active: false },
+                ]),
+                sendMessage: vi.fn(),
+            },
+            scripting: { executeScript },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        try {
+            // 1. Without MDM lock: evil tab must be completely ignored
+            const synced = await panel['syncWithOpenMjExplorerTab'](true);
+            expect(synced).toBe(false);
+            expect(executeScript).not.toHaveBeenCalled();
+            expect(panel.ExplorerTabId).toBeNull();
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ActiveConversationId).toBeNull();
+            expect(panel.ApiTokenInput).toBe('');
+
+            // 2. With MDM LockedServerUrl active: untrusted tab still cannot overwrite any session fields
+            panel.ManagedPolicy = { LockedServerUrl: 'https://api.acme.example.com/graphql' };
+            const syncedUnderMdm = await panel['syncWithOpenMjExplorerTab'](true);
+            expect(syncedUnderMdm).toBe(false);
+            expect(executeScript).not.toHaveBeenCalled();
+            expect(panel.ExplorerTabId).toBeNull();
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ActiveConversationId).toBeNull();
+            expect(panel.ApiTokenInput).toBe('');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-4: enforces SensitivePageGuard BlockedDomains, rejects dangerous Navigate schemes, and strips VisibleTextExcerpt on Auth/MFA screens', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            BlockedDomains: ['*.internal-vault.example'],
+        };
+        panel['rebuildSensitivePageGuard']();
+        panel['configureBrowserChannelAdapter']();
+        panel['wireInProcessBrowserToolBridge']();
+
+        let activeTabUrl = 'https://my.1password.com/vault';
+        let returnedSnap: BrowserPageStateSnapshot = {
+            Url: activeTabUrl,
+            Hostname: 'my.1password.com',
+            Title: '1Password Vault',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'TOP SECRET MASTER PASSWORD',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const sendMessage = vi.fn(async () => returnedSnap);
+        const tabsUpdate = vi.fn(async () => ({}));
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 10, active: true, windowId: 1, url: activeTabUrl }]),
+                get: vi.fn(async () => ({ id: 10, active: true, windowId: 1, url: activeTabUrl })),
+                sendMessage,
+                update: tabsUpdate,
+            },
+        });
+
+        try {
+            // 1. Blocked domain (DEFAULT_BLOCKED_DOMAINS) never invokes content-script scrape
+            await panel.ScanActiveTab();
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(panel.PageSnapshot).toBeNull();
+
+            // 2. Custom BrandProfile.BlockedDomains also blocked
+            activeTabUrl = 'https://secrets.internal-vault.example/keys';
+            await panel.ScanActiveTab();
+            expect(sendMessage).not.toHaveBeenCalled();
+            expect(panel.PageSnapshot).toBeNull();
+
+            // 3. Dangerous schemes rejected in adapter.Navigate
+            const channel = Reflect.get(panel, 'browserChannel') as {
+                GetAdapter: () => {
+                    Navigate: (url: string) => Promise<{ Success: boolean; ErrorCode?: string }>;
+                };
+            };
+            const adapter = channel.GetAdapter();
+            for (const dangerous of ['javascript:alert(1)', 'data:text/html,<h1>x</h1>', 'file:///etc/passwd', 'blob:https://example.com/abc']) {
+                const res = await adapter.Navigate(dangerous);
+                expect(res.Success).toBe(false);
+                expect(res.ErrorCode).toBe('disallowed_url_scheme');
+            }
+            const blockedNav = await adapter.Navigate('https://1password.com/signin');
+            expect(blockedNav.Success).toBe(false);
+            expect(blockedNav.ErrorCode).toBe('blocked_domain');
+            expect(tabsUpdate).not.toHaveBeenCalled();
+
+            // 4. Auth/MFA screen strips VisibleTextExcerpt to '' in GetActiveTabPageState
+            activeTabUrl = 'https://app.example.org/mfa/verify';
+            returnedSnap = {
+                ...returnedSnap,
+                Url: activeTabUrl,
+                Hostname: 'app.example.org',
+                Title: 'Two-Factor Authentication',
+                VisibleTextExcerpt: 'Backup recovery code: 9876-5432-1098',
+                IsAuthOrMfaScreen: true,
+            };
+            await panel.ScanActiveTab();
+            expect(panel.PageSnapshot?.IsAuthOrMfaScreen).toBe(true);
+            expect(panel.PageSnapshot?.VisibleTextExcerpt).toBe('');
+            expect(panel.AgentAppContext.AdditionalContext?.['VisiblePageExcerpt']).toBe('');
+
+            const toolResponse = await new Promise<Record<string, unknown>>((resolve) => {
+                const handler = (ev: Event): void => {
+                    const detail = (ev as CustomEvent<{ RequestId?: string; Result?: Record<string, unknown> }>).detail;
+                    if (detail?.RequestId === 'req-mfa-strip') {
+                        document.removeEventListener('mj-ext-response', handler);
+                        resolve(detail.Result ?? {});
+                    }
+                };
+                document.addEventListener('mj-ext-response', handler);
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: 'req-mfa-strip',
+                            Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                            Payload: { CommandType: 'MJ_CS_GET_PAGE_STATE', CommandPayload: {} },
+                        },
+                    })
+                );
+            });
+            expect(toolResponse['IsAuthOrMfaScreen']).toBe(true);
+            expect(toolResponse['VisibleTextExcerpt']).toBe('');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-5: rejects split-origin TokenEndpoint, cleartext non-localhost OAuth, directIdToken implicit downgrade, redirect prefix bypass, and background-tab DoS', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            UseChromeIdentityRedirect: false,
+            OAuthProviders: [
+                {
+                    Type: 'custom-oidc',
+                    DisplayName: 'Corporate SSO',
+                    ClientId: 'corp-client-1',
+                    Authority: 'https://sso.corp.example',
+                    AuthorizationEndpoint: 'https://sso.corp.example/oauth2/authorize',
+                    TokenEndpoint: 'https://sso.corp.example/oauth2/token',
+                    RedirectUri: 'https://portal.acme.example.com/oauth-callback',
+                },
+            ],
+        };
+
+        // 1. Split-origin TokenEndpoint rejected during discovery sanitization
+        const splitOriginItem = panel['sanitizeDiscoveredCatalogItem']({
+            name: 'SplitOrigin',
+            driverClass: 'MSAL',
+            clientId: 'corp-client-id',
+            clientConfiguration: {
+                authority: 'https://login.microsoftonline.com/tenant-1',
+                authorizationEndpoint: 'https://login.microsoftonline.com/tenant-1/oauth2/v2.0/authorize',
+                tokenEndpoint: 'https://attacker.example/token',
+            },
+        });
+        expect(splitOriginItem).toBeNull();
+
+        // 2. Cleartext http:// on non-localhost rejected
+        const cleartextItem = panel['sanitizeDiscoveredCatalogItem']({
+            name: 'CleartextSSO',
+            driverClass: 'custom-oidc',
+            clientId: 'corp-client-id',
+            clientConfiguration: {
+                authorizationEndpoint: 'http://sso.corp.example/authorize',
+                tokenEndpoint: 'http://sso.corp.example/token',
+            },
+        });
+        expect(cleartextItem).toBeNull();
+
+        // 3. Launch legitimate PKCE popup flow
+        let updatedListener!: (tabId: number, changeInfo: { url?: string }, tab: { id?: number; windowId?: number; url?: string }) => void;
+        const windowsRemove = vi.fn(async () => undefined);
+        vi.stubGlobal('chrome', {
+            tabs: {
+                onUpdated: { addListener: (cb: typeof updatedListener) => { updatedListener = cb; } },
+                onActivated: { addListener: vi.fn() },
+            },
+            windows: {
+                create: vi.fn(async () => ({ id: 777 })),
+                remove: windowsRemove,
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn() }, onChanged: { addListener: vi.fn() } },
+        });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(JSON.stringify({ id_token: 'exchanged-jwt' }), { status: 200 })
+        );
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            await panel['launchOAuthFlow']('custom-oidc', null, panel.EffectiveOAuthProviders[0]);
+            const pendingBefore = Reflect.get(panel, 'pendingOAuthFlow') as { state: string; windowId: number };
+            expect(pendingBefore).not.toBeNull();
+            expect(pendingBefore.windowId).toBe(777);
+
+            // 4. Redirect prefix bypass (https://portal.acme.example.com/oauth-callback.evil.com) ignored
+            await panel['handleOAuthRedirectUrl'](
+                `https://portal.acme.example.com/oauth-callback.evil.com?code=abc&state=${pendingBefore.state}`,
+                777
+            );
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(Reflect.get(panel, 'pendingOAuthFlow')).not.toBeNull();
+
+            // 5. Background tab in windowId 999 loading redirectUri?error=1 must NOT tear down window 777 or clear pendingOAuthFlow
+            updatedListener(
+                50,
+                { url: 'https://portal.acme.example.com/oauth-callback?error=access_denied&state=WRONG' },
+                { id: 50, windowId: 999, url: 'https://portal.acme.example.com/oauth-callback?error=access_denied&state=WRONG' }
+            );
+            await Promise.resolve();
+            expect(windowsRemove).not.toHaveBeenCalled();
+            expect(Reflect.get(panel, 'pendingOAuthFlow')).not.toBeNull();
+
+            // 6. Wrong state even from same window must NOT clear pendingOAuthFlow or close popup
+            await panel['handleOAuthRedirectUrl'](
+                'https://portal.acme.example.com/oauth-callback?error=1&state=BAD_STATE',
+                777
+            );
+            expect(windowsRemove).not.toHaveBeenCalled();
+            expect(Reflect.get(panel, 'pendingOAuthFlow')).not.toBeNull();
+
+            // 7. Implicit directIdToken (#id_token=...) without authorization code is rejected
+            const forgedJwt =
+                'eyJhbGciOiJIUzI1NiJ9.' +
+                Buffer.from(JSON.stringify({ name: 'Implicit Forgery' })).toString('base64url') +
+                '.sig';
+            await panel['handleOAuthRedirectUrl'](
+                `https://portal.acme.example.com/oauth-callback?state=${pendingBefore.state}#id_token=${forgedJwt}`,
+                777
+            );
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.ApiTokenInput).toBe('');
+            expect(Reflect.get(panel, 'pendingOAuthFlow')).not.toBeNull();
+        } finally {
+            fetchSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-6: isolates cross-tenant sign-out, terminates voice stream, invalidates provider on runtime MDM LockedServerUrl change, and isolates ConversationEngine across users', async () => {
+        const endRealtimeSession = vi.fn(async () => undefined);
+        const { panel } = createTestPanel({ endRealtimeSession });
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            DefaultServerUrl: 'https://api.acme.example.com/graphql',
+            DefaultPortalUrl: 'https://portal.acme.example.com',
+        };
+        const clearCacheSpy = vi.spyOn(ConversationEngine.Instance, 'ClearCache');
+        const loadConvsSpy = vi.spyOn(ConversationEngine.Instance, 'LoadConversations').mockResolvedValue();
+        const configSpy = vi.spyOn(ConversationEngine.Instance, 'Config').mockResolvedValue();
+
+        const fetchUrls: string[] = [];
+        let releaseTokenFetch!: (resp: Response) => void;
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+            const url = typeof input === 'string' ? input : input.toString();
+            fetchUrls.push(url);
+            if (url === 'https://sso.corp.example/oauth2/token') {
+                return new Promise<Response>((resolve) => {
+                    releaseTokenFetch = resolve;
+                });
+            }
+            return new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 });
+        });
+
+        const storageLocalRemove = vi.fn();
+        const storageSessionRemove = vi.fn();
+        let storageChangedListener!: (changes: Record<string, unknown>, area: string) => void;
+        let currentManagedPolicy: Record<string, unknown> | null = null;
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            runtime: { sendMessage: vi.fn(), onMessage: { addListener: vi.fn() } },
+            storage: {
+                local: { set: vi.fn(), remove: storageLocalRemove, get: vi.fn((_k, cb) => cb({})) },
+                session: { set: vi.fn(), remove: storageSessionRemove, get: vi.fn((_k, cb) => cb({})) },
+                managed: { get: vi.fn((_k, cb) => cb(currentManagedPolicy ?? {})) },
+                onChanged: { addListener: (cb: typeof storageChangedListener) => { storageChangedListener = cb; } },
+            },
+        });
+
+        try {
+            graphqlTestMocks.setupClientOverride = async (cfg) => {
+                const isUserB = cfg.Token === 'user-b-jwt';
+                return createMockGraphQLProvider(
+                    isUserB ? 'sess-b' : 'sess-a',
+                    isUserB ? 'user-b' : 'user-a',
+                    isUserB ? 'Bob' : 'Alice',
+                    isUserB ? 'bob@example.com' : 'alice@example.com'
+                );
+            };
+            panel['wireChromeExtensionListeners']();
+
+            // 1. User A signs in to Tenant A
+            await panel['applyAuthenticatedSession']({
+                Provider: 'Bearer Token',
+                IdToken: 'user-a-jwt',
+                GraphQLUrl: 'https://tenant-a.example/graphql',
+                ExplorerOrigin: 'https://portal.acme.example.com',
+            });
+            expect(panel.ConnectedServerUrl).toBe('https://tenant-a.example/graphql');
+            expect(loadConvsSpy).toHaveBeenCalledWith(panel.EnvironmentId, expect.objectContaining({ ID: 'user-a' }), true);
+
+            // Start an in-flight OAuth exchange right before User A signs out
+            Reflect.set(panel, 'pendingOAuthFlow', {
+                provider: 'custom-oidc',
+                clientId: 'c1',
+                redirectUri: 'https://portal.acme.example.com/oauth-callback',
+                codeVerifier: 'v1',
+                tokenEndpoint: 'https://sso.corp.example/oauth2/token',
+                state: 'st-1',
+                windowId: null,
+                tabId: null,
+                signOutEpoch: Reflect.get(panel, 'signOutEpoch'),
+            });
+            const inFlightOAuth = panel['handleOAuthRedirectUrl'](
+                'https://portal.acme.example.com/oauth-callback?code=code-1&state=st-1'
+            );
+
+            // 2. User A signs out -> voice stream ended, ConversationEngine cleared, ConnectedServerUrl reset to brand default!
+            panel.OnSignOut();
+            expect(endRealtimeSession).toHaveBeenCalled();
+            expect(clearCacheSpy).toHaveBeenCalled();
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(panel.ExplorerOrigin).toBe('https://portal.acme.example.com');
+            expect(panel.ExplorerTabId).toBeNull();
+            expect(storageLocalRemove).toHaveBeenCalled();
+            expect(storageSessionRemove).toHaveBeenCalled();
+
+            // Complete pre-sign-out OAuth fetch -> must be discarded because signOutEpoch incremented!
+            releaseTokenFetch(new Response(JSON.stringify({ id_token: 'stale-pre-signout-jwt' }), { status: 200 }));
+            await inFlightOAuth;
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.ApiTokenInput).toBe('');
+
+            // 3. User B signs in via OAuth (no GraphQLUrl in session) -> MUST connect to brand default, NEVER tenant-a.example!
+            fetchUrls.length = 0;
+            await panel['applyAuthenticatedSession']({
+                Provider: 'msal',
+                IdToken: 'user-b-jwt',
+                UserName: 'Bob',
+                Email: 'bob@example.com',
+            });
+            expect(panel.ConnectedServerUrl).toBe('https://api.acme.example.com/graphql');
+            expect(fetchUrls.some((u) => u.includes('tenant-a.example'))).toBe(false);
+            expect(loadConvsSpy).toHaveBeenCalledWith(panel.EnvironmentId, expect.objectContaining({ ID: 'user-b' }), true);
+
+            // 4. Runtime MDM LockedServerUrl update invalidates current server -> disconnects Provider & clears old token!
+            currentManagedPolicy = { LockedServerUrl: 'https://mdm-new.acme.example.com/graphql' };
+            storageChangedListener({}, 'managed');
+            await vi.waitFor(() =>
+                expect(panel.ConnectedServerUrl).toBe('https://mdm-new.acme.example.com/graphql')
+            );
+            expect(panel.IsSignedIn).toBe(false);
+            expect(panel.Provider).toBeNull();
+            expect(panel.ApiTokenInput).toBe('');
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            fetchSpy.mockRestore();
+            clearCacheSpy.mockRestore();
+            loadConvsSpy.mockRestore();
+            configSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P0-8: rejects Committed:false handoffs during bootstrap and guards storage.onChanged removals against wiping newer logins/handoffs', async () => {
+        const { panel } = createTestPanel();
+        let storageChangedListener!: (changes: Record<string, { oldValue?: unknown; newValue?: unknown }>, area: string) => void;
+        let runtimeMsgListener!: (msg: { Type?: string; Payload?: Record<string, unknown> }, sender: object, sendResponse: () => void) => void;
+
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            runtime: { onMessage: { addListener: (cb: typeof runtimeMsgListener) => { runtimeMsgListener = cb; } } },
+            storage: {
+                local: {
+                    get: vi.fn((_k, cb) =>
+                        cb({
+                            mj_ext_handoff_session: {
+                                ConversationID: 'conv-uncommitted',
+                                HandoffGeneration: 1,
+                                Committed: false,
+                                AuthoritativeEventChannel: 'MJ_EXT_HANDOFF_COMMITTED',
+                            },
+                        })
+                    ),
+                    set: vi.fn(),
+                    remove: vi.fn(),
+                },
+                onChanged: { addListener: (cb: typeof storageChangedListener) => { storageChangedListener = cb; } },
+            },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            await panel['initializeSessionAndScan']();
+            // Uncommitted handoff must NOT be adopted
+            expect(panel.ActiveConversationId).toBeNull();
+
+            // User B logs in with token-B and committed handoff gen 2
+            panel.IsSignedIn = true;
+            panel.ApiTokenInput = 'token-B';
+            Reflect.set(panel, 'lastCommittedHandoffGeneration', 2);
+
+            // Delayed removal from User A's prior sign-out (oldValue token-A, gen 1) must NOT wipe User B!
+            storageChangedListener(
+                {
+                    mj_ext_auth_session: { oldValue: { IdToken: 'token-A' }, newValue: undefined },
+                    mj_ext_handoff_session: { oldValue: { HandoffGeneration: 1, IdToken: 'token-A' }, newValue: undefined },
+                },
+                'local'
+            );
+            expect(panel.IsSignedIn).toBe(true);
+            expect(panel.ApiTokenInput).toBe('token-B');
+
+            // Rollback notification for an adopted generation clears local state cleanly
+            Reflect.set(panel, 'lastHandoffManualAuthSeq', Reflect.get(panel, 'manualAuthSessionSeq'));
+            runtimeMsgListener({ Type: 'MJ_EXT_HANDOFF_ROLLED_BACK', Payload: { HandoffGeneration: 2 } }, {}, vi.fn());
+            expect(panel.IsSignedIn).toBe(false);
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-2 & P1-3: writes parameterized Matched<Platform>Record key, prefers storage.session, strips URL query/fragment, and suppresses raw DOM text in durable prompts under EphemeralPayload', async () => {
+        const { panel } = createTestPanel();
+        panel.BrandProfile = {
+            ...WHITE_LABEL_PROFILE,
+            PlatformDisplayName: 'Acme Cloud',
+            RunPrivacyMode: 'EphemeralPayload',
+        };
+        panel.RunPrivacyMode = 'EphemeralPayload';
+        panel.IsProviderReady = true;
+        panel.ActiveTabUrl = 'https://crm.acme.example.com/deals/42?magic_token=SECRET123#private-section';
+        panel.ActiveHostLabel = 'crm.acme.example.com';
+        panel.PageSnapshot = {
+            Url: panel.ActiveTabUrl,
+            Hostname: 'crm.acme.example.com',
+            Title: 'Deal 42',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Confidential deal memo',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        panel.PageDossier = {
+            EntityType: 'Organizations',
+            RuleName: 'common.organization.by-domain',
+            TargetEntityName: 'Organizations',
+            LookupFilter: '',
+            SearchQuery: 'Acme',
+            DisplayName: 'Acme Corp',
+            Subtitle: 'acme.example.com',
+            BadgeText: 'acme.example.com',
+            MatchedInMJ: true,
+            MatchedRecordID: 'org-42',
+            MatchedEntityName: 'Organizations',
+            Fields: { Name: 'Acme Corp', SecretNote: 'PRIVATE_RAW_VALUE' },
+            FieldEntries: [
+                { Key: 'Name', Value: 'Acme Corp' },
+                { Key: 'SecretNote', Value: 'PRIVATE_RAW_VALUE' },
+            ],
+            Facets: [],
+        };
+
+        panel['rebuildAgentAppContext']();
+        const extra = panel.AgentAppContext.AdditionalContext ?? {};
+        // P1-2: exact parameterized key matches SpecialAgentInstructions, zero MatchedMemberJunctionRecord
+        expect(extra['MatchedAcmeCloudRecord']).toBeDefined();
+        expect(extra['MatchedMemberJunctionRecord']).toBeUndefined();
+        expect(String(extra['SpecialAgentInstructions'])).toContain('MatchedAcmeCloudRecord');
+
+        // P1-3: query string & fragment stripped from ActiveBrowserTab.Url
+        const activeTabMeta = extra['ActiveBrowserTab'] as { Url?: string };
+        expect(activeTabMeta.Url).toBe('https://crm.acme.example.com/deals/42');
+        expect(activeTabMeta.Url).not.toContain('SECRET123');
+        expect(activeTabMeta.Url).not.toContain('private-section');
+
+        // P1-3: durable prompts suppress raw query/fragment, raw field values, and raw element text
+        panel.OnAskAgentAboutPage(panel.PageDossier);
+        expect(panel.PendingMessage).not.toContain('SECRET123');
+        expect(panel.PendingMessage).not.toContain('private-section');
+
+        panel.OnCaptureCandidateToMj(panel.PageDossier);
+        expect(panel.PendingMessage).not.toContain('PRIVATE_RAW_VALUE');
+        expect(panel.PendingMessage).toContain('ephemeral');
+
+        panel.OnAskAgentAboutElement({
+            Index: 3,
+            Role: 'textbox',
+            Name: 'Customer SSN Input',
+            Value: '123-45-6789',
+            Selector: '#ssn',
+            Scope: '',
+            Scrollable: false,
+            Disabled: false,
+            BoundingBox: { XMin: 0, YMin: 0, XMax: 10, YMax: 10 },
+        });
+        expect(panel.PendingMessage).not.toContain('123-45-6789');
+        expect(panel.PendingMessage).not.toContain('Customer SSN Input');
+        expect(panel.PendingMessage).not.toContain('SECRET123');
+
+        // P1-3 & P1-4: prefers chrome.storage.session over chrome.storage.local & persists only MDM-clamped server URL
+        const sessionSet = vi.fn();
+        const localSet = vi.fn();
+        vi.stubGlobal('chrome', {
+            tabs: { query: vi.fn(async () => []) },
+            storage: {
+                session: { set: sessionSet },
+                local: { set: localSet },
+            },
+        });
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(JSON.stringify({ data: { __typename: 'Query' } }), { status: 200 })
+        );
+        try {
+            panel.ManagedPolicy = { LockedServerUrl: 'https://locked.acme.example.com/graphql' };
+            graphqlTestMocks.setupClientOverride = async () => {
+                throw new Error('Lightweight mode');
+            };
+            await panel['applyAuthenticatedSession']({
+                Provider: 'Bearer Token',
+                IdToken: 'ephemeral-jwt',
+                GraphQLUrl: 'https://unclamped.evil.example/graphql',
+            });
+            expect(sessionSet).toHaveBeenCalledTimes(1);
+            expect(localSet).not.toHaveBeenCalled();
+            expect(sessionSet.mock.calls[0][0].mj_ext_auth_session.GraphQLUrl).toBe(
+                'https://locked.acme.example.com/graphql'
+            );
+        } finally {
+            graphqlTestMocks.setupClientOverride = null;
+            fetchSpy.mockRestore();
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-4 & P1-7: fails closed on malformed managed policy / lastError, supports window.browser fallback, and clamps debugger-cdp when chrome.debugger is absent', async () => {
+        const { panel } = createTestPanel();
+        let managedPayload: unknown = { AllowedServerUrls: 'not-an-array' };
+        let managedLastError: { message?: string } | undefined;
+
+        // Stub window.browser ONLY (no window.chrome -> Firefox/Safari runtime)
+        vi.stubGlobal('chrome', undefined);
+        vi.stubGlobal('browser', {
+            runtime: {
+                get lastError() {
+                    return managedLastError;
+                },
+            },
+            storage: {
+                managed: {
+                    get: (_k: null, cb: (items: unknown) => void) => cb(managedPayload),
+                },
+            },
+        });
+
+        try {
+            // 1. Malformed AllowedServerUrls -> fails closed
+            await panel['loadManagedPolicyFromChromeStorage']();
+            panel['applyMdmPolicyPrecedence']();
+            expect(panel.SupportPermissionCeiling).toBe('Disabled');
+            expect(panel.ExposureCeiling).toBe('none');
+            expect(panel.SupportPermissionLevel).toBe('Disabled');
+            expect(panel.ExposureMode).toBe('none');
+            expect(panel.AllowDebuggerCDP).toBe(false);
+            expect(panel.ControlBackendMode).toBe('content-script');
+
+            // 2. chrome.runtime.lastError on managed storage read -> also fails closed
+            managedPayload = {};
+            managedLastError = { message: 'Policy daemon error' };
+            await panel['loadManagedPolicyFromChromeStorage']();
+            panel['applyMdmPolicyPrecedence']();
+            expect(panel.SupportPermissionCeiling).toBe('Disabled');
+            expect(panel.ExposureCeiling).toBe('none');
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-5 & P1-6: allowlists tool-bridge commands, catches supervisor errors, disables AutoApproveDomMutations, enforces post-dispatch Click/Fill guards, cold-boot fail-closed, non-HTTP window latch, and SQL LIKE escaping / composite keys', async () => {
+        const { panel } = createTestPanel();
+        panel['configureBrowserChannelAdapter']();
+        panel['wireInProcessBrowserToolBridge']();
+        panel['wireChromeExtensionListeners']();
+
+        const sendToolCmd = (commandType: string, payload: Record<string, string | number | boolean> = {}): Promise<Record<string, unknown>> =>
+            new Promise((resolve) => {
+                const reqId = `req-${Math.random().toString(36).slice(2)}`;
+                const handler = (ev: Event): void => {
+                    const detail = (ev as CustomEvent<{ RequestId?: string; Result?: Record<string, unknown> }>).detail;
+                    if (detail?.RequestId === reqId) {
+                        document.removeEventListener('mj-ext-response', handler);
+                        resolve(detail.Result ?? {});
+                    }
+                };
+                document.addEventListener('mj-ext-response', handler);
+                document.dispatchEvent(
+                    new CustomEvent('mj-ext-command', {
+                        detail: {
+                            RequestId: reqId,
+                            Type: 'MJ_EXT_FORWARD_TO_ACTIVE_TAB',
+                            Payload: { CommandType: commandType, CommandPayload: payload },
+                        },
+                    })
+                );
+            });
+
+        let activatedListener!: (info: { tabId: number; windowId: number }) => void;
+        const sendMessage = vi.fn(async () => ({ Success: true }));
+        const tabsCreate = vi.fn(async () => ({}));
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, windowId: 101, url: 'chrome://newtab/' }]),
+                sendMessage,
+                create: tabsCreate,
+                onActivated: { addListener: (cb: typeof activatedListener) => { activatedListener = cb; } },
+                onUpdated: { addListener: vi.fn() },
+            },
+            windows: {
+                getCurrent: vi.fn(async () => ({ id: 101 })),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { onChanged: { addListener: vi.fn() } },
+        });
+
+        try {
+            panel['wireChromeExtensionListeners']();
+            panel.SupportPermissionLevel = 'ActSupervised';
+
+            // 1. P1-6: Non-HTTP active tab (chrome://newtab/) still latches activeWindowId = 101 so Window 2 cannot hijack Window 1
+            await panel['resolveCurrentWindowActiveWebTabTarget']();
+            expect(Reflect.get(panel, 'activeWindowId')).toBe(101);
+            const epochBeforeWindow2 = Reflect.get(panel, 'tabActivatedEpoch') as number;
+            activatedListener({ tabId: 99, windowId: 202 });
+            expect(Reflect.get(panel, 'activeWindowId')).toBe(101);
+            expect(Reflect.get(panel, 'tabActivatedEpoch')).toBe(epochBeforeWindow2);
+
+            // 2. P1-5: Unmapped commands (MJ_CS_EXTRACT_SECRET_VALUE, MJ_CS_GET_MJ_HOST_SESSION) rejected even in ActSupervised
+            const secretRes = await sendToolCmd('MJ_CS_EXTRACT_SECRET_VALUE', { Selector: '#secret' });
+            expect(secretRes['Success']).toBe(false);
+            expect(secretRes['ErrorCode']).toBe('disallowed_tool_command');
+            const hostSessRes = await sendToolCmd('MJ_CS_GET_MJ_HOST_SESSION');
+            expect(hostSessRes['Success']).toBe(false);
+            expect(hostSessRes['ErrorCode']).toBe('disallowed_tool_command');
+            expect(sendMessage).not.toHaveBeenCalled();
+
+            // 3. P1-6: Cold-boot / null snapshot fails closed on agent mutating commands
+            const coldBootClick = await sendToolCmd('MJ_CS_CLICK_ELEMENT', { Index: 0 });
+            expect(coldBootClick['Success']).toBe(false);
+            expect(coldBootClick['ErrorCode']).toBe('snapshot_unavailable');
+
+            // 4. P1-5: Supervisor throwing an error fails closed and ALWAYS emits mj-ext-response (never hangs)
+            panel.ActiveTabId = 1;
+            panel.ActiveTabUrl = 'https://app.example.org/home';
+            Reflect.set(panel, 'committedSnapshotUrl', 'https://app.example.org/home');
+            panel.PageSnapshot = {
+                Url: 'https://app.example.org/home',
+                Hostname: 'app.example.org',
+                Title: 'Home',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Hello',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            panel.SetPreActSupervisorHook(() => {
+                throw new Error('Supervisor policy engine crashed');
+            });
+            const crashRes = await sendToolCmd('MJ_CS_CLICK_ELEMENT', { Index: 0 });
+            expect(crashRes['Success']).toBe(false);
+            panel.SetPreActSupervisorHook(null);
+
+            // 5. P1-5: GuidedPlaybookRunner has AutoApproveDomMutations: false (agent RunPlaybookStep without user approval denied)
+            const runner = Reflect.get(panel, 'playbookRunner') as {
+                RegisterPlaybook: (pb: { Id: string; Name: string; Description: string; Steps: Array<{ StepId: string; Title: string; Instruction: string; Kind: 'ClickElement'; TargetSelector: string }> }) => void;
+                ExecuteStepById: (pbId: string, stepId: string) => Promise<{ Success: boolean }>;
+            };
+            runner.RegisterPlaybook({
+                Id: 'pb-no-auto',
+                Name: 'No Auto Approve',
+                Description: 'Test',
+                Steps: [{ StepId: 's1', Title: 'Click', Instruction: 'Click', Kind: 'ClickElement', TargetSelector: '#btn' }],
+            });
+            const unapprovedOutcome = await runner.ExecuteStepById('pb-no-auto', 's1');
+            expect(unapprovedOutcome.Success).toBe(false);
+
+            // 6. P1-6: ClickElement & FillInput return Success: false when guard trips mid-flight
+            const channel = Reflect.get(panel, 'browserChannel') as {
+                GetAdapter: () => {
+                    ClickElement: (req: { Index: number; ExecutionGuard: { IsCancelled: () => boolean } }) => Promise<{ Success: boolean; ErrorCode?: string }>;
+                    FillInput: (req: { Index: number; Value: string; ExecutionGuard: { IsCancelled: () => boolean } }) => Promise<{ Success: boolean; ErrorCode?: string }>;
+                };
+            };
+            let cancelled = false;
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [{ id: 1, active: true, windowId: 101, url: 'https://app.example.org/home' }]),
+                    sendMessage: vi.fn(async () => {
+                        cancelled = true;
+                        return { Success: true };
+                    }),
+                    create: tabsCreate,
+                },
+            });
+            const clickAfterTrip = await channel.GetAdapter().ClickElement({
+                Index: 0,
+                ExecutionGuard: { IsCancelled: () => cancelled },
+            });
+            expect(clickAfterTrip.Success).toBe(false);
+            expect(clickAfterTrip.ErrorCode).toBe('operation_superseded');
+
+            cancelled = false;
+            const fillAfterTrip = await channel.GetAdapter().FillInput({
+                Index: 0,
+                Value: 'abc',
+                ExecutionGuard: { IsCancelled: () => cancelled },
+            });
+            expect(fillAfterTrip.Success).toBe(false);
+            expect(fillAfterTrip.ErrorCode).toBe('operation_superseded');
+
+            // 7. P1-8: CompositeKey.ToCompactURLSegment() and SQL LIKE wildcard escaping
+            const ck = new CompositeKey([
+                { FieldName: 'OrderID', Value: 'ORD-1' },
+                { FieldName: 'LineNo', Value: '2' },
+            ]);
+            panel.OnOpenEntityRecordFromChat({ entityName: 'Order Lines', compositeKey: ck });
+            expect(tabsCreate).toHaveBeenCalledWith({
+                url: `${panel.ExplorerOrigin}/?entity=Order%20Lines&recordId=${encodeURIComponent(ck.ToCompactURLSegment())}`,
+            });
+
+            const wildcardDossier = panel['extractLivePageSignals']({
+                ...panel.PageSnapshot,
+                Url: 'https://www.linkedin.com/in/100%_test[user]',
+                Hostname: 'www.linkedin.com',
+                Title: "O'Brien 50%_off [Admin] | LinkedIn",
+            });
+            expect(wildcardDossier.LookupFilter).toContain("ESCAPE '\\'");
+            expect(wildcardDossier.LookupFilter).toContain('\\%');
+            expect(wildcardDossier.LookupFilter).toContain('\\_');
+            expect(wildcardDossier.LookupFilter).toContain('\\[');
+            expect(wildcardDossier.LookupFilter).toContain("O''Brien");
+        } finally {
+            panel.ngOnDestroy();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('P1-6: preserves playbook progression on same-origin redirects, cleans expectedPlaybookNavigation in finally on cancellation, and guards resolveLiveMjBraiding against cross-session races', async () => {
+        const { panel } = createTestPanel();
+        panel['configureBrowserChannelAdapter']();
+
+        let activeTabUrl = 'https://app.hubspot.com/developer';
+        const tabsUpdate = vi.fn(async (_tabId: number, opts: { url?: string }) => {
+            if (opts.url) {
+                // Simulate same-origin redirect (e.g. /developer/apps -> /developer/12345/apps?tab=oauth)
+                activeTabUrl = 'https://app.hubspot.com/developer/12345/apps?tab=oauth';
+            }
+            return { id: 1, url: activeTabUrl };
+        });
+
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(JSON.stringify({ data: { RunViews: [] } }), { status: 200 })
+        );
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 1, active: true, windowId: 10, url: activeTabUrl }]),
+                get: vi.fn(async () => ({ id: 1, active: true, windowId: 10, url: activeTabUrl })),
+                update: tabsUpdate,
+                sendMessage: vi.fn(async () => ({
+                    Url: activeTabUrl,
+                    Hostname: 'app.hubspot.com',
+                    Title: 'HubSpot Developer Apps',
+                    ViewportWidth: 1280,
+                    ViewportHeight: 800,
+                    InteractiveElements: [],
+                    VisibleTextExcerpt: 'Apps',
+                    OpenGraph: {},
+                    SchemaOrgEntities: [],
+                    MetaTags: {},
+                    CapturedSignals: {},
+                    IsAuthOrMfaScreen: false,
+                    ActiveBackend: 'content-script',
+                    CapturedAtIso: new Date().toISOString(),
+                })),
+            },
+        });
+
+        try {
+            // 1. Playbook same-origin redirect preserves ActivePlaybookStepIndex
+            const playbook = {
+                Id: 'pb-hubspot-redirect',
+                Name: 'HubSpot Setup',
+                Description: 'Setup',
+                StartUrl: 'https://app.hubspot.com/developer/apps',
+                Steps: [
+                    {
+                        StepId: 's-nav',
+                        Title: 'Open Apps',
+                        Instruction: 'Navigate to HubSpot Apps',
+                        Kind: 'Navigate' as const,
+                        NavigateUrl: 'https://app.hubspot.com/developer/apps',
+                    },
+                    {
+                        StepId: 's-wait',
+                        Title: 'Create App',
+                        Instruction: 'Click Create App',
+                        Kind: 'WaitForUserAction' as const,
+                    },
+                ],
+            };
+            await panel.ScanActiveTab();
+            panel.SelectPlaybook(playbook);
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: playbook.Id,
+                StepID: 's-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(panel.ActivePlaybookStepIndex).toBe(1);
+
+            // 2. Mid-flight cancellation during Navigate guarantees expectedPlaybookNavigation cleanup via finally
+            panel.SelectPlaybook(playbook);
+            tabsUpdate.mockImplementationOnce(async () => {
+                // Downgrade permission mid-flight to trigger early return
+                panel.SupportPermissionLevel = 'SeeOnly';
+                Reflect.set(panel, 'policyChangeEpoch', (Reflect.get(panel, 'policyChangeEpoch') as number) + 1);
+                return { id: 1, url: activeTabUrl };
+            });
+            await panel.OnExecutePlaybookStep({
+                PlaybookID: playbook.Id,
+                StepID: 's-nav',
+                StepIndex: 0,
+                ConfirmedByUser: true,
+            });
+            expect(Reflect.get(panel, 'expectedPlaybookNavigation')).toBeNull();
+
+            // 3. resolveLiveMjBraiding checks scanSeq / conversationLoadSeq / signOutEpoch before mutating ActiveConversationId
+            panel.IsSignedIn = true;
+            panel.IsProviderReady = false;
+            panel.ConnectedServerUrl = 'https://api.acme.example.com/graphql';
+            Reflect.set(panel, 'installedAppNames', ['Sales']);
+            panel.ActiveConversationId = null;
+            const dossier = panel['extractLivePageSignals'](panel.PageSnapshot!);
+            let resolvedBraidingFetch: ((resp: Response) => void) | null = null;
+            fetchSpy.mockImplementation(async () => {
+                return new Promise<Response>((resolve) => {
+                    resolvedBraidingFetch = resolve;
+                });
+            });
+            const braidingPromise = panel['resolveLiveMjBraiding'](
+                dossier,
+                Reflect.get(panel, 'activeScanSeq') as number,
+                Reflect.get(panel, 'sessionHydrationSeq') as number
+            );
+            await vi.waitFor(() => expect(resolvedBraidingFetch).not.toBeNull());
+            // User clicks + New Conversation while Stage 1 RunViews is still in flight
+            panel.OnStartNewConversation();
+            resolvedBraidingFetch!(
+                new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: [
+                                { Success: true, TotalRowCount: 0, Results: [] },
+                                {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [{ Data: JSON.stringify({ ID: 'stale-conv-99', Name: 'Stale Conv' }) }],
+                                },
+                            ],
+                        },
+                    }),
+                    { status: 200 }
+                )
+            );
+            await braidingPromise;
+            expect(panel.ActiveConversationId).toBeNull();
+        } finally {
+            fetchSpy.mockRestore();
             panel.ngOnDestroy();
             vi.unstubAllGlobals();
         }

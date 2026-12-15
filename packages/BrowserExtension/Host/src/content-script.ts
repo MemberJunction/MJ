@@ -24,22 +24,23 @@ import {
 } from '@memberjunction/browser-extension-core';
 
 /**
- * Message envelope sent from the Extension Service Worker or Side Panel to the Content Script.
+ * Discriminated union message envelope sent from the Extension Service Worker or Side Panel
+ * to the Content Script — strongly typed with zero `as unknown as` casts.
  */
-export interface ContentScriptCommandMessage {
-    /** Message discriminator. */
-    Type:
-        | 'MJ_CS_GET_PAGE_STATE'
-        | 'MJ_CS_CLICK_ELEMENT'
-        | 'MJ_CS_FILL_INPUT'
-        | 'MJ_CS_SCROLL'
-        | 'MJ_CS_HIGHLIGHT_ELEMENT'
-        | 'MJ_CS_CLEAR_HIGHLIGHTS'
-        | 'MJ_CS_WAIT_FOR_USER_ACTION'
-        | 'MJ_CS_EXTRACT_SECRET_VALUE';
-    /** Command-specific payload. */
-    Payload?: Record<string, unknown>;
-}
+export type ContentScriptCommandEnvelope =
+    | { Type: 'MJ_CS_GET_PAGE_STATE'; Payload?: Record<string, never> }
+    | { Type: 'MJ_CS_CLICK_ELEMENT'; Payload: BrowserClickRequest }
+    | { Type: 'MJ_CS_FILL_INPUT'; Payload: BrowserFillInputRequest }
+    | { Type: 'MJ_CS_SCROLL'; Payload: BrowserScrollRequest }
+    | { Type: 'MJ_CS_HIGHLIGHT_ELEMENT'; Payload: BrowserCoachMarkRequest }
+    | { Type: 'MJ_CS_CLEAR_HIGHLIGHTS'; Payload?: { HighlightId?: string } }
+    | { Type: 'MJ_CS_WAIT_FOR_USER_ACTION'; Payload: BrowserWaitForActionRequest }
+    | { Type: 'MJ_CS_EXTRACT_SECRET_VALUE'; Payload: { Selector: string } };
+
+/**
+ * Alias for {@link ContentScriptCommandEnvelope}.
+ */
+export type ContentScriptCommandMessage = ContentScriptCommandEnvelope;
 
 /**
  * Active Content Script runtime bound to a browser tab's `Document` and `Window`.
@@ -86,46 +87,39 @@ export class ExtensionContentScriptRuntime {
     }
 
     /**
-     * Dispatch a command message to the underlying `InPageContentScriptExecutor`.
+     * Dispatch a strongly-typed command envelope to the underlying `InPageContentScriptExecutor`.
      */
     public async HandleCommand(
-        message: ContentScriptCommandMessage
+        message: ContentScriptCommandEnvelope
     ): Promise<
         | BrowserPageStateSnapshot
         | BrowserOperationResult<Record<string, unknown>>
         | { SecretValue: string | null }
     > {
-        const payload = message.Payload ?? {};
         switch (message.Type) {
             case 'MJ_CS_GET_PAGE_STATE':
                 return this.Executor.GetPageState();
 
             case 'MJ_CS_CLICK_ELEMENT':
-                return this.Executor.ClickElement(payload as unknown as BrowserClickRequest);
+                return this.Executor.ClickElement(message.Payload);
 
             case 'MJ_CS_FILL_INPUT':
-                return this.Executor.FillInput(payload as unknown as BrowserFillInputRequest);
+                return this.Executor.FillInput(message.Payload);
 
             case 'MJ_CS_SCROLL':
-                return this.Executor.Scroll(payload as unknown as BrowserScrollRequest);
+                return this.Executor.Scroll(message.Payload);
 
             case 'MJ_CS_HIGHLIGHT_ELEMENT':
-                return this.Executor.HighlightElement(payload as unknown as BrowserCoachMarkRequest);
+                return this.Executor.HighlightElement(message.Payload);
 
-            case 'MJ_CS_CLEAR_HIGHLIGHTS': {
-                const highlightId =
-                    typeof payload['HighlightId'] === 'string' ? payload['HighlightId'] : undefined;
-                return this.Executor.ClearHighlights(highlightId);
-            }
+            case 'MJ_CS_CLEAR_HIGHLIGHTS':
+                return this.Executor.ClearHighlights(message.Payload?.HighlightId);
 
             case 'MJ_CS_WAIT_FOR_USER_ACTION':
-                return this.Executor.WaitForUserAction(
-                    payload as unknown as BrowserWaitForActionRequest
-                );
+                return this.Executor.WaitForUserAction(message.Payload);
 
             case 'MJ_CS_EXTRACT_SECRET_VALUE': {
-                const selector = String(payload['Selector'] ?? '');
-                const secret = await this.Executor.ExtractSecretValue(selector);
+                const secret = await this.Executor.ExtractSecretValue(message.Payload.Selector);
                 return { SecretValue: secret };
             }
         }
@@ -136,11 +130,12 @@ export class ExtensionContentScriptRuntime {
         const chromeObj = globalObj['chrome'] as
             | {
                   runtime?: {
+                      id?: string;
                       onMessage?: {
                           addListener?: (
                               cb: (
-                                  msg: ContentScriptCommandMessage,
-                                  sender: unknown,
+                                  msg: ContentScriptCommandEnvelope,
+                                  sender: { id?: string; tab?: unknown } | undefined,
                                   sendResponse: (res: unknown) => void
                               ) => boolean | void
                           ) => void;
@@ -153,14 +148,23 @@ export class ExtensionContentScriptRuntime {
             return;
         }
 
+        const expectedRuntimeId = chromeObj.runtime.id;
+
         chromeObj.runtime.onMessage.addListener(
             (
-                msg: ContentScriptCommandMessage,
-                _sender: unknown,
+                msg: ContentScriptCommandEnvelope,
+                sender: { id?: string; tab?: unknown } | undefined,
                 sendResponse: (res: unknown) => void
             ): boolean | void => {
                 if (!msg || typeof msg.Type !== 'string' || !msg.Type.startsWith('MJ_CS_')) {
                     return undefined;
+                }
+                if (
+                    expectedRuntimeId &&
+                    (!sender || sender.id !== expectedRuntimeId || Boolean(sender.tab))
+                ) {
+                    sendResponse({ Success: false, Error: 'unauthorized_sender' });
+                    return false;
                 }
                 this.HandleCommand(msg)
                     .then((res) => sendResponse(res))
