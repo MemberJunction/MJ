@@ -17,6 +17,7 @@ import { SessionManager } from '../agentSessions/SessionManager.js';
 
 import {
   MeetingParticipantType,
+  MeetingRecordingSegmentType,
   MeetingType,
   MeetingResult,
   StartMeetingResult,
@@ -59,6 +60,7 @@ import {
   ExecuteMyMeetings,
   ExecuteMeeting,
   ExecuteMeetingParticipants,
+  ExecuteMeetingRecordingSegments,
   ExecuteAvailableDialInPhoneNumbers,
 } from './meetings/meetingQueries.js';
 import {
@@ -178,6 +180,30 @@ export class MeetingResolver extends ResolverBase {
       return await ExecuteMeetingParticipants(provider, user, meetingID);
     } catch (error) {
       LogError(`[MeetingResolver] MeetingParticipants failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  /**
+   * Lists ordered recording segments for a meeting (strictly host or unbanned participant).
+   */
+  @Query(() => [MeetingRecordingSegmentType])
+  async MeetingRecordingSegments(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<MeetingRecordingSegmentType[]> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        throw new Error('User is not authenticated.');
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        throw new Error('Database provider is not available.');
+      }
+      return await ExecuteMeetingRecordingSegments(provider, user, meetingID);
+    } catch (error) {
+      LogError(`[MeetingResolver] MeetingRecordingSegments failed: ${error instanceof Error ? error.message : String(error)}`);
       return [];
     }
   }

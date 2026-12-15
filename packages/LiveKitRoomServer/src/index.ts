@@ -41,9 +41,16 @@ export {
 
 export {
   LiveKitEgressService,
+  E2EERecordingUnsupportedError,
+  E2EE_RECORDING_UNSUPPORTED,
+  RECORDING_STORAGE_PROVIDER_ENV,
+  LIVEKIT_SUPPORTED_STORAGE_DRIVERS,
+  NormalizeRecordingMode,
+  RecordingMimeTypeForMode,
   BuildEgressUpload,
   WsToHttpUrl,
   wsToHttpUrl,
+  type MeetingRecordingMode,
   type EgressClientLike,
   type EgressStorageSink,
   type EgressS3Sink,
@@ -51,6 +58,13 @@ export {
   type EgressAzureSink,
   type EgressServerConfiguredSink,
   type StartRecordingParams,
+  type PauseRecordingParams,
+  type PausedRecordingInfo,
+  type ResumeRecordingParams,
+  type PausedRecordingSessionState,
+  type RecordingStorageAccountSummary,
+  type RecordingStorageStatusOptions,
+  type RecordingStorageStatus,
   type RecordingInfo,
 } from './livekit-egress-service';
 

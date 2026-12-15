@@ -227,9 +227,17 @@ and the carrier prompt `Default Text To Speech` (or pass `PromptID`). Any other 
 ## GraphQL surface
 
 These are exposed to the browser via MJServer's `RealtimeBridgeResolver`:
-`MintLiveKitClientToken`, `StartLiveKitAgentRoomSession`, `StartLiveKitRecording`, `StopLiveKitRecording`
-(returns `RecordingFileID` once registered). Call them from the browser with `GraphQLLiveKitClient` in
-`@memberjunction/graphql-dataprovider`.
+`MintLiveKitClientToken`, `StartLiveKitAgentRoomSession`, `StartLiveKitRecording`, `StartLiveKitRoomRecording`,
+`PauseLiveKitRoomRecording`, `ResumeLiveKitRoomRecording`, `StopLiveKitRecording` (returns `RecordingFileID`,
+`SegmentID`, and `SegmentIndex` once registered), and `RecordingStorageStatus`. Call them from the browser with
+`GraphQLLiveKitClient` in `@memberjunction/graphql-dataprovider`.
+
+## Multi-Segment Pause/Resume Recording, Audio-Only & E2EE Refusal (`LiveKitEgressService`)
+
+- **`RecordingMode`**: Supports `'Composite'` (default audio+video `video/mp4`), `'AudioOnly'` (passes `audioOnly: true` to LiveKit `RoomCompositeEgress` and emits `audio/mp4`), and `'PerTrack'`.
+- **Pause / Resume**: `PauseRecording()` stops the active egress cleanly while keeping the live room running and tracks the next segment index; `ResumeRecording()` launches the next ordered egress segment (`SegmentIndex + 1`).
+- **E2EE Refusal (`E2EERecordingUnsupportedError`)**: Refuses starting or resuming server-side cloud recording with error code `E2EE_RECORDING_UNSUPPORTED` whenever E2EE is enabled on the meeting/room.
+- **Storage Account Config Check (`LiveKitEgressService.GetRecordingStorageStatus`)**: Inspects `MJ_MEETING_RECORDING_STORAGE_PROVIDER` and verifies a LiveKit-egress-compatible MJStorage account (`AWS S3 Storage`, `Google Cloud Storage`, `Azure Blob Storage`) before hosts attempt to record.
 
 ## Signed Webhook Handling & Idempotent `egress_ended` Dispatch
 

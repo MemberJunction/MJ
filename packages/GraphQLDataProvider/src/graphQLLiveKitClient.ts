@@ -118,12 +118,36 @@ export interface RealtimeModelVoices {
   Voices: RealtimeVoiceOption[];
 }
 
+/** Supported capture modes for LiveKit meeting recordings. */
+export type LiveKitRecordingMode = 'Composite' | 'AudioOnly' | 'PerTrack';
+
+/** Optional parameters when starting or resuming a LiveKit room recording. */
+export interface LiveKitRecordingOptions {
+  /** Capture mode (`'Composite'` default, `'AudioOnly'`, or `'PerTrack'`). */
+  RecordingMode?: LiveKitRecordingMode;
+  /** When true, signals that E2EE is active on the room (server refuses cloud egress with `E2EE_RECORDING_UNSUPPORTED`). */
+  E2EEEnabled?: boolean;
+}
+
+/** Diagnostic status describing whether cloud meeting recording storage is configured on the server. */
+export interface LiveKitRecordingStorageStatus {
+  Configured: boolean;
+  ProviderID?: string;
+  ProviderName?: string;
+  AccountName?: string;
+  DriverKey?: string;
+  SupportedForLiveKitEgress: boolean;
+  WarningMessage?: string;
+}
+
 /** Result of a recording (egress) operation. */
 export interface LiveKitRecordingResult {
   /** Whether the operation succeeded. */
   Success: boolean;
   /** Error detail when {@link Success} is false. */
   ErrorMessage?: string;
+  /** Machine-readable error code when {@link Success} is false (e.g. `E2EE_RECORDING_UNSUPPORTED`). */
+  ErrorCode?: string;
   /** The egress id (pass to {@link GraphQLLiveKitClient.StopRecording}). */
   EgressID: string;
   /** The raw egress status. */
@@ -134,6 +158,14 @@ export interface LiveKitRecordingResult {
    * meeting-recording storage provider isn't configured.
    */
   RecordingFileID?: string;
+  /** Optional `MJ: Meeting Recording Segments` row ID associated with this egress run. */
+  SegmentID?: string;
+  /** Optional 1-based recording segment ordinal within the meeting. */
+  SegmentIndex?: number;
+  /** Capture mode used for this recording segment (`Composite` | `AudioOnly` | `PerTrack`). */
+  RecordingMode?: string;
+  /** True when the operation paused recording while keeping the meeting session alive. */
+  Paused?: boolean;
 }
 
 /** Result of recording a person's choice of whether agents may see their camera and shared screen. */
@@ -433,28 +465,150 @@ export class GraphQLLiveKitClient {
   }
 
   /**
-   * Starts recording a room (server-authorized composite egress).
+   * Starts recording a room (server-authorized composite or audio-only egress).
    *
    * @param roomName The room to record.
    * @param layout Optional composite layout.
-   * @returns The recording info (incl. the egress id to stop it later).
+   * @param options Optional recording mode (`Composite` | `AudioOnly`) and E2EE flag.
+   * @returns The recording info (incl. the egress id to stop or pause it later).
    */
-  public async StartRecording(roomName: string, layout?: string): Promise<LiveKitRecordingResult> {
+  public async StartRecording(
+    roomName: string,
+    layout?: string,
+    options?: LiveKitRecordingOptions,
+  ): Promise<LiveKitRecordingResult> {
+    const input: Record<string, unknown> = { RoomName: roomName };
+    if (layout !== undefined) {
+      input.Layout = layout;
+    }
+    if (options?.RecordingMode !== undefined) {
+      input.RecordingMode = options.RecordingMode;
+    }
+    if (options?.E2EEEnabled !== undefined) {
+      input.E2EEEnabled = options.E2EEEnabled;
+    }
     return this.runRecordingMutation(
       gql`
         mutation StartLiveKitRecording($input: LiveKitRecordingInput!) {
           StartLiveKitRecording(input: $input) {
             Success
             ErrorMessage
+            ErrorCode
             EgressID
             Status
+            SegmentID
+            SegmentIndex
+            RecordingMode
           }
         }
       `,
-      { input: { RoomName: roomName, Layout: layout } },
+      { input },
       'StartLiveKitRecording',
       '',
     );
+  }
+
+  /**
+   * Pauses an active room recording by stopping its current egress segment cleanly while keeping the
+   * meeting session alive.
+   */
+  public async PauseRecording(roomName: string, egressID?: string): Promise<LiveKitRecordingResult> {
+    return this.runRecordingMutation(
+      gql`
+        mutation PauseLiveKitRoomRecording($input: PauseLiveKitRecordingInput!) {
+          PauseLiveKitRoomRecording(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EgressID
+            Status
+            RecordingFileID
+            SegmentID
+            SegmentIndex
+            RecordingMode
+            Paused
+          }
+        }
+      `,
+      { input: { RoomName: roomName, ...(egressID ? { EgressID: egressID } : {}) } },
+      'PauseLiveKitRoomRecording',
+      egressID ?? '',
+    );
+  }
+
+  /**
+   * Resumes a paused room recording by launching the next sequential `MeetingRecordingSegment` egress.
+   */
+  public async ResumeRecording(
+    roomName: string,
+    layout?: string,
+    options?: LiveKitRecordingOptions,
+  ): Promise<LiveKitRecordingResult> {
+    return this.runRecordingMutation(
+      gql`
+        mutation ResumeLiveKitRoomRecording($input: ResumeLiveKitRecordingInput!) {
+          ResumeLiveKitRoomRecording(input: $input) {
+            Success
+            ErrorMessage
+            ErrorCode
+            EgressID
+            Status
+            SegmentID
+            SegmentIndex
+            RecordingMode
+          }
+        }
+      `,
+      {
+        input: {
+          RoomName: roomName,
+          ...(layout !== undefined ? { Layout: layout } : {}),
+          ...(options?.RecordingMode !== undefined ? { RecordingMode: options.RecordingMode } : {}),
+          ...(options?.E2EEEnabled !== undefined ? { E2EEEnabled: options.E2EEEnabled } : {}),
+        },
+      },
+      'ResumeLiveKitRoomRecording',
+      '',
+    );
+  }
+
+  /**
+   * Queries whether the server's cloud meeting recording storage account (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`)
+   * is configured and compatible with LiveKit Egress.
+   */
+  public async GetRecordingStorageStatus(): Promise<LiveKitRecordingStorageStatus> {
+    try {
+      const query = gql`
+        query RecordingStorageStatus {
+          RecordingStorageStatus {
+            Configured
+            ProviderID
+            ProviderName
+            AccountName
+            DriverKey
+            SupportedForLiveKitEgress
+            WarningMessage
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, {});
+      const status = result?.RecordingStorageStatus as LiveKitRecordingStorageStatus | undefined;
+      if (!status) {
+        return {
+          Configured: false,
+          SupportedForLiveKitEgress: false,
+          WarningMessage: 'Unable to determine cloud recording storage configuration.',
+        };
+      }
+      return status;
+    } catch (error: unknown) {
+      LogError('GraphQLLiveKitClient.GetRecordingStorageStatus failed', undefined, error);
+      return {
+        Configured: false,
+        SupportedForLiveKitEgress: false,
+        WarningMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /**
@@ -470,9 +624,13 @@ export class GraphQLLiveKitClient {
           StopLiveKitRecording(egressID: $egressID) {
             Success
             ErrorMessage
+            ErrorCode
             EgressID
             Status
             RecordingFileID
+            SegmentID
+            SegmentIndex
+            RecordingMode
           }
         }
       `,

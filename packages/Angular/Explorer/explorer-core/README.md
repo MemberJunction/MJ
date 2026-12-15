@@ -364,6 +364,7 @@ Key exports include:
 | `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
 | `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
 | `MeetFloatingPipComponent` | Component | Global Floating Picture-in-Picture mini-controller (`<mj-meet-floating-pip>`) with Document PiP popout |
+| `MeetingsResource` (`LoadMeetingsResource`) | Resource Component | Unified **Meet Home** hub composing L2 Meet widgets (`<mj-meet-quick-launch-widget>`, `<mj-meet-schedule-panel>`, `<mj-meet-embed-card>`, `<mj-meeting-replay>`), runtime zero-compile-dep BizApps Meetings merge & deduplication (`CoreMeetingID` / `VideoMeetingID`), 1-click **Open Business Meeting** / **Save to BizApps Meetings**, and `< 768px` responsive 44px touch targets |
 | `PublicMeetingGuestComponent` | Component | Standalone unauthenticated guest meeting entry component for `/meet/:code` and `/guest/meet` routes (preview, passcode/MagicLink admission, pre-JWT Waiting Room lobby, and post-admission room mount) |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |

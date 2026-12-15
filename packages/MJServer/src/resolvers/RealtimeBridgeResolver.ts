@@ -4,15 +4,19 @@ import { LogError, LogStatusEx, UserInfo, IMetadataProvider, RunView } from '@me
 import { EscapeSQLString } from '@memberjunction/global';
 import type { TurnAddressingMode } from '@memberjunction/ai-bridge-base';
 import {
+  E2EERecordingUnsupportedError,
+  E2EE_RECORDING_UNSUPPORTED,
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
   LiveKitEgressService,
   LiveKitParticipantService,
   LiveKitRoomRegistryService,
   LiveKitUserIdentity,
+  NormalizeRecordingMode,
   RoomHandoffEngine,
   type AgentRoomHostOptions,
   type AgentRoomSession,
+  type MeetingRecordingMode,
   type ParticipantUpdateResult,
   type StartAgentRoomSessionParams,
 } from '@memberjunction/livekit-room-server';
@@ -25,9 +29,15 @@ import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
 import { RegisterMeetingRecordingFile } from './meetingRecordingRegistration.js';
-import { StartMeetingRoomRecording } from './meetingRecordingStorage.js';
+import {
+  GetMeetingRecordingStorageStatus,
+  PauseMeetingRoomRecording,
+  ResumeMeetingRoomRecording,
+  StartMeetingRoomRecording,
+} from './meetingRecordingStorage.js';
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
+import { IsUserHostOrCoHost, LoadMeetingEntity } from './meetings/meetingHelpers.js';
 
 import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
 
@@ -240,6 +250,60 @@ export class LiveKitRecordingInput {
 
   @Field(() => String, { nullable: true })
   Layout?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  E2EEEnabled?: boolean;
+}
+
+@InputType()
+export class PauseLiveKitRecordingInput {
+  @Field(() => String)
+  RoomName: string;
+
+  @Field(() => String, { nullable: true })
+  EgressID?: string;
+}
+
+@InputType()
+export class ResumeLiveKitRecordingInput {
+  @Field(() => String)
+  RoomName: string;
+
+  @Field(() => String, { nullable: true })
+  Layout?: string;
+
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  E2EEEnabled?: boolean;
+}
+
+@ObjectType()
+export class LiveKitRecordingStorageStatusResult {
+  @Field(() => Boolean)
+  Configured: boolean;
+
+  @Field(() => String, { nullable: true })
+  ProviderID?: string;
+
+  @Field(() => String, { nullable: true })
+  ProviderName?: string;
+
+  @Field(() => String, { nullable: true })
+  AccountName?: string;
+
+  @Field(() => String, { nullable: true })
+  DriverKey?: string;
+
+  @Field(() => Boolean)
+  SupportedForLiveKitEgress: boolean;
+
+  @Field(() => String, { nullable: true })
+  WarningMessage?: string;
 }
 
 @ObjectType()
@@ -250,15 +314,35 @@ export class LiveKitRecordingResult {
   @Field(() => String, { nullable: true })
   ErrorMessage?: string;
 
+  /** Machine-readable failure code (e.g. `E2EE_RECORDING_UNSUPPORTED`). */
+  @Field(() => String, { nullable: true })
+  ErrorCode?: string;
+
   @Field(() => String)
   EgressID: string;
 
   @Field(() => String)
   Status: string;
 
-  /** The `MJ: Files` row id of the registered recording (set on stop, once the egress MP4 is registered). */
+  /** The `MJ: Files` row id of the registered recording (set on stop/pause, once the egress media is registered). */
   @Field(() => String, { nullable: true })
   RecordingFileID?: string;
+
+  /** The `MJ: Meeting Recording Segments` row id created or updated by this operation. */
+  @Field(() => String, { nullable: true })
+  SegmentID?: string;
+
+  /** 1-based chronological segment ordinal for this recording run. */
+  @Field(() => Number, { nullable: true })
+  SegmentIndex?: number;
+
+  /** Capture mode (`Composite`, `AudioOnly`, or `PerTrack`). */
+  @Field(() => String, { nullable: true })
+  RecordingMode?: string;
+
+  /** True when the recording was cleanly paused while keeping the session alive. */
+  @Field(() => Boolean, { nullable: true })
+  Paused?: boolean;
 }
 
 /** A person's choice of whether agents may see their camera and shared screen in a room. */
@@ -752,49 +836,124 @@ export class RealtimeBridgeResolver extends ResolverBase {
   }
 
   /**
-   * Starts recording (composite egress) of a room. Server-authorized — the browser never holds egress
-   * credentials.
+   * Returns whether cloud meeting recording storage (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`)
+   * is configured with a LiveKit-egress-compatible MJStorage account.
    */
+  @Query(() => LiveKitRecordingStorageStatusResult)
+  async RecordingStorageStatus(@Ctx() context: AppContext = {} as AppContext): Promise<LiveKitRecordingStorageStatusResult> {
+    const user = this.GetUserFromPayload(context.userPayload);
+    if (!user) {
+      return {
+        Configured: false,
+        SupportedForLiveKitEgress: false,
+        WarningMessage: 'Unable to determine current user.',
+      };
+    }
+    const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+    return GetMeetingRecordingStorageStatus(user, provider);
+  }
+
+  /**
+   * Starts recording (composite or audio-only egress) of a room. Server-authorized — the browser never
+   * holds egress credentials. Refuses cloud egress when E2EE is enabled (`E2EE_RECORDING_UNSUPPORTED`).
+   */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitRecordingResult)
   async StartLiveKitRecording(
     @Arg('input', () => LiveKitRecordingInput) input: LiveKitRecordingInput,
     @Ctx() context: AppContext = {} as AppContext,
   ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingStarted');
+  }
+
+  /**
+   * Alias for {@link StartLiveKitRecording} supporting explicit room-recording naming.
+   */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async StartLiveKitRoomRecording(
+    @Arg('input', () => LiveKitRecordingInput) input: LiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingStarted');
+  }
+
+  /**
+   * Pauses an active room recording by stopping its active egress segment cleanly while keeping
+   * the meeting session alive. Broadcasts `RecordingPaused` on `mj.moderation`.
+   */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async PauseLiveKitRoomRecording(
+    @Arg('input', () => PauseLiveKitRecordingInput) input: PauseLiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
     try {
       const user = this.GetUserFromPayload(context.userPayload);
       if (!user) {
-        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
+        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: input.EgressID ?? '', Status: '' };
       }
       const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
-      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(input.RoomName, user, provider);
-      if (!auth.Authorized) {
-        return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: '', Status: '' };
-      }
-      const info = await StartMeetingRoomRecording(input.RoomName, user, provider, input.Layout);
-      const participantService = new LiveKitParticipantService();
-      if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
-        void participantService
-          .BroadcastModerationEvent(input.RoomName, {
-            Action: 'RecordingStarted',
-            RequestedBy: user.Name ?? user.Email ?? 'The host',
-          })
-          .catch(() => undefined);
+      const authError = await this.authorizeHostRecordingMutation(input.RoomName, user, provider);
+      if (authError) {
+        return { Success: false, ErrorMessage: authError, EgressID: input.EgressID ?? '', Status: '' };
       }
 
-      return { Success: true, EgressID: info.EgressID, Status: info.Status };
+      const info = await PauseMeetingRoomRecording(input.RoomName, input.EgressID, user, provider);
+      this.broadcastRecordingModerationEvent(input.RoomName, 'RecordingPaused', user);
+
+      let recordingFileID: string | undefined;
+      if (info.OutputLocation) {
+        const registration = await RegisterMeetingRecordingFile(
+          {
+            EgressID: info.EgressID,
+            RoomName: info.RoomName || input.RoomName,
+            OutputLocation: info.OutputLocation,
+            OutputSizeBytes: info.OutputSizeBytes,
+            RecordingMode: info.RecordingMode,
+          },
+          user,
+          provider,
+        );
+        recordingFileID = registration.RecordingFileID;
+      }
+
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        RecordingFileID: recordingFileID,
+        SegmentID: info.SegmentID,
+        SegmentIndex: info.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+        Paused: true,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      LogError(`StartLiveKitRecording failed: ${msg}`);
-      return { Success: false, ErrorMessage: msg, EgressID: '', Status: '' };
+      LogError(`PauseLiveKitRoomRecording failed: ${msg}`);
+      return { Success: false, ErrorMessage: msg, EgressID: input.EgressID ?? '', Status: '' };
     }
   }
 
   /**
-   * Stops a recording by egress id, then REGISTERS the completed egress MP4 into MJStorage as an
-   * `MJ: Files` row linked to the room's Meeting-Room Conversation (`Conversation.RecordingFileID`).
-   * Registration is best-effort: a missing storage config or any failure returns the stop result with no
-   * `RecordingFileID` (the recording still stopped) — it never throws.
+   * Resumes a paused room recording by allocating the next sequential `MeetingRecordingSegment`
+   * and starting a new LiveKit egress run. Broadcasts `RecordingResumed` on `mj.moderation`.
    */
+  @RefuseScopeLimitedPrincipals()
+  @Mutation(() => LiveKitRecordingResult)
+  async ResumeLiveKitRoomRecording(
+    @Arg('input', () => ResumeLiveKitRecordingInput) input: ResumeLiveKitRecordingInput,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRecordingResult> {
+    return this.executeStartOrResumeRecording(input, context, 'RecordingResumed');
+  }
+
+  /**
+   * Stops a recording by egress id, then REGISTERS the completed egress media into MJStorage as an
+   * `MJ: Files` row linked to the room's Meeting-Room Conversation (`Conversation.RecordingFileID`)
+   * and `MJ: Meeting Recording Segments`. Registration is best-effort — it never throws.
+   */
+  @RefuseScopeLimitedPrincipals()
   @Mutation(() => LiveKitRecordingResult)
   async StopLiveKitRecording(@Arg('egressID', () => String) egressID: string, @Ctx() context: AppContext = {} as AppContext): Promise<LiveKitRecordingResult> {
     try {
@@ -831,30 +990,28 @@ export class RealtimeBridgeResolver extends ResolverBase {
       }
 
       if (roomName) {
-        const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
-        if (!auth.Authorized) {
-          return { Success: false, ErrorMessage: auth.Reason ?? 'Unauthorized room access.', EgressID: egressID, Status: '' };
+        const authError = await this.authorizeHostRecordingMutation(roomName, user, provider);
+        if (authError) {
+          return { Success: false, ErrorMessage: authError, EgressID: egressID, Status: '' };
         }
       } else {
         return { Success: false, ErrorMessage: `Unable to determine room for egress ID '${egressID}'.`, EgressID: egressID, Status: '' };
       }
 
       const info = await egressService.StopRecording(egressID);
-      const participantService = new LiveKitParticipantService();
-      if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
-        void participantService
-          .BroadcastModerationEvent(roomName, {
-            Action: 'RecordingStopped',
-            RequestedBy: user.Name ?? user.Email ?? 'The host',
-          })
-          .catch(() => undefined);
-      }
+      this.broadcastRecordingModerationEvent(roomName, 'RecordingStopped', user);
 
-      // Register the completed egress MP4 as a Files row on the Meeting-Room Conversation. Best-effort:
+      // Register the completed egress media as a Files row + MeetingRecordingSegment update. Best-effort:
       // any failure (e.g. storage provider not configured) leaves RecordingFileID unset but still
       // returns the successful stop result.
       const registration = await RegisterMeetingRecordingFile(
-        { EgressID: info.EgressID, RoomName: info.RoomName, OutputLocation: info.OutputLocation, OutputSizeBytes: info.OutputSizeBytes },
+        {
+          EgressID: info.EgressID,
+          RoomName: info.RoomName,
+          OutputLocation: info.OutputLocation,
+          OutputSizeBytes: info.OutputSizeBytes,
+          RecordingMode: info.RecordingMode,
+        },
         user,
         provider,
       );
@@ -862,11 +1019,123 @@ export class RealtimeBridgeResolver extends ResolverBase {
         LogError(`StopLiveKitRecording: recording stopped but registration did not complete: ${registration.ErrorMessage ?? 'unknown'}`);
       }
 
-      return { Success: true, EgressID: info.EgressID, Status: info.Status, RecordingFileID: registration.RecordingFileID };
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        RecordingFileID: registration.RecordingFileID,
+        SegmentID: registration.SegmentID,
+        SegmentIndex: registration.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+      };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`StopLiveKitRecording failed: ${msg}`);
       return { Success: false, ErrorMessage: msg, EgressID: egressID, Status: '' };
+    }
+  }
+
+  /** Shared helper for StartLiveKitRecording, StartLiveKitRoomRecording, and ResumeLiveKitRoomRecording. */
+  private async executeStartOrResumeRecording(
+    input: LiveKitRecordingInput | ResumeLiveKitRecordingInput,
+    context: AppContext,
+    eventAction: 'RecordingStarted' | 'RecordingResumed',
+  ): Promise<LiveKitRecordingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'Unable to determine current user.', EgressID: '', Status: '' };
+      }
+      const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+      const authError = await this.authorizeHostRecordingMutation(input.RoomName, user, provider);
+      if (authError) {
+        return { Success: false, ErrorMessage: authError, EgressID: '', Status: '' };
+      }
+
+      const mode: MeetingRecordingMode = NormalizeRecordingMode(input.RecordingMode);
+      const startFn = eventAction === 'RecordingResumed' ? ResumeMeetingRoomRecording : StartMeetingRoomRecording;
+      const info = await startFn(input.RoomName, user, provider, {
+        Layout: input.Layout,
+        RecordingMode: mode,
+        E2EEEnabled: input.E2EEEnabled,
+      });
+
+      this.broadcastRecordingModerationEvent(input.RoomName, eventAction, user);
+
+      return {
+        Success: true,
+        EgressID: info.EgressID,
+        Status: info.Status,
+        SegmentID: info.SegmentID,
+        SegmentIndex: info.SegmentIndex,
+        RecordingMode: info.RecordingMode,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      const isE2EE =
+        error instanceof E2EERecordingUnsupportedError ||
+        (error instanceof Error && 'Code' in error && (error as { Code?: string }).Code === E2EE_RECORDING_UNSUPPORTED);
+      LogError(`${eventAction} recording mutation failed: ${msg}`);
+      return {
+        Success: false,
+        ErrorMessage: msg,
+        ErrorCode: isE2EE ? E2EE_RECORDING_UNSUPPORTED : undefined,
+        EgressID: '',
+        Status: '',
+      };
+    }
+  }
+
+  /** Enforces room authorization plus Host/CoHost check when the room belongs to an `MJ: Meetings` row. */
+  private async authorizeHostRecordingMutation(
+    roomName: string,
+    user: UserInfo,
+    provider: IMetadataProvider,
+  ): Promise<string | null> {
+    const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+    if (!auth.Authorized) {
+      return auth.Reason ?? 'Unauthorized room access.';
+    }
+    if (provider && roomName) {
+      const rv = RunView.FromMetadataProvider(provider);
+      const meetingRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Meetings',
+          ExtraFilter: `RoomName='${EscapeSQLString(roomName)}'`,
+          Fields: ['ID'],
+          MaxRows: 1,
+          SkipTotalRowCount: true,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (meetingRes.Success && meetingRes.Results.length > 0) {
+        const meeting = await LoadMeetingEntity(meetingRes.Results[0].ID, user, provider);
+        if (meeting) {
+          const isHostOrCoHost = await IsUserHostOrCoHost(meeting, user, provider);
+          if (!isHostOrCoHost) {
+            return 'Only the meeting host or co-host can control cloud recording.';
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /** Broadcasts a server-originated recording lifecycle event on `mj.moderation`. */
+  private broadcastRecordingModerationEvent(
+    roomName: string,
+    action: 'RecordingStarted' | 'RecordingStopped' | 'RecordingPaused' | 'RecordingResumed',
+    user: UserInfo,
+  ): void {
+    const participantService = new LiveKitParticipantService();
+    if (participantService.IsConfigured && typeof participantService.BroadcastModerationEvent === 'function') {
+      void participantService
+        .BroadcastModerationEvent(roomName, {
+          Action: action,
+          RequestedBy: user.Name ?? user.Email ?? 'The host',
+        })
+        .catch(() => undefined);
     }
   }
 

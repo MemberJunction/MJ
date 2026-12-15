@@ -1,7 +1,7 @@
 import { ChangeDetectorRef, Component, OnInit, inject } from '@angular/core';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { ResourceData } from '@memberjunction/core-entities';
-import { LogError } from '@memberjunction/core';
+import { CompositeKey, LogError, RunView } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -10,7 +10,24 @@ import {
   type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
 import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
-import type { MJLiveKitRoomComponent, MJMeetingLobbyJoinEvent, MJMeetingLobbyJoinPrefs } from '@memberjunction/ng-mj-livekit-room';
+import type {
+  AfterMeetSchedulePersistEventArgs,
+  MJLiveKitRoomComponent,
+  MJMeetingLobbyJoinEvent,
+  MJMeetingLobbyJoinPrefs,
+  MeetJoinRequestedEventArgs,
+  MeetReplayRequestedEventArgs,
+  MeetingReplayWhiteboardItem,
+} from '@memberjunction/ng-mj-livekit-room';
+import {
+  BIZAPPS_MEETINGS_ENTITY_NAME,
+  BuildBusinessRecordCompositeKey,
+  FindBizAppsMeetingsEntity,
+  LoadBizAppsUpcomingMeetings,
+  MergeAndDeduplicateMeetHomeMeetings,
+  SaveCoreMeetingToBizApps,
+  type MeetHomeUnifiedMeetingItem,
+} from './meet-home-bizapps-merge';
 
 /** An error the meeting room reports (its `ErrorOccurred` output). `emit`'s parameter is optional, so drop `undefined`. */
 type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurred']['emit']>[0]>;
@@ -21,18 +38,27 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
 /** Screen-share policy union accepted by `MJLiveKitRoomComponent.InitialSharePolicy`. */
 type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
 
+/** Filter tabs rendered in the unified Meet Home hub. */
+export type MeetHomeFilterTab = 'all' | 'upcoming' | 'past';
+
+/** Selectable AI agent option offered in the Meet Home quick-launch agent picker. */
+export interface MeetHomeAgentOption {
+  ID: string;
+  Name: string;
+}
+
 /**
- * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
- *
- * Coordinates:
- * - Meeting list view (`mj-meeting-list`)
- * - Scheduling / editing form (`mj-meeting-schedule-form`)
- * - Pre-join lobby with AV checks & dial-in info (`mj-meeting-lobby`)
- * - Active multi-party call (`mj-livekit-agent-room` in join mode)
- *
- * When the host or a co-host joins a meeting that is not yet `Live`, it calls `StartMeeting` first: the server marks
- * the meeting `Live` and brings its agent participants into the room. In the room, the host's "End meeting for
- * everyone" ends the meeting (`EndMeeting`), not only the LiveKit room.
+ * Tree-shaking retention helper guaranteeing `MeetingsResource` keeps its `@RegisterClass`
+ * decorator across production bundles (`startupExport` convention).
+ */
+export function LoadMeetingsResource(): void {
+  void MeetingsResource;
+}
+
+/**
+ * Meet Home Resource — unified Explorer hub for MJ Meet (consolidating instant calls,
+ * optional AI agent sessions, scheduling + `.ics` invites, upcoming/past cards, synchronized
+ * multi-segment replay, and zero-compile-dep runtime BizApps Meetings merge/deduplication).
  *
  * Registered via `@RegisterClass(BaseResourceComponent, 'MeetingsResource')`.
  */
@@ -53,8 +79,9 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
           <mj-livekit-agent-room
             #liveMeetingRoom
             class="mj-mtg-room"
-            Mode="join"
+            [Mode]="LiveRoomMode"
             [RoomName]="LiveRoomName"
+            [TargetAgentID]="SelectedAgentID"
             [Provider]="ProviderToUse"
             [StartWithMicrophone]="StartWithMic"
             [StartWithCamera]="StartWithCam"
@@ -93,7 +120,7 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         @if (ActiveMeeting) {
           <div class="mj-mtg-resource-wrapper">
             <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
-              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meet Home
             </button>
             @if (StartError) {
               <mj-alert Variant="error" Title="The meeting could not start" [Message]="StartError" [Dismissible]="true"></mj-alert>
@@ -108,59 +135,246 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         }
       }
       @case ('schedule') {
-        <div class="mj-mtg-resource-wrapper">
+        <div class="mj-mtg-resource-wrapper" data-testid="meet-home-schedule-view">
           <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
-            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meet Home
           </button>
-          <mj-meeting-schedule-form
-            [Provider]="ProviderToUse"
-            [Meeting]="EditingMeeting || undefined"
-            (MeetingSaved)="OnMeetingSaved($event)"
-            (Cancelled)="OnScheduleCancelled()"
-          ></mj-meeting-schedule-form>
+          @if (EditingMeeting) {
+            <mj-meeting-schedule-form
+              [Provider]="ProviderToUse"
+              [Meeting]="EditingMeeting"
+              (MeetingSaved)="OnMeetingSaved($event)"
+              (Cancelled)="OnScheduleCancelled()"
+            ></mj-meeting-schedule-form>
+          } @else {
+            <mj-meet-schedule-panel
+              [Provider]="ProviderToUse"
+              [ShowCancelButton]="true"
+              [PublicBaseUrl]="ConfiguredExplorerBaseUrl"
+              (AfterSchedule)="OnSchedulePanelSaved($event)"
+              (CancelRequested)="OnScheduleCancelled()"
+            ></mj-meet-schedule-panel>
+          }
         </div>
       }
       @case ('replay') {
         @if (ActiveMeeting; as replayMeeting) {
           <div class="mj-mtg-resource-wrapper" data-testid="meetings-resource-replay">
-            <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnReplayClosed()">
-              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
+            <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" data-testid="meet-replay-back-btn" (click)="OnReplayClosed()">
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meet Home
             </button>
-            <section class="mj-mtg-replay-surface">
-              <header class="mj-mtg-replay-header">
-                <h3 class="mj-mtg-replay-title">{{ replayMeeting.Title }}</h3>
-                <span class="mj-mtg-replay-badge">{{ replayMeeting.Status }}</span>
-              </header>
-              @if (replayMeeting.Description) {
-                <p class="mj-mtg-replay-desc">{{ replayMeeting.Description }}</p>
-              }
-              <div class="mj-mtg-replay-meta">
-                @if (replayMeeting.TranscriptID) {
-                  <span><i class="fa-solid fa-closed-captioning" aria-hidden="true"></i> Transcript available</span>
-                }
-                @if (replayMeeting.EndedAt) {
-                  <span><i class="fa-solid fa-clock" aria-hidden="true"></i> Ended {{ replayMeeting.EndedAt | date: 'medium' }}</span>
-                }
-              </div>
-            </section>
+            <mj-meeting-replay
+              [Meeting]="replayMeeting"
+              [Provider]="ProviderToUse"
+              (WhiteboardOpened)="OnReplayWhiteboardOpened($event)"
+              (CloseRequested)="OnReplayClosed()"
+            ></mj-meeting-replay>
           </div>
         }
       }
       @default {
-        <div class="mj-mtg-resource-wrapper">
+        <div class="mj-mtg-home" data-testid="meet-home-hub">
+          <header class="mj-mtg-home__header">
+            <div class="mj-mtg-home__title-group">
+              <h1 class="mj-mtg-home__title">Meet Home</h1>
+              <p class="mj-mtg-home__subtitle">
+                Start an instant call with people or AI agents, join by code, schedule rooms, and review multi-segment recordings.
+              </p>
+            </div>
+            <div class="mj-mtg-home__header-actions">
+              <button
+                mjButton
+                type="button"
+                Variant="outline"
+                Size="sm"
+                data-testid="meet-home-refresh-btn"
+                [disabled]="HubLoading"
+                (click)="LoadMeetHomeData()">
+                <i class="fa-solid fa-arrows-rotate" [class.fa-spin]="HubLoading" aria-hidden="true"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </header>
+
           @if (JoinError) {
             <mj-alert Variant="error" Title="Unable to join meeting" [Message]="JoinError" [Dismissible]="true" (Dismissed)="JoinError = null"></mj-alert>
           }
           @if (EndError) {
-            <mj-alert Variant="error" Title="The meeting did not end" [Message]="EndError" [Dismissible]="true"></mj-alert>
+            <mj-alert Variant="error" Title="The meeting did not end" [Message]="EndError" [Dismissible]="true" (Dismissed)="EndError = null"></mj-alert>
           }
-          <mj-meeting-list
-            [Provider]="ProviderToUse"
-            (JoinMeeting)="OnJoinMeetingFromList($event)"
-            (InstantMeetingStarted)="OnInstantMeetingStarted($event)"
-            (ScheduleRequested)="OnScheduleRequested()"
-            (EditMeetingRequested)="OnEditMeetingRequested($event)"
-          ></mj-meeting-list>
+          @if (BizAppsNotice) {
+            <mj-alert Variant="success" Title="BizApps Meetings" [Message]="BizAppsNotice" [Dismissible]="true" (Dismissed)="BizAppsNotice = null"></mj-alert>
+          }
+          @if (BizAppsError) {
+            <mj-alert Variant="error" Title="BizApps Meetings" [Message]="BizAppsError" [Dismissible]="true" (Dismissed)="BizAppsError = null"></mj-alert>
+          }
+
+          <section class="mj-mtg-home__hero" aria-label="Quick Meet controls">
+            <mj-meet-quick-launch-widget
+              class="mj-mtg-home__quick-widget"
+              [Provider]="ProviderToUse"
+              [PublicBaseUrl]="ConfiguredExplorerBaseUrl"
+              (JoinRequested)="OnQuickWidgetJoinRequested($event)"
+              (ScheduleRequested)="OnScheduleRequested()"
+            ></mj-meet-quick-launch-widget>
+
+            <div class="mj-mtg-home__agent-card" data-testid="meet-home-agent-picker">
+              <div class="mj-mtg-home__agent-head">
+                <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                <div>
+                  <h3 class="mj-mtg-home__agent-title">Optional AI Agent Co-Host</h3>
+                  <p class="mj-mtg-home__agent-subtitle">Invite an MJ AI agent directly into an instant Meet room.</p>
+                </div>
+              </div>
+              <label class="mj-mtg-home__sr-only" for="mj-meet-home-agent-select">Select AI Agent</label>
+              <select
+                id="mj-meet-home-agent-select"
+                class="mj-mtg-home__agent-select"
+                data-testid="meet-home-agent-select"
+                [(ngModel)]="SelectedAgentID">
+                <option [ngValue]="null">No AI agent (people only)</option>
+                @for (agent of AvailableAgents; track agent.ID) {
+                  <option [ngValue]="agent.ID">{{ agent.Name }}</option>
+                }
+              </select>
+              <button
+                mjButton
+                type="button"
+                Variant="primary"
+                Size="sm"
+                data-testid="meet-home-start-with-agent-btn"
+                [disabled]="Starting"
+                (click)="StartInstantMeetWithOptionalAgent()">
+                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                <span>{{ SelectedAgentID ? 'Meet Now with Agent' : 'Instant Meet Now' }}</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="mj-mtg-home__list-section" aria-label="Meetings and recordings">
+            <div class="mj-mtg-home__tabs" role="tablist" aria-label="Filter meetings">
+              <button
+                mjButton
+                type="button"
+                Size="sm"
+                [Variant]="ActiveHubTab === 'all' ? 'primary' : 'outline'"
+                role="tab"
+                [attr.aria-selected]="ActiveHubTab === 'all'"
+                data-testid="meet-home-tab-all"
+                (click)="SetHubTab('all')">
+                All ({{ UnifiedMeetings.length }})
+              </button>
+              <button
+                mjButton
+                type="button"
+                Size="sm"
+                [Variant]="ActiveHubTab === 'upcoming' ? 'primary' : 'outline'"
+                role="tab"
+                [attr.aria-selected]="ActiveHubTab === 'upcoming'"
+                data-testid="meet-home-tab-upcoming"
+                (click)="SetHubTab('upcoming')">
+                Upcoming &amp; Live ({{ UpcomingCount }})
+              </button>
+              <button
+                mjButton
+                type="button"
+                Size="sm"
+                [Variant]="ActiveHubTab === 'past' ? 'primary' : 'outline'"
+                role="tab"
+                [attr.aria-selected]="ActiveHubTab === 'past'"
+                data-testid="meet-home-tab-past"
+                (click)="SetHubTab('past')">
+                Past Recordings ({{ PastCount }})
+              </button>
+            </div>
+
+            @if (HubLoading && UnifiedMeetings.length === 0) {
+              <div class="mj-mtg-home__empty" data-testid="meet-home-loading">
+                <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                <span>Loading meetings…</span>
+              </div>
+            } @else if (FilteredUnifiedMeetings.length === 0) {
+              <div class="mj-mtg-home__empty" data-testid="meet-home-empty">
+                <i class="fa-solid fa-calendar-days" aria-hidden="true"></i>
+                <p>No meetings match this view yet. Start an instant call or schedule a room above.</p>
+              </div>
+            } @else {
+              <div class="mj-mtg-home__grid" data-testid="meet-home-cards-grid">
+                @for (item of FilteredUnifiedMeetings; track item.Key) {
+                  <article class="mj-mtg-home__tile" [attr.data-testid]="'meet-home-tile-' + item.Key">
+                    @if (item.CoreMeeting; as core) {
+                      <mj-meet-embed-card
+                        [Meeting]="core"
+                        [Provider]="ProviderToUse"
+                        [PublicBaseUrl]="ConfiguredExplorerBaseUrl"
+                        (JoinRequested)="OnEmbedCardJoinRequested(core, $event)"
+                        (ReplayRequested)="OnOpenReplayForMeeting(core)"
+                      ></mj-meet-embed-card>
+                    } @else {
+                      <div class="mj-mtg-home__bizapps-card">
+                        <div class="mj-mtg-home__bizapps-head">
+                          <span class="mj-mtg-home__bizapps-badge">BizApps Meeting</span>
+                          <span class="mj-mtg-home__bizapps-status">{{ item.Status }}</span>
+                        </div>
+                        <h3 class="mj-mtg-home__bizapps-title">{{ item.Title }}</h3>
+                      </div>
+                    }
+
+                    <div class="mj-mtg-home__tile-footer">
+                      @if (item.CoreMeeting && item.IsPast) {
+                        <button
+                          mjButton
+                          type="button"
+                          Variant="primary"
+                          Size="sm"
+                          data-testid="meet-open-replay-btn"
+                          (click)="OnOpenReplayForMeeting(item.CoreMeeting)">
+                          <i class="fa-solid fa-circle-play" aria-hidden="true"></i>
+                          <span>Open Replay</span>
+                        </button>
+                      }
+                      @if (item.CoreMeeting && !item.IsPast) {
+                        <button
+                          mjButton
+                          type="button"
+                          Variant="outline"
+                          Size="sm"
+                          data-testid="meet-edit-meeting-btn"
+                          (click)="OnEditMeetingRequested(item.CoreMeeting)">
+                          <i class="fa-solid fa-pen" aria-hidden="true"></i>
+                          <span>Edit</span>
+                        </button>
+                      }
+                      @if (item.SourceRecordID && (item.SourceEntityName || item.SourceEntityID)) {
+                        <button
+                          mjButton
+                          type="button"
+                          Variant="outline"
+                          Size="sm"
+                          data-testid="meet-open-business-meeting-btn"
+                          (click)="OpenBusinessMeeting(item)">
+                          <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
+                          <span>Open Business Meeting</span>
+                        </button>
+                      } @else if (BizAppsInstalled && item.CoreMeeting && !item.BizAppsMeetingID) {
+                        <button
+                          mjButton
+                          type="button"
+                          Variant="outline"
+                          Size="sm"
+                          data-testid="meet-save-to-bizapps-btn"
+                          [disabled]="SavingBizAppsMeetingID === item.CoreMeeting.ID"
+                          (click)="SaveMeetingToBizApps(item)">
+                          <i class="fa-solid fa-bookmark" aria-hidden="true"></i>
+                          <span>{{ SavingBizAppsMeetingID === item.CoreMeeting.ID ? 'Saving…' : 'Save to BizApps Meetings' }}</span>
+                        </button>
+                      }
+                    </div>
+                  </article>
+                }
+              </div>
+            }
+          </section>
         </div>
       }
     }
@@ -171,10 +385,19 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         display: block;
         height: 100%;
         overflow-y: auto;
-        background: var(--mj-bg-page, #f8fafc);
+        overflow-x: hidden;
+        background: var(--mj-bg-page);
+        color: var(--mj-text-primary);
       }
-      .mj-mtg-resource-wrapper {
+      .mj-mtg-resource-wrapper,
+      .mj-mtg-home {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-4, 16px);
         padding: var(--mj-space-4, 16px);
+        max-width: 1400px;
+        margin: 0 auto;
+        box-sizing: border-box;
       }
       .mj-mtg-live-container {
         height: 100%;
@@ -186,35 +409,113 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         height: 100%;
       }
       .mj-mtg-back-btn {
-        margin-bottom: var(--mj-space-3, 12px);
+        align-self: flex-start;
       }
-      .mj-mtg-back-btn:hover {
-        background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
+      .mj-mtg-home__header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
       }
-      .mj-mtg-replay-surface {
+      .mj-mtg-home__title {
+        margin: 0;
+        font-size: 1.375rem;
+        font-weight: 700;
+        color: var(--mj-text-primary);
+      }
+      .mj-mtg-home__subtitle {
+        margin: 0.25rem 0 0;
+        font-size: 0.875rem;
+        color: var(--mj-text-secondary);
+      }
+      .mj-mtg-home__hero {
+        display: grid;
+        grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
+        gap: 1rem;
+        align-items: stretch;
+      }
+      .mj-mtg-home__agent-card {
         display: flex;
         flex-direction: column;
-        gap: var(--mj-space-3, 12px);
-        padding: var(--mj-space-4, 16px);
+        gap: 0.75rem;
+        padding: 1rem 1.125rem;
         border-radius: 12px;
         background: var(--mj-bg-surface);
         border: 1px solid var(--mj-border-default);
-        color: var(--mj-text-primary);
       }
-      .mj-mtg-replay-header {
+      .mj-mtg-home__agent-head {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: var(--mj-space-3, 12px);
+        gap: 0.625rem;
+        color: var(--mj-brand-primary);
       }
-      .mj-mtg-replay-title {
+      .mj-mtg-home__agent-title {
         margin: 0;
-        font-size: 1.125rem;
+        font-size: 0.9375rem;
         font-weight: 600;
         color: var(--mj-text-primary);
       }
-      .mj-mtg-replay-badge {
-        padding: 0.1875rem 0.625rem;
+      .mj-mtg-home__agent-subtitle {
+        margin: 0.125rem 0 0;
+        font-size: 0.8125rem;
+        color: var(--mj-text-secondary);
+      }
+      .mj-mtg-home__agent-select {
+        width: 100%;
+        padding: 0.5rem 0.75rem;
+        border-radius: 8px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-primary);
+        font-size: 0.875rem;
+      }
+      .mj-mtg-home__list-section {
+        display: flex;
+        flex-direction: column;
+        gap: 0.875rem;
+      }
+      .mj-mtg-home__tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+      .mj-mtg-home__grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+        gap: 1rem;
+      }
+      .mj-mtg-home__tile {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        padding: 0.75rem;
+        border-radius: 12px;
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
+      }
+      .mj-mtg-home__tile-footer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        padding-top: 0.375rem;
+        border-top: 1px solid var(--mj-border-subtle);
+      }
+      .mj-mtg-home__bizapps-card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+        padding: 0.5rem 0.25rem;
+      }
+      .mj-mtg-home__bizapps-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+      }
+      .mj-mtg-home__bizapps-badge {
+        padding: 0.125rem 0.5rem;
         border-radius: 999px;
         font-size: 0.75rem;
         font-weight: 600;
@@ -222,17 +523,51 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
         color: var(--mj-status-info-text);
         border: 1px solid var(--mj-status-info-border);
       }
-      .mj-mtg-replay-desc {
-        margin: 0;
-        font-size: 0.875rem;
+      .mj-mtg-home__bizapps-status {
+        font-size: 0.75rem;
         color: var(--mj-text-secondary);
       }
-      .mj-mtg-replay-meta {
+      .mj-mtg-home__bizapps-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      .mj-mtg-home__empty {
         display: flex;
-        flex-wrap: wrap;
-        gap: var(--mj-space-3, 12px);
-        font-size: 0.8125rem;
+        flex-direction: column;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 2rem 1rem;
+        border-radius: 12px;
+        background: var(--mj-bg-surface-card);
+        border: 1px dashed var(--mj-border-strong);
         color: var(--mj-text-secondary);
+        text-align: center;
+      }
+      .mj-mtg-home__sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+      }
+      @media (max-width: 767px) {
+        .mj-mtg-home,
+        .mj-mtg-resource-wrapper {
+          padding: 0.75rem;
+        }
+        .mj-mtg-home__hero,
+        .mj-mtg-home__grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .mj-mtg-home button,
+        .mj-mtg-home select,
+        .mj-mtg-resource-wrapper button {
+          min-height: 44px;
+          min-width: 44px;
+        }
       }
     `,
   ],
@@ -240,33 +575,37 @@ type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
 export class MeetingsResource extends BaseResourceComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
   private activeSessionId: string | null = null;
-  /** Optional Explorer subpath base URL forwarded to `<mj-livekit-agent-room>` for `/meet/:code` invite generation. */
+
+  /** Optional Explorer subpath base URL forwarded to `<mj-livekit-agent-room>` and widgets for `/meet/:code` URLs. */
   public ExplorerBaseUrl: string | null = null;
   public Phase: 'list' | 'schedule' | 'lobby' | 'live' | 'replay' = 'list';
+  public ActiveHubTab: MeetHomeFilterTab = 'all';
   public ActiveMeeting: MeetingInfo | null = null;
   public EditingMeeting: MeetingInfo | null = null;
-  public LiveRoomName: string = '';
-  public StartWithMic: boolean = true;
-  public StartWithCam: boolean = false;
+  public LiveRoomName = '';
+  public LiveRoomMode: 'join' | 'agent' = 'join';
+  public StartWithMic = true;
+  public StartWithCam = false;
   public PreferredMicId: string | null = null;
   public PreferredCamId: string | null = null;
   public PreferredSpeakerId: string | null = null;
   public InitialBackgroundEffect: LiveRoomBackgroundEffect | null = null;
-  public StartWithNoiseFilter: boolean = true;
-  /** Optional scoped guest Magic Link redemption URL generated via `Invite people`. */
+  public StartWithNoiseFilter = true;
   public GeneratedInviteUrl: string | null = null;
-  /** Informational banner shown after copying or generating an external guest invite link. */
   public InviteNotice: string | null = null;
-  /** Error banner shown when creating a guest invitation link fails. */
   public InviteError: string | null = null;
-  /** Why the last join-by-code deep link failed, shown on the meetings list. */
   public JoinError: string | null = null;
-  /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
   public StartError: string | null = null;
-  /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
   public EndError: string | null = null;
-  /** True while the host's join is starting the meeting. A second Join is ignored until it settles. */
+  public BizAppsNotice: string | null = null;
+  public BizAppsError: string | null = null;
   public Starting = false;
+  public HubLoading = false;
+  public BizAppsInstalled = false;
+  public SavingBizAppsMeetingID: string | null = null;
+  public UnifiedMeetings: MeetHomeUnifiedMeetingItem[] = [];
+  public AvailableAgents: MeetHomeAgentOption[] = [];
+  public SelectedAgentID: string | null = null;
 
   /** Effective screen-share policy mapped cleanly from `ActiveMeeting.ScreenSharePolicy`. */
   public get EffectiveInitialSharePolicy(): LiveRoomSharePolicy {
@@ -308,13 +647,30 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     );
   }
 
-  /**
-   * Whether the signed-in user is the active meeting's host or a co-host. Decides whether joining starts the meeting
-   * and whether "End meeting for everyone" is offered. The server checks the same rule again on `StartMeeting` and
-   * `EndMeeting`; this copy only shapes the UI.
-   */
+  /** Whether the signed-in user is the active meeting's host or a co-host. */
   public get IsHostOrCoHost(): boolean {
     return this.IsPrimaryHost || this.IsCoHost;
+  }
+
+  /** Count of live + upcoming meetings across unified Core & BizApps tiles. */
+  public get UpcomingCount(): number {
+    return this.UnifiedMeetings.filter((m) => !m.IsPast).length;
+  }
+
+  /** Count of ended/past meetings eligible for replay. */
+  public get PastCount(): number {
+    return this.UnifiedMeetings.filter((m) => m.IsPast).length;
+  }
+
+  /** Unified tiles filtered by the selected Meet Home tab (`all` | `upcoming` | `past`). */
+  public get FilteredUnifiedMeetings(): MeetHomeUnifiedMeetingItem[] {
+    if (this.ActiveHubTab === 'upcoming') {
+      return this.UnifiedMeetings.filter((m) => !m.IsPast);
+    }
+    if (this.ActiveHubTab === 'past') {
+      return this.UnifiedMeetings.filter((m) => m.IsPast);
+    }
+    return this.UnifiedMeetings;
   }
 
   override ngOnInit(): void {
@@ -324,13 +680,191 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     void this.initialize();
   }
 
+  /** Switches the Meet Home hub filter tab (`all` | `upcoming` | `past`). */
+  public SetHubTab(tab: MeetHomeFilterTab): void {
+    this.ActiveHubTab = tab;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Loads Core `MJ: Meetings`, checks runtime installation of `MJ_BizApps_Tasks: Meetings`
+   * (zero compile-time dependency!), merges & deduplicates tiles by `CoreMeetingID` (with
+   * `VideoMeetingID` fallback), and loads optional AI agents for Meet Now.
+   */
+  public async LoadMeetHomeData(): Promise<void> {
+    this.HubLoading = true;
+    this.cdr.markForCheck();
+    try {
+      const provider = this.ProviderToUse;
+      this.BizAppsInstalled = Boolean(FindBizAppsMeetingsEntity(provider));
+      const client = new GraphQLMeetingClient(provider || GraphQLDataProvider.Instance);
+
+      const [coreMeetings, bizAppsRows, agents] = await Promise.all([
+        typeof client.MyMeetings === 'function' ? client.MyMeetings().catch(() => []) : Promise.resolve([]),
+        this.BizAppsInstalled ? LoadBizAppsUpcomingMeetings(provider).catch(() => []) : Promise.resolve([]),
+        this.loadAvailableAgents(),
+      ]);
+
+      this.UnifiedMeetings = MergeAndDeduplicateMeetHomeMeetings(coreMeetings, bizAppsRows, (entityID) => {
+        const found = provider?.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
+        return found?.Name ?? null;
+      });
+      this.AvailableAgents = agents;
+    } catch (err) {
+      LogError(`MeetingsResource.LoadMeetHomeData failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.HubLoading = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Starts an instant meeting — optionally bridging the chosen AI agent into the live room. */
+  public async StartInstantMeetWithOptionalAgent(): Promise<void> {
+    if (this.Starting) {
+      return;
+    }
+    this.Starting = true;
+    this.JoinError = null;
+    this.cdr.markForCheck();
+    try {
+      const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
+      const selectedAgent = this.SelectedAgentID
+        ? this.AvailableAgents.find((a) => UUIDsEqual(a.ID, this.SelectedAgentID!))
+        : null;
+      const result = await client.CreateInstantMeeting({
+        Title: selectedAgent ? `Meet with ${selectedAgent.Name}` : 'Instant Meeting',
+      });
+      if (!result.Success || !result.Meeting) {
+        this.JoinError = result.ErrorMessage || 'Failed to start instant meeting.';
+        return;
+      }
+      this.LiveRoomMode = this.SelectedAgentID ? 'agent' : 'join';
+      this.OnInstantMeetingStarted(result);
+    } catch (err) {
+      this.JoinError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.Starting = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Opens a linked BizApps or source business entity record via Explorer `NavigationService`. */
+  public async OpenBusinessMeeting(item: MeetHomeUnifiedMeetingItem): Promise<void> {
+    if (!item.SourceRecordID || !this.navigationService?.OpenEntityRecord) {
+      return;
+    }
+    const entityName =
+      item.SourceEntityName ||
+      (item.SourceEntityID
+        ? this.ProviderToUse?.Entities?.find((e) => UUIDsEqual(e.ID, item.SourceEntityID!))?.Name ?? BIZAPPS_MEETINGS_ENTITY_NAME
+        : BIZAPPS_MEETINGS_ENTITY_NAME);
+    const key = BuildBusinessRecordCompositeKey(this.ProviderToUse, entityName, item.SourceRecordID);
+    await this.navigationService.OpenEntityRecord(entityName, key);
+  }
+
+  /** Saves an ad-hoc Core `MJ: Meetings` call into `MJ_BizApps_Tasks: Meetings` at runtime. */
+  public async SaveMeetingToBizApps(item: MeetHomeUnifiedMeetingItem): Promise<void> {
+    if (!item.CoreMeeting || !this.ProviderToUse) {
+      return;
+    }
+    this.SavingBizAppsMeetingID = item.CoreMeeting.ID;
+    this.BizAppsNotice = null;
+    this.BizAppsError = null;
+    this.cdr.markForCheck();
+    try {
+      const res = await SaveCoreMeetingToBizApps(this.ProviderToUse, item.CoreMeeting);
+      if (!res.Success) {
+        this.BizAppsError = res.ErrorMessage || 'Could not save meeting to BizApps Meetings.';
+        return;
+      }
+      this.BizAppsNotice = `Saved "${item.CoreMeeting.Title}" to BizApps Meetings.`;
+      this.UnifiedMeetings = this.UnifiedMeetings.map((u) =>
+        u.Key === item.Key
+          ? {
+              ...u,
+              BizAppsMeetingID: res.BizAppsMeetingID ?? u.BizAppsMeetingID,
+              SourceEntityName: BIZAPPS_MEETINGS_ENTITY_NAME,
+              SourceRecordID: res.BizAppsMeetingID ?? u.SourceRecordID,
+            }
+          : u,
+      );
+    } finally {
+      this.SavingBizAppsMeetingID = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Opens the synchronized `<mj-meeting-replay>` workspace for a completed meeting. */
+  public OnOpenReplayForMeeting(meeting: MeetingInfo): void {
+    this.JoinError = null;
+    this.ActiveMeeting = meeting;
+    this.Phase = 'replay';
+    this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: 'replay', joinCode: null });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  /** Opens a saved whiteboard artifact from `<mj-meeting-replay>` via Explorer `NavigationService`. */
+  public async OnReplayWhiteboardOpened(wb: MeetingReplayWhiteboardItem): Promise<void> {
+    if (!wb.ArtifactID || !this.navigationService?.OpenEntityRecord) {
+      return;
+    }
+    await this.navigationService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(wb.ArtifactID));
+  }
+
+  /** Handles quick-launch Meet Now / Join by Code events emitted by `<mj-meet-quick-launch-widget>`. */
+  public OnQuickWidgetJoinRequested(event: MeetJoinRequestedEventArgs): void {
+    if (event.MeetingID) {
+      void this.loadMeetingById(event.MeetingID, null);
+    } else if (event.JoinCode) {
+      void this.loadMeetingByJoinCode(event.JoinCode, null);
+    }
+  }
+
+  /** Handles join clicks from `<mj-meet-embed-card>` tiles on Meet Home. */
+  public OnEmbedCardJoinRequested(meeting: MeetingInfo, _event: MeetJoinRequestedEventArgs): void {
+    this.OnJoinMeetingFromList(meeting);
+  }
+
+  /** Handles schedule persistence from `<mj-meet-schedule-panel>`. */
+  public OnSchedulePanelSaved(event: AfterMeetSchedulePersistEventArgs): void {
+    if (event.Meeting) {
+      this.OnMeetingSaved(event.Meeting);
+      void this.LoadMeetHomeData();
+    }
+  }
+
+  private async loadAvailableAgents(): Promise<MeetHomeAgentOption[]> {
+    const provider = this.ProviderToUse;
+    if (!provider || typeof RunView.FromMetadataProvider !== 'function') {
+      return [];
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<MeetHomeAgentOption>(
+        {
+          EntityName: 'MJ: AI Agents',
+          ExtraFilter: "Status='Active'",
+          Fields: ['ID', 'Name'],
+          OrderBy: 'Name ASC',
+          MaxRows: 50,
+          ResultType: 'simple',
+        },
+        provider.CurrentUser,
+      );
+      return res.Success && Array.isArray(res.Results) ? res.Results : [];
+    } catch {
+      return [];
+    }
+  }
+
   private publishAgentContext(): void {
     if (!this.navigationService?.SetAgentContext) {
       return;
     }
     this.navigationService.SetAgentContext(this, {
       ApplicationName: 'Meet',
-      Surface: 'Meetings',
+      Surface: 'Meet Home',
       Phase: this.Phase,
       ActiveMeetingID: this.ActiveMeeting?.ID ?? null,
       ActiveMeetingTitle: this.ActiveMeeting?.Title ?? null,
@@ -347,7 +881,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.navigationService.SetAgentClientTools(this, [
       {
         Name: 'open_schedule_meeting',
-        Description: 'Open the Schedule Meeting form in the Meetings hub.',
+        Description: 'Open the Schedule Meeting form in Meet Home.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
           this.EditingMeeting = null;
@@ -360,13 +894,15 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       },
       {
         Name: 'return_to_meetings_list',
-        Description: 'Exit the current schedule/lobby phase and return to the Meetings list.',
+        Description: 'Exit the current schedule/lobby/replay phase and return to Meet Home.',
         ParameterSchema: { type: 'object', properties: {} },
         Handler: async () => {
           if (this.Phase === 'schedule') {
             this.OnScheduleCancelled();
           } else if (this.Phase === 'lobby') {
             this.OnLobbyCancelled();
+          } else if (this.Phase === 'replay') {
+            this.OnReplayClosed();
           }
           this.publishAgentContext();
           this.cdr.markForCheck();
@@ -388,6 +924,8 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       await this.loadMeetingByJoinCode(initialJoinCode, requestedPhase);
     } else if (requestedPhase === 'schedule') {
       this.Phase = 'schedule';
+    } else {
+      await this.LoadMeetHomeData();
     }
     this.publishAgentContext();
     this.NotifyLoadComplete();
@@ -443,7 +981,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       if (!loaded) {
         this.ActiveMeeting = null;
         this.Phase = 'list';
-        this.JoinError = `Meeting '${normalized}' is not accessible in the Meetings hub. Open /meet/${encodeURIComponent(normalized)} to join with the code.`;
+        this.JoinError = `Meeting '${normalized}' is not accessible in Meet Home. Open /meet/${encodeURIComponent(normalized)} to join with the code.`;
         this.UpdateQueryParams?.({ joinCode: null, meetingId: null, phase: null });
         this.cdr.markForCheck();
       }
@@ -534,6 +1072,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.GeneratedInviteUrl = null;
     this.InviteNotice = null;
     this.InviteError = null;
+    this.LiveRoomMode = 'join';
     this.ActiveMeeting = meeting;
     this.Phase = 'lobby';
     this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
@@ -576,15 +1115,10 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       this.LiveRoomName = this.ActiveMeeting?.RoomName || '';
       this.Phase = 'live';
     } finally {
-      // The GraphQL reply arrives outside change detection, so the lobby would stay on screen without this.
       this.cdr.markForCheck();
     }
   }
 
-  /**
-   * Starts the active meeting when the host or a co-host joins it before it is `Live`. Returns `false`, with
-   * {@link StartError} set, when the start fails; the caller then stays in the lobby.
-   */
   private async startMeetingIfHost(): Promise<boolean> {
     const meeting = this.ActiveMeeting;
     if (!meeting || meeting.Status === 'Live' || !this.IsHostOrCoHost) {
@@ -614,10 +1148,6 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.publishAgentContext();
   }
 
-  /**
-   * Keeps a failed "End meeting for everyone" for the list: the room still disconnects the user, so without this the
-   * meeting would stay Live with nothing on screen saying so. Other room errors are the room's own to show.
-   */
   public OnLiveRoomError(error: LiveRoomError): void {
     if (error.Kind === 'end-meeting') {
       this.EndError = error.Message;
@@ -625,7 +1155,6 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
-  /** Syncs the active call snapshot into `MeetActiveSessionService` so Explorer Floating PiP follows the call. */
   public OnLiveRoomStateSync(state: LiveRoomStateSnapshot, roomComp: MJLiveKitRoomComponent): void {
     if (state.Status !== 'connected') {
       return;
@@ -656,7 +1185,7 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
           ToggleMicrophone: () => roomComp.ToggleMicrophone(),
           ToggleCamera: () => roomComp.ToggleCamera(),
           LeaveCall: () => roomComp.LeaveRoom(),
-        }
+        },
       );
       return;
     }
@@ -670,7 +1199,6 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     });
   }
 
-  /** Creates a resource-scoped Magic Link invitation URL for external guests and copies it to clipboard. */
   public async OnInvitePeopleRequested(_roomName: string): Promise<void> {
     if (!this.ActiveMeeting?.ID) {
       return;
@@ -703,7 +1231,6 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     }
   }
 
-  /** Mirrors updated room screen-share policy back onto `ActiveMeeting`. */
   public OnRoomSharePolicyChanged(policy: LiveRoomSharePolicy): void {
     if (this.ActiveMeeting) {
       this.ActiveMeeting = { ...this.ActiveMeeting, ScreenSharePolicy: policy };
@@ -719,10 +1246,12 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     this.InviteNotice = null;
     this.InviteError = null;
     this.LiveRoomName = '';
+    this.LiveRoomMode = 'join';
     this.ActiveMeeting = null;
     this.Phase = 'list';
     this.UpdateQueryParams?.({ meetingId: null, phase: null });
     this.publishAgentContext();
+    void this.LoadMeetHomeData();
   }
 
   override ngOnDestroy(): void {
@@ -741,10 +1270,10 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   async GetResourceDisplayName(_data: ResourceData): Promise<string> {
-    return this.ActiveMeeting?.Title || 'Meetings';
+    return this.ActiveMeeting?.Title || 'Meet Home';
   }
 
   async GetResourceIconClass(_data: ResourceData): Promise<string> {
-    return 'fa-solid fa-calendar-users';
+    return 'fa-solid fa-video';
   }
 }

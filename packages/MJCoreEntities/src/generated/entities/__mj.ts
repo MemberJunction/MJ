@@ -373,6 +373,7 @@ import type {
   MJMeetingParticipantEntityType,
   MJMeetingProviderAccountEntityType,
   MJMeetingProviderEntityType,
+  MJMeetingRecordingSegmentEntityType,
   MJMeetingWaitingRoomEntryEntityType,
   MJMeetingEntityType,
   MJMetadataOverrideEntityType,
@@ -108313,6 +108314,282 @@ export class MJMeetingProviderEntity extends BaseEntity<MJMeetingProviderEntityT
 
 
 /**
+ * MJ: Meeting Recording Segments - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MeetingRecordingSegment
+ * * Base View: vwMeetingRecordingSegments
+ * * @description Ordered cloud recording segments produced by LiveKit egress runs for a meeting, supporting pause/resume multi-segment replay and idempotent webhook registration.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Meeting Recording Segments')
+export class MJMeetingRecordingSegmentEntity extends BaseEntity<MJMeetingRecordingSegmentEntityType> {
+    /**
+    * Loads the MJ: Meeting Recording Segments record from the database
+    * @param ID: string - primary key value to load the MJ: Meeting Recording Segments record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMeetingRecordingSegmentEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MeetingID
+    * * Display Name: Meeting ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+    * * Description: FK to the Meeting that owns this recording segment.
+    */
+    get MeetingID(): string {
+        return this.Get('MeetingID');
+    }
+    set MeetingID(value: string) {
+        this.Set('MeetingID', value);
+    }
+
+    /**
+    * * Field Name: FileID
+    * * Display Name: File ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+    * * Description: Optional FK to the MJ: Files record created once egress completes and registers the output media.
+    */
+    get FileID(): string | null {
+        return this.Get('FileID');
+    }
+    set FileID(value: string | null) {
+        this.Set('FileID', value);
+    }
+
+    /**
+    * * Field Name: EgressID
+    * * Display Name: Egress ID
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Unique LiveKit egress identifier used to correlate pause/resume runs and enforce idempotent egress_ended webhook processing.
+    */
+    get EgressID(): string {
+        return this.Get('EgressID');
+    }
+    set EgressID(value: string) {
+        this.Set('EgressID', value);
+    }
+
+    /**
+    * * Field Name: SegmentIndex
+    * * Display Name: Segment Index
+    * * SQL Data Type: int
+    * * Description: 1-based chronological segment ordinal within the meeting recording playlist.
+    */
+    get SegmentIndex(): number {
+        return this.Get('SegmentIndex');
+    }
+    set SegmentIndex(value: number) {
+        this.Set('SegmentIndex', value);
+    }
+
+    /**
+    * * Field Name: RecordingMode
+    * * Display Name: Recording Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Composite
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AudioOnly
+    *   * Composite
+    *   * PerTrack
+    * * Description: LiveKit egress capture mode: Composite (audio+video), AudioOnly, or PerTrack.
+    */
+    get RecordingMode(): 'AudioOnly' | 'Composite' | 'PerTrack' {
+        return this.Get('RecordingMode');
+    }
+    set RecordingMode(value: 'AudioOnly' | 'Composite' | 'PerTrack') {
+        this.Set('RecordingMode', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Recording
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * Processing
+    *   * Ready
+    *   * Recording
+    * * Description: Lifecycle status of the recording segment: Recording, Processing, Ready, or Failed.
+    */
+    get Status(): 'Failed' | 'Processing' | 'Ready' | 'Recording' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Failed' | 'Processing' | 'Ready' | 'Recording') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: StartedAt
+    * * Display Name: Started At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: sysdatetimeoffset()
+    * * Description: Timestamp with offset when this recording segment began capturing.
+    */
+    get StartedAt(): Date {
+        return this.Get('StartedAt');
+    }
+    set StartedAt(value: Date) {
+        this.Set('StartedAt', value);
+    }
+
+    /**
+    * * Field Name: EndedAt
+    * * Display Name: Ended At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp with offset when this recording segment finished or failed.
+    */
+    get EndedAt(): Date | null {
+        return this.Get('EndedAt');
+    }
+    set EndedAt(value: Date | null) {
+        this.Set('EndedAt', value);
+    }
+
+    /**
+    * * Field Name: DurationSeconds
+    * * Display Name: Duration Seconds
+    * * SQL Data Type: int
+    * * Description: Recorded duration of this segment in whole seconds.
+    */
+    get DurationSeconds(): number | null {
+        return this.Get('DurationSeconds');
+    }
+    set DurationSeconds(value: number | null) {
+        this.Set('DurationSeconds', value);
+    }
+
+    /**
+    * * Field Name: FileSizeBytes
+    * * Display Name: File Size Bytes
+    * * SQL Data Type: bigint
+    * * Description: Output media file size in bytes as reported by LiveKit egress.
+    */
+    get FileSizeBytes(): number | null {
+        return this.Get('FileSizeBytes');
+    }
+    set FileSizeBytes(value: number | null) {
+        this.Set('FileSizeBytes', value);
+    }
+
+    /**
+    * * Field Name: MimeType
+    * * Display Name: Mime Type
+    * * SQL Data Type: nvarchar(100)
+    * * Description: MIME type of the recorded segment media (e.g., video/mp4 or audio/mp4).
+    */
+    get MimeType(): string | null {
+        return this.Get('MimeType');
+    }
+    set MimeType(value: string | null) {
+        this.Set('MimeType', value);
+    }
+
+    /**
+    * * Field Name: ErrorMessage
+    * * Display Name: Error Message
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Diagnostic error message populated when Status is Failed.
+    */
+    get ErrorMessage(): string | null {
+        return this.Get('ErrorMessage');
+    }
+    set ErrorMessage(value: string | null) {
+        this.Set('ErrorMessage', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Meeting
+    * * Display Name: Meeting
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Meeting(): string | null {
+        return this.Get('Meeting');
+    }
+
+    /**
+    * * Field Name: File
+    * * Display Name: File
+    * * SQL Data Type: nvarchar(500)
+    */
+    get File(): string | null {
+        return this.Get('File');
+    }
+}
+
+
+/**
+ * A pre-admission lobby message exchanged between a waiting guest and meeting host/co-host
+ * stored in `MeetingWaitingRoomEntry.LobbyMessagesJSON`.
+ */
+export interface MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage {
+  /** Unique message identifier. */
+  MessageID: string;
+
+  /** Role of the author within the waiting room exchange. */
+  SenderRole: 'Guest' | 'Host' | 'CoHost';
+
+  /** Display name of the message sender. */
+  SenderName: string;
+
+  /** Plain-text message body. */
+  Body: string;
+
+  /** ISO-8601 UTC timestamp when the message was posted. */
+  SentAt: string;
+}
+
+/**
  * MJ: Meeting Waiting Room Entries - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: MeetingWaitingRoomEntry
@@ -108446,6 +108723,7 @@ export class MJMeetingWaitingRoomEntryEntity extends BaseEntity<MJMeetingWaiting
     * * Field Name: LobbyMessagesJSON
     * * Display Name: Lobby Messages JSON
     * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>
     * * Description: JSON array of pre-admission lobby messages exchanged between Host and Waiting guest.
     */
     get LobbyMessagesJSON(): string | null {
@@ -108453,6 +108731,21 @@ export class MJMeetingWaitingRoomEntryEntity extends BaseEntity<MJMeetingWaiting
     }
     set LobbyMessagesJSON(value: string | null) {
         this.Set('LobbyMessagesJSON', value);
+    }
+
+    /**
+    * Typed accessor for LobbyMessagesJSON — a live view of the parsed JSON as Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying LobbyMessagesJSON field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get LobbyMessagesJSONObject(): Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage> | null {
+        return this.GetJSONFieldObject<Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>>('LobbyMessagesJSON');
+    }
+    set LobbyMessagesJSONObject(value: Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage> | null) {
+        this.SetJSONFieldObject<Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>>('LobbyMessagesJSON', value);
     }
 
     /**

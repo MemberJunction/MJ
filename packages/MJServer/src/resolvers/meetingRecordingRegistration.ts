@@ -49,35 +49,58 @@ import {
   ConversationEngine,
   MJConversationEntity,
   MJFileEntity,
+  MJMeetingRecordingSegmentEntity,
 } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
+import {
+  NormalizeRecordingMode,
+  RecordingMimeTypeForMode,
+  type MeetingRecordingMode,
+} from '@memberjunction/livekit-room-server';
 import { FileStorageEngine } from '@memberjunction/storage';
 
 const CONVERSATION_ENTITY = 'MJ: Conversations';
 const FILES_ENTITY = 'MJ: Files';
+const MEETING_ENTITY = 'MJ: Meetings';
+const RECORDING_SEGMENT_ENTITY = 'MJ: Meeting Recording Segments';
 const MEETING_ROOM_CONVERSATION_TYPE = 'Meeting Room';
+/** Milliseconds per second used to convert LiveKit egress output duration to whole seconds. */
+const MS_PER_SECOND = 1000;
 
 /** The egress output a completed recording produced — the subset of `RecordingInfo` registration needs. */
 export interface MeetingRecordingEgressResult {
-  /** The LiveKit egress session id (correlates the recording back to the conversation). */
+  /** The LiveKit egress session id (correlates the recording back to the conversation and segment). */
   EgressID: string;
   /** The room the recording belongs to (the LiveKit room name = the Conversation's `ExternalID`). */
   RoomName: string;
-  /** The output MP4's path/key in the egress storage sink. Required to register; `undefined` if egress is still in progress. */
+  /** The output media path/key in the egress storage sink. Required to register; `undefined` if egress failed or is still in progress. */
   OutputLocation?: string;
   /** The output file size in bytes, when the egress reported it. */
   OutputSizeBytes?: number;
+  /** Recorded output duration in milliseconds, when reported by LiveKit egress. */
+  OutputDurationMs?: number;
+  /** Optional recording capture mode (`Composite`, `AudioOnly`, `PerTrack`). */
+  RecordingMode?: MeetingRecordingMode;
+  /** True when LiveKit reported a failed/aborted egress run. */
+  IsFailed?: boolean;
+  /** Failure detail reported by LiveKit when {@link IsFailed} is true. */
+  ErrorMessage?: string;
 }
 
 /** The outcome of registering a meeting recording. */
 export interface MeetingRecordingRegistrationResult {
-  /** Whether the recording was registered (Files row created + Conversation stamped). */
+  /** Whether the recording was registered (Files row created + Conversation & segment stamped). */
   Success: boolean;
   /** A clear, human-readable explanation when {@link Success} is false (config missing, no output, save failed). */
   ErrorMessage?: string;
-  /** The newly created `MJ: Files` row id, when {@link Success} is true. */
+  /** The newly created (or idempotently matched) `MJ: Files` row id, when {@link Success} is true. */
   RecordingFileID?: string;
   /** The resolved Meeting-Room Conversation id, when one was resolved/created. */
   ConversationID?: string;
+  /** The matched or created `MJ: Meeting Recording Segments` row ID, when a parent meeting exists. */
+  SegmentID?: string;
+  /** The 1-based ordinal of the recording segment, when a parent meeting exists. */
+  SegmentIndex?: number;
 }
 
 /** Config inputs for registration — env vars are read here; a host may override via the optional params. */
@@ -112,11 +135,48 @@ export async function RegisterMeetingRecordingFile(
   config?: MeetingRecordingRegistrationConfig,
 ): Promise<MeetingRecordingRegistrationResult> {
   try {
+    const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+    const existingSegment = await findRecordingSegmentByEgressID(egress.EgressID, systemUser, provider);
+
+    // Handle failed/aborted egress cleanly by marking the segment Failed with ErrorMessage.
+    if (egress.IsFailed && !egress.OutputLocation) {
+      const failureReason = egress.ErrorMessage ?? `LiveKit egress ${egress.EgressID} failed.`;
+      const failedSegment = await upsertRecordingSegmentOutcome(
+        egress,
+        existingSegment,
+        { Status: 'Failed', ErrorMessage: failureReason },
+        systemUser,
+        provider,
+      );
+      return {
+        Success: false,
+        ErrorMessage: failureReason,
+        SegmentID: failedSegment?.SegmentID,
+        SegmentIndex: failedSegment?.SegmentIndex,
+      };
+    }
+
     if (!egress.OutputLocation) {
       return {
         Success: false,
         ErrorMessage:
           'The recording has no output yet (egress still in progress) — nothing to register. ' + 'Register only after the egress has stopped/completed.',
+      };
+    }
+
+    // Idempotency guard on MeetingRecordingSegment: if this EgressID already finalized a Ready segment with a FileID,
+    // return cleanly without creating duplicate MJ: Files or MJ: Meeting Recording Segments rows.
+    if (existingSegment?.Status === 'Ready' && existingSegment.FileID) {
+      LogStatus(
+        `registerMeetingRecordingFile: egress ${egress.EgressID} already registered as segment ${existingSegment.ID} (index ${existingSegment.SegmentIndex}) with file ${existingSegment.FileID}.`,
+      );
+      const resolvedConv = await resolveMeetingConversationWithRecording(egress, contextUser, provider);
+      return {
+        Success: true,
+        RecordingFileID: existingSegment.FileID,
+        ConversationID: resolvedConv.ConversationID ?? undefined,
+        SegmentID: existingSegment.ID,
+        SegmentIndex: existingSegment.SegmentIndex,
       };
     }
 
@@ -149,10 +209,23 @@ export async function RegisterMeetingRecordingFile(
       return { Success: false, ErrorMessage: 'Could not resolve or create the Meeting-Room Conversation for the recording.' };
     }
 
-    // Idempotency guard: if this egress already registered a File on the Conversation, return it without duplicate creation.
+    // Idempotency guard: if this egress already registered a File on the Conversation, also finalize the segment and return.
     if (resolved.ExistingRecordingFileID) {
+      const segOutcome = await upsertRecordingSegmentOutcome(
+        egress,
+        existingSegment,
+        { Status: 'Ready', FileID: resolved.ExistingRecordingFileID },
+        systemUser,
+        provider,
+      );
       LogStatus(`registerMeetingRecordingFile: egress ${egress.EgressID} already registered as file ${resolved.ExistingRecordingFileID} on conversation ${conversationID}.`);
-      return { Success: true, RecordingFileID: resolved.ExistingRecordingFileID, ConversationID: conversationID };
+      return {
+        Success: true,
+        RecordingFileID: resolved.ExistingRecordingFileID,
+        ConversationID: conversationID,
+        SegmentID: segOutcome?.SegmentID,
+        SegmentIndex: segOutcome?.SegmentIndex,
+      };
     }
 
     // v1: point the Files row directly at the egress output in the sink account (no byte copy). The
@@ -163,10 +236,19 @@ export async function RegisterMeetingRecordingFile(
       return { Success: false, ErrorMessage: fileLocation.ErrorMessage, ConversationID: conversationID };
     }
 
-    const fileID = await createRecordingFileRow(egress, fileLocation.ProviderID, fileLocation.ProviderKey, contextUser, provider);
+    const mode = NormalizeRecordingMode(egress.RecordingMode ?? existingSegment?.RecordingMode);
+    const fileID = await createRecordingFileRow(egress, fileLocation.ProviderID, fileLocation.ProviderKey, mode, contextUser, provider);
     if (!fileID) {
       return { Success: false, ErrorMessage: 'Failed to create the MJ: Files row for the recording.', ConversationID: conversationID };
     }
+
+    const segOutcome = await upsertRecordingSegmentOutcome(
+      egress,
+      existingSegment,
+      { Status: 'Ready', FileID: fileID },
+      systemUser,
+      provider,
+    );
 
     const stamped = await stampConversationRecording(conversationID, fileID, egress.EgressID, contextUser, provider);
     if (!stamped) {
@@ -175,11 +257,19 @@ export async function RegisterMeetingRecordingFile(
         ErrorMessage: 'Created the recording file but failed to stamp it onto the Conversation.',
         ConversationID: conversationID,
         RecordingFileID: fileID,
+        SegmentID: segOutcome?.SegmentID,
+        SegmentIndex: segOutcome?.SegmentIndex,
       };
     }
 
     LogStatus(`registerMeetingRecordingFile: registered recording ${fileID} for room '${egress.RoomName}' on conversation ${conversationID}.`);
-    return { Success: true, RecordingFileID: fileID, ConversationID: conversationID };
+    return {
+      Success: true,
+      RecordingFileID: fileID,
+      ConversationID: conversationID,
+      SegmentID: segOutcome?.SegmentID,
+      SegmentIndex: segOutcome?.SegmentIndex,
+    };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`registerMeetingRecordingFile failed: ${msg}`);
@@ -455,23 +545,186 @@ async function createRecordingFileRow(
   egress: MeetingRecordingEgressResult,
   providerID: string,
   providerKey: string,
+  mode: MeetingRecordingMode,
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<string | null> {
   const file = await provider.GetEntityObject<MJFileEntity>(FILES_ENTITY, contextUser);
   file.NewRecord();
   file.Name = `Meeting Recording — ${egress.RoomName} — ${new Date().toISOString().slice(0, 10)}`;
-  file.ContentType = 'video/mp4';
+  file.ContentType = RecordingMimeTypeForMode(mode);
   file.ProviderID = providerID;
   file.ProviderKey = providerKey;
   file.Status = 'Uploaded';
-  // NOTE: `MJ: Files` has no size column, so `egress.OutputSizeBytes` is not persisted here (it is logged
-  // and used by the player's range-streaming on demand). If a size column is added, set it here.
   if (await file.Save()) {
     return file.ID;
   }
   LogError(`registerMeetingRecordingFile: failed to save MJ: Files row: ${file.LatestResult?.CompleteMessage ?? 'unknown error'}`);
   return null;
+}
+
+interface ExistingSegmentSummary {
+  ID: string;
+  MeetingID: string;
+  FileID?: string | null;
+  SegmentIndex: number;
+  RecordingMode: string;
+  Status: string;
+}
+
+/** Looks up an existing `MJ: Meeting Recording Segments` row by its unique `EgressID`. */
+async function findRecordingSegmentByEgressID(
+  egressID: string,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<ExistingSegmentSummary | null> {
+  if (!egressID || !provider) {
+    return null;
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<ExistingSegmentSummary>(
+    {
+      EntityName: RECORDING_SEGMENT_ENTITY,
+      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}'`,
+      Fields: ['ID', 'MeetingID', 'FileID', 'SegmentIndex', 'RecordingMode', 'Status'],
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  return res.Success && res.Results.length > 0 ? res.Results[0] : null;
+}
+
+/** Idempotently updates (or creates when missing) a `MJ: Meeting Recording Segments` row on egress completion/failure. */
+async function upsertRecordingSegmentOutcome(
+  egress: MeetingRecordingEgressResult,
+  existing: ExistingSegmentSummary | null,
+  outcome: { Status: 'Ready' | 'Failed'; FileID?: string; ErrorMessage?: string },
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<{ SegmentID: string; SegmentIndex: number } | null> {
+  try {
+    const mode = NormalizeRecordingMode(egress.RecordingMode ?? existing?.RecordingMode);
+    const mimeType = inferMimeType(egress.OutputLocation, mode);
+    const durationSeconds =
+      typeof egress.OutputDurationMs === 'number' && Number.isFinite(egress.OutputDurationMs) && egress.OutputDurationMs >= 0
+        ? Math.round(egress.OutputDurationMs / MS_PER_SECOND)
+        : null;
+    const fileSizeBytes =
+      typeof egress.OutputSizeBytes === 'number' && Number.isFinite(egress.OutputSizeBytes) && egress.OutputSizeBytes >= 0
+        ? Math.trunc(egress.OutputSizeBytes)
+        : null;
+
+    let meetingID: string | null = existing?.MeetingID ?? null;
+    if (!existing) {
+      meetingID = await resolveMeetingIDForRoom(egress.RoomName, systemUser, provider);
+      if (!meetingID) {
+        return null; // Standalone room without a parent MJ: Meetings row
+      }
+    }
+
+    const segment = await provider.GetEntityObject<MJMeetingRecordingSegmentEntity>(RECORDING_SEGMENT_ENTITY, systemUser);
+    if (existing) {
+      if (!(await segment.Load(existing.ID))) {
+        return null;
+      }
+    } else {
+      const nextIndex = await resolveNextSegmentIndex(meetingID!, systemUser, provider);
+      segment.NewRecord();
+      segment.MeetingID = meetingID!;
+      segment.EgressID = egress.EgressID;
+      segment.SegmentIndex = nextIndex;
+      segment.RecordingMode = mode;
+      segment.StartedAt = new Date();
+    }
+
+    segment.Status = outcome.Status;
+    segment.EndedAt = new Date();
+    if (outcome.FileID) {
+      segment.FileID = outcome.FileID;
+    }
+    if (durationSeconds != null) {
+      segment.DurationSeconds = durationSeconds;
+    }
+    if (fileSizeBytes != null) {
+      segment.FileSizeBytes = fileSizeBytes;
+    }
+    segment.MimeType = mimeType;
+    if (outcome.Status === 'Failed') {
+      segment.ErrorMessage = outcome.ErrorMessage ?? 'LiveKit egress failed.';
+    } else {
+      segment.ErrorMessage = null;
+    }
+
+    if (await segment.Save()) {
+      return { SegmentID: segment.ID, SegmentIndex: segment.SegmentIndex };
+    }
+    LogError(
+      `registerMeetingRecordingFile: failed to save MeetingRecordingSegment for egress ${egress.EgressID}: ${segment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
+    return null;
+  } catch (error: unknown) {
+    LogError(
+      `registerMeetingRecordingFile: unexpected error updating MeetingRecordingSegment: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
+  }
+}
+
+async function resolveMeetingIDForRoom(roomName: string, systemUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+  if (!roomName) {
+    return null;
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<{ ID: string }>(
+    {
+      EntityName: MEETING_ENTITY,
+      ExtraFilter: `RoomName='${EscapeSQLString(roomName)}'`,
+      Fields: ['ID'],
+      OrderBy: '__mj_CreatedAt DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  return res.Success && res.Results.length > 0 ? res.Results[0].ID : null;
+}
+
+async function resolveNextSegmentIndex(meetingID: string, systemUser: UserInfo, provider: IMetadataProvider): Promise<number> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<{ SegmentIndex: number }>(
+    {
+      EntityName: RECORDING_SEGMENT_ENTITY,
+      ExtraFilter: `MeetingID='${EscapeSQLString(meetingID)}'`,
+      Fields: ['SegmentIndex'],
+      OrderBy: 'SegmentIndex DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  const maxIdx = res.Success && res.Results.length > 0 ? Number(res.Results[0].SegmentIndex) : 0;
+  return Number.isFinite(maxIdx) && maxIdx >= 1 ? maxIdx + 1 : 1;
+}
+
+function inferMimeType(outputLocation: string | undefined, mode: MeetingRecordingMode): string {
+  const lower = (outputLocation ?? '').toLowerCase();
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) {
+    return 'audio/ogg';
+  }
+  if (lower.endsWith('.m4a')) {
+    return 'audio/mp4';
+  }
+  if (lower.endsWith('.webm')) {
+    return mode === 'AudioOnly' ? 'audio/webm' : 'video/webm';
+  }
+  return RecordingMimeTypeForMode(mode);
 }
 
 /** Loads the Conversation and stamps `RecordingFileID` (+ `EgressID` if unset), then saves. */

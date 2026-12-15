@@ -203,5 +203,17 @@
       "lastModified": "2026-12-13T10:14:56.100Z",
       "checksum": "430676a89d1a3f2ae153b3adb843a07e4c44d15778c8881fcda1e1d37f2a1320"
     }
+  },
+  {
+    "_comments": [
+      "Disables entity-level caching on MJ: Meeting Recording Segments so host/participant RLS checks are always evaluated fresh per user."
+    ],
+    "fields": {
+      "Name": "MJ: Meeting Recording Segments",
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Recording Segments"
+    }
   }
 ]

@@ -37622,6 +37622,113 @@ export const MJMeetingProviderSchema = z.object({
 export type MJMeetingProviderEntityType = z.infer<typeof MJMeetingProviderSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Meeting Recording Segments
+ */
+export const MJMeetingRecordingSegmentSchema = z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MeetingID: z.string().describe(`
+        * * Field Name: MeetingID
+        * * Display Name: Meeting ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+        * * Description: FK to the Meeting that owns this recording segment.`),
+    FileID: z.string().nullable().describe(`
+        * * Field Name: FileID
+        * * Display Name: File ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Files (vwFiles.ID)
+        * * Description: Optional FK to the MJ: Files record created once egress completes and registers the output media.`),
+    EgressID: z.string().describe(`
+        * * Field Name: EgressID
+        * * Display Name: Egress ID
+        * * SQL Data Type: nvarchar(200)
+        * * Description: Unique LiveKit egress identifier used to correlate pause/resume runs and enforce idempotent egress_ended webhook processing.`),
+    SegmentIndex: z.number().describe(`
+        * * Field Name: SegmentIndex
+        * * Display Name: Segment Index
+        * * SQL Data Type: int
+        * * Description: 1-based chronological segment ordinal within the meeting recording playlist.`),
+    RecordingMode: z.union([z.literal('AudioOnly'), z.literal('Composite'), z.literal('PerTrack')]).describe(`
+        * * Field Name: RecordingMode
+        * * Display Name: Recording Mode
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Composite
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AudioOnly
+    *   * Composite
+    *   * PerTrack
+        * * Description: LiveKit egress capture mode: Composite (audio+video), AudioOnly, or PerTrack.`),
+    Status: z.union([z.literal('Failed'), z.literal('Processing'), z.literal('Ready'), z.literal('Recording')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Recording
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Failed
+    *   * Processing
+    *   * Ready
+    *   * Recording
+        * * Description: Lifecycle status of the recording segment: Recording, Processing, Ready, or Failed.`),
+    StartedAt: z.date().describe(`
+        * * Field Name: StartedAt
+        * * Display Name: Started At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: sysdatetimeoffset()
+        * * Description: Timestamp with offset when this recording segment began capturing.`),
+    EndedAt: z.date().nullable().describe(`
+        * * Field Name: EndedAt
+        * * Display Name: Ended At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp with offset when this recording segment finished or failed.`),
+    DurationSeconds: z.number().nullable().describe(`
+        * * Field Name: DurationSeconds
+        * * Display Name: Duration Seconds
+        * * SQL Data Type: int
+        * * Description: Recorded duration of this segment in whole seconds.`),
+    FileSizeBytes: z.number().nullable().describe(`
+        * * Field Name: FileSizeBytes
+        * * Display Name: File Size Bytes
+        * * SQL Data Type: bigint
+        * * Description: Output media file size in bytes as reported by LiveKit egress.`),
+    MimeType: z.string().nullable().describe(`
+        * * Field Name: MimeType
+        * * Display Name: Mime Type
+        * * SQL Data Type: nvarchar(100)
+        * * Description: MIME type of the recorded segment media (e.g., video/mp4 or audio/mp4).`),
+    ErrorMessage: z.string().nullable().describe(`
+        * * Field Name: ErrorMessage
+        * * Display Name: Error Message
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Diagnostic error message populated when Status is Failed.`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    Meeting: z.string().nullable().describe(`
+        * * Field Name: Meeting
+        * * Display Name: Meeting
+        * * SQL Data Type: nvarchar(255)`),
+    File: z.string().nullable().describe(`
+        * * Field Name: File
+        * * Display Name: File
+        * * SQL Data Type: nvarchar(500)`),
+});
+
+export type MJMeetingRecordingSegmentEntityType = z.infer<typeof MJMeetingRecordingSegmentSchema>;
+
+/**
  * zod schema definition for the entity MJ: Meeting Waiting Room Entries
  */
 export const MJMeetingWaitingRoomEntrySchema = z.object({
@@ -37669,10 +37776,11 @@ export const MJMeetingWaitingRoomEntrySchema = z.object({
     *   * Left
     *   * Waiting
         * * Description: Admission state: Waiting, Admitted, Denied, or Left.`),
-    LobbyMessagesJSON: z.string().nullable().describe(`
+    LobbyMessagesJSON: z.any().nullable().describe(`
         * * Field Name: LobbyMessagesJSON
         * * Display Name: Lobby Messages JSON
         * * SQL Data Type: nvarchar(MAX)
+        * * JSON Type: Array<MJMeetingWaitingRoomEntryEntity_IMeetingWaitingRoomLobbyMessage>
         * * Description: JSON array of pre-admission lobby messages exchanged between Host and Waiting guest.`),
     RequestedAt: z.date().describe(`
         * * Field Name: RequestedAt

@@ -40,7 +40,10 @@ const h = vi.hoisted(() => ({
 // These two are instantiated with `new` by the resolver, so they must be constructible. They were
 // `vi.fn(() => ({...}))`, which vitest 3 tolerated as a constructor but vitest 4 rejects with
 // "is not a constructor" — classes express the intent and work under both.
-vi.mock('@memberjunction/livekit-room-server', () => ({
+vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/livekit-room-server')>();
+  return {
+  ...actual,
   LiveKitTokenService: class {
     MintClientToken = h.mintClientToken;
   },
@@ -93,7 +96,8 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
       AdjustSessionBridgeCount: vi.fn(async () => null),
     },
   },
-}));
+  };
+});
 
 // Mock the consent audit writer so the thin resolver is tested in isolation. Its own behavior is covered by
 // agentVisionConsentAudit.test.ts.
@@ -287,7 +291,11 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(true);
       expect(result.EgressID).toBe('eg-1');
       expect(result.Status).toBe('EGRESS_ACTIVE');
-      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, 'grid'); // this suite's context has no provider
+      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, {
+        Layout: 'grid',
+        RecordingMode: 'Composite',
+        E2EEEnabled: undefined,
+      }); // this suite's context has no provider
     });
 
     it('stops a recording, registers the MP4, and returns the RecordingFileID', async () => {

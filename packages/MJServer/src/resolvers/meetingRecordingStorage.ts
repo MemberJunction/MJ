@@ -14,9 +14,20 @@
  * @module @memberjunction/server
  */
 
-import { IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
+import type { MJMeetingEntity, MJMeetingRecordingSegmentEntity } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { FileStorageEngine, ResolveAccountStorageConfig } from '@memberjunction/storage';
-import { LiveKitEgressService, type EgressStorageSink, type RecordingInfo } from '@memberjunction/livekit-room-server';
+import {
+  LiveKitEgressService,
+  NormalizeRecordingMode,
+  RecordingMimeTypeForMode,
+  type EgressStorageSink,
+  type MeetingRecordingMode,
+  type RecordingInfo,
+  type RecordingStorageStatus,
+} from '@memberjunction/livekit-room-server';
 import { CorrelateRecordingStart, ResolveStorageAccountForProvider } from './meetingRecordingRegistration.js';
 
 /**
@@ -103,30 +114,341 @@ export function BuildEgressSink(driverKey: string, values: Record<string, unknow
   }
 }
 
+const MEETING_ENTITY = 'MJ: Meetings';
+const RECORDING_SEGMENT_ENTITY = 'MJ: Meeting Recording Segments';
+
+/** Options for starting or resuming a meeting room recording segment. */
+export interface StartMeetingRecordingOptions {
+  /** Optional LiveKit composite layout (ignored when `RecordingMode === 'AudioOnly'`). */
+  Layout?: string;
+  /** Capture mode (`'Composite'` default, `'AudioOnly'`, or `'PerTrack'`). */
+  RecordingMode?: MeetingRecordingMode;
+  /** When true, signals that E2EE is enabled on the meeting/room (server refuses cloud egress). */
+  E2EEEnabled?: boolean;
+}
+
+/** Result of starting, pausing, or resuming a meeting room recording segment. */
+export interface MeetingRecordingSegmentStartResult extends RecordingInfo {
+  /** Created or updated `MJ: Meeting Recording Segments` row ID, when a parent meeting row exists. */
+  SegmentID?: string;
+  /** 1-based chronological segment ordinal allocated for this recording run. */
+  SegmentIndex?: number;
+  /** Normalized recording mode used for this segment. */
+  RecordingMode: MeetingRecordingMode;
+}
+
 /**
- * Starts a composite recording of a room, written to the meeting recording storage, and correlates it with the room's
- * Meeting-Room Conversation. The object key is the one the storage account's driver reads, so the stop flow can
- * register the file LiveKit reports.
+ * Inspects whether cloud meeting recording storage (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`) is
+ * configured with an active MJStorage account backed by a LiveKit-compatible driver (S3, GCS, Azure).
+ */
+export async function GetMeetingRecordingStorageStatus(
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<RecordingStorageStatus> {
+  try {
+    return await LiveKitEgressService.GetRecordingStorageStatus({
+      ResolveProviderAccount: async (providerID: string) => {
+        await FileStorageEngine.Instance.Config(false, contextUser, provider);
+        const accountID = ResolveStorageAccountForProvider(providerID);
+        const resolved = accountID ? FileStorageEngine.Instance.GetAccountWithProvider(accountID) : null;
+        if (!accountID || !resolved) {
+          return null;
+        }
+        return {
+          ProviderID: providerID,
+          ProviderName: resolved.provider.Name,
+          DriverKey: resolved.provider.ServerDriverKey,
+          AccountID: accountID,
+          AccountName: resolved.account.Name,
+        };
+      },
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    LogError(`[MeetingRecording] GetMeetingRecordingStorageStatus failed: ${msg}`);
+    return {
+      Configured: false,
+      ProviderID: process.env[MEETING_RECORDING_STORAGE_PROVIDER_ENV]?.trim() || undefined,
+      SupportedForLiveKitEgress: false,
+      WarningMessage: msg,
+    };
+  }
+}
+
+/**
+ * Starts a composite or audio-only recording of a room, written to the meeting recording storage,
+ * persists a sequential `MJ: Meeting Recording Segments` row when a parent `MJ: Meetings` row exists,
+ * and correlates it with the room's Meeting-Room Conversation.
  *
- * @throws Error when a configured recording storage is unusable (see {@link ResolveMeetingRecordingStorage}) or LiveKit
- *   refuses.
+ * Refuses cloud recording with {@link E2EERecordingUnsupportedError} (`E2EE_RECORDING_UNSUPPORTED`)
+ * whenever E2EE is active on the room.
+ *
+ * @throws Error when E2EE is enabled, configured recording storage is unusable, or LiveKit refuses.
  */
 export async function StartMeetingRoomRecording(
   roomName: string,
   contextUser: UserInfo,
   provider: IMetadataProvider,
-  layout?: string,
-): Promise<RecordingInfo> {
+  layoutOrOptions?: string | StartMeetingRecordingOptions,
+): Promise<MeetingRecordingSegmentStartResult> {
+  const options: StartMeetingRecordingOptions =
+    typeof layoutOrOptions === 'string' ? { Layout: layoutOrOptions } : (layoutOrOptions ?? {});
+  const mode = NormalizeRecordingMode(options.RecordingMode);
+  const egressService = new LiveKitEgressService();
+
+  // Check E2EE refusal before allocating storage or segment rows.
+  if (options.E2EEEnabled) {
+    await egressService.StartRoomRecording({
+      RoomName: roomName,
+      Layout: options.Layout,
+      RecordingMode: mode,
+      E2EEEnabled: true,
+      Storage: { Kind: 'ServerConfigured' },
+    });
+  }
+
   const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
-  const info = await new LiveKitEgressService().StartRoomRecording({
+  const meetingID = await resolveMeetingIdByRoomName(roomName, contextUser, provider);
+  const nextSegmentIndex = meetingID ? await allocateNextSegmentIndex(meetingID, contextUser, provider) : 1;
+  const extension = mode === 'AudioOnly' ? 'm4a' : 'mp4';
+
+  const info = await egressService.StartRoomRecording({
     RoomName: roomName,
-    Layout: layout,
+    Layout: options.Layout,
+    RecordingMode: mode,
+    E2EEEnabled: options.E2EEEnabled,
     Storage: storage.Sink,
-    Filepath: storage.StorageKey(`${RecordingKeySegment(roomName)}/${Date.now()}.mp4`),
+    Filepath: storage.StorageKey(`${RecordingKeySegment(roomName)}/seg-${nextSegmentIndex}-${Date.now()}.${extension}`),
   });
+
+  const segmentID = meetingID
+    ? await createRecordingSegmentRow(meetingID, info.EgressID, nextSegmentIndex, mode, contextUser, provider)
+    : undefined;
+
   // Best-effort: stamps the EgressID on the room's conversation if it exists yet; the stop flow resolves it otherwise.
   void CorrelateRecordingStart(roomName, info.EgressID, contextUser, provider);
-  return info;
+  return {
+    ...info,
+    SegmentID: segmentID,
+    SegmentIndex: meetingID ? nextSegmentIndex : undefined,
+    RecordingMode: mode,
+  };
+}
+
+/**
+ * Pauses an active meeting room recording by stopping its current egress segment cleanly while
+ * keeping the meeting session alive. Returns the stopped egress metadata and matching segment details.
+ */
+export async function PauseMeetingRoomRecording(
+  roomName: string,
+  egressID: string | undefined,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<MeetingRecordingSegmentStartResult> {
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+  const resolvedSegment = await findActiveOrMatchingSegment(roomName, egressID, systemUser, provider);
+  const targetEgressID = egressID?.trim() || resolvedSegment?.EgressID;
+  const egressService = new LiveKitEgressService();
+  const info = await egressService.PauseRecording({
+    RoomName: roomName,
+    EgressID: targetEgressID,
+    CurrentSegmentIndex: resolvedSegment?.SegmentIndex,
+    RecordingMode: resolvedSegment ? NormalizeRecordingMode(resolvedSegment.RecordingMode) : undefined,
+  });
+
+  if (resolvedSegment) {
+    await markSegmentProcessing(resolvedSegment.ID, systemUser, provider);
+  }
+
+  return {
+    ...info,
+    SegmentID: resolvedSegment?.ID,
+    SegmentIndex: resolvedSegment?.SegmentIndex,
+    RecordingMode: NormalizeRecordingMode(resolvedSegment?.RecordingMode ?? info.RecordingMode),
+  };
+}
+
+/**
+ * Resumes a previously paused meeting room recording by allocating the next sequential
+ * `SegmentIndex` (`MAX(SegmentIndex) + 1`) and starting a fresh LiveKit egress segment.
+ */
+export async function ResumeMeetingRoomRecording(
+  roomName: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+  options?: StartMeetingRecordingOptions,
+): Promise<MeetingRecordingSegmentStartResult> {
+  return StartMeetingRoomRecording(roomName, contextUser, provider, options);
+}
+
+/** Looks up the parent `MJ: Meetings` row ID for a LiveKit room name, if one exists. */
+async function resolveMeetingIdByRoomName(
+  roomName: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<string | null> {
+  if (!roomName || !provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
+    return null;
+  }
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+  const rv = RunView.FromMetadataProvider(provider);
+  const result = await rv.RunView<{ ID: string }>(
+    {
+      EntityName: MEETING_ENTITY,
+      ExtraFilter: `RoomName='${EscapeSQLString(roomName)}'`,
+      Fields: ['ID'],
+      OrderBy: '__mj_CreatedAt DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  return result.Success && result.Results.length > 0 ? result.Results[0].ID : null;
+}
+
+/** Computes the next 1-based `SegmentIndex` for a meeting (`MAX(SegmentIndex) + 1`). */
+async function allocateNextSegmentIndex(
+  meetingID: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<number> {
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+  const rv = RunView.FromMetadataProvider(provider);
+  const result = await rv.RunView<{ SegmentIndex: number }>(
+    {
+      EntityName: RECORDING_SEGMENT_ENTITY,
+      ExtraFilter: `MeetingID='${EscapeSQLString(meetingID)}'`,
+      Fields: ['SegmentIndex'],
+      OrderBy: 'SegmentIndex DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  const currentMax = result.Success && result.Results.length > 0 ? Number(result.Results[0].SegmentIndex) : 0;
+  return Number.isFinite(currentMax) && currentMax >= 1 ? currentMax + 1 : 1;
+}
+
+/** Creates a `Recording` segment row as the system user (RLS restricts writes to System role). */
+async function createRecordingSegmentRow(
+  meetingID: string,
+  egressID: string,
+  segmentIndex: number,
+  mode: MeetingRecordingMode,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<string | undefined> {
+  try {
+    const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+    const segment = await provider.GetEntityObject<MJMeetingRecordingSegmentEntity>(RECORDING_SEGMENT_ENTITY, systemUser);
+    segment.NewRecord();
+    segment.MeetingID = meetingID;
+    segment.EgressID = egressID;
+    segment.SegmentIndex = segmentIndex;
+    segment.RecordingMode = mode;
+    segment.Status = 'Recording';
+    segment.StartedAt = new Date();
+    segment.MimeType = RecordingMimeTypeForMode(mode);
+    if (await segment.Save()) {
+      return segment.ID;
+    }
+    LogError(
+      `[MeetingRecording] Failed to create MeetingRecordingSegment row: ${segment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+    );
+    return undefined;
+  } catch (error: unknown) {
+    LogError(
+      `[MeetingRecording] Error creating MeetingRecordingSegment row: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
+interface RecordingSegmentLookupRow {
+  ID: string;
+  EgressID: string;
+  SegmentIndex: number;
+  RecordingMode: string;
+}
+
+/** Finds an active or matching recording segment for pause operations. */
+async function findActiveOrMatchingSegment(
+  roomName: string,
+  egressID: string | undefined,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<RecordingSegmentLookupRow | null> {
+  if (!provider) {
+    return null;
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  if (egressID?.trim()) {
+    const byEgress = await rv.RunView<RecordingSegmentLookupRow>(
+      {
+        EntityName: RECORDING_SEGMENT_ENTITY,
+        ExtraFilter: `EgressID='${EscapeSQLString(egressID.trim())}'`,
+        Fields: ['ID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    if (byEgress.Success && byEgress.Results.length > 0) {
+      return byEgress.Results[0];
+    }
+  }
+
+  const meetingID = await resolveMeetingIdByRoomName(roomName, systemUser, provider);
+  if (!meetingID) {
+    return null;
+  }
+  const latest = await rv.RunView<RecordingSegmentLookupRow>(
+    {
+      EntityName: RECORDING_SEGMENT_ENTITY,
+      ExtraFilter: `MeetingID='${EscapeSQLString(meetingID)}' AND Status='Recording'`,
+      Fields: ['ID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
+      OrderBy: 'SegmentIndex DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  return latest.Success && latest.Results.length > 0 ? latest.Results[0] : null;
+}
+
+/** Transitions a paused segment from `Recording` to `Processing` until egress finalizes. */
+async function markSegmentProcessing(
+  segmentID: string,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<void> {
+  try {
+    const segment = await provider.GetEntityObject<MJMeetingRecordingSegmentEntity>(RECORDING_SEGMENT_ENTITY, systemUser);
+    if (!(await segment.Load(segmentID))) {
+      return;
+    }
+    if (segment.Status === 'Recording') {
+      segment.Status = 'Processing';
+      segment.EndedAt = new Date();
+      if (!(await segment.Save())) {
+        LogError(
+          `[MeetingRecording] Failed to mark segment ${segmentID} Processing: ${segment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+      }
+    }
+  } catch (error: unknown) {
+    LogError(
+      `[MeetingRecording] Error marking segment ${segmentID} Processing: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /**

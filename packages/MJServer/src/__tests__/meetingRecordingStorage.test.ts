@@ -17,11 +17,15 @@ vi.mock('@memberjunction/storage', () => ({
   ResolveAccountStorageConfig: h.resolveAccountStorageConfig,
 }));
 
-vi.mock('@memberjunction/livekit-room-server', () => ({
-  LiveKitEgressService: class {
-    StartRoomRecording = h.startRoomRecording;
-  },
-}));
+vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/livekit-room-server')>();
+  return {
+    ...actual,
+    LiveKitEgressService: class {
+      StartRoomRecording = h.startRoomRecording;
+    },
+  };
+});
 
 vi.mock('../resolvers/meetingRecordingRegistration.js', () => ({
   CorrelateRecordingStart: h.correlate,
@@ -85,13 +89,13 @@ describe('StartMeetingRoomRecording', () => {
     expect(params.Storage).toEqual({ Kind: 'S3', Bucket: 'recordings', Region: 'us-east-1', AccessKey: 'AKIA', Secret: 'shh' });
     // The key comes from the account's driver, so registration later reads the same object (prefix included).
     expect(h.getDriver).toHaveBeenCalledWith('acct-1', user);
-    expect(params.Filepath).toMatch(/^tenant1\/room-1\/\d+\.mp4$/);
+    expect(params.Filepath).toMatch(/^tenant1\/room-1\/seg-1-\d+\.mp4$/);
     expect(h.correlate).toHaveBeenCalledWith('room-1', 'eg-1', user, provider);
   });
 
   it('keeps a client-supplied room name to one object-key segment', async () => {
     await StartMeetingRoomRecording('../other-room/{time}', user, provider);
-    expect(h.startRoomRecording.mock.calls[0][0].Filepath).toMatch(/^tenant1\/___other-room__time_\/\d+\.mp4$/);
+    expect(h.startRoomRecording.mock.calls[0][0].Filepath).toMatch(/^tenant1\/___other-room__time_\/seg-1-\d+\.mp4$/);
     expect(RecordingKeySegment('mj-mtg-4f2c9a1e-0b7d-4c1e-9a55-1234567890ab')).toBe('mj-mtg-4f2c9a1e-0b7d-4c1e-9a55-1234567890ab');
   });
 
@@ -100,7 +104,7 @@ describe('StartMeetingRoomRecording', () => {
     await StartMeetingRoomRecording('room-1', user, provider);
     const params = h.startRoomRecording.mock.calls[0][0];
     expect(params.Storage).toEqual({ Kind: 'ServerConfigured' });
-    expect(params.Filepath).toMatch(/^room-1\/\d+\.mp4$/);
+    expect(params.Filepath).toMatch(/^room-1\/seg-1-\d+\.mp4$/);
     expect(h.getDriver).not.toHaveBeenCalled();
   });
 

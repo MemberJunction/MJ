@@ -118,8 +118,9 @@ beforeEach(() => {
 
 describe('registerMeetingRecordingFile', () => {
   it('resolves the conversation, creates the Files row pointing at the sink, and stamps the Conversation', async () => {
-    // First RunView (by EgressID) → no match; second (by RoomName) → an existing conversation.
+    // Segment lookup by EgressID -> none; Conversation by EgressID -> none; Conversation by RoomName -> existing.
     runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] })
       .mockResolvedValueOnce({ Success: true, Results: [] })
       .mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-existing' }] });
 
@@ -151,19 +152,26 @@ describe('registerMeetingRecordingFile', () => {
   });
 
   it('prefers matching the conversation by EgressID when present', async () => {
-    runViewMock.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-by-egress' }] });
+    runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] }) // MeetingRecordingSegment by EgressID
+      .mockResolvedValueOnce({ Success: true, Results: [{ ID: 'conv-by-egress' }] }); // Conversation by EgressID
     const { provider } = makeProvider();
     const result = await RegisterMeetingRecordingFile(egress, user, provider);
     expect(result.ConversationID).toBe('conv-by-egress');
-    // Only the EgressID lookup ran (no fall-through to room-name lookup).
-    expect(runViewMock).toHaveBeenCalledTimes(1);
+    // Conversation lookup stopped at EgressID (no fall-through to room-name lookup).
+    const convCalls = runViewMock.mock.calls.filter(
+      (call) => (call[0] as { EntityName?: string })?.EntityName === 'MJ: Conversations',
+    );
+    expect(convCalls).toHaveLength(1);
   });
 
   it('returns existing RecordingFileID idempotently when the matched Conversation already recorded the same EgressID', async () => {
-    runViewMock.mockResolvedValueOnce({
-      Success: true,
-      Results: [{ ID: 'conv-by-egress', RecordingFileID: 'existing-file-777', EgressID: 'eg-1' }],
-    });
+    runViewMock
+      .mockResolvedValueOnce({ Success: true, Results: [] }) // MeetingRecordingSegment by EgressID
+      .mockResolvedValueOnce({
+        Success: true,
+        Results: [{ ID: 'conv-by-egress', RecordingFileID: 'existing-file-777', EgressID: 'eg-1' }],
+      });
     const { provider, created } = makeProvider();
     const result = await RegisterMeetingRecordingFile(egress, user, provider);
     expect(result).toEqual({
