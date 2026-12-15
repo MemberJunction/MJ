@@ -12,18 +12,25 @@
 
 import { EmptyStateBundle, EpistemicSanitizer } from './Sanitizer.js';
 import { SlugifyId, type UnpackedInputUniverse } from './Unpacker.js';
+import { BuildSanitizedTableCards } from './QuotientGraphBuilder.js';
 import type {
+    AggregateProbeExecutionResult,
     AggregateTemporalObservation,
     BridgeDynamicInsight,
+    CompilerPrivacyConfig,
     DomainTagSuggestion,
     DomainTaggerCallback,
     EpistemicAtom,
     EpistemicStateBundle,
     IncrementalEvidenceDelta,
+    InvestigatorProbeProposal,
+    NodeInvestigationContext,
     ProceduralMotif,
     QuotientNode,
     ReportBenchmarkTarget,
+    SafeAggregateSqlExecutor,
     SanitizedDomainAnomalyPacket,
+    StructuralInvestigatorCallback,
 } from './types.js';
 
 /** Default anonymized cross-tenant structural & procedural motifs (compounded over time via Procedural Memory). */
@@ -61,12 +68,17 @@ export const BUILTIN_PROCEDURAL_MOTIFS: readonly ProceduralMotif[] = [
 ];
 
 export interface ResolverContext {
+    OrganizationName: string;
     Universe: UnpackedInputUniverse;
     Sanitizer: EpistemicSanitizer;
+    Privacy: CompilerPrivacyConfig;
     ReportBenchmarks: readonly ReportBenchmarkTarget[];
     TemporalObservations: readonly AggregateTemporalObservation[];
     ProceduralMotifs: readonly ProceduralMotif[];
     DomainHint: string;
+    StructuralInvestigator?: StructuralInvestigatorCallback;
+    SqlSandbox?: SafeAggregateSqlExecutor;
+    InvestigatedNodeIds: Set<string>;
     DomainTagger?: DomainTaggerCallback;
     LearnedMotifs: Map<string, ProceduralMotif>;
 }
@@ -123,10 +135,11 @@ async function resolveNodeRecursive(
     }
 
     // -------------------------------------------------------------------------
-    // MOVE 2 — TEST LOCALLY (Active Skeptic on Benchmarks + Bridge Dynamics)
+    // MOVE 2 — TEST LOCALLY (Active Skeptic on Benchmarks + Bridge Dynamics + AI Structural Investigator)
     // -------------------------------------------------------------------------
     applyActiveSkepticBenchmarks(node, localAdded, ctx);
     applyBridgeDynamicsAndClocks(node, localAdded, ctx);
+    await runStructuralInvestigatorOnNode(node, downwardKnown, localAdded, ctx);
 
     // -------------------------------------------------------------------------
     // MOVE 3 — COUPLE ACROSS SIBLINGS & BRIDGES (↔): Engines 1, 2, 4, 5
@@ -162,6 +175,137 @@ async function resolveNodeRecursive(
         node.ValleyUnknown.SocketIds.length > 0
             ? `${node.ValleyUnknown.SocketIds.length} bounded Valley socket(s) active at "${node.Label}"`
             : `No open Valley cliffs at "${node.Label}" (remains open for unseen external sources)`;
+}
+
+/**
+ * Generalized Layer 2 + Layer 3 + Layer 4 Loop:
+ * Lets the AI Structural Investigator study the clean zero-PII Quotient Node & Bridges, propose its OWN
+ * domain-appropriate notions & read-only aggregate SQL probes, execute them inside the Locked Aggregate
+ * SQL Sandbox, and route every verified outcome strictly through §0 Epistemic Sanitization!
+ */
+async function runStructuralInvestigatorOnNode(
+    node: QuotientNode,
+    parentKnownIds: readonly string[],
+    added: EpistemicStateBundle,
+    ctx: ResolverContext,
+): Promise<void> {
+    if (!ctx.StructuralInvestigator || !ctx.SqlSandbox) return;
+    // Investigate cohesive Domain Parts (`Depth === 1`) and the Root cross-bridge layer (`Depth === 0`) once
+    if (node.Depth > 1 || node.MemberTables.length === 0) return;
+    if (ctx.InvestigatedNodeIds.has(node.Id)) return;
+    ctx.InvestigatedNodeIds.add(node.Id);
+
+    const nodeTableSet = new Set(node.MemberTables.map((t) => t.toLowerCase()));
+    const nodeProfiles = ctx.Universe.Tables.filter((t) => nodeTableSet.has(t.QualifiedName.toLowerCase()));
+    // For root cross-bridge synthesis, pass top spine/largest tables so context stays crisp & bounded
+    const selectedProfiles =
+        node.Depth === 0
+            ? [...nodeProfiles].sort((a, b) => b.RowCount - a.RowCount).slice(0, 18)
+            : nodeProfiles.slice(0, 18);
+
+    const parentKnownSummaries = parentKnownIds
+        .map((id) => ctx.Sanitizer.GetAtom(id))
+        .filter((a): a is EpistemicAtom => Boolean(a && a.Track === 'K' && !a.RetiredByAtomId && a.Category !== 'entity-definition'))
+        .slice(0, 12)
+        .map((a) => `${a.Title}: ${a.Statement.slice(0, 140)}`);
+
+    const relevantDocs = ctx.Universe.DocClaims.filter(
+        (d) =>
+            d.MatchedTables.length === 0 ||
+            d.MatchedTables.some((m) => nodeTableSet.has(m.toLowerCase())),
+    )
+        .slice(0, 8)
+        .map((d) => `[${d.SourceTitle}] ${d.Term}: ${d.Definition.slice(0, 160)}`);
+
+    const invCtx: NodeInvestigationContext = {
+        OrganizationName: ctx.OrganizationName,
+        DomainHint: ctx.DomainHint,
+        NodeId: node.Id,
+        NodeLabel: node.Label,
+        Depth: node.Depth,
+        Tables: BuildSanitizedTableCards(selectedProfiles, ctx.Sanitizer),
+        Bridges: node.Bridges.slice(0, 12).map((b) => ({
+            Label: b.Label,
+            FromNode: b.FromNodeId,
+            ToNode: b.ToNodeId,
+            CrossingLinks: b.CrossingLinks.slice(0, 6).map((l) => ({
+                From: `${l.FromTable}.${l.FromColumn}`,
+                To: `${l.ToTable}.${l.ToColumn}`,
+                ContainmentRatio: l.ContainmentRatio,
+                IsTimeDecayTrap: l.IsCurrentStateOnlyTrap,
+            })),
+        })),
+        ParentKnownSummaries: parentKnownSummaries,
+        RelevantDocExcerpts: relevantDocs,
+        DatabaseDialect: ctx.SqlSandbox.Dialect,
+    };
+
+    const proposals = await ctx.StructuralInvestigator.ProposeProbes(invCtx);
+    if (!proposals || proposals.length === 0) return;
+
+    const executed: Array<{ Proposal: InvestigatorProbeProposal; Result: AggregateProbeExecutionResult }> = [];
+    for (const proposal of proposals.slice(0, 6)) {
+        if (!proposal || typeof proposal.AggregateSql !== 'string' || typeof proposal.ProbeId !== 'string') continue;
+        const result = await ctx.SqlSandbox.ExecuteAggregateProbe(proposal, ctx.Privacy);
+        executed.push({ Proposal: proposal, Result: result });
+    }
+
+    const successfulProbes = executed.filter((e) => e.Result.Executed && e.Result.RowCountReturned > 0);
+    if (successfulProbes.length === 0) return;
+
+    const findings = await ctx.StructuralInvestigator.SynthesizeFindings(invCtx, executed);
+    for (const f of findings ?? []) {
+        if (!f || typeof f.Title !== 'string' || typeof f.Statement !== 'string' || typeof f.TargetTable !== 'string') continue;
+        const sourceKind =
+            f.Track === 'K' && f.IsDeterministicProof
+                ? 'verified-statistical-proof'
+                : f.Track === 'UK_valley'
+                  ? 'evidential-cliff'
+                  : f.Track === 'E'
+                    ? 'dq-peel'
+                    : 'ai-domain-guess';
+
+        const atom = ctx.Sanitizer.AdmitAtom({
+            Id: `inv:${SlugifyId(node.Id)}:${SlugifyId(f.ProbeId)}:${SlugifyId(f.Title).slice(0, 32)}`,
+            Track: f.Track,
+            Category: f.Category,
+            Title: f.Title,
+            Statement: f.CounterfactualNote ? `${f.Statement} (${f.CounterfactualNote})` : f.Statement,
+            SqlPredicate: f.SqlPredicate,
+            Target: {
+                EntityOrTable: f.TargetTable,
+                Attribute: f.TargetAttribute,
+                SlicePredicate: f.TargetSlicePredicate,
+            },
+            SourceKind: sourceKind,
+            GenericityScore: node.Depth === 0 ? 0.8 : 0.55,
+            ImpactScore: Math.max(0.1, Math.min(0.99, f.ImpactScore)),
+            SurpriseScore: Math.max(0.1, Math.min(0.99, f.SurpriseScore)),
+            Witness: {
+                Summary: f.WitnessSummary,
+                CutoffDate: f.CutoffDate,
+            },
+            ...(f.Track === 'UK_valley'
+                ? {
+                      ValleySocket: {
+                          SocketId: `socket:inv:${SlugifyId(f.ProbeId)}`,
+                          EntityScope: f.TargetTable,
+                          PredictedCutoffDate: f.CutoffDate,
+                          SuspectedOrigin:
+                              f.SuspectedMissingOrigin ?? 'Unconnected external system, legacy era, or undocumented policy source',
+                          CliffEvidence: [f.WitnessSummary],
+                      },
+                  }
+                : {}),
+            DerivedFromIds: [],
+            RequiresHumanApproval: true,
+        });
+
+        if (atom.Track === 'K') added.KIds.push(atom.Id);
+        else if (atom.Track === 'UK_local') added.UKLocalIds.push(atom.Id);
+        else if (atom.Track === 'UK_valley') added.UKValleyIds.push(atom.Id);
+        else added.EIds.push(atom.Id);
+    }
 }
 
 /**
@@ -627,12 +771,17 @@ function discoverConnectedComponentMotifGaps(
         }
     }
 
-    // 1b. Lateral Missing-Twin Socket (Procedural Motif: if sibling A has an era-handoff Supersedes rule
-    //     and sibling B starts at the same era with no legacy twin -> emit UK_valley socket on B!)
+    // 1b. Lateral Missing-Twin Socket: ONLY fire when sibling has a verified cross-bridge era-handoff Supersedes rule
     const eraSupersessions = node.State.KIds.map((id) => ctx.Sanitizer.GetAtom(id)).filter(
-        (a): a is EpistemicAtom => Boolean(a && !a.RetiredByAtomId && a.Category === 'era-handoff'),
+        (a): a is EpistemicAtom =>
+            Boolean(
+                a &&
+                    !a.RetiredByAtomId &&
+                    a.Category === 'era-handoff' &&
+                    a.SourceKind === 'cross-bridge-resolution',
+            ),
     );
-    if (eraSupersessions.length > 0) {
+    if (eraSupersessions.length > 0 && node.Depth > 0) {
         const cutoff = eraSupersessions.map((e) => e.Witness.CutoffDate).find(Boolean);
         for (const child of node.Children) {
             const hasEraBridge = node.Bridges.some(
@@ -885,12 +1034,13 @@ async function runSanitizedDomainTagger(
 
         // §0 Enforcement: Even if an external tagger somehow attempted Track='K', AdmitAtom locks
         // `SourceKind: 'ai-domain-guess'` strictly into UK_local / UK_valley (`IsFact: false`)!
+        const sliceRef = sourceAtom.SqlPredicate ? ` [Slice: \`${sourceAtom.SqlPredicate}\`]` : '';
         const taggedAtom = ctx.Sanitizer.AdmitAtom({
             Id: `uk:ai-tag:${SlugifyId(sourceAtom.Id)}`,
             Track: s.RecommendedTrack,
             Category: s.RecommendedTrack === 'UK_valley' ? 'missing-source-socket' : 'exploratory-guess',
             Title: s.SuggestedRuleTitle,
-            Statement: `${s.SuggestedHypothesis} (${s.CounterfactualImpactNote})`,
+            Statement: `${s.SuggestedHypothesis}${sliceRef} (${s.CounterfactualImpactNote})`,
             SqlPredicate: sourceAtom.SqlPredicate,
             Target: sourceAtom.Target,
             SourceKind: 'ai-domain-guess',
@@ -898,6 +1048,7 @@ async function runSanitizedDomainTagger(
             ImpactScore: Math.max(sourceAtom.ImpactScore, 0.78),
             SurpriseScore: Math.min(0.99, Math.max(sourceAtom.SurpriseScore, s.SurpriseScore)),
             Witness: sourceAtom.Witness,
+            Counterfactual: sourceAtom.Counterfactual,
             DerivedFromIds: [sourceAtom.Id],
             RequiresHumanApproval: true,
         });

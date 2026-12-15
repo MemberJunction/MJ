@@ -12,7 +12,7 @@
 import type { ProposedCanonConcept, ProposedCanonEdge } from '../generators/CanonEmitter.js';
 import { DEFAULT_PRIVACY_CONFIG, EpistemicSanitizer } from './Sanitizer.js';
 import { SlugifyId, UnpackInputUniverse } from './Unpacker.js';
-import { BuildQuotientGraph } from './QuotientGraphBuilder.js';
+import { BuildQuotientGraph, RefineQuotientGraphWithAI } from './QuotientGraphBuilder.js';
 import {
     ApplyIncrementalDeltaToGraph,
     BUILTIN_PROCEDURAL_MOTIFS,
@@ -58,18 +58,37 @@ export class CanonCompilerV2 {
             Sanitizer: sanitizer,
         });
 
-        // Stage 2: Overlapping Link-Community Quotient Graph Q_0 + First-Class Bridges + Valley UK_*
-        const rootNode = BuildQuotientGraph(universe, sanitizer, orgName);
+        // Stage 2: Universal Math Prior Q_0^prior -> optional AI Pattern-Recognition Refiner + SQL Bridge Verification
+        const domainHint =
+            input.DomainHint ?? input.DatabaseDoc.seedContext?.businessDomains?.join(', ') ?? 'General Enterprise';
+        const priorRoot = BuildQuotientGraph(universe, sanitizer, orgName);
+        const rootNode = input.GraphRefiner
+            ? await RefineQuotientGraphWithAI({
+                  PriorRoot: priorRoot,
+                  Universe: universe,
+                  Sanitizer: sanitizer,
+                  OrganizationName: orgName,
+                  DomainHint: domainHint,
+                  GraphRefiner: input.GraphRefiner,
+                  SqlSandbox: input.SqlSandbox,
+                  Privacy: privacy,
+              })
+            : priorRoot;
 
-        // Stage 3: Uniform Recursive Resolution (Up ↑, Down ↓, Lateral ↔, max 3 sweeps)
+        // Stage 3: Uniform Recursive Resolution (Up ↑, Down ↓, Lateral ↔, max 3 sweeps) + AI Structural Investigator
         const learnedMotifs = new Map<string, ProceduralMotif>();
         const ctx: ResolverContext = {
+            OrganizationName: orgName,
             Universe: universe,
             Sanitizer: sanitizer,
+            Privacy: privacy,
             ReportBenchmarks: input.ReportBenchmarks ?? [],
             TemporalObservations: input.TemporalObservations ?? [],
             ProceduralMotifs: [...BUILTIN_PROCEDURAL_MOTIFS, ...(input.ProceduralMotifs ?? [])],
-            DomainHint: input.DomainHint ?? input.DatabaseDoc.seedContext?.businessDomains?.join(', ') ?? 'General Enterprise',
+            DomainHint: domainHint,
+            StructuralInvestigator: input.StructuralInvestigator,
+            SqlSandbox: input.SqlSandbox,
+            InvestigatedNodeIds: new Set<string>(),
             DomainTagger: input.DomainTagger,
             LearnedMotifs: learnedMotifs,
         };
@@ -139,8 +158,10 @@ export class CanonCompilerV2 {
             previous.LearnedProceduralMotifs.map((m) => [m.MotifId, m]),
         );
         const ctx: ResolverContext = {
+            OrganizationName: previous.OrganizationName,
             Universe: universe,
             Sanitizer: sanitizer,
+            Privacy: privacy,
             ReportBenchmarks: [
                 ...(originalInput.ReportBenchmarks ?? []),
                 ...(delta.Kind === 'add-benchmark' && delta.NewBenchmark ? [delta.NewBenchmark] : []),
@@ -148,6 +169,9 @@ export class CanonCompilerV2 {
             TemporalObservations: originalInput.TemporalObservations ?? [],
             ProceduralMotifs: [...BUILTIN_PROCEDURAL_MOTIFS, ...(originalInput.ProceduralMotifs ?? [])],
             DomainHint: originalInput.DomainHint ?? 'General Enterprise',
+            StructuralInvestigator: originalInput.StructuralInvestigator,
+            SqlSandbox: originalInput.SqlSandbox,
+            InvestigatedNodeIds: new Set<string>(),
             DomainTagger: originalInput.DomainTagger,
             LearnedMotifs: learnedMotifs,
         };
@@ -356,14 +380,33 @@ function buildCompiledResult(params: {
     }
 
     // -------------------------------------------------------------------------
-    // Track 2 (UK_local ONLY) -> Top-K Ranked by Impact × Surprise (`IsFact: false`)
+    // Track 2 (UK_local ONLY) -> Deduplicated Top-K Ranked by Impact × Surprise (`IsFact: false`)
     // -------------------------------------------------------------------------
-    const rankedUkLocal = [...ukLocalAtoms].sort(
-        (a, b) =>
-            b.ImpactScore * b.SurpriseScore - a.ImpactScore * a.SurpriseScore ||
-            a.Id.localeCompare(b.Id),
-    );
-    const smeCards: SMEGuessAndHypothesisCard[] = rankedUkLocal.slice(0, TopGuessesLimit).map((atom, idx) => ({
+    // Exclude raw regime/story atoms that were already enriched by an AI domain-tagged guess
+    const supersededRawIds = new Set<string>();
+    for (const atom of ukLocalAtoms) {
+        if (atom.SourceKind === 'ai-domain-guess') {
+            for (const depId of atom.DerivedFromIds) supersededRawIds.add(depId);
+        }
+    }
+
+    const dedupedUkLocal: EpistemicAtom[] = [];
+    const seenCardKeys = new Set<string>();
+    const sortedUkLocal = [...ukLocalAtoms]
+        .filter((a) => !supersededRawIds.has(a.Id))
+        .sort(
+            (a, b) =>
+                b.ImpactScore * b.SurpriseScore - a.ImpactScore * a.SurpriseScore ||
+                a.Id.localeCompare(b.Id),
+        );
+    for (const atom of sortedUkLocal) {
+        const dedupKey = `${atom.Target.EntityOrTable.toLowerCase()}|${(atom.Target.Attribute ?? '').toLowerCase()}|${(atom.SqlPredicate ?? atom.Category).toLowerCase()}`;
+        if (seenCardKeys.has(dedupKey)) continue;
+        seenCardKeys.add(dedupKey);
+        dedupedUkLocal.push(atom);
+    }
+
+    const smeCards: SMEGuessAndHypothesisCard[] = dedupedUkLocal.slice(0, TopGuessesLimit).map((atom, idx) => ({
         AtomId: atom.Id,
         Rank: idx + 1,
         Title: atom.Title,
@@ -482,9 +525,39 @@ export function RenderCanonCompilerV2Report(result: CanonCompilerV2Result): stri
         '',
         '## 1. Track K — Proposed MJ Canon (Timeless Facts Only, Rank 20 Proposed)',
         '',
-        ...result.CanonProposals.Concepts.slice(0, 20).map(
-            (c) => `- **${c.conceptName}** [${c.relatedTables.join(', ')}]: ${c.definition}${c.suggestedSqlPredicate ? ` | SQL: \`${c.suggestedSqlPredicate}\`` : ''}`,
-        ),
+        ...(() => {
+            const richConcepts = result.CanonProposals.Concepts.filter(
+                (c) => !c.proposalKey.startsWith('v2:k:entity:'),
+            );
+            const entityConcepts = result.CanonProposals.Concepts.filter((c) =>
+                c.proposalKey.startsWith('v2:k:entity:'),
+            );
+            const richEdges = result.CanonProposals.Edges.filter(
+                (e) => e.edgeType !== 'Describes',
+            );
+            const out: string[] = [];
+            if (richConcepts.length > 0) {
+                out.push('### Discovered Business Rules, Clocks, & Process Laws');
+                for (const c of richConcepts.slice(0, 20)) {
+                    out.push(
+                        `- **${c.conceptName}** [${c.relatedTables.join(', ')}]: ${c.definition}${c.suggestedSqlPredicate ? ` | SQL: \`${c.suggestedSqlPredicate}\`` : ''}`,
+                    );
+                }
+                out.push('');
+            }
+            if (richEdges.length > 0) {
+                out.push(`### Verified Structural & Cross-Era Bridges (${richEdges.length} total, top 15 shown)`);
+                for (const e of richEdges.slice(0, 15)) {
+                    out.push(`- \`${e.fromLabel}\` —[${e.edgeType}]→ \`${e.toLabel}\` (${e.rationale})`);
+                }
+                out.push('');
+            }
+            out.push(`### Schema Entity Inventory (${entityConcepts.length} entities documented — top 10 shown)`);
+            for (const c of entityConcepts.slice(0, 10)) {
+                out.push(`- **${c.conceptName}** [${c.relatedTables.join(', ')}]: ${c.definition}`);
+            }
+            return out;
+        })(),
         '',
         '## 2. Track UK_local — Top-Ranked High-Surprise Guesses & SME A/B Cards (`IsFact: false`)',
         '',

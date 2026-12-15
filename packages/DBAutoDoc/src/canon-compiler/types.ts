@@ -335,6 +335,186 @@ export type DomainTaggerCallback = (
     packets: readonly SanitizedDomainAnomalyPacket[],
 ) => Promise<DomainTagSuggestion[]>;
 
+// ============================================================================
+// GENERALIZED 3-LAYER GRAPH REFINEMENT & AI STRUCTURAL INVESTIGATOR CONTRACTS
+// ============================================================================
+
+/** Zero-PII table structure card passed to the AI Pattern-Recognition Refiner & Investigator (§5). */
+export interface SanitizedTableCard {
+    QualifiedName: string;
+    SchemaName: string;
+    TableName: string;
+    RowCount: number;
+    Description?: string;
+    Columns: Array<{
+        Name: string;
+        DataType: string;
+        IsPrimaryKey: boolean;
+        IsForeignKey: boolean;
+        NullPct?: number;
+        DistinctCount?: number;
+        MinBound?: string;
+        MaxBound?: string;
+        SafeEnumValues?: string[];
+    }>;
+}
+
+/** Deterministic mathematical partition prior (`Q_0^prior`) handed to the AI Pattern-Recognition Refiner. */
+export interface GraphPriorSummary {
+    OrganizationName: string;
+    DomainHint: string;
+    Tables: SanitizedTableCard[];
+    PriorParts: Array<{
+        Id: string;
+        Label: string;
+        Tables: string[];
+    }>;
+    KnownLinks: Array<{
+        FromTable: string;
+        FromColumn: string;
+        ToTable: string;
+        ToColumn: string;
+        ContainmentRatio: number;
+    }>;
+    DocTitlesAndSnippets: Array<{ Title: string; Snippet: string }>;
+}
+
+/** Output of Step 2: AI Pattern-Recognition Graph Refiner (overlapping Parts + candidate Bridges to verify in SQL). */
+export interface GraphRefinementProposal {
+    RefinedParts: Array<{
+        Name: string;
+        RoleTag: string;
+        Rationale: string;
+        /** Tables belonging to this Part — tables MAY appear in multiple overlapping Parts! */
+        Tables: string[];
+        SpineTable?: string;
+    }>;
+    CandidateBridges: Array<{
+        FromTable: string;
+        FromColumn: string;
+        ToTable: string;
+        ToColumn: string;
+        RelationHint: 'fk' | 'polymorphic' | 'era-handoff' | 'workflow';
+        Rationale: string;
+    }>;
+}
+
+/** Pluggable zero-PII AI Pattern-Recognition Graph Refiner callback (Step 2). */
+export type GraphRefinerCallback = (
+    prior: GraphPriorSummary,
+) => Promise<GraphRefinementProposal>;
+
+/** Zero-PII aggregate SQL probe proposed by the AI Structural Investigator for one Quotient Node/Bridge. */
+export interface InvestigatorProbeProposal {
+    ProbeId: string;
+    NotionTitle: string;
+    WhyInteresting: string;
+    TargetTable: string;
+    TargetAttribute?: string;
+    /** Strictly read-only aggregate SELECT SQL (COUNT/SUM/AVG/MIN/MAX + GROUP BY). */
+    AggregateSql: string;
+    IntendedTrackIfConfirmed: 'K' | 'UK_local' | 'UK_valley' | 'E';
+}
+
+/** Sanitized zero-PII aggregate result returned by the Locked Read-Only SQL Sandbox. */
+export interface AggregateProbeExecutionResult {
+    ProbeId: string;
+    Executed: boolean;
+    RejectedReason?: string;
+    ErrorMessage?: string;
+    RowCountReturned: number;
+    SuppressedSmallBuckets: number;
+    /** Strictly k-anonymous, PII-scrubbed aggregate rows (max 25 rows). */
+    AggregateRows: Array<Record<string, string | number | boolean | null>>;
+    DurationMs: number;
+}
+
+/** Verified finding synthesized by the AI Structural Investigator from SQL aggregate receipts. */
+export interface InvestigatorFinding {
+    ProbeId: string;
+    Track: EpistemicTrack;
+    Category: EpistemicAtom['Category'];
+    Title: string;
+    Statement: string;
+    SqlPredicate?: string;
+    TargetTable: string;
+    TargetAttribute?: string;
+    TargetSlicePredicate?: string;
+    ImpactScore: number;
+    SurpriseScore: number;
+    WitnessSummary: string;
+    CounterfactualNote?: string;
+    CutoffDate?: string;
+    SuspectedMissingOrigin?: string;
+    /** True ONLY when the SQL aggregate proved a deterministic >=98% invariant or unique match. */
+    IsDeterministicProof?: boolean;
+}
+
+/** Zero-PII context of one recursive Quotient Node handed to the AI Structural Investigator. */
+export interface NodeInvestigationContext {
+    OrganizationName: string;
+    DomainHint: string;
+    NodeId: string;
+    NodeLabel: string;
+    Depth: number;
+    Tables: SanitizedTableCard[];
+    Bridges: Array<{
+        Label: string;
+        FromNode: string;
+        ToNode: string;
+        CrossingLinks: Array<{
+            From: string;
+            To: string;
+            ContainmentRatio: number;
+            IsTimeDecayTrap: boolean;
+        }>;
+    }>;
+    ParentKnownSummaries: string[];
+    RelevantDocExcerpts: string[];
+    DatabaseDialect: 'sqlserver' | 'postgresql';
+}
+
+/** Pluggable zero-PII AI Structural Investigator callback (proposes probes -> interprets SQL aggregate receipts). */
+export interface StructuralInvestigatorCallback {
+    ProposeProbes(ctx: NodeInvestigationContext): Promise<InvestigatorProbeProposal[]>;
+    SynthesizeFindings(
+        ctx: NodeInvestigationContext,
+        probesAndResults: ReadonlyArray<{
+            Proposal: InvestigatorProbeProposal;
+            Result: AggregateProbeExecutionResult;
+        }>,
+    ): Promise<InvestigatorFinding[]>;
+}
+
+/** Result of SQL-verifying a candidate Bridge edge in the Locked Aggregate Sandbox (zero raw rows). */
+export interface BridgeVerificationResult {
+    Verified: boolean;
+    ContainmentRatio: number;
+    OldContainmentRatio?: number;
+    RecentContainmentRatio?: number;
+    IsCurrentStateOnlyTrap: boolean;
+    SampledRows: number;
+    MatchedRows: number;
+    FanOutRatio: number;
+}
+
+/** Locked Read-Only Aggregate SQL Sandbox interface (works on live SQL Server, Postgres, or test mocks). */
+export interface SafeAggregateSqlExecutor {
+    Dialect: 'sqlserver' | 'postgresql';
+    ExecuteAggregateProbe(
+        probe: InvestigatorProbeProposal,
+        privacy: CompilerPrivacyConfig,
+    ): Promise<AggregateProbeExecutionResult>;
+    VerifyCandidateBridge(params: {
+        FromTable: string;
+        FromColumn: string;
+        ToTable: string;
+        ToColumn: string;
+        DateColumn?: string;
+        Privacy: CompilerPrivacyConfig;
+    }): Promise<BridgeVerificationResult>;
+}
+
 /** Input privacy configuration aligned with Skip's fail-closed `SkipDataSharingLevel` (§5). */
 export interface CompilerPrivacyConfig {
     DataSharingLevel: 'schema' | 'schema-and-profiles' | 'full';
@@ -348,6 +528,7 @@ export interface CompilerPrivacyConfig {
 export interface CanonCompilerV2Input {
     OrganizationName?: string;
     DomainHint?: string;
+    /** Accept existing DBAutoDoc output directly OR output from `ProfileLiveSqlServerForCanonV2`! */
     DatabaseDoc: DatabaseDocumentation;
     UnstructuredSources?: readonly UnstructuredCanonSource[];
     ReportBenchmarks?: readonly ReportBenchmarkTarget[];
@@ -355,6 +536,13 @@ export interface CanonCompilerV2Input {
     TemporalObservations?: readonly AggregateTemporalObservation[];
     ErrorObservations?: readonly AggregateErrorObservation[];
     ProceduralMotifs?: readonly ProceduralMotif[];
+    /** Optional Step 2 AI Pattern-Recognition Graph Refiner (zero-PII). */
+    GraphRefiner?: GraphRefinerCallback;
+    /** Optional Step 3 AI Structural Investigator (proposes notions & aggregate SQL probes, zero-PII). */
+    StructuralInvestigator?: StructuralInvestigatorCallback;
+    /** Optional Locked Read-Only Aggregate SQL Sandbox (executes AI probes & verifies candidate bridges). */
+    SqlSandbox?: SafeAggregateSqlExecutor;
+    /** Optional lightweight tagger fallback when not running live SQL probes. */
     DomainTagger?: DomainTaggerCallback;
     PrivacyConfig?: Partial<CompilerPrivacyConfig>;
     MaxSweeps?: number;

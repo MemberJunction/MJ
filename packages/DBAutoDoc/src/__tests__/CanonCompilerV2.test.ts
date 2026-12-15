@@ -19,8 +19,11 @@ import {
     EpistemicSanitizer,
     FilterKAnonymousEnumValues,
     RenderCanonCompilerV2Report,
+    SanitizeAggregateResultRows,
     ScrubPIIFromText,
+    ValidateReadOnlyAggregateSql,
     type CanonCompilerV2Input,
+    type SafeAggregateSqlExecutor,
     type SanitizedDomainAnomalyPacket,
 } from '../canon-compiler/index.js';
 
@@ -667,5 +670,189 @@ describe('Step 9 v2 — Full Recursive Quotient-Graph Compilation, 5 Engines, & 
         );
         expect(snappedEraK).toBeDefined();
         expect(result.AtomsById['ukv:benchmark-deficit:bm-fy26-renewals']?.RetiredByAtomId).toBe(snappedEraK?.Id);
+    });
+});
+
+describe('Step 9 v2 — Generalized 3-Layer AI Graph Refiner, Locked Aggregate Sandbox, & Structural Investigator', () => {
+    it('blocks unsafe, non-aggregate, excluded-schema, and PII SQL probes in SafeAggregateSqlSandbox', () => {
+        const privacy = { DataSharingLevel: 'schema-and-profiles' as const, KAnonymityFloor: 10, MaxEnumCardinality: 30 };
+
+        expect(ValidateReadOnlyAggregateSql('DELETE FROM crm.Memberships', privacy).Allowed).toBe(false);
+        expect(ValidateReadOnlyAggregateSql('SELECT * FROM crm.Memberships', privacy).Allowed).toBe(false);
+        expect(ValidateReadOnlyAggregateSql('SELECT ID, Region FROM crm.Organizations', privacy).Allowed).toBe(false);
+        expect(ValidateReadOnlyAggregateSql('SELECT COUNT(*) FROM __mj.Entity', privacy).Allowed).toBe(false);
+        expect(ValidateReadOnlyAggregateSql('SELECT PrimaryEmail, COUNT(*) FROM crm.Organizations GROUP BY PrimaryEmail', privacy).Allowed).toBe(false);
+        expect(ValidateReadOnlyAggregateSql('SELECT COUNT(*) FROM crm.Memberships; DROP TABLE crm.Memberships', privacy).Allowed).toBe(false);
+
+        expect(
+            ValidateReadOnlyAggregateSql(
+                'SELECT Status, COUNT(*) AS cnt, AVG(TotalAmountUSD) AS avg_amt FROM crm.Invoices GROUP BY Status HAVING COUNT(*) >= 10',
+                privacy,
+            ).Allowed,
+        ).toBe(true);
+
+        // k-anonymity + PII scrubbing on aggregate result rows
+        const sanitized = SanitizeAggregateResultRows(
+            [
+                { Code: 'INST', cnt: 7200, avg_amt: 2350 },
+                { Code: 'TINY_VIP', cnt: 3, avg_amt: 9999 }, // < k=10 -> MUST be suppressed!
+                { Code: 'admin@org.org', cnt: 50, avg_amt: 100 }, // email -> MUST be scrubbed!
+            ],
+            privacy,
+        );
+        expect(sanitized.SuppressedSmallBuckets).toBe(1);
+        expect(sanitized.Rows).toHaveLength(2);
+        expect(sanitized.Rows[1].Code).toBe('[REDACTED_EMAIL]');
+    });
+
+    it('runs AI Pattern-Recognition Graph Refiner + SQL Bridge Gate + AI Structural Investigator with zero hardcoded traps and strict §0 sanitization', async () => {
+        const compiler = new CanonCompilerV2();
+
+        const mockSandbox: SafeAggregateSqlExecutor = {
+            Dialect: 'sqlserver',
+            VerifyCandidateBridge: async (p) => {
+                // Reject hallucinated bridge, verify real cross-era bridge!
+                if (p.FromTable === 'crm.Organizations' && p.ToTable === 'legacy_ams.OrderDetail') {
+                    return {
+                        Verified: true,
+                        ContainmentRatio: 0.99,
+                        IsCurrentStateOnlyTrap: false,
+                        SampledRows: 3200,
+                        MatchedRows: 3168,
+                        FanOutRatio: 2.5,
+                    };
+                }
+                return {
+                    Verified: false,
+                    ContainmentRatio: 0.02,
+                    IsCurrentStateOnlyTrap: false,
+                    SampledRows: 1000,
+                    MatchedRows: 20,
+                    FanOutRatio: 1,
+                };
+            },
+            ExecuteAggregateProbe: async (probe, privacy) => {
+                const check = ValidateReadOnlyAggregateSql(probe.AggregateSql, privacy);
+                if (!check.Allowed) {
+                    return {
+                        ProbeId: probe.ProbeId,
+                        Executed: false,
+                        RejectedReason: check.Reason,
+                        RowCountReturned: 0,
+                        SuppressedSmallBuckets: 0,
+                        AggregateRows: [],
+                        DurationMs: 1,
+                    };
+                }
+                return {
+                    ProbeId: probe.ProbeId,
+                    Executed: true,
+                    RowCountReturned: 2,
+                    SuppressedSmallBuckets: 0,
+                    AggregateRows: [
+                        { Prefix: 'EDP', cnt: 1800, avg_dues: 450 },
+                        { Prefix: 'INST', cnt: 7200, avg_dues: 2350 },
+                    ],
+                    DurationMs: 8,
+                };
+            },
+        };
+
+        const result = await compiler.Compile({
+            OrganizationName: 'Generalized AI Test Assoc',
+            DatabaseDoc: buildMultiModuleEnterpriseDoc(true),
+            SqlSandbox: mockSandbox,
+            GraphRefiner: async () => ({
+                RefinedParts: [
+                    {
+                        Name: 'Membership & Directory',
+                        RoleTag: 'membership',
+                        Rationale: 'Core member lifecycle',
+                        Tables: ['crm.Organizations', 'crm.Memberships'],
+                        SpineTable: 'crm.Memberships',
+                    },
+                    {
+                        Name: 'Billing & Revenue',
+                        RoleTag: 'billing',
+                        Rationale: 'Overlapping Organizations hub + invoices',
+                        Tables: ['crm.Organizations', 'crm.Invoices', 'crm.InvoiceLineItems'], // Overlapping hub!
+                        SpineTable: 'crm.Invoices',
+                    },
+                    {
+                        Name: 'Legacy AMS Era',
+                        RoleTag: 'legacy-era',
+                        Rationale: 'Pre-cutover order archive',
+                        Tables: ['legacy_ams.OrderDetail'],
+                        SpineTable: 'legacy_ams.OrderDetail',
+                    },
+                ],
+                CandidateBridges: [
+                    {
+                        FromTable: 'crm.Organizations',
+                        FromColumn: 'ID',
+                        ToTable: 'legacy_ams.OrderDetail',
+                        ToColumn: 'MasterCustomerID',
+                        RelationHint: 'era-handoff',
+                        Rationale: 'Legacy customer identity bridge',
+                    },
+                    {
+                        FromTable: 'crm.Events',
+                        FromColumn: 'ID',
+                        ToTable: 'crm.AwardsSubmissions',
+                        ToColumn: 'ExternalOrgCode',
+                        RelationHint: 'fk',
+                        Rationale: 'Hallucinated bridge — must be rejected by SQL!',
+                    },
+                ],
+            }),
+            StructuralInvestigator: {
+                ProposeProbes: async (ctx) =>
+                    ctx.NodeLabel === 'Membership & Directory'
+                        ? [
+                              {
+                                  ProbeId: 'p-edp-prefix',
+                                  NotionTitle: 'Test code-prefix breakdown on Memberships',
+                                  WhyInteresting: 'Check if distinct product prefixes carry distinct dues',
+                                  TargetTable: 'crm.Memberships',
+                                  TargetAttribute: 'MembershipTypeCode',
+                                  AggregateSql:
+                                      'SELECT LEFT(MembershipTypeCode, 3) AS Prefix, COUNT(*) AS cnt FROM crm.Memberships GROUP BY LEFT(MembershipTypeCode, 3) HAVING COUNT(*) >= 10',
+                                  IntendedTrackIfConfirmed: 'UK_local',
+                              },
+                          ]
+                        : [],
+                SynthesizeFindings: async () => [
+                    {
+                        ProbeId: 'p-edp-prefix',
+                        // Intentionally try Track='K' with IsDeterministicProof=false -> §0 MUST demote to UK_local!
+                        Track: 'K',
+                        Category: 'exploratory-guess',
+                        Title: 'EDP_* appears to be a separate partner tier ($450 vs $2,350)',
+                        Statement: 'Exclude EDP_* from institutional member counts unless explicitly requested.',
+                        SqlPredicate: "MembershipTypeCode LIKE 'EDP_%'",
+                        TargetTable: 'crm.Memberships',
+                        TargetAttribute: 'MembershipTypeCode',
+                        ImpactScore: 0.94,
+                        SurpriseScore: 0.95,
+                        WitnessSummary: '1,800 EDP rows average $450 vs 7,200 INST rows at $2,350',
+                        IsDeterministicProof: false,
+                    },
+                ],
+            },
+        });
+
+        // 1. Overlapping hub Organizations sits in BOTH Membership & Billing with ZERO rollup double-count!
+        expect(result.SanitizationAudit.ZeroRollupDoubleCountVerified).toBe(true);
+        expect(result.SanitizationAudit.ZeroFactContaminationVerified).toBe(true);
+
+        // 2. Real legacy bridge verified in SQL -> K; hallucinated bridge rejected (absent!)
+        expect(Object.keys(result.AtomsById).some((id) => id.includes('verified-bridge:crm-organizations'))).toBe(true);
+        expect(Object.keys(result.AtomsById).some((id) => id.includes('verified-bridge') && id.includes('awards'))).toBe(false);
+
+        // 3. §0 Sanitizer mechanically blocked AI guess from entering K and routed it cleanly to UK_local!
+        expect(result.SanitizationAudit.BlockedDirectKPromotions).toBeGreaterThanOrEqual(1);
+        const edpCard = result.SMECardsAndHypotheses.find((c) => c.Title.includes('EDP_*'));
+        expect(edpCard).toBeDefined();
+        expect(edpCard?.HypothesisSeed.IsFact).toBe(false);
     });
 });

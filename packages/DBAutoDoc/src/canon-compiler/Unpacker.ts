@@ -181,10 +181,16 @@ export function UnpackInputUniverse(params: {
                     continue;
                 }
 
-                // Peel obvious sentinel dates from column statistics onto Track E
+                // Peel obvious sentinel dates from column statistics onto Track E (only if not already covered by a data-driven ErrorObservation)
+                const hasExplicitSentinelObs = ErrorObservations.some(
+                    (e) =>
+                        e.DefectKind === 'sentinel-date' &&
+                        e.TableQualified.toLowerCase() === qualified.toLowerCase() &&
+                        e.Attribute.toLowerCase() === col.name.toLowerCase(),
+                );
                 const minVal = col.statistics?.min !== undefined ? String(col.statistics.min).slice(0, 10) : undefined;
                 const maxVal = col.statistics?.max !== undefined ? String(col.statistics.max).slice(0, 10) : undefined;
-                for (const boundary of [minVal, maxVal]) {
+                for (const boundary of hasExplicitSentinelObs ? [] : [minVal, maxVal]) {
                     if (boundary && SENTINEL_DATE_STRINGS.has(boundary) && DATE_TYPE_RE.test(col.dataType)) {
                         const sentinelAtom = Sanitizer.AdmitAtom({
                             Id: `err:sentinel-date:${SlugifyId(qualified)}:${SlugifyId(col.name)}:${boundary}`,

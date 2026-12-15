@@ -19,7 +19,11 @@ export {
     type UnpackedInputUniverse,
     type UnpackedTableProfile,
 } from './Unpacker.js';
-export { BuildQuotientGraph } from './QuotientGraphBuilder.js';
+export {
+    BuildQuotientGraph,
+    BuildSanitizedTableCards,
+    RefineQuotientGraphWithAI,
+} from './QuotientGraphBuilder.js';
 export {
     ApplyIncrementalDeltaToGraph,
     BUILTIN_PROCEDURAL_MOTIFS,
@@ -35,3 +39,78 @@ export {
     type LiveSqlProfileOptions,
     type LiveSqlProfileOutput,
 } from './LiveSqlServerProfiler.js';
+export {
+    SanitizeAggregateResultRows,
+    SqlServerAggregateSandbox,
+    ValidateReadOnlyAggregateSql,
+    type StaticSqlValidationResult,
+} from './SafeAggregateSqlSandbox.js';
+export {
+    CreateGeminiCanonInvestigator,
+    type GeminiInvestigatorConfig,
+} from './GeminiInvestigatorAdapter.js';
+export {
+    ApplyQuotientReshapeDelta,
+    BuildInfoMapQuotientGraph,
+    ComputeMapEquationBits,
+    OptimizeMapEquationPartition,
+    type EmpiricalKeyRescueEdge,
+    type InfoMapBuilderOptions,
+    type QuotientBridgeSummary,
+    type QuotientGraphEdge,
+    type QuotientGraphV2,
+    type QuotientMacroPart,
+    type QuotientReshapeDelta,
+    type QuotientSubPart,
+    type QuotientUnitInput,
+    type QuotientUnitModality,
+    type QuotientUnitNode,
+} from './InfoMapQuotientBuilder.js';
+export {
+    AnalyzeContingencyInformation,
+    ComputeUnivariateEntropyResidual,
+    DetectOrderedTemporalKinks,
+    IsExcludedFromCategoricalProfiling,
+    SanitizeBucketLabel,
+    type BucketCount,
+    type ContingencyCell,
+    type FunctionalBreakdownRow,
+    type FunctionalInfoSignal,
+    type FunctionalRegimeKind,
+    type OrgInformationField,
+    type PartInformationField,
+    type TemporalKinkKind,
+    type TemporalRegimeKink,
+    type UnivariateAnomalyKind,
+    type UnivariateEntropySignal,
+    type VerifiedEdgeSurvival,
+} from './ShannonInformationField.js';
+export {
+    DistillLosslessCanonBundle,
+    GeneratorSetUnionRollup,
+    MakeCanonicalGeneratorId,
+    NormalizeAndSanitizeFindings,
+    VerifyZeroPiiArtifact,
+    type ConvergedCanonBundle,
+    type EmergentCancellationRecord,
+    type EnrichedProposedConcept,
+    type InducedOrgInvariant,
+    type PreShapedUnknownSocket,
+    type Stage2CompilationResult,
+    type Stage2CompiledEdge,
+    type Stage2CompiledFinding,
+    type Stage3LlmGroupingPayload,
+    type SystemicErrorRollupRecord,
+    type VerifiedConceptSubRule,
+} from './GeneratorSetDistiller.js';
+export {
+    ConvergedCanonCompilerV2,
+    ResolveInformationFieldForPart,
+    type ConvergedCompileInput,
+    type ConvergedCompileOutput,
+    type ConvergedCompilerTransport,
+    type PartInvestigationInput,
+    type PartInvestigationOutput,
+    type RootMendeleevInput,
+    type RootMendeleevOutput,
+} from './ConvergedCanonCompilerV2.js';

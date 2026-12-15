@@ -33,7 +33,7 @@ export const DEFAULT_PRIVACY_CONFIG: CompilerPrivacyConfig = {
 };
 
 const SENSITIVE_COLUMN_RE =
-    /(ssn|social_?sec|tax_?id|ein|tin|password|passwd|pwd|secret|api_?key|access_?token|refresh_?token|credit_?card|card_?num|cvv|ach|routing_?num|bank_?acct|iban|dob|birth_?date|date_?of_?birth|email|e_?mail|phone|mobile|cell_?num|fax|street_?addr|address_?line|home_?addr|ip_?addr|passport|driver_?lic|salary|compensation|medical|diagnosis|hipaa)/i;
+    /(?:^|_)(?:ssn|ein|tin|ach|cvv|dob|pwd)(?:$|_|\d)|(social_?sec|tax_?id|password|passwd|secret|api_?key|access_?token|refresh_?token|credit_?card|card_?num|routing_?num|bank_?acct|iban|birth_?date|date_?of_?birth|email|e_?mail|phone|mobile|cell_?num|fax|street_?addr|address_?line|home_?addr|ip_?addr|passport|driver_?lic|salary|compensation|medical_?rec|hipaa)/i;
 
 const BINARY_OR_BLOB_TYPE_RE = /(varbinary|binary|image|blob|bytea|geography|geometry|xml|hierarchyid)/i;
 
@@ -50,7 +50,7 @@ export function IsSensitiveColumnName(columnName: string): boolean {
 
 export function IsBlobOrBinaryType(sqlType: string | undefined): boolean {
     if (!sqlType) return false;
-    return BINARY_OR_BLOB_TYPE_RE.test(sqlType) || /\(\s*max\s*\)/i.test(sqlType);
+    return BINARY_OR_BLOB_TYPE_RE.test(sqlType);
 }
 
 /** Deterministic PII & secret scrubber for all text crossing LLM boundaries or persisting to Canon (§5). */
