@@ -672,11 +672,9 @@ export class RunAIAgentResolver extends ResolverBase {
     }
 
     /**
-     * LATENCY OPTIMIZATION (Opt #6): Runs the three independent post-execution notification/sync
-     * operations in parallel via `Promise.all` (shared by the initial run and each handoff hop):
-     * 1. `syncFeedbackRequestFromConversation` — links a prior Chat-step feedback request to the new run.
-     * 2. `sendFeedbackRequestNotification` — sends an in-app/email/SMS notification when paused for human input.
-     * 3. `createCompletionNotification` — sends an in-app/email/SMS notification when an artifact was created.
+     * Sync a prior request in parallel with at most one notification for this run or handoff hop.
+     * A draft artifact may be available while the agent still needs an answer or is handing
+     * work to another agent. Only the final result can announce completion.
      */
     private async runPostExecutionNotifications(
         result: ExecuteAgentResult,
@@ -719,11 +717,10 @@ export class RunAIAgentResolver extends ResolverBase {
             postExecutionOps.push(
                 this.sendFeedbackRequestNotification(result, currentUser, pubSub, userPayload)
             );
-        }
-
-        if (
+        } else if (
             createNotification
             && result.success
+            && !result.handoff
             && artifactInfo
             && artifactInfo.artifactId
             && artifactInfo.versionId
