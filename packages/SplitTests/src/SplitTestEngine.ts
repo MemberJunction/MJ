@@ -635,6 +635,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     input: ComputeSnapshotsInput,
     options: SplitTestExecutionOptions,
   ): Promise<ComputeSnapshotsResult> {
+    this.validateManualGoalMetrics(input.ManualGoalMetrics);
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
@@ -3348,6 +3349,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   // -------------------------------------------------------------------------
   // Private helpers — snapshots, machine-event exclusion, and bandits
   // -------------------------------------------------------------------------
+
+  private validateManualGoalMetrics(metrics: ComputeSnapshotsInput['ManualGoalMetrics']): void {
+    if (metrics === undefined) {
+      return;
+    }
+    if (typeof metrics !== 'object' || metrics === null || Array.isArray(metrics)) {
+      throw new Error('ManualGoalMetrics must be a plain object keyed by variant and goal.');
+    }
+    for (const [key, entry] of Object.entries(metrics)) {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new Error(`ManualGoalMetrics['${key}'] must be an object containing ConversionsCount.`);
+      }
+      if (typeof entry.ConversionsCount !== 'number' || !Number.isInteger(entry.ConversionsCount) || entry.ConversionsCount < 0) {
+        throw new Error(`ManualGoalMetrics['${key}'].ConversionsCount must be a non-negative integer.`);
+      }
+      if (entry.ValueSum !== undefined && (typeof entry.ValueSum !== 'number' || !Number.isFinite(entry.ValueSum))) {
+        throw new Error(`ManualGoalMetrics['${key}'].ValueSum must be a finite number.`);
+      }
+    }
+  }
 
   private async loadSnapshotBatchInputs(
     rv: RunView,

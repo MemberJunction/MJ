@@ -320,6 +320,14 @@ function validateDatabaseCheckConstraints(entityName: string, state: RowRecord):
       return 'CHECK constraint violation: CK_EngagementEvent_PrincipalPair';
     }
   }
+  if (entityName === 'MJ: Split Test Snapshots') {
+    for (const col of ['AssignedCount', 'ExposedCount', 'ConversionsCount'] as const) {
+      const val = state[col];
+      if (val !== undefined && (!Number.isInteger(val) || Number(val) < 0)) {
+        return `INT constraint violation: MJ: Split Test Snapshots.${col} must be a non-negative integer`;
+      }
+    }
+  }
   return null;
 }
 

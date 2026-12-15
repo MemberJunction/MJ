@@ -386,8 +386,8 @@ export function ValidateManualGoalMetricsParam(
       return { Ok: false, Error: `ManualGoalMetrics['${key}'] must be a JSON object.` };
     }
     const conv = entry['ConversionsCount'];
-    if (typeof conv !== 'number' || !Number.isFinite(conv) || conv < 0) {
-      return { Ok: false, Error: `ManualGoalMetrics['${key}'].ConversionsCount must be a non-negative finite number.` };
+    if (typeof conv !== 'number' || !Number.isInteger(conv) || conv < 0) {
+      return { Ok: false, Error: `ManualGoalMetrics['${key}'].ConversionsCount must be a non-negative integer.` };
     }
     const valSum = asOptionalFiniteNumber(entry['ValueSum'], `ManualGoalMetrics['${key}'].ValueSum`);
     if (!valSum.Ok) return valSum;

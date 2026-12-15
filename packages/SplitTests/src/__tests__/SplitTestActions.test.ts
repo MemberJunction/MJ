@@ -486,4 +486,61 @@ describe('Split Tests: Core Actions, Predictive Studio & Guided Tours hooks', ()
     expect(badResultsSeedRes.Success).toBe(false);
     expect(badResultsSeedRes.ResultCode).toBe('INVALID_PARAMETER');
   });
+
+  it('rejects fractional or non-finite ManualGoalMetrics.ConversionsCount and non-finite ValueSum in both Compute Snapshots action and SplitTestEngine.ComputeSnapshots', async () => {
+    LoadSplitTestActions();
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Fractional Manual Metric Test',
+        Slug: 'fractional-manual-metric-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'Offline', GoalRole: 'Primary', GoalKind: 'Manual' }],
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+
+    const computeAction = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
+      BaseAction,
+      'Split Tests: Compute Snapshots',
+    )!;
+    const params = new RunActionParams();
+    params.ContextUser = contextUser;
+    params.Provider = provider;
+    params.Params = [
+      { Name: 'SplitTestID', Type: 'Input', Value: created.SplitTestID },
+      { Name: 'ManualGoalMetrics', Type: 'Input', Value: JSON.stringify({ 'control:Offline': { ConversionsCount: 2.5 } }) },
+    ];
+    const res = await computeAction.Run(params);
+    expect(res.Success).toBe(false);
+    expect(res.ResultCode).toBe('INVALID_PARAMETER');
+    expect(res.Message).toContain('ConversionsCount');
+
+    for (const invalidCount of [2.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        SplitTestEngine.Instance.ComputeSnapshots(
+          { SplitTestID: created.SplitTestID, ManualGoalMetrics: { 'control:Offline': { ConversionsCount: invalidCount } } },
+          { ContextUser: contextUser, Provider: provider },
+        ),
+      ).rejects.toThrow(/ConversionsCount/);
+    }
+
+    await expect(
+      SplitTestEngine.Instance.ComputeSnapshots(
+        {
+          SplitTestID: created.SplitTestID,
+          ManualGoalMetrics: { 'control:Offline': { ConversionsCount: 2, ValueSum: Number.NaN } },
+        },
+        { ContextUser: contextUser, Provider: provider },
+      ),
+    ).rejects.toThrow(/ValueSum/);
+
+    // Verify no partial snapshot rows were persisted on failed validation
+    expect(provider.GetTableRows('MJ: Split Test Snapshots')).toHaveLength(0);
+  });
 });
