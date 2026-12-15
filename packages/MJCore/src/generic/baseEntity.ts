@@ -4046,7 +4046,12 @@ export abstract class BaseEntity<T = unknown> {
      *
      * Collections declared `'never'` are skipped: that mode means write-only staging buffer.
      *
+     * Every collection gets ALL of its children; the child entity's `UserViewMaxRows` never truncates
+     * one.
+     *
      * @param names - Collection names to load. Omit to load every declared collection.
+     * @throws When a database read fails. No collection is changed then, so none is left partly
+     *         loaded or looking empty.
      *
      * @example
      * ```typescript
@@ -4091,11 +4096,9 @@ export abstract class BaseEntity<T = unknown> {
 
         // One reader for every database load of related records: N collections cost one round trip,
         // not N, and each keeps its own filter and ordering.
-        try {
-            await ReadRelatedRecords(needsDatabase, this.ProviderToUse as unknown as IRunViewProvider, this.ContextCurrentUser);
-        } catch (e) {
-            LogError(`BaseEntity.LoadRelatedRecords: ${e instanceof Error ? e.message : String(e)}`);
-        }
+        // A failed read throws, as Load() does: a collection left silently unloaded makes a populated
+        // record look childless to anything that reads it next.
+        await ReadRelatedRecords(needsDatabase, this.ProviderToUse as unknown as IRunViewProvider, this.ContextCurrentUser);
     }
 
     private _embedLoadVisited: Set<string> | undefined;

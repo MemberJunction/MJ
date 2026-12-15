@@ -9,9 +9,10 @@
  * applies — had to be repeated in each, and drifted.
  *
  * The reader takes the collections to fill and does the rest: it groups them into one query per
- * distinct collection, issues every query in a single `RunViews` round trip, refuses to apply any of
- * the results unless all of them succeeded, and hands each collection the children of its own
- * parent.
+ * distinct collection, reads ALL the children (the entity's `UserViewMaxRows` cap never applies — a
+ * collection holds every child or the load throws), issues every query in a single `RunViews` round
+ * trip, refuses to apply any of the results unless all of them succeeded, and hands each collection
+ * the children of its own parent.
  *
  * @module @memberjunction/core
  */
@@ -107,6 +108,11 @@ function buildChildrenParams(query: CollectionQuery): RunViewParams {
         ExtraFilter: `${template.RelatedEntityJoinField} IN (${keyList})`,
         OrderBy: template.OrderByClause,
         ResultType: 'entity_object',
+        // A parent's children are one unit of work, never a page. Without this the provider caps the
+        // read at the child entity's UserViewMaxRows (1000 by default) — a limit meant for list views —
+        // and a bigger parent silently comes back short; across a batch the cap even counts every
+        // parent's children together (MJ#7823).
+        IgnoreMaxRows: true,
     };
 }
 
