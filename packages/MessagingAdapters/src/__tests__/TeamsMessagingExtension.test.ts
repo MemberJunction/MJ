@@ -35,11 +35,33 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/sqlserver-dataprovider', () => {
+    // Models the real UserCache: `Instance` is the supported accessor for the shared cache.
     const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    const store: { instance?: MockUserCache } = {};
     class MockUserCache {
-        get Users() { return users; }
+        _users = users;
+        get Users() { return this._users; }
+        static get Instance(): MockUserCache {
+            if (!store.instance) store.instance = new MockUserCache();
+            return store.instance;
+        }
     }
     return { UserCache: MockUserCache };
+});
+
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        Agents: [{ ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }],
+        AgentPermissions: [],
+    };
+    return {
+        ...orig,
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
 });
 
 vi.mock('@memberjunction/ai-agents', () => ({
@@ -251,6 +273,38 @@ describe('TeamsMessagingExtension', () => {
 
             const health = await extension.HealthCheck();
             expect(health.Healthy).toBe(false);
+            expect(health.Details!.tenantConfigured).toBe(false);
+        });
+
+        it('should report Details.tenantConfigured=true when MicrosoftAppTenantId is configured and false when unconfigured', async () => {
+            const origTenantEnv = process.env.MICROSOFT_APP_TENANT_ID;
+            delete process.env.MICROSOFT_APP_TENANT_ID;
+            try {
+                // Without any tenant setting or env var
+                const app1 = createMockApp();
+                await extension.Initialize(app1, createConfig({
+                    MicrosoftAppTenantId: undefined,
+                    AllowedTenantIDs: undefined,
+                }));
+                const unconfiguredHealth = await extension.HealthCheck();
+                expect(unconfiguredHealth.Healthy).toBe(true);
+                expect(unconfiguredHealth.Details!.tenantConfigured).toBe(false);
+
+                await extension.Shutdown();
+
+                // With MicrosoftAppTenantId configured
+                const app2 = createMockApp();
+                await extension.Initialize(app2, createConfig({
+                    MicrosoftAppTenantId: 'tenant-guid-1234',
+                }));
+                const configuredHealth = await extension.HealthCheck();
+                expect(configuredHealth.Healthy).toBe(true);
+                expect(configuredHealth.Details!.tenantConfigured).toBe(true);
+            } finally {
+                if (origTenantEnv !== undefined) {
+                    process.env.MICROSOFT_APP_TENANT_ID = origTenantEnv;
+                }
+            }
         });
     });
 

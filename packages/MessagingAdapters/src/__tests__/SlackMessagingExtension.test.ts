@@ -43,11 +43,33 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 vi.mock('@memberjunction/sqlserver-dataprovider', () => {
+    // Models the real UserCache: `Instance` is the supported accessor for the shared cache.
     const users = [{ ID: 'fallback', Email: 'bot@company.com', Name: 'Service Account' }];
+    const store: { instance?: MockUserCache } = {};
     class MockUserCache {
-        get Users() { return users; }
+        _users = users;
+        get Users() { return this._users; }
+        static get Instance(): MockUserCache {
+            if (!store.instance) store.instance = new MockUserCache();
+            return store.instance;
+        }
     }
     return { UserCache: MockUserCache };
+});
+
+vi.mock('@memberjunction/ai-engine-base', async (importOriginal) => {
+    const orig = await importOriginal<typeof import('@memberjunction/ai-engine-base')>();
+    const mockInstance = {
+        Config: vi.fn().mockResolvedValue(undefined),
+        Agents: [{ ID: 'agent-guid-123', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null }],
+        AgentPermissions: [],
+    };
+    return {
+        ...orig,
+        AIEngineBase: {
+            get Instance() { return mockInstance; },
+        },
+    };
 });
 
 vi.mock('@memberjunction/ai-agents', () => ({
@@ -348,6 +370,38 @@ describe('SlackMessagingExtension', () => {
 
             expect(verifySlackSignature).not.toHaveBeenCalled();
             expect(res.json).toHaveBeenCalledWith({ challenge: 'test' });
+        });
+    });
+
+    describe('slash command acknowledgements', () => {
+        it('acknowledges slash commands by command name only', async () => {
+            const app = createMockApp();
+            await extension.Initialize(app, createConfig({
+                SlashCommands: { '/secret': 'Secret Payroll Agent' },
+            }));
+            const handler = (extension as unknown as { handleSlashCommand: (req: Request, res: Response) => Promise<void> })
+                .handleSlashCommand.bind(extension);
+
+            // Unknown command reply names only the command
+            const unknownRes = { json: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+            await handler(
+                { body: { command: '/nope', text: '', user_id: 'U1', user_name: 'bob', channel_id: 'C1' } } as unknown as Request,
+                unknownRes
+            );
+            expect(unknownRes.json).toHaveBeenCalledWith({
+                response_type: 'ephemeral',
+                text: 'Unknown command `/nope`.',
+            });
+
+            // Known command ack names only the command
+            const knownRes = { json: vi.fn(), status: vi.fn().mockReturnThis(), send: vi.fn() } as unknown as Response;
+            await handler(
+                { body: { command: '/secret', text: 'run', user_id: 'U1', user_name: 'bob', channel_id: 'C1' } } as unknown as Request,
+                knownRes
+            );
+            const ackPayload = vi.mocked(knownRes.json).mock.calls[0][0] as { text: string };
+            expect(ackPayload.text).not.toContain('Secret Payroll Agent');
+            expect(ackPayload.text).toContain('/secret');
         });
     });
 
