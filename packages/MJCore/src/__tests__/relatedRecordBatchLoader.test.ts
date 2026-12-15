@@ -66,6 +66,10 @@ function makeProvider() {
             }
             return { Success: true, Results: childRows as unknown as T[], TotalRowCount: childRows.length } as unknown as RunViewResult<T>;
         },
+        /** The loader batches every collection into one RunViews; each param is still one query. */
+        async RunViews<T>(params: RunViewParams[]): Promise<RunViewResult<T>[]> {
+            return Promise.all(params.map(p => this.RunView<T>(p)));
+        },
         SetCachedRecordName(): void { /* no-op */ },
         GetCachedRecordName(): string | undefined { return undefined; },
     };
@@ -235,7 +239,7 @@ describe('LoadRelatedRecordsBatched — failure and edge handling', () => {
 
         await expect(
             LoadRelatedRecordsBatched([makeParent(provider, 'p1')], ['Lines'], provider as unknown as IRunViewProvider),
-        ).rejects.toThrow(/failed to batch-load 'Lines'/);
+        ).rejects.toThrow(/failed to load related records — 'Lines'/);
     });
 
     it('skips an unknown collection name without throwing', async () => {
