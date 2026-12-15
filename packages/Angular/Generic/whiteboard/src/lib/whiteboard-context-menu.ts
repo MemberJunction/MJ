@@ -1,6 +1,7 @@
 import { WhiteboardItem, WhiteboardPageInfo } from './whiteboard-state';
 import type { WhiteboardTool } from './whiteboard-tool-roster';
 import { WhiteboardToolRoster, IsToolAllowed } from './whiteboard-tool-roster';
+import { CanUserApply, WhiteboardItemOperation, WhiteboardItemProtection } from './whiteboard-item-protection';
 
 /**
  * LIVE WHITEBOARD — right-click CONTEXT MENU model (pure, Angular-free).
@@ -60,9 +61,15 @@ const NON_DUPLICABLE_KINDS: ReadonlySet<WhiteboardItem['Kind']> = new Set(['conn
  *  - any other item → Edit (same path as dblclick; editable kinds only), Restyle…
  *    (text/sticky, and only while the roster offers the `text` tool that renders its
  *    flyout), Duplicate (not connectors/highlights), Bring to front / Send to back,
- *    and Delete.
+ *    and Delete;
+ *  - under `protection`, every item action the item's rules forbid is omitted (an item whose
+ *    rules forbid everything gets `[]`, and the board then opens no menu).
  */
-export function BuildWhiteboardContextMenu(item: WhiteboardItem | null, roster: WhiteboardToolRoster = null): WhiteboardContextMenuAction[] {
+export function BuildWhiteboardContextMenu(
+  item: WhiteboardItem | null,
+  roster: WhiteboardToolRoster = null,
+  protection: WhiteboardItemProtection = null
+): WhiteboardContextMenuAction[] {
   if (item === null) {
     // Each "add … here" action is the context-menu door to a TOOL, so it follows the roster the
     // toolbar and the keyboard follow. "New page" is not a tool and is always offered.
@@ -75,11 +82,15 @@ export function BuildWhiteboardContextMenu(item: WhiteboardItem | null, roster: 
     const adds = canvas.filter((c) => IsToolAllowed(roster, c.Tool)).map((c) => c.Action);
     return [...adds, { ID: 'add-page', Label: 'New page', Icon: 'fa-regular fa-file', SeparatorBefore: adds.length > 0 }];
   }
+  // Item protection (the host's `ItemProtection`): an action the item's rules forbid is
+  // OMITTED, not disabled — the same "absent, not inert" treatment the roster gets. The board's
+  // dispatcher re-checks the same predicate, so a menu opened before the policy changed cannot act.
+  const may = (op: WhiteboardItemOperation): boolean => CanUserApply(protection, item, op);
   if (item.Kind === 'highlight') {
-    return [{ ID: 'delete', Label: 'Delete', Icon: 'fa-solid fa-trash-can', Danger: true }];
+    return may('delete') ? [{ ID: 'delete', Label: 'Delete', Icon: 'fa-solid fa-trash-can', Danger: true }] : [];
   }
   const actions: WhiteboardContextMenuAction[] = [];
-  if (EDITABLE_KINDS.has(item.Kind)) {
+  if (EDITABLE_KINDS.has(item.Kind) && may('edit')) {
     actions.push({ ID: 'edit', Label: 'Edit', Icon: 'fa-solid fa-pen' });
   }
   // Restyle is the ONE item action that is also a door to a tool: it opens the toolbar's text
@@ -87,17 +98,21 @@ export function BuildWhiteboardContextMenu(item: WhiteboardItem | null, roster: 
   // that button does not exist, so the entry would be visibly present and do nothing. Gate it
   // on the same predicate everything else reads. (The rest of the item menu stays roster-blind:
   // Edit / Duplicate / z-order / Delete are authoring on what already exists, not tool selection.)
-  if (RESTYLABLE_KINDS.has(item.Kind) && IsToolAllowed(roster, 'text')) {
+  if (RESTYLABLE_KINDS.has(item.Kind) && IsToolAllowed(roster, 'text') && may('restyle')) {
     actions.push({ ID: 'restyle', Label: 'Restyle…', Icon: 'fa-solid fa-palette' });
   }
-  if (!NON_DUPLICABLE_KINDS.has(item.Kind)) {
+  if (!NON_DUPLICABLE_KINDS.has(item.Kind) && may('duplicate')) {
     actions.push({ ID: 'duplicate', Label: 'Duplicate', Icon: 'fa-regular fa-clone' });
   }
-  actions.push(
-    { ID: 'bring-front', Label: 'Bring to front', Icon: 'fa-solid fa-arrow-up-from-bracket', SeparatorBefore: actions.length > 0 },
-    { ID: 'send-back', Label: 'Send to back', Icon: 'fa-solid fa-arrow-down-long' },
-    { ID: 'delete', Label: 'Delete', Icon: 'fa-solid fa-trash-can', Danger: true, SeparatorBefore: true }
-  );
+  if (may('reorder')) {
+    actions.push(
+      { ID: 'bring-front', Label: 'Bring to front', Icon: 'fa-solid fa-arrow-up-from-bracket', SeparatorBefore: actions.length > 0 },
+      { ID: 'send-back', Label: 'Send to back', Icon: 'fa-solid fa-arrow-down-long' }
+    );
+  }
+  if (may('delete')) {
+    actions.push({ ID: 'delete', Label: 'Delete', Icon: 'fa-solid fa-trash-can', Danger: true, SeparatorBefore: actions.length > 0 });
+  }
   return actions;
 }
 

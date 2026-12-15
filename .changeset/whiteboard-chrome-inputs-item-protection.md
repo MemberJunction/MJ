@@ -1,0 +1,5 @@
+---
+"@memberjunction/ng-whiteboard": patch
+---
+
+Whiteboard host chrome inputs and per-item protection (#7079). Six `Show*` inputs on the host (`ShowHeader`, `ShowStatusBar`, `ShowPageStrip`, `ShowMinimap`, `ShowShortcutHints`, `ShowAuthorship`, all default `true`) remove those pieces of chrome from the DOM, with pass-throughs on the board, zoom and snapshot components. A new `ItemProtection` input (declarative rules matched by `Kind`, `Author` and `Tag`, with an `Allow` list defaulting to move + reorder) keeps the user from editing, restyling, resizing, duplicating or deleting matched items through any board gesture: the context menu, editors, widget header buttons, resize handles, drag, eraser, Delete key, highlight dismissal, toolbar style picks, page deletion and Undo / Redo. The engine is not gated, so agent tools and embedder code still change protected items. Toolbar tool buttons are now named by their title (`aria-label`) with `aria-keyshortcuts`, and a read-only board no longer opens the inline editor on double-click. Defaults are unchanged.

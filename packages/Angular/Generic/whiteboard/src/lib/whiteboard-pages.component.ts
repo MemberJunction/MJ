@@ -1,6 +1,7 @@
 import { AfterViewChecked, Component, ElementRef, EventEmitter, Input, Output, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { WhiteboardPageInfo, WhiteboardState } from './whiteboard-state';
+import { HoldsUndeletableItem, NormalizeWhiteboardItemProtection, WhiteboardItemProtection } from './whiteboard-item-protection';
 
 /** Payload of {@link RealtimeWhiteboardPagesComponent.ChipContextMenu} — a right-clicked page chip. */
 export interface WhiteboardPageChipContextMenuEvent {
@@ -48,6 +49,22 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
   @Input({ required: true }) State!: WhiteboardState;
   /** Read-only mode: page switching stays available; add / rename / delete do not. */
   @Input() ReadOnly = false;
+  /**
+   * The board's item protection (threaded from the host). Deleting a page deletes everything
+   * on it, so a page holding an item whose rules forbid `delete` shows no "×". `null` (default):
+   * every page but the last is deletable, as before.
+   */
+  @Input()
+  set ItemProtection(value: WhiteboardItemProtection) {
+    this._itemProtection = NormalizeWhiteboardItemProtection(value);
+    this.undeletableCache = null;
+  }
+  get ItemProtection(): WhiteboardItemProtection {
+    return this._itemProtection;
+  }
+  private _itemProtection: WhiteboardItemProtection = null;
+  /** Pages holding an undeletable item, memoized per engine sequence (the strip re-reads every CD pass). */
+  private undeletableCache: { Seq: number; PageIDs: ReadonlySet<string> } | null = null;
 
   /**
    * A page chip was right-clicked (never fires in ReadOnly). The hosting board renders
@@ -69,6 +86,34 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
   /** Whether the delete affordance renders (never on the last page, never read-only). */
   public get CanDelete(): boolean {
     return !this.ReadOnly && this.State.Pages.length > 1;
+  }
+
+  /**
+   * Whether THIS page's "×" renders: {@link CanDelete}, and the page holds no item the host's
+   * {@link ItemProtection} forbids deleting.
+   */
+  public CanDeletePage(page: WhiteboardPageInfo): boolean {
+    if (!this.CanDelete) {
+      return false;
+    }
+    if (this._itemProtection === null) {
+      return true;
+    }
+    return !this.undeletablePageIds().has(page.ID);
+  }
+
+  private undeletablePageIds(): ReadonlySet<string> {
+    const seq = this.State.CurrentSeq;
+    if (this.undeletableCache?.Seq !== seq) {
+      const ids = new Set<string>();
+      for (const page of this.State.Pages) {
+        if (HoldsUndeletableItem(this._itemProtection, this.State.GetPageItems(page.ID))) {
+          ids.add(page.ID);
+        }
+      }
+      this.undeletableCache = { Seq: seq, PageIDs: ids };
+    }
+    return this.undeletableCache.PageIDs;
   }
 
   ngAfterViewChecked(): void {
@@ -151,7 +196,7 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
   /** The per-chip "×" → remove the page (the engine guards the last page). */
   public OnDeletePage(event: Event, page: WhiteboardPageInfo): void {
     event.stopPropagation();
-    if (!this.ReadOnly) {
+    if (this.CanDeletePage(page)) {
       this.State.RemovePage(page.ID, 'user');
     }
   }

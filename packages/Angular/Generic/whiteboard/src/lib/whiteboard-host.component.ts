@@ -8,8 +8,11 @@ import {
   WhiteboardFontFamily, WhiteboardItemAddedEventArgs, WhiteboardItemAddingEventArgs,
   WhiteboardItemRemovedEventArgs, WhiteboardItemRemovingEventArgs,
   WhiteboardItemUpdatedEventArgs, WhiteboardItemUpdatingEventArgs, WhiteboardState,
-  WhiteboardWidgetStateChangedEventArgs
+  WhiteboardItem, WhiteboardWidgetStateChangedEventArgs
 } from './whiteboard-state';
+import {
+  CanUserApply, CanUserApplyStateStep, NormalizeWhiteboardItemProtection, WhiteboardItemProtection
+} from './whiteboard-item-protection';
 import { WhiteboardTool, WhiteboardToolRoster, ClampToolToRoster, IsToolAllowed, SameRoster } from './whiteboard-tool-roster';
 import {
   BuildWhiteboardExportHtml, BuildWhiteboardExportHtmlAllPages, BuildWhiteboardExportSvg,
@@ -98,6 +101,33 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * {@link SetOnStage} and {@link FocusMode} keep working with the toggle hidden.
    */
   @Input() ShowFocusToggle = true;
+
+  // ── Chrome. Each `Show*` defaults to `true` (today's rendering); `false` REMOVES the element
+  // from the DOM (an `@if`, not CSS), so a host composing the board into its own chrome stops
+  // hiding MJ's with selectors that pin MJ's internal class names. Plain inputs: the templates
+  // read them directly and nothing has to react to a change.
+
+  /**
+   * Render the board header: title, saved label, ownership legend, "What [Agent] sees",
+   * Export, the Focus toggle and More. Everything it offered stays reachable as API —
+   * {@link ExportDownloadHtml} / {@link ExportDownloadSvg} / {@link ExportPrint} and the
+   * all-pages variants, {@link SetOnStage}, {@link FocusMode} and the {@link SceneDelta} feed.
+   */
+  @Input() ShowHeader = true;
+  /** Render the status footer (element counts, sync sequence, persistence note). */
+  @Input() ShowStatusBar = true;
+  /** Render the board's page strip (threaded to the board — see its `ShowPageStrip`). */
+  @Input() ShowPageStrip = true;
+  /** Render the zoom cluster's Mini-map button and the mini-map panel. */
+  @Input() ShowMinimap = true;
+  /** Render the single-letter shortcut hint on each toolbar button (the shortcuts keep working). */
+  @Input() ShowShortcutHints = true;
+  /**
+   * Render the per-item authorship marks: the "You" / agent chip above sticky, shape, markdown
+   * and image items, and the agent feather before agent text. An HTML widget's header caption
+   * stays — it is part of the widget's title bar. See the board's `ShowAuthorship`.
+   */
+  @Input() ShowAuthorship = true;
   /**
    * Opt back in to DOCUMENT-WIDE keyboard shortcuts.
    *
@@ -194,6 +224,85 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     return this._agentWidgetAccess;
   }
   private _agentWidgetAccess: WhiteboardWidgetAccess = 'full';
+
+  /**
+   * Which EXISTING items the USER may not change through the board, matched by kind, author
+   * and role tag — the fourth axis beside {@link ToolRoster} (which tools), {@link ReadOnly}
+   * (whether anything changes) and {@link AgentWidgetAccess} (the agent inside widgets).
+   * `null` (default) protects nothing. Example: `[{ Kind: 'html', Author: 'agent' }]` keeps the
+   * agent's widgets from being edited, restyled, resized, duplicated or deleted by the user,
+   * while they can still move it, change its z-order and use it.
+   *
+   * Every user-gesture door reads the same predicate ({@link CanUserApply}): the board's
+   * (context menu, editors, widget header buttons, handles, drag, eraser, highlight dismissal,
+   * toolbar style picks, page deletion) plus the host's own — Delete / Backspace remove only the
+   * unprotected part of a selection, and Undo / Redo (keys, toolbar, the agent toast's Undo)
+   * refuse a step that would delete or change a protected item (the toolbar buttons disable and
+   * the toast's Undo is hidden while that is so).
+   *
+   * The engine is NOT gated: {@link ApplyAgentTool} and any code calling {@link WhiteboardState}
+   * still update and remove protected items — a host saving a learner's answer into the agent's
+   * widget is exactly that.
+   *
+   * A normalizing setter (junk reads as `null`; a frozen copy is held), for the same reason as
+   * {@link ToolRoster}: a channel's `BindSurface` assigns inputs directly.
+   */
+  @Input()
+  set ItemProtection(value: WhiteboardItemProtection) {
+    this._itemProtection = NormalizeWhiteboardItemProtection(value);
+    this.refreshStepGates();
+  }
+  get ItemProtection(): WhiteboardItemProtection {
+    return this._itemProtection;
+  }
+  private _itemProtection: WhiteboardItemProtection = null;
+  /** Whether the next Undo / Redo would delete or change a protected item (recomputed per change). */
+  private undoRefused = false;
+  private redoRefused = false;
+
+  /**
+   * Whether {@link ItemProtection} refuses the next Undo (it would delete or change a protected
+   * item). Hides the agent toast's Undo. Always `false` with no policy set.
+   */
+  public get UndoRefused(): boolean {
+    return this.undoRefused;
+  }
+
+  /** Whether the USER may undo now: there is a step, and protection does not refuse it. */
+  public get CanUserUndo(): boolean {
+    return !!this.State?.CanUndo && !this.undoRefused;
+  }
+
+  /** Whether the USER may redo now — see {@link CanUserUndo}. */
+  public get CanUserRedo(): boolean {
+    return !!this.State?.CanRedo && !this.redoRefused;
+  }
+
+  /** The user's Undo (keyboard, toolbar, toast): a no-op when protection refuses the step. */
+  public UserUndo(): boolean {
+    return this.CanUserUndo && this.State.Undo();
+  }
+
+  /** The user's Redo (keyboard, toolbar): a no-op when protection refuses the step. */
+  public UserRedo(): boolean {
+    return this.CanUserRedo && this.State.Redo();
+  }
+
+  /**
+   * Re-decide whether the next Undo / Redo would touch a protected item. Runs on every engine
+   * change and policy change, and only does work when a policy is set — so the toolbar and the
+   * toast read two booleans per change-detection pass rather than diffing the board.
+   */
+  private refreshStepGates(): void {
+    if (this._itemProtection === null || !this.State) {
+      this.undoRefused = false;
+      this.redoRefused = false;
+      return;
+    }
+    const current = this.State.AllItems;
+    this.undoRefused = !CanUserApplyStateStep(this._itemProtection, current, this.State.PeekUndoItems());
+    this.redoRefused = !CanUserApplyStateStep(this._itemProtection, current, this.State.PeekRedoItems());
+  }
 
   /** Debounced (750 ms), coalesced scene-delta JSON — the live perception feed. */
   @Output() SceneDelta = new EventEmitter<string>();
@@ -367,6 +476,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       if (change.Author === 'user' || change.Op === 'replace') {
         this.scheduleSceneDelta();
       }
+      this.refreshStepGates();
       this.cdr.markForCheck();
     });
     // Mirror the engine's before/after mutation events as component outputs. The re-emit
@@ -381,6 +491,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       this.State.ItemRemoved$.subscribe((e) => this.ItemRemoved.emit(e)),
       this.State.WidgetStateChanged$.subscribe((e) => this.WidgetStateChanged.emit(e))
     );
+    this.refreshStepGates();
     this.ticker = setInterval(() => {
       this.NowTick = Date.now();
       this.cdr.markForCheck();
@@ -648,7 +759,11 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
 
   public OnToastUndo(event: Event): void {
     event.stopPropagation();
-    // The agent's tool call ran as ONE undo batch, so a single Undo reverts it whole.
+    // The agent's tool call ran as ONE undo batch, so a single Undo reverts it whole. The
+    // template hides this button when protection refuses the step; re-check anyway.
+    if (this.undoRefused) {
+      return;
+    }
     this.State.Undo();
     this.hideToast();
     this.AgentUndo.emit();
@@ -712,16 +827,16 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
       event.preventDefault();
       if (event.shiftKey) {
-        this.State.Redo();
+        this.UserRedo();
       }
       else {
-        this.State.Undo();
+        this.UserUndo();
       }
       return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'y') {
       event.preventDefault();
-      this.State.Redo();
+      this.UserRedo();
       return;
     }
     if (event.metaKey || event.ctrlKey || event.altKey) {
@@ -737,8 +852,7 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
       case 'Backspace':
         if (this.State.SelectedIDs.length > 0) {
           event.preventDefault();
-          // removes the WHOLE (single or multi) selection as one undo step
-          this.State.RemoveSelected('user');
+          this.removeSelectionByUser();
         }
         break;
       default: {
@@ -751,6 +865,30 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
         break;
       }
     }
+  }
+
+  /**
+   * Delete / Backspace: remove the selection as ONE undo step, minus any member whose
+   * {@link ItemProtection} forbids `delete` (it stays, still selected). With no protected
+   * member — always, when no policy is set — this is exactly the engine's `RemoveSelected`.
+   */
+  private removeSelectionByUser(): void {
+    const selected = this.State.SelectedIDs
+      .map((id) => this.State.GetItem(id))
+      .filter((item): item is WhiteboardItem => !!item);
+    const removable = selected.filter((item) => CanUserApply(this._itemProtection, item, 'delete'));
+    if (removable.length === selected.length) {
+      this.State.RemoveSelected('user');
+      return;
+    }
+    if (removable.length === 0) {
+      return;
+    }
+    this.State.RunBatch(() => {
+      for (const item of removable) {
+        this.State.RemoveItem(item.ID, 'user');
+      }
+    });
   }
 
   // ────────────────────────────────────────────── status footer / popover bindings

@@ -34,6 +34,10 @@ import {
   WhiteboardContextMenuAction, WhiteboardContextMenuActionID
 } from './whiteboard-context-menu';
 import { WhiteboardTool, WhiteboardToolRoster } from './whiteboard-tool-roster';
+import {
+  CanUserApply, HoldsUndeletableItem, NormalizeWhiteboardItemProtection,
+  WhiteboardItemOperation, WhiteboardItemProtection
+} from './whiteboard-item-protection';
 import { RealtimeWhiteboardPagesComponent, WhiteboardPageChipContextMenuEvent } from './whiteboard-pages.component';
 
 /** True when a DOM mutation added or removed a widget iframe (directly or inside a subtree). */
@@ -268,6 +272,59 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * paste, and inline editing are disabled; pan + zoom remain available for navigation.
    */
   @Input() ReadOnly = false;
+
+  /**
+   * Render the page strip (the OneNote-style page tabs). `false` removes it from the DOM —
+   * the page chips, their rename / delete affordances and the "+" button. Pages still work
+   * through the engine ({@link WhiteboardState.AddPage} / `SwitchPage`), so a host drawing its
+   * own page control loses nothing but the default one.
+   */
+  @Input() ShowPageStrip = true;
+  /**
+   * Render the mini-map panel when it is toggled open. `false` keeps it out of the DOM even if
+   * {@link ToggleMinimap} is called; the host pairs it with the zoom cluster's button.
+   */
+  @Input() ShowMinimap = true;
+  /**
+   * Render the per-item authorship MARKS: the "You" / agent chip above sticky, shape, markdown
+   * and image items, and the agent feather before an agent text label. `false` removes them.
+   *
+   * Scope, deliberately: item marks only. An HTML widget's header caption (the inline chip in
+   * the widget's title bar) is part of that title bar and stays, as do the agent's violet
+   * styling, the ownership legend and the page-strip agent dot.
+   */
+  @Input() ShowAuthorship = true;
+
+  /**
+   * Which EXISTING items the user may not change, and what they may still do to them — see
+   * {@link WhiteboardItemProtection}. `null` (default) protects nothing: today's behaviour.
+   *
+   * Read by every user-gesture door on the board through ONE predicate
+   * ({@link CanUserApply}): the item context menu and its dispatcher, the dblclick editors and
+   * the rich editor's Apply, the HTML widget header's Edit / Remove buttons, the resize handles,
+   * drag (single and group), the eraser, highlight dismissal, toolbar style picks on a selection,
+   * and page deletion. The engine is never gated, so agent tools and embedder code still update
+   * and remove protected items, and a protected HTML widget stays fully interactive inside.
+   *
+   * A normalizing setter (junk reads as `null`, a frozen copy is held), not `ngOnChanges`: a
+   * realtime channel's `BindSurface` assigns inputs directly on a dynamically-created component.
+   */
+  @Input()
+  set ItemProtection(value: WhiteboardItemProtection) {
+    this._itemProtection = NormalizeWhiteboardItemProtection(value);
+  }
+  get ItemProtection(): WhiteboardItemProtection {
+    return this._itemProtection;
+  }
+  private _itemProtection: WhiteboardItemProtection = null;
+
+  /**
+   * May the USER apply `op` to `item` here: the board is not read-only AND the host's
+   * {@link ItemProtection} allows it. The board's single gesture gate — every door reads it.
+   */
+  public UserMay(item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
+    return !this.ReadOnly && CanUserApply(this._itemProtection, item, op);
+  }
 
   /** Requests a tool switch decided by a board gesture (e.g. Esc → select). */
   @Output() ToolChangeRequest = new EventEmitter<WhiteboardTool>();
@@ -702,15 +759,18 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (i?.Type !== 'move' || !i.Moved) {
       return false;
     }
-    return UUIDsEqual(i.ItemID, item.ID) || (i.Group && this.State.IsItemSelected(item.ID));
+    return UUIDsEqual(i.ItemID, item.ID)
+      || (i.Group && this.State.IsItemSelected(item.ID) && CanUserApply(this._itemProtection, item, 'move'));
   }
 
   /**
    * 8 handles render on the selected, resizable item (gate: {@link IsResizableKind}) —
-   * but only for a SINGLE selection; a multi-selection shows the outline treatment only.
+   * but only for a SINGLE selection; a multi-selection shows the outline treatment only — and
+   * never on an item whose {@link ItemProtection} forbids `resize` (absent, not inert).
    */
   public ShowHandles(item: WhiteboardItem): boolean {
-    return this.IsSelected(item) && this.State.SelectedIDs.length === 1 && IsResizableKind(item.Kind);
+    return this.IsSelected(item) && this.State.SelectedIDs.length === 1 && IsResizableKind(item.Kind)
+      && CanUserApply(this._itemProtection, item, 'resize');
   }
 
   public readonly Handles: ResizeHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -809,7 +869,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   public ApplyTextStyleToSelection(style: WhiteboardTextStyleEvent): void {
     const id = this.State.SelectedID;
     const item = id ? this.State.GetItem(id) : undefined;
-    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text')) {
+    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text') || !this.UserMay(item, 'restyle')) {
       return;
     }
     const patch: WhiteboardItemPatch = {};
@@ -1005,6 +1065,12 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         if (!group) {
           this.State.Select(item.ID);
         }
+        // A protected item whose rules forbid `move` still selects, but never starts a drag. In
+        // a group the grabbed item may be the immovable one while the others can move, so the
+        // group drag still starts and the commit moves only the movable members.
+        if (!group && !this.UserMay(item, 'move')) {
+          break;
+        }
         const p = this.toBoard(event);
         const bounds = this.State.ItemBounds(item);
         this.Interaction = { Type: 'move', ItemID: item.ID, StartX: p.X, StartY: p.Y, OrigBounds: bounds, DX: 0, DY: 0, Moved: false, Group: group };
@@ -1012,7 +1078,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       }
       case 'eraser':
         event.stopPropagation();
-        this.State.RemoveItem(item.ID, 'user');
+        if (this.UserMay(item, 'delete')) {
+          this.State.RemoveItem(item.ID, 'user');
+        }
         break;
       case 'connector': {
         event.stopPropagation();
@@ -1029,7 +1097,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (this.ReadOnly) {
       return;
     }
-    if (event.button !== 0 || this.Tool !== 'select') {
+    if (event.button !== 0 || this.Tool !== 'select' || !this.UserMay(item, 'resize')) {
       return;
     }
     event.stopPropagation();
@@ -1054,6 +1122,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   /** Click on a highlight region dismisses it (mockup: "click dismisses"). */
   public OnHighlightClick(event: MouseEvent, item: WhiteboardHighlightItem): void {
     event.stopPropagation();
+    if (!this.UserMay(item, 'delete')) {
+      return;
+    }
     this.State.RemoveItem(item.ID, 'user');
   }
 
@@ -1126,8 +1197,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       case 'move':
         if (i.Moved) {
           if (i.Group) {
-            // group drag: every selected item moves by the same delta — ONE undo step
-            this.State.MoveSelectedBy(i.DX, i.DY, 'user');
+            this.commitGroupMove(i.DX, i.DY);
           }
           else {
             this.State.MoveItem(i.ItemID, i.OrigBounds.X + i.DX, i.OrigBounds.Y + i.DY, 'user');
@@ -1204,6 +1274,31 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
   }
 
+  /**
+   * Group drag commit: every selected item moves by the same delta — ONE undo step. Members
+   * whose {@link ItemProtection} forbids `move` stay put; with none of those (always, when no
+   * protection is set) this is exactly the engine's `MoveSelectedBy`.
+   */
+  private commitGroupMove(dx: number, dy: number): void {
+    const selected = this.State.SelectedIDs
+      .map((id) => this.State.GetItem(id))
+      .filter((it): it is WhiteboardItem => !!it);
+    const movable = selected.filter((it) => CanUserApply(this._itemProtection, it, 'move'));
+    if (movable.length === selected.length) {
+      this.State.MoveSelectedBy(dx, dy, 'user');
+      return;
+    }
+    if (movable.length === 0) {
+      return;
+    }
+    this.State.RunBatch(() => {
+      for (const it of movable) {
+        const b = this.State.ItemBounds(it);
+        this.State.MoveItem(it.ID, b.X + dx, b.Y + dy, 'user');
+      }
+    });
+  }
+
   public OnWheel(event: WheelEvent): void {
     event.preventDefault();
     // ctrlKey only: a trackpad pinch arrives as ctrl+wheel. metaKey used to zoom too, which made a
@@ -1254,7 +1349,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   // ────────────────────────────────────────────── inline editing
 
   public BeginItemEdit(event: Event, item: WhiteboardItem): void {
-    if (item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') {
+    // `UserMay` folds in ReadOnly too: a read-only board used to open this editor on dblclick.
+    if ((item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') || !this.UserMay(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1282,13 +1378,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       this.State.RemoveItem(id, 'user'); // abandoned placement
       return;
     }
+    const creating = this.editIsNew;
+    this.editIsNew = false;
     if (item.Kind === 'shape') {
-      this.applyContent(id, 'shape', text);
+      this.applyContent(id, 'shape', text, undefined, creating);
     }
     else if (item.Kind === 'sticky' || item.Kind === 'text') {
-      this.applyContent(id, item.Kind, text);
+      this.applyContent(id, item.Kind, text, undefined, creating);
     }
-    this.editIsNew = false;
   }
 
   /**
@@ -1297,7 +1394,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * via the state engine when not canceled, and raise the AFTER event when the engine
    * applied it (an engine-level `ItemUpdating$` veto also suppresses the AFTER event).
    */
-  private applyContent(itemId: string, kind: WhiteboardEditableContentKind, content: string, title?: string): void {
+  private applyContent(itemId: string, kind: WhiteboardEditableContentKind, content: string, title?: string, creating = false): void {
+    // Re-check protection at the commit, not only where the editor opens: an editor opened
+    // before the host set (or widened) `ItemProtection` must not write through it. The inline
+    // edit that completes PLACING a new item is part of creating it, which is never gated.
+    const target = this.State.GetItem(itemId);
+    if (!creating && (!target || !this.UserMay(target, 'edit'))) {
+      return;
+    }
     const applying: WhiteboardContentApplyingEventArgs = { ItemID: itemId, Kind: kind, Content: content, Title: title, Cancel: false };
     this.ContentApplying.emit(applying);
     if (applying.Cancel) {
@@ -1655,7 +1759,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Open the rich editor for a markdown panel / HTML widget (dblclick or header edit). */
   public BeginRichEdit(event: Event, item: WhiteboardItem): void {
-    if (this.ReadOnly || (item.Kind !== 'markdown' && item.Kind !== 'html')) {
+    if ((item.Kind !== 'markdown' && item.Kind !== 'html') || !this.UserMay(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1664,7 +1768,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Delete affordance on the HTML widget header (the user removing their own widget). */
   public RemoveItemClick(event: Event, item: WhiteboardItem): void {
-    if (this.ReadOnly) {
+    if (!this.UserMay(item, 'delete')) {
       return;
     }
     event.stopPropagation();
@@ -1750,12 +1854,17 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (this.ReadOnly) {
       return;
     }
+    const actions = this.itemMenuActions(item);
+    if (actions.length === 0) {
+      // Every action is protected away: no board menu (the browser's own stays available).
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     if (item.Kind !== 'highlight') {
       this.State.Select(item.ID);
     }
-    this.openContextMenu(event, item);
+    this.showContextMenu(event, actions, item.ID, null);
   }
 
   /** Dispatch one picked context-menu action, then close the menu. */
@@ -1765,7 +1874,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (!menu) {
       return;
     }
-    const item = menu.ItemID ? this.State.GetItem(menu.ItemID) : undefined;
+    const target = menu.ItemID ? this.State.GetItem(menu.ItemID) : undefined;
+    // Re-check the protection predicate at dispatch: a menu opened before the host changed
+    // `ItemProtection` must not act. `undefined` here makes every item case a no-op.
+    const op = RealtimeWhiteboardBoardComponent.menuOperation(actionId);
+    const item = target && (op === null || this.UserMay(target, op)) ? target : undefined;
     switch (actionId) {
       case 'edit':
         // same paths as dblclick: inline edit for sticky/text/shape, rich editor for md/html
@@ -1830,7 +1943,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         }
         break;
       case 'page-delete':
-        if (menu.PageID) {
+        if (menu.PageID && this.CanUserDeletePage(menu.PageID)) {
           this.State.RemovePage(menu.PageID, 'user'); // engine guards the last page
         }
         break;
@@ -1856,7 +1969,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return;
     }
     const actions = BuildWhiteboardPageContextMenu(payload.Page, {
-      CanDelete: this.State.Pages.length > 1,
+      CanDelete: this.State.Pages.length > 1 && this.CanUserDeletePage(payload.Page.ID),
       ReadOnly: this.ReadOnly
     });
     if (actions.length === 0) {
@@ -1866,7 +1979,34 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   }
 
   private openContextMenu(event: MouseEvent, item: WhiteboardItem | null): void {
-    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster), item ? item.ID : null, null);
+    this.showContextMenu(event, BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection), item ? item.ID : null, null);
+  }
+
+  /** The item menu under the current roster and protection. */
+  private itemMenuActions(item: WhiteboardItem): WhiteboardContextMenuAction[] {
+    return BuildWhiteboardContextMenu(item, this.ToolRoster, this._itemProtection);
+  }
+
+  /**
+   * Whether the user may delete the page `pageId`: deleting a page deletes everything on it,
+   * so a page holding an item whose {@link ItemProtection} forbids `delete` is not deletable.
+   * (The engine's last-page guard is separate and still applies.)
+   */
+  public CanUserDeletePage(pageId: string): boolean {
+    return !this.ReadOnly && !HoldsUndeletableItem(this._itemProtection, this.State.GetPageItems(pageId));
+  }
+
+  /** The protected operation an item context-menu action performs (`null` for non-item actions). */
+  private static menuOperation(actionId: WhiteboardContextMenuActionID): WhiteboardItemOperation | null {
+    switch (actionId) {
+      case 'edit': return 'edit';
+      case 'restyle': return 'restyle';
+      case 'duplicate': return 'duplicate';
+      case 'bring-front':
+      case 'send-back': return 'reorder';
+      case 'delete': return 'delete';
+      default: return null;
+    }
   }
 
   /** Position + open the shared context-menu panel for any target (item / canvas / page chip). */

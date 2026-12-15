@@ -111,6 +111,12 @@ export class RealtimeWhiteboardToolbarComponent {
   @Input() CanRedo = false;
   /** Display name of the session's agent (the pen flyout note: "violet = Sage's"). */
   @Input() AgentName = 'Agent';
+  /**
+   * Render the single-letter shortcut hint in the corner of each tool button. `false` removes
+   * the hint only: the shortcut still works and is still announced (`aria-keyshortcuts`), and
+   * each button's accessible name is its title either way.
+   */
+  @Input() ShowShortcutHints = true;
 
   @Output() ToolChange = new EventEmitter<WhiteboardTool>();
   @Output() PenColorChange = new EventEmitter<string>();

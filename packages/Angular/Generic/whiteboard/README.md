@@ -122,6 +122,19 @@ What the roster does **not** do: it is not a content policy. It does not restric
 
 **Hiding the Focus toggle.** The header's "Move to stage" / "Back to tab" button only emits `FocusModeChange`; it is MJ's realtime overlay that collapses the call column in response. A host that composes the board into its own chrome (a lesson's content seat, a full-surface room) has nothing to collapse, so pass `[ShowFocusToggle]="false"` and the button is not rendered. `SetOnStage` and `FocusMode` keep working with it hidden, and the rest of the header is unchanged.
 
+**Chrome.** A host that composes the board into its own chrome can remove MJ's pieces of it rather than hiding them with CSS that pins MJ's internal class names. Six boolean inputs on the host, each defaulting to `true` (today's rendering); `false` removes the element from the DOM (an `@if`), it does not hide it:
+
+| Input | `false` removes | Still reachable |
+|---|---|---|
+| `ShowHeader` | the whole header row: title, saved label, legend, "What [Agent] sees", Export, the Focus toggle, More | `ExportDownloadHtml` / `ExportDownloadSvg` / `ExportPrint` (+ the all-pages variants), `SetOnStage`, `FocusMode`, the `SceneDelta` feed |
+| `ShowStatusBar` | the status footer (counts, sync sequence, persistence note) | `ElementCount`, `UserCount`, `AgentCount`, `CurrentSeq` |
+| `ShowPageStrip` | the page tabs (chips, rename, delete, "+") | `WhiteboardState.AddPage` / `SwitchPage` / `RenamePage` / `RemovePage`; the canvas menu's "New page" |
+| `ShowMinimap` | the zoom cluster's Mini-map button and the mini-map panel | zoom out / in and Fit stay |
+| `ShowShortcutHints` | the hint letter in each toolbar button | the shortcuts themselves, and `aria-keyshortcuts` |
+| `ShowAuthorship` | the per-item marks: the "You" / agent chip above sticky, shape, markdown and image items, and the feather before agent text | the HTML widget header's caption (it is part of the widget's title bar), the agent's violet styling |
+
+`ShowPageStrip` and `ShowAuthorship` exist on `RealtimeWhiteboardBoardComponent` and `WhiteboardSnapshotComponent` too, and `ShowMinimap` on the board and `RealtimeWhiteboardZoomComponent`, for hosts that compose those directly. Each toolbar tool button is named by its title (`aria-label`) with its shortcut in `aria-keyshortcuts`, so hiding the hint changes nothing for a screen reader.
+
 The zoom cluster supports **hold-to-zoom**: a plain click on + / − steps through the usual presets, while holding the button down zooms continuously in small smooth increments (~3.5% every 50 ms) until release — same 25%–200% clamp.
 
 ```typescript
@@ -255,6 +268,35 @@ board.ItemRemoving$.subscribe((e) => {
   (ContentApplying)="moderate($event)"
   (WidgetSubmitted)="forwardToAgent($event)" />
 ```
+
+## Protecting Items
+
+`ToolRoster` decides which tools the user has, `ReadOnly` whether anything changes, and `AgentWidgetAccess` what the agent may do inside widgets. `ItemProtection` is the fourth axis: **which EXISTING items the user may not change**, and what they may still do to them.
+
+```typescript
+// the agent's widgets are the agent's: the user can move them, change their z-order and USE them
+[ItemProtection]="[{ Kind: 'html', Author: 'agent' }]"
+```
+
+A rule matches by `Kind` (one kind or a list), `Author` (`'user'` | `'agent'`) and `Tag` (the item's role tag, as stored); an omitted matcher matches anything, and `{}` matches every item. A matched item refuses every user operation except those in `Allow` — `'edit' | 'restyle' | 'resize' | 'duplicate' | 'delete' | 'move' | 'reorder'`, default `['move', 'reorder']`, `[]` for none. When several rules match one item an operation is allowed only if every one of them allows it. `null` (the default) protects nothing.
+
+Every user-gesture door reads the one predicate (`CanUserApply`), so an item cannot be protected in one place and open in another. A refused action is **absent**, not disabled:
+
+| Door | Under protection |
+|---|---|
+| Context menu (Edit, Restyle…, Duplicate, z-order, Delete) | refused entries omitted; no menu at all if nothing is left. The dispatcher re-checks, so a menu opened earlier cannot act |
+| Double-click editors, the widget header's Edit HTML, the rich editor's Apply | no editor opens; an editor opened before the policy arrived cannot commit |
+| The widget header's Remove widget | not rendered |
+| Resize handles | not rendered |
+| Drag (alone or in a group) | allowed by default; with `move` refused the item selects but does not move, and a group moves without it |
+| Eraser, Delete / Backspace, clicking a highlight to dismiss it | the item stays; Delete removes the rest of the selection as one undo step |
+| Toolbar style picks with the item selected | ignored |
+| Deleting a page (the chip's ×, the page menu) | not offered for a page holding an item that may not be deleted |
+| Undo / Redo (keys, toolbar, the agent toast's Undo) | a step that would delete or change a protected item is refused: the toolbar button disables, the toast's Undo is hidden. Steps above it still undo |
+
+What protection does **not** do: it does not gate the engine. The agent's tools (`ApplyAgentTool`) and any code calling `WhiteboardState` still update and remove protected items — a host saving a learner's answer into the agent's quiz is exactly that — and a protected HTML widget stays fully interactive inside (`WidgetSubmitted` fires as usual). For engine-level enforcement add a handler on the cancelable `ItemUpdating$` / `ItemRemoving$` events. Creating new items is not gated either; that is the roster.
+
+The input is normalized like `ToolRoster`: anything that is not an array reads as `null`, a malformed rule (unknown `Author`, non-string `Tag`, a `Kind` naming no real kind) is dropped rather than widened, and a frozen copy is held.
 
 ## Sandboxed HTML Widgets & the Two-Way Bridge
 
@@ -408,7 +450,8 @@ Icons are Font Awesome throughout.
 - **Before/after events** — veto or rewrite any mutation, audit changes, forward submissions (see above). This is the primary extensibility seam.
 - **Your own surface** — the engine is Angular-free; build alternate renderers or headless automations against `WhiteboardState` directly and they share undo/journal/perception with everything else.
 - **Custom tool routing** — `ApplyWhiteboardAgentTool` is pure; wrap it to pre-process args, post-process results, or expose a different tool vocabulary that lowers onto the same engine calls.
-- **Context menu model** — `BuildWhiteboardContextMenu(item)` is a pure model builder; reuse it in your own chrome if you replace the board's menu rendering.
+- **Context menu model** — `BuildWhiteboardContextMenu(item, roster?, protection?)` is a pure model builder; reuse it in your own chrome if you replace the board's menu rendering.
+- **Item protection** — `CanUserApply(protection, item, op)` is the one gesture predicate; `CanUserApplyStateStep` and `HoldsUndeletableItem` answer the same question for a whole Undo step and for a page, so a custom door can ask exactly what the built-in ones ask.
 - **Snapshot/viewer reuse** — `ParseBoardStateJson` + `WhiteboardSnapshotComponent` make read-only board rendering a two-liner in any review/preview surface.
 
 ## Public API Surface (selected)
@@ -443,6 +486,12 @@ WhiteboardSnapshotComponent, WhiteboardModule
 BuildWhiteboardExportHtml, BuildWhiteboardExportSvg, RenderMarkdownInert,
 InjectWhiteboardSubmitHelper, EvaluateWidgetSubmitMessage, ParseBoardStateJson,
 BuildWhiteboardContextMenu
+
+// Item protection
+WhiteboardItemProtection, WhiteboardItemProtectionRule, WhiteboardItemOperation,
+WHITEBOARD_ITEM_OPERATIONS, WHITEBOARD_PROTECTED_DEFAULT_ALLOW, NormalizeWhiteboardItemProtection,
+IsItemProtected, CanUserApply, CanUserApplyStateStep, HoldsUndeletableItem,
+WhiteboardItemChangeOperations
 ```
 
 Everything exported carries full JSDoc — IDE hover docs are the authoritative per-member reference.

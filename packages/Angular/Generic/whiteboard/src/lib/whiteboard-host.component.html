@@ -1,4 +1,5 @@
-<!-- board header -->
+<!-- board header (absent when ShowHeader is false; its actions stay reachable as host API) -->
+@if (ShowHeader) {
 <div class="board-head">
   <span class="bt"><i class="fa-solid fa-chalkboard"></i> {{ BoardTitle }}</span>
   <span class="board-save"><i class="fa-solid fa-circle-check"></i> {{ SavedLabel }}</span>
@@ -59,6 +60,7 @@
     <button type="button" class="head-btn head-btn--more" title="More"><i class="fa-solid fa-ellipsis"></i></button>
   </div>
 </div>
+}
 
 <!-- the board -->
 <div class="board-wrap">
@@ -76,6 +78,10 @@
     [TextBold]="TextBold"
     [TextColor]="TextColor"
     [AgentPresence]="AgentPresence"
+    [ShowPageStrip]="ShowPageStrip"
+    [ShowMinimap]="ShowMinimap"
+    [ShowAuthorship]="ShowAuthorship"
+    [ItemProtection]="ItemProtection"
     (ToolChangeRequest)="Tool = $event"
     (WidgetSubmitting)="WidgetSubmitting.emit($event)"
     (WidgetSubmitted)="WidgetSubmitted.emit($event)"
@@ -98,9 +104,10 @@
     [TextFamily]="TextFamily"
     [TextBold]="TextBold"
     [TextColor]="TextColor"
-    [CanUndo]="State.CanUndo"
-    [CanRedo]="State.CanRedo"
+    [CanUndo]="CanUserUndo"
+    [CanRedo]="CanUserRedo"
     [AgentName]="AgentName"
+    [ShowShortcutHints]="ShowShortcutHints"
     (ToolChange)="Tool = $event"
     (PenColorChange)="PenColor = $event"
     (PenWidthChange)="PenWidth = $event"
@@ -110,13 +117,14 @@
     (TextBoldChange)="TextBold = $event"
     (TextColorChange)="TextColor = $event"
     (StyleSelection)="board.ApplyTextStyleToSelection($event)"
-    (Undo)="State.Undo()"
-    (Redo)="State.Redo()"/>
+    (Undo)="UserUndo()"
+    (Redo)="UserRedo()"/>
   }
 
   <mj-realtime-whiteboard-zoom
     [ZoomPercent]="board.ZoomPercent"
     [MinimapOpen]="board.MinimapOpen"
+    [ShowMinimap]="ShowMinimap"
     (ZoomOut)="board.ZoomOut()"
     (ZoomIn)="board.ZoomIn()"
     (ZoomBy)="board.ZoomByFactor($event)"
@@ -128,7 +136,7 @@
     <div class="board-toast">
       <i class="fa-solid fa-feather"></i>
       <span class="board-toast__text">{{ ToastText }}</span>
-      @if (!ReadOnly) {
+      @if (!ReadOnly && !UndoRefused) {
         <span class="undo" (click)="OnToastUndo($event)"><i class="fa-solid fa-rotate-left"></i> Undo</span>
       }
     </div>
@@ -146,7 +154,8 @@
 
 <!-- board status footer: ONE row, never wraps — items ellipsize, and the long
      persistence prose collapses to an icon chip (full text on its tooltip) when
-     the host is narrow (container query on the host width). -->
+     the host is narrow (container query on the host width). Absent when ShowStatusBar is false. -->
+@if (ShowStatusBar) {
 <div class="board-status">
   <span class="stat"><b>{{ ElementCount }}</b> elements</span>
   <span class="stat">you <b>{{ UserCount }}</b> · {{ AgentName }} <b>{{ AgentCount }}</b></span>
@@ -162,3 +171,4 @@
     </span>
   </span>
 </div>
+}

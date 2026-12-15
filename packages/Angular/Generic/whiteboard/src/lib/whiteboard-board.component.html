@@ -99,10 +99,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+              }
             }
             @if (EditingID === item.ID) {
               <textarea class="wb-edit" rows="3"
@@ -134,10 +136,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-user"></i> You</span>
+              }
             }
             @if (EditingID === item.ID) {
               <textarea class="wb-edit wb-edit--shape" rows="1"
@@ -172,7 +176,7 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginItemEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
+            @if (ShowAuthorship && item.Author === 'agent') {
               <i class="fa-solid fa-feather"></i>
             }
             @if (EditingID === item.ID) {
@@ -203,10 +207,12 @@
                (pointerdown)="OnItemPointerDown($event, item)"
                (dblclick)="BeginRichEdit($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-brands fa-markdown"></i> You</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-brands fa-markdown"></i> You</span>
+              }
             }
             <!-- the BODY clips (overflow + max height) so the out-jutting selection
                  handles and author chip on the card root are never clipped away -->
@@ -249,13 +255,16 @@
               } @else {
                 <span class="author-chip author-chip--you author-chip--inline"><i class="fa-solid fa-user"></i> You</span>
               }
-              @if (!ReadOnly) {
-                <button type="button" class="html-card__btn" title="Edit HTML"
+              <!-- each button is absent (not inert) when ReadOnly or ItemProtection forbids it -->
+              @if (UserMay(item, 'edit')) {
+                <button type="button" class="html-card__btn" title="Edit HTML" aria-label="Edit HTML"
                         (pointerdown)="$event.stopPropagation()"
-                        (click)="BeginRichEdit($event, item)"><i class="fa-solid fa-pen"></i></button>
-                <button type="button" class="html-card__btn" title="Remove widget"
+                        (click)="BeginRichEdit($event, item)"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
+              }
+              @if (UserMay(item, 'delete')) {
+                <button type="button" class="html-card__btn" title="Remove widget" aria-label="Remove widget"
                         (pointerdown)="$event.stopPropagation()"
-                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can"></i></button>
+                        (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>
               }
             </div>
             <div class="html-card__body">
@@ -294,10 +303,12 @@
                [style.width.px]="ItemW(item)"
                (pointerdown)="OnItemPointerDown($event, item)"
                (contextmenu)="OnItemContextMenu($event, item)">
-            @if (item.Author === 'agent') {
-              <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
-            } @else {
-              <span class="author-chip author-chip--you"><i class="fa-solid fa-paste"></i> You · pasted</span>
+            @if (ShowAuthorship) {
+              @if (item.Author === 'agent') {
+                <span class="author-chip author-chip--sage"><i class="fa-solid fa-feather"></i> {{ AgentName }}</span>
+              } @else {
+                <span class="author-chip author-chip--you"><i class="fa-solid fa-paste"></i> You · pasted</span>
+              }
             }
             <div class="img-card__body">
               @if (item.Url) {
@@ -399,11 +410,13 @@
   }
 
   <!-- page strip (OneNote-style tabs; switching works in ReadOnly, mutations don't) -->
-  <mj-realtime-whiteboard-pages [State]="State" [ReadOnly]="ReadOnly"
-                                (ChipContextMenu)="OnPageChipContextMenu($event)"/>
+  @if (ShowPageStrip) {
+    <mj-realtime-whiteboard-pages [State]="State" [ReadOnly]="ReadOnly" [ItemProtection]="ItemProtection"
+                                  (ChipContextMenu)="OnPageChipContextMenu($event)"/>
+  }
 
   <!-- minimap -->
-  @if (MinimapOpen) {
+  @if (ShowMinimap && MinimapOpen) {
     <div class="minimap">
       <svg [attr.viewBox]="MinimapViewBox" preserveAspectRatio="xMidYMid meet">
         @for (mi of MinimapItems; track $index) {

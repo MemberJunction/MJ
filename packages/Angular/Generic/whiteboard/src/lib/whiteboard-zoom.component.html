@@ -14,5 +14,7 @@
           (click)="OnZoomClick(1)"><i class="fa-solid fa-plus" aria-hidden="true"></i></button>
   <span class="zoom-sep"></span>
   <button type="button" title="Fit to content" aria-label="Fit to content" (click)="Fit.emit()"><i class="fa-solid fa-compress" aria-hidden="true"></i></button>
-  <button type="button" title="Mini-map" aria-label="Toggle mini-map" [class.on]="MinimapOpen" (click)="ToggleMinimap.emit()"><i class="fa-regular fa-map" aria-hidden="true"></i></button>
+  @if (ShowMinimap) {
+    <button type="button" title="Mini-map" aria-label="Toggle mini-map" [class.on]="MinimapOpen" (click)="ToggleMinimap.emit()"><i class="fa-regular fa-map" aria-hidden="true"></i></button>
+  }
 </div>

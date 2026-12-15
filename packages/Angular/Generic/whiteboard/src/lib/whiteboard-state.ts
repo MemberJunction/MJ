@@ -1130,6 +1130,40 @@ export class WhiteboardState {
     return this.redoStack.length > 0;
   }
 
+  /**
+   * Every item on EVERY page (each page's items in render order, pages in strip order) — the
+   * whole-board counterpart of {@link Items}. Live objects: read them, never mutate them.
+   */
+  public get AllItems(): WhiteboardItem[] {
+    return this.pages.flatMap((p) => Array.from(p.Items.values()).sort((a, b) => a.Z - b.Z));
+  }
+
+  /**
+   * The items on one page (by ID or name, as {@link FindPage} resolves it), in render order;
+   * `[]` for an unknown page. Live objects: read them, never mutate them.
+   */
+  public GetPageItems(idOrName: string): WhiteboardItem[] {
+    const page = this.resolvePage(idOrName);
+    return page ? Array.from(page.Items.values()).sort((a, b) => a.Z - b.Z) : [];
+  }
+
+  /**
+   * Every item (all pages) the next {@link Undo} would restore, or `null` when there is
+   * nothing to undo. Lets a host decide whether to OFFER an undo before applying it (the
+   * board's item protection refuses a step that would delete or change a protected item).
+   * Stored snapshot objects: read them, never mutate them.
+   */
+  public PeekUndoItems(): readonly WhiteboardItem[] | null {
+    const snap = this.undoStack[this.undoStack.length - 1];
+    return snap ? snap.pages.flatMap((p) => p.items) : null;
+  }
+
+  /** Every item (all pages) the next {@link Redo} would restore, or `null` — see {@link PeekUndoItems}. */
+  public PeekRedoItems(): readonly WhiteboardItem[] | null {
+    const snap = this.redoStack[this.redoStack.length - 1];
+    return snap ? snap.pages.flatMap((p) => p.items) : null;
+  }
+
   // ────────────────────────────────────────────── geometry
 
   /** Axis-aligned bounds for any item (estimates for content-sized kinds). */
