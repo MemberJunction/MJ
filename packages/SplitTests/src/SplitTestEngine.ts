@@ -212,7 +212,7 @@ interface LifecycleServingPolicy {
 }
 
 type AssignBatchRow = MJSplitTestVariantEntity | MJSplitTestAssignmentEntity | MJSplitTestGroupEntity;
-type MergeVisitorOutcome = 'Merged' | 'AlreadyMerged' | 'SkippedOnFailure';
+type MergeVisitorOutcome = 'Merged' | 'AlreadyMerged' | 'KeptAlias' | 'AlreadyAligned' | 'SkippedOnFailure';
 type SnapshotBatchRow =
   | MJSplitTestVariantEntity
   | GoalProjection
@@ -1838,7 +1838,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       options,
       true,
     );
-    return result.Outcome === 'Merged' || result.Outcome === 'AlreadyMerged';
+    return result.Outcome === 'Merged' || result.Outcome === 'AlreadyMerged' || result.Outcome === 'KeptAlias';
   }
 
   private handleNonRunningNewSubject(
@@ -2046,6 +2046,35 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return res.Results;
   }
 
+  private applyVisitorMetricsToPrincipal(
+    principal: MJSplitTestAssignmentEntity,
+    visitorMetrics: {
+      SplitTestVariantID: string;
+      ExposureCount: number | null | undefined;
+      FirstExposedAt: Date | null | undefined;
+      LastExposedAt: Date | null | undefined;
+    },
+  ): void {
+    if (!UUIDsEqual(principal.SplitTestVariantID, visitorMetrics.SplitTestVariantID)) {
+      return;
+    }
+    principal.ExposureCount = (principal.ExposureCount ?? 0) + (visitorMetrics.ExposureCount ?? 0);
+    if (
+      visitorMetrics.FirstExposedAt &&
+      (!principal.FirstExposedAt ||
+        new Date(visitorMetrics.FirstExposedAt).getTime() < new Date(principal.FirstExposedAt).getTime())
+    ) {
+      principal.FirstExposedAt = visitorMetrics.FirstExposedAt;
+    }
+    if (
+      visitorMetrics.LastExposedAt &&
+      (!principal.LastExposedAt ||
+        new Date(visitorMetrics.LastExposedAt).getTime() > new Date(principal.LastExposedAt).getTime())
+    ) {
+      principal.LastExposedAt = visitorMetrics.LastExposedAt;
+    }
+  }
+
   private applyVisitorFieldsToPrincipal(
     principal: MJSplitTestAssignmentEntity,
     visitorAssignment: MJSplitTestAssignmentEntity,
@@ -2060,23 +2089,25 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         principal.VisitorID = visitorId;
       }
     }
-    if (UUIDsEqual(principal.SplitTestVariantID, visitorAssignment.SplitTestVariantID)) {
-      principal.ExposureCount = (principal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
-      if (
-        visitorAssignment.FirstExposedAt &&
-        (!principal.FirstExposedAt ||
-          new Date(visitorAssignment.FirstExposedAt).getTime() < new Date(principal.FirstExposedAt).getTime())
-      ) {
-        principal.FirstExposedAt = visitorAssignment.FirstExposedAt;
-      }
-      if (
-        visitorAssignment.LastExposedAt &&
-        (!principal.LastExposedAt ||
-          new Date(visitorAssignment.LastExposedAt).getTime() > new Date(principal.LastExposedAt).getTime())
-      ) {
-        principal.LastExposedAt = visitorAssignment.LastExposedAt;
-      }
-    }
+    this.applyVisitorMetricsToPrincipal(principal, visitorAssignment);
+  }
+
+  private resetVisitorAliasFields(
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    visitorId: string,
+    visitorKey: string,
+    targetVariantId: string,
+  ): void {
+    visitorAssignment.SubjectKind = 'Visitor';
+    visitorAssignment.EntityID = null;
+    visitorAssignment.RecordID = null;
+    visitorAssignment.VisitorID = visitorId;
+    visitorAssignment.SubjectKey = visitorKey;
+    visitorAssignment.PromotedFromVisitorID = null;
+    visitorAssignment.SplitTestVariantID = targetVariantId;
+    visitorAssignment.ExposureCount = 0;
+    visitorAssignment.FirstExposedAt = null;
+    visitorAssignment.LastExposedAt = null;
   }
 
   private syncPrincipalEntityFields(
@@ -2091,6 +2122,40 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async mergeVisitorIntoPrincipalAssignment(
+    md: IMetadataProvider,
+    rv: RunView,
+    existingPrincipal: MJSplitTestAssignmentEntity,
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+    failOpen: boolean,
+  ): Promise<{ AssignmentID: string; Outcome: MergeVisitorOutcome }> {
+    const hasDifferentPromotedVisitor =
+      existingPrincipal.PromotedFromVisitorID != null &&
+      !UUIDsEqual(existingPrincipal.PromotedFromVisitorID, visitorId);
+    if (hasDifferentPromotedVisitor) {
+      return this.keepSecondaryVisitorAssignmentAligned(
+        md,
+        rv,
+        existingPrincipal,
+        visitorAssignment,
+        visitorId,
+        options,
+        failOpen,
+      );
+    }
+    return this.mergeAndDeleteVisitorAssignment(
+      md,
+      rv,
+      existingPrincipal,
+      visitorAssignment,
+      visitorId,
+      options,
+      failOpen,
+    );
+  }
+
+  private async mergeAndDeleteVisitorAssignment(
     md: IMetadataProvider,
     rv: RunView,
     existingPrincipal: MJSplitTestAssignmentEntity,
@@ -2116,6 +2181,83 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       });
       this.syncPrincipalEntityFields(existingPrincipal, committedPrincipal);
       return { AssignmentID: existingPrincipal.ID, Outcome: 'Merged' };
+    } catch (error) {
+      return this.recoverFailedVisitorMerge(
+        md,
+        rv,
+        existingPrincipal,
+        visitorAssignment,
+        visitorKey,
+        error,
+        options,
+        failOpen,
+      );
+    }
+  }
+
+  private async keepSecondaryVisitorAssignmentAligned(
+    md: IMetadataProvider,
+    rv: RunView,
+    existingPrincipal: MJSplitTestAssignmentEntity,
+    visitorAssignment: MJSplitTestAssignmentEntity,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+    failOpen: boolean,
+  ): Promise<{ AssignmentID: string; Outcome: MergeVisitorOutcome }> {
+    const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
+    const sameVariant = UUIDsEqual(existingPrincipal.SplitTestVariantID, visitorAssignment.SplitTestVariantID);
+    const hasExposures =
+      (visitorAssignment.ExposureCount ?? 0) > 0 ||
+      visitorAssignment.FirstExposedAt != null ||
+      visitorAssignment.LastExposedAt != null;
+    if (sameVariant && !hasExposures) {
+      return { AssignmentID: existingPrincipal.ID, Outcome: 'AlreadyAligned' };
+    }
+
+    const txProvider = this.asTransactionalProvider(md);
+    try {
+      const committedPrincipal = await RunInEntityTransaction(txProvider, async () => {
+        const freshVisitor = await this.reloadAssignmentById(md, visitorAssignment.ID, options);
+        if (!freshVisitor) {
+          return null;
+        }
+        const metrics = {
+          SplitTestVariantID: freshVisitor.SplitTestVariantID,
+          ExposureCount: freshVisitor.ExposureCount ?? 0,
+          FirstExposedAt: freshVisitor.FirstExposedAt,
+          LastExposedAt: freshVisitor.LastExposedAt,
+        };
+        const freshSameVariant = UUIDsEqual(existingPrincipal.SplitTestVariantID, metrics.SplitTestVariantID);
+        const freshHasExposures =
+          metrics.ExposureCount > 0 || metrics.FirstExposedAt != null || metrics.LastExposedAt != null;
+        if (freshSameVariant && !freshHasExposures) {
+          return { Principal: existingPrincipal, Changed: false };
+        }
+
+        // Persist the re-pointed/zeroed visitor alias row before updating principal exposures
+        // so non-transactional providers cannot double-add exposures if the visitor update fails.
+        this.resetVisitorAliasFields(freshVisitor, visitorId, visitorKey, existingPrincipal.SplitTestVariantID);
+        await this.saveEntityOrThrow(freshVisitor, 'MJ: Split Test Assignments');
+
+        if (freshSameVariant && metrics.ExposureCount > 0) {
+          const freshPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
+          this.applyVisitorMetricsToPrincipal(freshPrincipal, metrics);
+          await this.saveEntityOrThrow(freshPrincipal, 'MJ: Split Test Assignments');
+          return { Principal: freshPrincipal, Changed: true };
+        }
+        return { Principal: existingPrincipal, Changed: true };
+      });
+
+      if (!committedPrincipal) {
+        const refreshedPrincipal = await this.reloadAssignmentForExposure(md, existingPrincipal, options);
+        this.syncPrincipalEntityFields(existingPrincipal, refreshedPrincipal);
+        return { AssignmentID: existingPrincipal.ID, Outcome: 'AlreadyMerged' };
+      }
+      this.syncPrincipalEntityFields(existingPrincipal, committedPrincipal.Principal);
+      return {
+        AssignmentID: existingPrincipal.ID,
+        Outcome: committedPrincipal.Changed ? 'KeptAlias' : 'AlreadyAligned',
+      };
     } catch (error) {
       return this.recoverFailedVisitorMerge(
         md,
@@ -2925,17 +3067,26 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return { Assignment: existing, SplitTestStatus: splitTest.Status, IsHoldout: isHoldout };
   }
 
+  private async reloadAssignmentById(
+    md: IMetadataProvider,
+    assignmentId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<MJSplitTestAssignmentEntity | null> {
+    const fresh = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      options.ContextUser,
+    );
+    const loaded = await fresh.Load(assignmentId);
+    return loaded ? fresh : null;
+  }
+
   private async reloadAssignmentForExposure(
     md: IMetadataProvider,
     assignment: MJSplitTestAssignmentEntity,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestAssignmentEntity> {
-    const fresh = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
-      'MJ: Split Test Assignments',
-      options.ContextUser,
-    );
-    const loaded = await fresh.Load(assignment.ID);
-    return loaded ? fresh : assignment;
+    const fresh = await this.reloadAssignmentById(md, assignment.ID, options);
+    return fresh ?? assignment;
   }
 
   private async loadSplitTestStatusAndVariantHoldout(

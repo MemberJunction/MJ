@@ -2871,4 +2871,220 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
       raceProvider.GetTableRows('MJ: Split Test Assignments').find((r) => r['SubjectKey'] === c3PrincipalKey)?.['ExposureCount'],
     ).toBe(3);
   });
+
+  it('keeps a second merged visitor sticky when principal already carries a different PromotedFromVisitorID (V1 promoted, V2 merged, V2 returning anonymously)', async () => {
+    const provider = CreateInMemorySplitTestProvider({ EnforceUniqueAssignments: true });
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:10:00.000Z');
+    const t2 = new Date('2026-12-14T10:20:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Multi-Visitor Stickiness',
+        Slug: 'multi-visitor-stickiness',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const controlId = created.VariantIDsByKey['control'];
+    const variantBId = created.VariantIDsByKey['b'];
+
+    // Scenario A (cross-variant second visitor): V1 promoted to P on control, V2 assigned to B & exposed, V2 merged via Assign
+    const v1 = '88000020-0000-0000-0000-000000000001';
+    const v2 = '88000020-0000-0000-0000-000000000002';
+    const recordA = 'contact-multi-v-a';
+    const principalKeyA = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${recordA}`;
+
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: v1,
+      SubjectKey: `v:${v1}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+    const promotedV1 = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: recordA },
+        AnonymousVisitorID: v1,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(promotedV1.WasPromoted).toBe(true);
+    expect(promotedV1.VariantID).toBe(controlId);
+    expect(promotedV1.PromotedFromVisitorID).toBe(v1);
+
+    // V2 arrives anonymously on Variant B with 3 exposures
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: variantBId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: v2,
+      SubjectKey: `v:${v2}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t1,
+      FirstExposedAt: t1,
+      LastExposedAt: t1,
+      ExposureCount: 3,
+    });
+
+    // V2 identifies as Principal A -> merged into P without overwriting V1's link or losing V2's stickiness
+    const mergeV2 = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: recordA },
+        AnonymousVisitorID: v2,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(mergeV2.WasExisting).toBe(true);
+    expect(mergeV2.WasPromoted).toBe(true);
+    expect(mergeV2.VariantID).toBe(controlId);
+    expect(mergeV2.PromotedFromVisitorID).toBe(v1);
+
+    const rowsAfterMergeA = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((r) => r['SubjectKey'] === principalKeyA || r['SubjectKey'] === `v:${v2}` || r['SubjectKey'] === `v:${v1}`);
+    expect(rowsAfterMergeA).toHaveLength(2);
+    const principalRowA = rowsAfterMergeA.find((r) => r['SubjectKey'] === principalKeyA)!;
+    const keptV2Row = rowsAfterMergeA.find((r) => r['SubjectKey'] === `v:${v2}`)!;
+    // Cross-variant exposures MUST NOT transfer to P, and kept V2 row is re-pointed to control with 0 exposures
+    expect(principalRowA['ExposureCount']).toBe(1);
+    expect(principalRowA['PromotedFromVisitorID']).toBe(v1);
+    expect(keptV2Row['SplitTestVariantID']).toBe(controlId);
+    expect(keptV2Row['ExposureCount']).toBe(0);
+    expect(keptV2Row['FirstExposedAt']).toBeNull();
+
+    // V2 returns anonymously -> MUST get P's variant (control), WasExisting = true, and NO new row created
+    const rowCountBeforeReturn = provider.GetTableRows('MJ: Split Test Assignments').length;
+    const v2Returning = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: v2 },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(v2Returning.WasExisting).toBe(true);
+    expect(v2Returning.VariantID).toBe(controlId);
+    expect(v2Returning.SubjectKey).toBe(`v:${v2}`);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(rowCountBeforeReturn);
+
+    // V1 returning anonymously STILL resolves to P with control and no new row
+    const v1Returning = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: v1 },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(v1Returning.WasExisting).toBe(true);
+    expect(v1Returning.VariantID).toBe(controlId);
+    expect(v1Returning.SubjectKey).toBe(`v:${v1}`);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(rowCountBeforeReturn);
+
+    // Scenario B (same-variant second visitor via PromoteVisitorAssignments): exposures transfer ONCE and V2 stays sticky
+    const v3 = '88000020-0000-0000-0000-000000000003';
+    const v4 = '88000020-0000-0000-0000-000000000004';
+    const recordB = 'contact-multi-v-b';
+    const principalKeyB = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${recordB}`;
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: variantBId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: recordB,
+      VisitorID: v3,
+      SubjectKey: principalKeyB,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: v3,
+      AssignedAt: t0,
+      FirstExposedAt: t1,
+      LastExposedAt: t1,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: variantBId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: v4,
+      SubjectKey: `v:${v4}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t2,
+      ExposureCount: 2,
+    });
+
+    const promoB = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: v4,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: recordB,
+        SplitTestID: created.SplitTestID,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(promoB.MergedCount).toBe(1);
+
+    const principalRowB = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['SubjectKey'] === principalKeyB)!;
+    const keptV4Row = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['SubjectKey'] === `v:${v4}`)!;
+    expect(principalRowB['ExposureCount']).toBe(3);
+    expect(principalRowB['FirstExposedAt']).toEqual(t0);
+    expect(principalRowB['LastExposedAt']).toEqual(t2);
+    expect(principalRowB['PromotedFromVisitorID']).toBe(v3);
+    expect(keptV4Row['SplitTestVariantID']).toBe(variantBId);
+    expect(keptV4Row['ExposureCount']).toBe(0);
+
+    // Repeated Assign with AnonymousVisitorID: v4 MUST NOT double-count exposures and is an idempotent no-op
+    const repeatV4Assign = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: recordB },
+        AnonymousVisitorID: v4,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(repeatV4Assign.WasExisting).toBe(true);
+    expect(repeatV4Assign.WasPromoted).toBe(false);
+    const principalRowBAfterRepeat = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .find((r) => r['SubjectKey'] === principalKeyB)!;
+    expect(principalRowBAfterRepeat['ExposureCount']).toBe(3);
+
+    const countBeforeV4Return = provider.GetTableRows('MJ: Split Test Assignments').length;
+    const v4Returning = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: v4 },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(v4Returning.WasExisting).toBe(true);
+    expect(v4Returning.VariantID).toBe(variantBId);
+    expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(countBeforeV4Return);
+  });
 });
