@@ -393,6 +393,15 @@ export function assertTrustedFilesUnchangedByPr(headSha, cwd) {
     } catch {
         git(['fetch', '--quiet', '--no-tags', 'origin', headSha], cwd);
     }
+    // A shallow boundary can hide a nearer common ancestor. Only a verified
+    // pass candidate needs the full history of the two commits being compared.
+    if (git(['rev-parse', '--is-shallow-repository'], cwd).trim() === 'true') {
+        const base = git(['rev-parse', 'HEAD^1'], cwd).trim();
+        git(['fetch', '--quiet', '--no-tags', '--unshallow', 'origin', base, headSha], cwd);
+        if (git(['rev-parse', '--is-shallow-repository'], cwd).trim() !== 'false') {
+            throw new Error('incomplete history for pass verification');
+        }
+    }
     const mergeBase = git(['merge-base', headSha, 'HEAD^1'], cwd).trim();
     const touched = git(['diff', '--name-only', '--no-renames', mergeBase, headSha, '--', ...TRUSTED_FILES], cwd).trim();
     if (touched === '') return;
