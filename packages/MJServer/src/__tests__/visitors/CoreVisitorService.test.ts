@@ -747,4 +747,25 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(merged.CanonicalVisitor?.TrackingConsentState).toBe('Denied');
         expect(merged.CanonicalVisitor?.ConfigurationObject?.GlobalPrivacyControl).toBe(true);
     });
+
+    it('rejects unsafe SQL identifiers in ResolveIdentityByEmail EmailField without executing RunView', async () => {
+        let runViewCalled = false;
+        const spyingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                runViewCalled = true;
+                return harness.Provider.RunView<T>(params);
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const resolved = await CoreVisitorService.Instance.ResolveIdentityByEmail(
+            'ada@example.com',
+            harness.User,
+            spyingProvider,
+            { EmailField: "Email = 'x' OR 1=1 --" },
+        );
+
+        expect(resolved).toBeUndefined();
+        expect(runViewCalled).toBe(false);
+    });
 });

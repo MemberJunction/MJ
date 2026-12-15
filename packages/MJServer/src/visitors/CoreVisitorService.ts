@@ -549,6 +549,10 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             }
             const explicitEntityName = target?.EntityName?.trim();
             const emailField = target?.EmailField?.trim() || 'Email';
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(emailField)) {
+                LogError(`[CoreVisitorService] invalid identity-resolution EmailField identifier '${emailField}'.`);
+                return undefined;
+            }
             const entityInfo = explicitEntityName
                 ? provider.EntityByName(explicitEntityName)
                 : provider.EntityByName('MJ: Users') ?? provider.EntityByName('Users');
