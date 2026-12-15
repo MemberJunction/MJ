@@ -4,7 +4,8 @@ import {
     EntityDeleteOptions,
     EntitySaveOptions,
     IMetadataProvider,
-    LogError
+    LogError,
+    WellKnownUserSource
 } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -86,7 +87,12 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             );
             const loaded = await conversation.Load(this.ConversationID);
             if (!loaded) {
-                // Parent conversation missing — let the FK/base save handle it.
+                // The caller cannot read the conversation. Refuse when it exists; when it is
+                // missing, let the FK/base save handle it.
+                if (await this.conversationExists(provider)) {
+                    this.RecordDenied('You do not have access to this conversation.', resultType);
+                    return false;
+                }
                 return true;
             }
 
@@ -139,6 +145,20 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
             this.RecordDenied('Unable to verify conversation permissions.', resultType);
             return false;
         }
+    }
+
+    /** Whether the conversation exists, read as the system user; false when there is no system user to ask. */
+    private async conversationExists(provider: IMetadataProvider): Promise<boolean> {
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+        if (!systemUser) {
+            LogError(
+                `MJConversationDetailEntityExtended: no system user to check whether conversation ${this.ConversationID} ` +
+                    'exists; treating it as missing.'
+            );
+            return false;
+        }
+        const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', systemUser);
+        return conversation.Load(this.ConversationID);
     }
 
     /**

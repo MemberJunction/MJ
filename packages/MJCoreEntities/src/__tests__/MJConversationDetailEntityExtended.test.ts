@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
     logError: vi.fn(),
     getUserAvailableResources: vi.fn(),
     engineConfig: vi.fn(),
+    loadAs: vi.fn(),
+    getSystemUser: vi.fn(),
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
@@ -35,7 +37,12 @@ vi.mock('@memberjunction/core', () => {
             return this.Message;
         }
     }
-    return { BaseEntity: class {}, BaseEntityResult, LogError: mocks.logError };
+    return {
+        BaseEntity: class {},
+        BaseEntityResult,
+        LogError: mocks.logError,
+        WellKnownUserSource: { Instance: { GetSystemUser: mocks.getSystemUser } },
+    };
 });
 
 /** Shape of the mocked `BaseEntityResult` — mirrors the real class's public surface. */
@@ -53,9 +60,9 @@ vi.mock('../generated/entity_subclasses', () => ({
         public ContextCurrentUser: { ID: string } | null = { ID: 'system-1' };
         public ProviderToUse: unknown = {
             ProviderType: 'Database',
-            GetEntityObject: async () => ({
+            GetEntityObject: async (_name: string, user: { ID: string }) => ({
                 UserID: 'anon-1',
-                Load: async () => true,
+                Load: async () => mocks.loadAs(user.ID),
             }),
         };
         public Fields: { Name: string; Dirty: boolean }[] = [];
@@ -116,6 +123,8 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
         mocks.superDelete.mockResolvedValue(true);
         mocks.engineConfig.mockResolvedValue(undefined);
         mocks.getUserAvailableResources.mockReturnValue([]);
+        mocks.loadAs.mockResolvedValue(true);
+        mocks.getSystemUser.mockResolvedValue({ ID: 'server-1' });
     });
 
     it('records "You do not have access to this conversation." on a NEW record when a non-owner without a grant saves', async () => {
@@ -195,5 +204,28 @@ describe('MJConversationDetailEntityExtended owner gate', () => {
         expect(entity.LatestResult?.CompleteMessage).toBe(
             'Only the conversation owner can set or change the rating and feedback on this message.'
         );
+    });
+
+    it('refuses a caller who cannot load the conversation when it exists', async () => {
+        mocks.loadAs.mockImplementation(async (userId: string) => userId === 'server-1');
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'user-2' };
+
+        const result = await entity.Save();
+
+        expect(result).toBe(false);
+        expect(entity.LatestResult?.CompleteMessage).toBe('You do not have access to this conversation.');
+        expect(mocks.superSave).not.toHaveBeenCalled();
+    });
+
+    it('leaves a save whose conversation is missing to the base save', async () => {
+        mocks.loadAs.mockResolvedValue(false);
+        const entity = await makeEntity();
+        entity.ContextCurrentUser = { ID: 'user-2' };
+
+        const result = await entity.Save();
+
+        expect(result).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
     });
 });

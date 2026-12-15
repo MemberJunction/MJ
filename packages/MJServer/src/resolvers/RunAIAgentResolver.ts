@@ -585,7 +585,7 @@ export class RunAIAgentResolver extends ResolverBase {
                     LogError(`Failed to persist Failed status on in-flight AIAgentRun ${run.ID}`);
                 }
             }
-            const user = this.GetUserFromPayload(userPayload);
+            const user = userPayload.ElevatedFrom ?? this.GetUserFromPayload(userPayload);
             if (!user) {
                 return;
             }
