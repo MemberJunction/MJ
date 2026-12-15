@@ -1,5 +1,53 @@
 # Change Log - @memberjunction/ng-code-editor
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 0dff249: The entity data grid accepts only plain CSS colours from a saved view's column styles. Every value that the grid's cell renderer writes into an HTML attribute (link, image source, title, data attribute, style) is escaped, and `HighlightUtil.EscapeHtml` now escapes `&`, `<`, `>`, `"` and `'` in every environment. A URL cell links with `http:` or `https:` only. The composition token tooltip in the code editor shows the query category as text. The Component artifact viewer and the Preview tab of the component version compare view ask before they run any component spec from a version that a different user wrote, and name that user; `IsArtifactVersionWrittenByUser` is exported from `@memberjunction/ng-artifacts`. The realtime interactive component channel loads only Component artifact versions that the signed-in user wrote. `CoerceImageSrc` removes the tab, line feed, carriage return and leading control characters that a browser ignores before it checks the scheme, and returns the cleaned value.
+
+### Patch Changes
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ng-base-types@6.3.0-edge.5
+  - @memberjunction/ng-container-directives@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

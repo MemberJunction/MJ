@@ -69,9 +69,10 @@ vi.mock('../install/history-recorder.js', async (importOriginal) => {
     const { MockHistoryRecorder } = await import('./helpers/history-recorder-mock.js');
     return MockHistoryRecorder(await importOriginal());
 });
+const runViewMock = vi.fn(async () => ({ Success: true, Results: [] as unknown[] }));
 vi.mock('@memberjunction/core', () => ({
     Metadata: class { async CreateTransactionGroup() { return { Submit: async () => true }; } },
-    RunView: class {},
+    RunView: class { async RunView(params: unknown) { return runViewMock(params); } },
     BaseEntity: class {},
     DatabaseProviderBase: class {},
 }));
@@ -128,7 +129,7 @@ const TEARDOWN_SQL = "DELETE FROM [${mjSchema}].[Integration] WHERE ID = 'int-1'
 function ctxFor(platformKey: string, executeSQL = vi.fn(async () => [])): OrchestratorContext {
     return {
         ContextUser: {},
-        DatabaseProvider: { Dialect: { PlatformKey: platformKey }, ExecuteSQL: executeSQL, BeginTransaction: vi.fn(async () => {}), CommitTransaction: vi.fn(async () => {}), RollbackTransaction: vi.fn(async () => {}) },
+        DatabaseProvider: { Dialect: { PlatformKey: platformKey }, ExecuteSQL: executeSQL, BeginTransaction: vi.fn(async () => {}), CommitTransaction: vi.fn(async () => {}), RollbackTransaction: vi.fn(async () => {}), CreateTransactionGroup: vi.fn(async () => ({ Submit: async () => true })) },
         DatabaseConfig: {},
         GitHubOptions: {},
         RepoRoot: '/tmp/test-repo',
@@ -474,5 +475,50 @@ describe('DropSchemaAndReport — one drop-and-report for rollback and remove (#
         expect(DropAppSchema).toHaveBeenCalledWith('mj_x', expect.anything(), { CoreSchema: 'acme_core' });
         expect(progress).toContainEqual({ Phase: 'Rollback', Message: "Schema 'mj_x' dropped successfully" });
         expect(errors).toEqual([]);
+    });
+});
+
+describe('RemoveApp — aborts before dropping schema when metadata teardown fails (#7575)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        runViewMock.mockReset();
+        vi.mocked(FindDependentApps).mockResolvedValue([]);
+        vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(SetAppStatus).mockResolvedValue(undefined);
+        vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined);
+        vi.mocked(UpdateAppRecord).mockResolvedValue(undefined);
+        vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
+        vi.mocked(CheckSchemaSharedByOtherApps).mockResolvedValue({ Shared: false, CheckFailed: false });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(FindInstalledApp).mockResolvedValue({
+            ID: 'app-indexed',
+            Name: 'acme-connector',
+            Version: '1.2.0',
+            RepositoryURL: 'https://github.com/acme/mj-apps',
+            Subpath: 'CRM/Acme',
+            SchemaName: 'mj_connector_acme',
+            Status: 'Active',
+            ManifestJSON: connectorManifest(true),
+        } as unknown as Awaited<ReturnType<typeof FindInstalledApp>>);
+    });
+
+    it('does not drop the app schema or run teardown scripts when RemoveAppEntityMetadata fails', async () => {
+        runViewMock.mockResolvedValueOnce({ Success: false, Results: [], ErrorMessage: 'CK_EntityIndexField_ColumnOrExpression violated' });
+
+        const result = await RemoveApp({ AppName: 'acme-connector' }, ctxFor('postgresql'));
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('CK_EntityIndexField_ColumnOrExpression');
+        expect(DropAppSchema).not.toHaveBeenCalled();
+        expect(DownloadMigrations).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.anything(),
+            expect.stringContaining('teardown'),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+        );
+        expect(SetAppStatus).toHaveBeenCalledWith(expect.anything(), 'app-indexed', 'Error');
     });
 });

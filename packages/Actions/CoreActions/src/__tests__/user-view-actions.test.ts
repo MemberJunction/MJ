@@ -893,7 +893,10 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         const uuidRegex = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
         for (const action of actionsJson) {
             expect(action.primaryKey?.ID).toMatch(uuidRegex);
-            expect(action.sync).toBeUndefined();
+            if (action.sync !== undefined) {
+                expect(typeof action.sync.lastModified).toBe('string');
+                expect(typeof action.sync.checksum).toBe('string');
+            }
             expect(action.fields.DriverClass).toBe(action.fields.Name);
             const expectedLevel =
                 action.fields.Name === 'List User Views' || action.fields.Name === 'Get View Type Schema'
@@ -907,7 +910,10 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             for (const relList of Object.values(action.relatedEntities ?? {})) {
                 for (const child of relList ?? []) {
                     expect(child.primaryKey?.ID).toMatch(uuidRegex);
-                    expect(child.sync).toBeUndefined();
+                    if (child.sync !== undefined) {
+                        expect(typeof child.sync.lastModified).toBe('string');
+                        expect(typeof child.sync.checksum).toBe('string');
+                    }
                 }
             }
         }

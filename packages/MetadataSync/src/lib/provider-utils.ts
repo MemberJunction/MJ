@@ -232,6 +232,18 @@ async function initializePostgresProvider(config: MJConfig): Promise<DatabasePro
  * ```
  */
 export async function CleanupProvider(): Promise<void> {
+  const provider = globalProvider as (DatabaseProviderBase & { Dispose?: () => Promise<void> }) | null;
+  if (provider && typeof provider.Dispose === 'function') {
+    await Promise.race([
+      provider.Dispose(),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 4000);
+        t.unref();
+      }),
+    ]).catch(() => {
+      /* swallow — best-effort cleanup */
+    });
+  }
   if (globalPool && globalPool.connected) {
     // mssql pool.close() can hang indefinitely when a query is still in flight
     // against the closing pool (e.g. a late async metadata load racing teardown).
@@ -249,11 +261,17 @@ export async function CleanupProvider(): Promise<void> {
     globalPool = null;
   }
   if (globalPgPool) {
-    try {
-      await globalPgPool.end();
-    } catch {
+    // pg.Pool.end() waits indefinitely if a checked-out client is never released.
+    // Race against the same bounded timeout as SQL Server so teardown cannot wedge.
+    await Promise.race([
+      globalPgPool.end(),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 4000);
+        t.unref();
+      }),
+    ]).catch(() => {
       /* swallow — best-effort cleanup */
-    }
+    });
     globalPgPool = null;
   }
   globalProvider = null;

@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (627 classes)
+// @memberjunction/core-entities (631 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -586,6 +586,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1382,6 +1386,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1417,14 +1425,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
-    MJUserRoutineRecipientEntity,
-    MJUserRoutineRunEntity,
-    MJUserSettingEntity,
-    MJUserViewCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserRoutineRecipientEntity,
+    MJUserRoutineRunEntity,
+    MJUserSettingEntity,
+    MJUserViewCategoryEntity,
     MJUserViewEntity,
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
@@ -1556,7 +1564,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 717;
+export const CLASS_REGISTRATIONS_COUNT = 721;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
