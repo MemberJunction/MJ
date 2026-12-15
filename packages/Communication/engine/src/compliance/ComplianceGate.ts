@@ -58,7 +58,7 @@ export interface ComplianceGateEvalOptions {
 
 interface SuppressionEvaluation {
   HardBlock?: MJCommunicationSuppressionEntity;
-  OverridableBlock?: MJCommunicationSuppressionEntity;
+  OverridableBlocks: MJCommunicationSuppressionEntity[];
 }
 
 interface RegimeEvaluation {
@@ -257,7 +257,7 @@ export class ComplianceGate {
     // Step 3: Preferences, Agent owner opt-out inheritance, external consent bridges & Option B override
     const prefBlock = this.evaluatePreferences(
       ctx,
-      suppressionResult.OverridableBlock,
+      suppressionResult.OverridableBlocks,
       regimeResult.MergedRules,
       auditSnapshot,
       externalDecisions,
@@ -346,7 +346,7 @@ export class ComplianceGate {
   ): SuppressionEvaluation {
     const senderChain = new UUIDSet([ctx.Sender.ID, ...ctx.SenderAncestors]);
     const nowMs = ctx.Now.getTime();
-    let overridable: MJCommunicationSuppressionEntity | undefined;
+    const overridable: MJCommunicationSuppressionEntity[] = [];
     let hardBlock: MJCommunicationSuppressionEntity | undefined;
 
     for (const s of suppressions) {
@@ -364,20 +364,20 @@ export class ComplianceGate {
       if (!this.reasonCoversMessage(s, ctx.MessageClass)) continue;
 
       if (s.Reason === 'User Unsubscribe' && s.CommunicationPreferenceID === null) {
-        overridable = overridable ?? s;
+        overridable.push(s);
         continue;
       }
 
       if (s.Reason === 'Hard Bounce' || s.Reason === 'Invalid Address') {
-        return { HardBlock: s };
+        return { HardBlock: s, OverridableBlocks: overridable };
       }
       hardBlock = hardBlock ?? s;
     }
 
     if (hardBlock) {
-      return { HardBlock: hardBlock };
+      return { HardBlock: hardBlock, OverridableBlocks: overridable };
     }
-    return { OverridableBlock: overridable };
+    return { OverridableBlocks: overridable };
   }
 
   private matchesTarget(s: MJCommunicationSuppressionEntity, ctx: ComplianceEvalContext): boolean {
@@ -541,7 +541,7 @@ export class ComplianceGate {
 
   private evaluatePreferences(
     ctx: ComplianceEvalContext,
-    overridableSuppression: MJCommunicationSuppressionEntity | undefined,
+    overridableSuppressions: ReadonlyArray<MJCommunicationSuppressionEntity>,
     mergedRules: Record<string, Record<string, unknown>>,
     auditSnapshot: ComplianceAuditSnapshot,
     externalDecisions: ExternalConsentBridgeDecision[] = [],
@@ -622,11 +622,12 @@ export class ComplianceGate {
       ctx.PrincipalPreference ?? (ctx.Endpoint.EndpointKind === 'Agent' ? ctx.OwnerPrincipalPreference : undefined);
 
     if (!ctx.Preference) {
-      if (overridableSuppression) {
+      if (overridableSuppressions.length > 0) {
+        const blocking = overridableSuppressions[0];
         return {
-          Reason: overridableSuppression.Reason,
+          Reason: blocking.Reason,
           Detail: 'Blocked by User Unsubscribe suppression',
-          SuppressionID: overridableSuppression.ID,
+          SuppressionID: blocking.ID,
         };
       }
       return null;
@@ -668,28 +669,18 @@ export class ComplianceGate {
         };
       }
 
-      // State === 'Opted In'
-      if (overridableSuppression) {
-        if (this.canApplyOptionBOverride(pp, overridableSuppression)) {
-          auditSnapshot.OverrideApplied = 'OptionB:PreferenceResubscribe';
-          return null;
-        }
-        return {
-          Reason: overridableSuppression.Reason,
-          Detail: 'User Unsubscribe suppression not overridden by preference consent',
-          SuppressionID: overridableSuppression.ID,
-        };
-      }
-
-      return null;
+      // State === 'Opted In': every matching overridable User Unsubscribe suppression must be
+      // overridden strictly by the matching principal's own qualifying resubscribe preference.
+      return this.evaluateOverridableSuppressions(ctx, owner, overridableSuppressions, auditSnapshot);
     }
 
     // No PrincipalPreference row
-    if (overridableSuppression) {
+    if (overridableSuppressions.length > 0) {
+      const blocking = overridableSuppressions[0];
       return {
-        Reason: overridableSuppression.Reason,
+        Reason: blocking.Reason,
         Detail: 'Blocked by User Unsubscribe suppression',
-        SuppressionID: overridableSuppression.ID,
+        SuppressionID: blocking.ID,
       };
     }
 
@@ -776,6 +767,69 @@ export class ComplianceGate {
     }
 
     return { ExternalOptInSatisfied: externalOptInSatisfied };
+  }
+
+  private evaluateOverridableSuppressions(
+    ctx: ComplianceEvalContext,
+    owner: PrincipalRecordRef | null,
+    overridableSuppressions: ReadonlyArray<MJCommunicationSuppressionEntity>,
+    auditSnapshot: ComplianceAuditSnapshot,
+  ): { Reason: string; Detail: string; SuppressionID: string } | null {
+    if (overridableSuppressions.length === 0) {
+      return null;
+    }
+
+    for (const suppression of overridableSuppressions) {
+      const targetPref = this.resolvePreferenceForOverridableSuppression(suppression, ctx, owner);
+      if (!targetPref || targetPref.State !== 'Opted In' || !this.canApplyOptionBOverride(targetPref, suppression)) {
+        return {
+          Reason: suppression.Reason,
+          Detail:
+            targetPref?.State === 'Opted In'
+              ? 'User Unsubscribe suppression not overridden by preference consent'
+              : 'Blocked by User Unsubscribe suppression',
+          SuppressionID: suppression.ID,
+        };
+      }
+    }
+
+    auditSnapshot.OverrideApplied = 'OptionB:PreferenceResubscribe';
+    return null;
+  }
+
+  private resolvePreferenceForOverridableSuppression(
+    s: MJCommunicationSuppressionEntity,
+    ctx: ComplianceEvalContext,
+    owner: PrincipalRecordRef | null,
+  ): ComplianceEvalContext['PrincipalPreference'] {
+    const targetsPrincipal = Boolean(
+      ctx.Principal &&
+        s.EntityID !== null &&
+        UUIDsEqual(s.EntityID, ctx.Principal.EntityID) &&
+        s.RecordID === ctx.Principal.RecordID,
+    );
+    const targetsOwner = Boolean(
+      owner &&
+        s.EntityID !== null &&
+        UUIDsEqual(s.EntityID, owner.EntityID) &&
+        s.RecordID === owner.RecordID,
+    );
+
+    if (targetsOwner && !targetsPrincipal) {
+      return ctx.OwnerPrincipalPreference;
+    }
+    if (targetsPrincipal && !targetsOwner) {
+      return ctx.PrincipalPreference;
+    }
+    if (targetsPrincipal && targetsOwner) {
+      return ctx.PrincipalPreference ?? ctx.OwnerPrincipalPreference;
+    }
+    if (ctx.Principal) {
+      return ctx.PrincipalPreference;
+    }
+    return ctx.Endpoint.EndpointKind === 'Agent'
+      ? (ctx.PrincipalPreference ?? ctx.OwnerPrincipalPreference)
+      : ctx.PrincipalPreference;
   }
 
   private canApplyOptionBOverride(
