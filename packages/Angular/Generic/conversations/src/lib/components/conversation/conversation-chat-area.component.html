@@ -327,41 +327,75 @@
       @let feedback = SendFeedback;
       <ng-template #delivery>
         @if (feedback.length) {
-          <div class="delivery-queue" aria-live="polite" aria-relevant="additions text">
-            @for (turn of feedback; track turn.AttemptID) {
-              <div class="send-feedback" [class.send-failed]="turn.Stage === 'failed'" [class.send-routing]="turn.Stage === 'routing'">
-                @if (ShowSendingText(turn)) {
-                  <div class="send-preview" dir="auto">{{ SendPreview(turn.Text) }}</div>
+          @let avatar = SendingAvatar;
+          @for (turn of feedback; track turn.AttemptID) {
+            @let failed = turn.Stage === 'failed';
+            @if (ShowSendingText(turn)) {
+              <div class="message-item user-message send-feedback" [class.send-failed]="failed"
+                   [class.send-with-footer]="!failed && !turn.ExpectedAgentID && ReservePendingActions">
+                <div class="message-avatar" aria-hidden="true">
+                  <div class="avatar-circle user-avatar">
+                    @if (avatar?.imageUrl; as image) {
+                      <img [src]="image" alt="" class="avatar-image" />
+                    } @else {
+                      <i [class]="avatar?.iconClass || 'fas fa-user'"></i>
+                    }
+                  </div>
+                </div>
+                <div class="message-content">
+                  <div class="message-header">
+                    <span class="message-sender">{{ CurrentUser.Name }}</span>
+                    <span class="delivery-status" role="status">
+                      @if (failed) {
+                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> Not sent
+                      } @else {
+                        <span class="delivery-dot" aria-hidden="true"></span>
+                        {{ turn.Stage === 'uploading' ? 'Uploading attachments…' : 'Sending…' }}
+                      }
+                    </span>
+                  </div>
+                  <div class="message-text send-preview" dir="auto">{{ SendPreview(turn.Text) }}</div>
                   @for (file of turn.Attachments; track file.id) {
                     <div class="send-file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> {{ file.fileName }}</div>
                   }
-                }
-                <div class="delivery-status" role="status">
-                  @if (turn.Stage === 'failed') {
-                    <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
-                    <span>Not sent</span>
-                    @if (!EffectiveReadOnly) {
-                      <button mjButton Variant="flat" Size="sm" type="button" (click)="EditSend(turn)">Edit</button>
+                  @if (failed && !EffectiveReadOnly) {
+                    <div class="send-recovery">
                       <button mjButton Variant="outline" Size="sm" type="button" (click)="RetrySend(turn)">
                         <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Retry
                       </button>
-                    }
-                  } @else {
-                    <span class="delivery-dot" aria-hidden="true"></span>
-                    @switch (turn.Stage) {
-                      @case ('uploading') { Uploading attachments… }
-                      @case ('routing') { Sent · Checking for an agent reply… }
-                      @case ('saved') { Sent }
-                      @default { Sending… }
+                      <button mjButton Variant="flat" Size="sm" type="button" (click)="EditSend(turn)">Edit</button>
+                    </div>
+                    @if (EditingBlocked === turn.AttemptID) {
+                      <div role="alert">Finish or clear your current draft to edit this message.</div>
                     }
                   }
                 </div>
-                @if (EditingBlocked === turn.AttemptID) {
-                  <div role="alert">Finish or clear your current draft to edit this message.</div>
-                }
+              </div>
+            } @else if (turn.Stage === 'uploading' || turn.Stage === 'routing') {
+              <div class="delivery-status send-routing" role="status">
+                <span class="delivery-dot" aria-hidden="true"></span>
+                {{ turn.Stage === 'uploading' ? 'Uploading attachments…' : 'Checking for an agent reply…' }}
               </div>
             }
-          </div>
+            @if (PreparingAgent(turn); as agent) {
+              <div class="message-item ai-message send-agent-preview" role="status">
+                <div class="message-avatar" aria-hidden="true">
+                  <div class="avatar-circle ai-avatar" [class.avatar-has-image]="agent.Image && FailedAgentImage !== agent.Image">
+                    @if (agent.Image && FailedAgentImage !== agent.Image) {
+                      <img [src]="agent.Image" alt="" class="avatar-image"
+                           (error)="FailedAgentImage = agent.Image" />
+                    } @else {
+                      <i class="fas" [ngClass]="agent.Icon"></i>
+                    }
+                  </div>
+                </div>
+                <div class="message-content">
+                  <div class="message-header"><span class="message-sender">{{ agent.Name }}</span></div>
+                  <div class="message-text">Getting ready…</div>
+                </div>
+              </div>
+            }
+          }
         }
       </ng-template>
       @if (ChatStartupFailed && !AccessDeniedMessage) {
@@ -371,7 +405,7 @@
                   (click)="RetryChatStartup()">Try again</button>
         </div>
       } @else if (feedback.length && (isLoadingConversation || ((isNewConversation || !conversationId) && FirstTurnFeedback?.Stage === 'sending'))) {
-        <div class="chat-messages-wrapper first-send">
+        <div class="chat-messages-container">
           <ng-container *ngTemplateOutlet="delivery"></ng-container>
         </div>
       } @else if (isLoadingConversation) {
@@ -449,8 +483,9 @@
              visible on first open instead of the centered welcome card. First send
              routes through onEmptyStateMessageSent which creates the conversation. -->
         <div class="chat-messages-wrapper">
-          <div class="chat-messages-container"></div>
-          <ng-container *ngTemplateOutlet="delivery"></ng-container>
+          <div class="chat-messages-container">
+            <ng-container *ngTemplateOutlet="delivery"></ng-container>
+          </div>
           <div class="chat-input-container">
             @if (ReadOnly) {
               <div class="read-only-banner" role="status">
@@ -625,6 +660,7 @@
               (TaskGraphPanelRequested)="OnTaskGraphPanelRequested($event)"
               (ScrollToMessageRequested)="OnJumpToMessage($event)">
             </mj-conversation-message-list>
+            <ng-container *ngTemplateOutlet="delivery"></ng-container>
 
             <!-- Scroll to Bottom Icon (positioned within scroll container for proper centering) -->
             @if (showScrollToBottomIcon && DisplayMessages.length > 0) {
@@ -635,7 +671,6 @@
             }
           </div>
 
-          <ng-container *ngTemplateOutlet="delivery"></ng-container>
           <!-- Fixed Input Area -->
           <div class="chat-input-container">
             @if (isLoadingPeripheralData) {

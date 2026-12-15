@@ -10,7 +10,7 @@ import { ConversationAgentService, type SubAgentThreading } from '../../services
 import { BeforeAgentTurnEventArgs, AfterAgentTurnEventArgs } from '../../events/chat-events';
 import type { AgentReplyMode, AgentTurnHandler, AgentTurnRequest, AgentTurnResult, AgentTurnTarget } from '../../models/agent-turn.model';
 import { IsAddressedToHuman, ResolveAgentTurn, FindContinuityAgentMessage, type AgentTurnCandidates, type AgentTurnRules } from '../../utils/agent-turn-routing';
-import type { ChatSendProgress } from './send-progress';
+import { ExpectedAgentID, type ChatSendProgress } from './send-progress';
 import { AgentAccentVar } from './agent-handoff-card.component';
 import {
   ApplyRoutingDecision,
@@ -66,7 +66,7 @@ import { InjectFrameZone } from '../../util/frame-zone';
 let nextSendAttempt = 0;
 
 type SendSource = 'initial' | 'composer' | 'legacy' | 'programmatic' | 'retry' | 'resend';
-type ReportRouting = (stage: 'routing' | 'settled') => void;
+type ReportRouting = (stage: 'routing' | 'preparing' | 'settled', agentId?: string) => void;
 
 /** Streamed-delta render cadence where no animation frame will come (hidden tab, no rAF). */
 const STREAMED_FRAME_FALLBACK_MS = 50;
@@ -2278,6 +2278,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       BranchID: targetBranch !== undefined ? targetBranch : (this.TargetBranchID ?? null),
       Text: message, Attachments: attachments, Stage: 'sending'
     };
+    if (!parentId && source !== 'resend' && !this.AgentTurnHandler) {
+      attempt.ExpectedAgentID = ExpectedAgentID({
+        ...this.agentTurnRules, Text: message, EnableDecisionRouting: this.EnableDecisionRouting,
+        Candidates: () => {
+          const mentions = this.parseMentionsFromMessage(message);
+          return this.agentTurnCandidates(this.agentMentionIds(mentions), this.userMentionIds(mentions));
+        }
+      });
+    }
     let settled = false;
     const report = (stage: ChatSendProgress['Stage'], detail?: MJConversationDetailEntity, error?: string) => {
       if (settled || source === 'resend' || parentId) return;
@@ -2327,7 +2336,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       }
       if (route && current) {
         const mentions = this.parseMentionsFromMessage(detail.Message);
-        await this.routeMessage(detail, mentions, first, undefined, report);
+        await this.routeMessage(detail, mentions, first, undefined, (stage, agentId) => {
+          attempt.ExpectedAgentID = agentId;
+          report(stage);
+        });
         if (source === 'composer' || source === 'legacy') {
           this.refocusTextarea();
         }
@@ -2550,12 +2562,18 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       return;
     }
     const turn = this.announceAgentTurn(messageDetail, target);
-    report?.('settled');
     if (!turn) {
+      report?.('settled');
       await this.finishWithoutAgentTurn(messageDetail, 'Declined');
       return;
     }
-    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing);
+    // Only MJ's built-in path will emit a reply placeholder. Host handlers own their own UI.
+    if (this.AgentTurnHandler) {
+      report?.('settled');
+    } else {
+      report?.('preparing', turn.AgentId);
+    }
+    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing, isFirstMessage);
   }
 
   /**
@@ -2820,7 +2838,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     mentionResult: MentionParseResult,
     turn: AgentTurnTarget,
     branchId: string | null,
-    routing: RoutingDecisionOutcome | null = null
+    routing: RoutingDecisionOutcome | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const mention = turn.Route === 'Mention' ? this.findAgentMention(mentionResult, turn.AgentId) : null;
     const targetArtifactVersionId = ArtifactVersionForTurn(routing, turn.AgentId);
@@ -2835,7 +2854,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (mention) {
       await this.invokeAgentDirectly(userMessage, mention, userMessage.ConversationID, branchId);
     } else if (isManagerTurn) {
-      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint);
+      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint, isFirstMessage);
     } else {
       // Pinned and host defaults keep their direct call even when they name the manager, as before.
       await this.handleAgentContinuity(userMessage, turn.AgentId, branchId, targetArtifactVersionId);
@@ -2911,10 +2930,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     messageDetail: MJConversationDetailEntity,
     mentionResult: MentionParseResult,
     branchId: string | null,
-    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null
+    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const manager = this.ConverationManagerAgent;
-    const managerPreset = manager?.ID && messageDetail.ConversationID
+    // An empty window alone proves nothing. The saved ordinal confirms no earlier message
+    // can pin a preset, and the fresh-send flag excludes reruns of an old first row.
+    const unmentionedFirst = isFirstMessage && messageDetail.Sequence === 1 && !branchId && !messageDetail.ParentID
+      && !mentionResult.mentions.length && !messageDetail.Message?.includes('@');
+    const managerPreset = !unmentionedFirst && manager?.ID && messageDetail.ConversationID
       ? await this.agentService.FindConfigurationPresetForAgent(messageDetail.ConversationID, manager.ID, branchId)
       : undefined;
     if (manager?.ID && managerPreset) {

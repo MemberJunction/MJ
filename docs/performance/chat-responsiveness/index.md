@@ -4,6 +4,14 @@
 
 **The new chat UI showed a pending message in 13 ms at the median, down from 787 ms.** A controlled test added 600 ms to every write. With the change, a sender can see what is being saved, recover from a rejection and tell when an agent is working. Median confirmation still took 764 ms.
 
+## Inline delivery and the first Sage turn
+
+[Read the live timing analysis](sage-trace.md) · [Download nine real turns](sage-timings.csv)
+
+The first 40 sends below measured the earlier delivery UI at commit `7781f8419a`. The follow-up places the pending text at its transcript position, with a dotted outline until confirmation. A known responder appears immediately below the text. In the revised browser checks, the user text stayed at the same x/y position through confirmation in Explorer at 1400 and 390 CSS pixels. One held save and one agent run produced no duplicate user or agent rows. A plain General post had no agent preview and launched no run. The Collaboration host at 390 px left the chat pane with zero usable height for both pending and saved rows. That host layout needs separate work.
+
+The first new Sage chat on a cold SQL restore took 13.71 seconds to answer in one trace. In the revised client, the two waits between the three requests totaled 43 and 58 ms. SQL and discovery remain material costs. The busiest revised run still took 15.92 seconds to answer.
+
 ## What caused the silence
 
 The composer cleared immediately. The shared message input resolved the branch, created a detail using the entity API, saved it and processed files before it notified the transcript. A brand-new conversation also needed a parent record and a timer before its first automatic send. In the initial local trace, the first message appeared after 3,185 ms in Explorer and 2,152 ms in an embedded space. The next sends took 682 ms and 673 ms respectively. These four exploratory observations had no added delay. They do not isolate cold engine initialization. The embedded write began immediately.
@@ -53,4 +61,4 @@ The first baseline block ran under higher machine load. The second baseline bloc
 
 The shared package is `@memberjunction/ng-conversations`. No database migration, GraphQL schema change, cache policy or host-specific option is required. Builds must include the updated package. Recovery state lives in the mounted chat area. Reloading the whole browser discards that local state. A lost response after an ambiguous server commit is outside the tested rejection case. Verify history before manually resending a message whose commit is uncertain.
 
-The package build, test type check, 3,642 tests in 270 files, source guards, standards, UI checks and patch changeset passed. See [the pull request](https://github.com/MemberJunction/MJ/pull/7744) for the current repository-wide deterministic and live-model results. To roll back the UX change, deploy the preceding client package and rebuild the consuming host.
+The initial revision passed the package build, test type check, 3,642 tests in 270 files, source guards, standards, UI checks and patch changeset. See [the pull request](https://github.com/MemberJunction/MJ/pull/7744) for the revised package tests and repository-wide deterministic and live-model results. To roll back the UX change, deploy the preceding client package and rebuild the consuming host.

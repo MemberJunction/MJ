@@ -114,6 +114,39 @@ describe('Chat send feedback', () => {
     expect(files).toHaveBeenCalledExactlyOnceWith(saved.ID, turn.ConversationID);
   });
 
+  it('replaces the setup row only when the matching reply arrives', async () => {
+    const { component } = harness();
+    Object.assign(component, { streamingService: { GetRecentCompletion: vi.fn() } });
+    const preparing: ChatSendProgress = { ...turn, Stage: 'preparing', DetailID: saved.ID, ExpectedAgentID: 'agent' };
+    component.messages = [saved];
+    component.OnSendProgress(preparing);
+    expect(component.ShowSendingText(preparing)).toBe(false);
+    function reply(id: string, parent: string) {
+      return {
+        ...saved,
+        ID: id, ParentID: parent, Role: 'AI', AgentID: 'agent', Status: 'In-Progress',
+      } as MJConversationDetailEntity;
+    }
+    await component.OnMessageSent(reply('other', 'different-row'));
+    expect(component.SendFeedback).toEqual([preparing]);
+    await component.OnMessageSent(reply('response', saved.ID));
+    expect(component.SendFeedback).toEqual([]);
+    expect(component.messages.map(row => row.ID)).toEqual([saved.ID, 'other', 'response']);
+  });
+
+  it('follows an outgoing row once and leaves later manual scrolling alone', () => {
+    const { component } = harness();
+    const viewport = { scrollHeight: 900, scrollTop: 0 };
+    Object.assign(component, { scrollContainer: { nativeElement: viewport } });
+    component.OnSendProgress(turn);
+    component.ngAfterViewChecked();
+    expect(viewport.scrollTop).toBe(900);
+    viewport.scrollTop = 200;
+    component.OnSendProgress({ ...turn, Stage: 'uploading', DetailID: saved.ID });
+    component.ngAfterViewChecked();
+    expect(viewport.scrollTop).toBe(200);
+  });
+
   it('hides a provisional duplicate during upload, then refreshes the newly saved files', async () => {
     const { component, files } = harness();
     const upload: ChatSendProgress = { ...turn, Stage: 'uploading', DetailID: saved.ID, Attachments: [file] };

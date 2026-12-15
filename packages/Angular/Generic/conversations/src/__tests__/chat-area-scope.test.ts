@@ -258,6 +258,38 @@ describe('ConversationChatAreaComponent conversation scope', () => {
   });
 
   describe('agent-run poll', () => {
+    it.each([
+      ['the matching initial handoff', 'CONV-1', 'USER-1', false, true],
+      ['a different target', 'CONV-2', 'USER-1', false, false],
+      ['a different user', 'CONV-1', 'USER-2', false, false],
+      ['an existing transcript', 'CONV-1', 'USER-1', true, false],
+    ] as const)('only skips history reads once for a new conversation – %s', async (_, createdID, userID, cached, fast) => {
+      const h = createHarness(null);
+      const load = vi.fn().mockResolvedValue(undefined);
+      const restore = vi.fn().mockResolvedValue(undefined);
+      const reset = vi.fn();
+      Object.assign(h.component, {
+        firstTurn: { Stage: 'sending', ConversationID: createdID, UserID: userID },
+        freshlyCreatedId: createdID,
+        messageInputMetadataCache: new Map(),
+        messages: [],
+        engine: { HasCachedDetails: () => cached },
+        resetConversationScopedViewState: vi.fn(),
+        windowStore: { Reset: reset },
+        applyWindowSnapshot: vi.fn(),
+        loadMessages: load,
+        restoreActiveTasks: restore,
+      });
+      await call(h, 'onConversationChanged', 'CONV-1');
+      expect(load).toHaveBeenCalledTimes(fast ? 0 : 1);
+      expect(restore).toHaveBeenCalledTimes(fast ? 0 : 1);
+      expect(reset).toHaveBeenCalledTimes(fast ? 1 : 0);
+      if (fast) expect(reset).toHaveBeenCalledWith('CONV-1');
+      expect(h.agentState.startPolling).toHaveBeenCalledTimes(1);
+      await call(h, 'onConversationChanged', 'CONV-1');
+      expect(load).toHaveBeenCalledTimes(fast ? 1 : 2);
+    });
+
     it('starts the poll with the scope of the current branch on open', async () => {
       const h = createHarness('BRANCH-B');
       h.open['conversationLoadToken'] = 0;

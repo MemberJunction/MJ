@@ -32,7 +32,7 @@ import { MJAIAgentRunSchema, MJAIAgentSchema, MJConversationDetailEntity, MJConv
 import type { RunDecisionParams, RunDecisionResult } from '@memberjunction/graphql-dataprovider';
 
 import { MessageInputComponent } from '../lib/components/message/message-input.component';
-import type { ChatSendProgress } from '../lib/components/message/send-progress';
+import { ExpectedAgentID, type ChatSendProgress } from '../lib/components/message/send-progress';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
 import type { BeforeAgentTurnEventArgs } from '../lib/events/chat-events';
 import type { AgentTurnHandler } from '../lib/models/agent-turn.model';
@@ -187,6 +187,7 @@ interface Harness {
     runDecision: Mock<ConversationAgentService['RunDecision']>;
     findArtifacts: Mock<ConversationAgentService['FindAgentArtifacts']>;
     findVersion: Mock<ConversationAgentService['FindArtifactVersionById']>;
+    findPreset: Mock<ConversationAgentService['FindConfigurationPresetForAgent']>;
     processMessage: Mock<ConversationAgentService['ProcessMessage']>;
     invokeSubAgent: Mock<ConversationAgentService['invokeSubAgent']>;
     set(values: Partial<MessageInputComponent>): void;
@@ -200,6 +201,7 @@ function buildHarness(): Harness {
     const findVersion = vi.fn<ConversationAgentService['FindArtifactVersionById']>(async versionId => ({
         artifactId: 'artifact-1', versionId, versionNumber: 1, payload: { title: 'Press kit' },
     }));
+    const findPreset = vi.fn<ConversationAgentService['FindConfigurationPresetForAgent']>(async () => undefined);
     const processMessage = vi.fn<ConversationAgentService['ProcessMessage']>(async () => chatResult('run-manager'));
     const invokeSubAgent = vi.fn<ConversationAgentService['invokeSubAgent']>(async () => chatResult('run-agent'));
 
@@ -210,7 +212,7 @@ function buildHarness(): Harness {
             FindArtifactVersionById: findVersion,
             ProcessMessage: processMessage,
             invokeSubAgent,
-            FindConfigurationPresetForAgent: vi.fn<ConversationAgentService['FindConfigurationPresetForAgent']>(async () => undefined),
+            FindConfigurationPresetForAgent: findPreset,
             FindLatestAgentOutputVersion: vi.fn<ConversationAgentService['FindLatestAgentOutputVersion']>(async () => null),
         },
         dataCache: {
@@ -239,7 +241,7 @@ function buildHarness(): Harness {
     component.BeforeAgentTurn.subscribe(e => before.push(e));
 
     return {
-        component, before, runDecision, findArtifacts, findVersion, processMessage, invokeSubAgent,
+        component, before, runDecision, findArtifacts, findVersion, findPreset, processMessage, invokeSubAgent,
         set: values => Object.assign(component, values),
         // routeMessage is private; element access reaches it with its real signature.
         route: (message, mentions = NO_MENTIONS) => component['routeMessage'](message, mentions, false),
@@ -326,6 +328,90 @@ describe('MessageInputComponent — decision routing', () => {
             h.component.MessageSent.subscribe(row => transcript.push(row.ID));
         });
 
+        it('previews only an allowed first responder before a conversation exists', () => {
+            const options = {
+                Text: 'hello', ReplyMode: 'Always' as const, AllowedAgentIDs: null,
+                HostDefaultAgentId: WRITER.ID, ConversationManagerAgentId: MANAGER.ID,
+            };
+            expect(ExpectedAgentID(options)).toBe(WRITER.ID);
+            expect(ExpectedAgentID({ ...options, HostDefaultAgentId: null })).toBe(MANAGER.ID);
+            expect(ExpectedAgentID({ ...options, AllowedAgentIDs: [] })).toBeUndefined();
+            expect(ExpectedAgentID({ ...options, ReplyMode: 'MentionOnly' })).toBeUndefined();
+            expect(ExpectedAgentID({ ...options, Text: '@Research hello', ReplyMode: 'MentionOnly' })).toBe(RESEARCH.ID);
+            expect(ExpectedAgentID({ ...options, Text: '@{"type":"user","id":"person","name":"Lee"} hello' })).toBeUndefined();
+        });
+
+        it('previews a pinned agent immediately without dispatching a turn or a routing decision', async () => {
+            h.set({ ConversationHistory: [], ConversationDefaultAgentId: WRITER.ID, DefaultAgentId: RESEARCH.ID });
+            const send = h.component.OnTextSubmitted('hello');
+            expect(progress[0].ExpectedAgentID).toBe(WRITER.ID);
+            expect(h.before).toHaveLength(0);
+            expect(h.runDecision).not.toHaveBeenCalled();
+            await send;
+            expect(h.before).toHaveLength(1);
+        });
+
+        it('previews the allowed mention in a mention-only chat', async () => {
+            h.set({ AgentReplyMode: 'MentionOnly', AllowedAgentIDs: [RESEARCH.ID] });
+            Object.assign(h.component, { parseMentionsFromMessage: () => mentionsOf(WRITER, RESEARCH) });
+            const send = h.component.OnTextSubmitted('@Writer @Research');
+            expect(progress[0].ExpectedAgentID).toBe(RESEARCH.ID);
+            await send;
+            expect(h.runDecision).not.toHaveBeenCalled();
+        });
+
+        it('keeps the manager preview through the first saved message until the reply placeholder', async () => {
+            h.set({ ConversationHistory: [] });
+            vi.spyOn(MJConversationDetailEntity.prototype, 'Sequence', 'get').mockReturnValue(1);
+            await h.component.OnTextSubmitted('first');
+            expect(transcript.slice(0, 5)).toEqual(['sending', 'saved', 'row-1', 'preparing', 'row-2']);
+            expect(stages()).toEqual(['sending', 'saved', 'preparing', 'settled']);
+            expect(progress.slice(0, 3).map(p => p.ExpectedAgentID)).toEqual([MANAGER.ID, MANAGER.ID, MANAGER.ID]);
+            expect(progress[2].DetailID).toBe('row-1');
+            expect(h.findPreset).not.toHaveBeenCalled();
+            expect(h.processMessage).toHaveBeenCalledOnce();
+        });
+
+        it.each([[0, 'unknown'], [2, 'later'], [1, '@legacy']] as const)(
+            'checks for a pinned preset when sequence %i or text %s leaves room for one', async (sequence, text) => {
+                h.set({ ConversationHistory: [] });
+                vi.spyOn(MJConversationDetailEntity.prototype, 'Sequence', 'get').mockReturnValue(sequence);
+                await h.component.OnTextSubmitted(text);
+                expect(h.findPreset).toHaveBeenCalledOnce();
+            }
+        );
+
+        it('checks for a pinned preset on a rerun of the original first message', async () => {
+            h.set({ ConversationHistory: [] });
+            vi.spyOn(MJConversationDetailEntity.prototype, 'Sequence', 'get').mockReturnValue(1);
+            await h.route(userMessage('first'));
+            expect(h.findPreset).toHaveBeenCalledOnce();
+        });
+
+        it('announces the final redirected responder and settles if preparation fails', async () => {
+            h.set({ ConversationHistory: [] });
+            h.component.BeforeAgentTurn.subscribe(e => { e.RedirectAgentId = RESEARCH.ID; });
+            Object.assign(h.component, { runAgentTurn: async () => { throw new Error('preparation failed'); } });
+            await h.component.OnTextSubmitted('first');
+            expect(stages()).toEqual(['sending', 'saved', 'preparing', 'settled']);
+            expect(progress[2]).toMatchObject({ ExpectedAgentID: RESEARCH.ID, DetailID: 'row-1' });
+        });
+
+        it('does not announce a responder after a host declines the turn', async () => {
+            h.set({ ConversationHistory: [] });
+            h.component.BeforeAgentTurn.subscribe(e => { e.Cancel = true; });
+            await h.component.OnTextSubmitted('first');
+            expect(stages()).toEqual(['sending', 'saved', 'settled']);
+            expect(h.processMessage).not.toHaveBeenCalled();
+        });
+
+        it('leaves the preview to a host handler even on a known first turn', async () => {
+            h.set({ ConversationHistory: [], AgentTurnHandler: async () => ({ Success: true }) });
+            await h.component.OnTextSubmitted('first');
+            expect(stages()).toEqual(['sending', 'saved', 'settled']);
+            expect(progress.every(p => !p.ExpectedAgentID)).toBe(true);
+        });
+
         it('reports synchronously, hands off the saved ID before MessageSent and settles before the agent finishes', async () => {
             let finish = () => {};
             const gate = new Promise<void>(resolve => { finish = resolve; });
@@ -340,6 +426,7 @@ describe('MessageInputComponent — decision routing', () => {
             const send = h.component.OnTextSubmitted('  hello  ');
             expect(stages()).toEqual(['sending']);
             expect(progress[0]).toMatchObject({ ConversationID: 'conv-1', Text: 'hello', UserID: 'user-1' });
+            expect(progress[0].ExpectedAgentID).toBeUndefined();
             await running;
             expect(stages()).toEqual(['sending', 'saved', 'routing', 'settled']);
             expect(transcript.slice(0, 3)).toEqual(['sending', 'saved', 'row-1']);
@@ -353,6 +440,7 @@ describe('MessageInputComponent — decision routing', () => {
         it('does not suggest a decision for a human-only send or a declined fork', async () => {
             h.set({ AgentReplyMode: 'MentionOnly', EnableDecisionRouting: false, MessageText: 'hello' });
             await h.component.OnSend();
+            expect(progress[0].ExpectedAgentID).toBeUndefined();
             expect(stages()).toEqual(['sending', 'saved', 'settled']);
             h.set({ ResolveTargetBranch: async () => undefined });
             await h.component.SendMessageWithText('next');
