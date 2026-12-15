@@ -141,6 +141,24 @@ describe('vwSQLColumnsAndEntityFields — generated columns report no default (#
     });
 });
 
+describe('spUpdateExistingEntityFieldsFromSchema — generated columns keep syncing type and nullability', () => {
+    const body = section('-- 3. spUpdateExistingEntityFieldsFromSchema');
+
+    it('detects type/length/precision/scale/nullability changes for generated columns (not frozen with view-only virtual fields)', () => {
+        expect(body).toContain('OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (');
+        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type"`);
+        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END`);
+    });
+
+    it('updates Type/Length/Precision/Scale/AllowsNull for generated columns while keeping view-only virtual fields frozen', () => {
+        expect(body).toContain('"Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END');
+        expect(body).toContain('"Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END');
+        expect(body).toContain('"Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END');
+        expect(body).toContain('"Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END');
+        expect(body).toContain('"AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END');
+    });
+});
+
 describe('the DDL is a valid TypeScript template literal and a valid schema substitution', () => {
     it('contains no backtick, which would terminate the String.raw template', () => {
         expect(ddl).not.toContain('`');
