@@ -25,6 +25,9 @@ export * from './core/AnalysisOrchestrator.js';
 // Generators
 export * from './generators/index.js';
 
+// Step 9 v2 General Quotient-Graph Canon Compiler
+export * from './canon-compiler/index.js';
+
 // Utilities
 export * from './utils/index.js';
 
