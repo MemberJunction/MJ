@@ -180,6 +180,8 @@ export interface IngestEngagementEventInput {
 
 /** Normalized, JSON-serializable engagement event carried inside `engagement.ingest` WorkQueue messages. */
 export interface NormalizedEngagementEventItem {
+    /** Deterministic RFC 4122 UUID assigned at normalization time for idempotent WorkQueue persistence. */
+    EventID?: string;
     EventType: EngagementEventType;
     Channel: EngagementChannel;
     VisitorID: string | null;
@@ -234,9 +236,20 @@ export interface EnqueueEngagementBatchResult {
 /** Outcome summary returned by {@link EngagementEventService.ProcessIngestBatch}. */
 export interface EngagementBatchProcessResult {
     PersistedCount: number;
+    DuplicateSkippedCount: number;
     SkippedConsentOrErasedCount: number;
+    PermanentErrorCount: number;
+    TransientErrorCount: number;
     ErrorCount: number;
     PersistedEventIDs: string[];
+    SettledIndexes: number[];
+    RetryableIndexes: number[];
+}
+
+/** Optional per-batch tracking inputs for idempotent {@link EngagementEventService.ProcessIngestBatch} execution. */
+export interface ProcessIngestBatchOptions {
+    BatchID?: string;
+    SkipIndexes?: ReadonlySet<number>;
 }
 
 /** Configuration options for {@link EngagementEventService.Configure}. */
@@ -381,17 +394,105 @@ function serializeProperties(properties: Record<string, unknown> | string | null
     }
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const DUPLICATE_KEY_ERROR_PATTERN =
+    /duplicate key|primary key constraint|unique constraint|unique index|pk_engagementevent|\b2627\b|\b2601\b|\b23505\b/i;
+
+const PERMANENT_PERSISTENCE_ERROR_PATTERN =
+    /uniqueidentifier|invalid input syntax for type uuid|conversion failed|check constraint|foreign key constraint|violates foreign key|violates check constraint|not-null constraint|cannot insert the value null|string or binary data would be truncated|value too long|validation failed|\b8169\b|\b547\b|\b515\b|\b8152\b|\b2628\b|\b22p02\b|\b22001\b|\b23502\b|\b23503\b|\b23514\b/i;
+
+const PERMANENT_ERROR_CODES: ReadonlySet<string> = new Set([
+    '22P02',
+    '22001',
+    '23502',
+    '23503',
+    '23514',
+    '8169',
+    '245',
+    '547',
+    '515',
+    '8152',
+    '2628',
+]);
+
+/** Returns the trimmed UUID string when `value` matches canonical UUID format, otherwise `null`. */
+export function NormalizeUuidOrNull(value: string | null | undefined): string | null {
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const trimmed = value.trim();
+    return UUID_REGEX.test(trimmed) ? trimmed : null;
+}
+
 function resolvePair(
     entityID: string | null | undefined,
     recordID: string | null | undefined,
 ): { EntityID: string | null; RecordID: string | null } {
-    const cleanEntity = typeof entityID === 'string' && entityID.trim() ? entityID.trim() : null;
+    const cleanEntity = NormalizeUuidOrNull(entityID);
     const cleanRecord = typeof recordID === 'string' && recordID.trim() ? recordID.trim() : null;
     if (cleanEntity && cleanRecord) {
         return { EntityID: cleanEntity, RecordID: cleanRecord };
     }
     return { EntityID: null, RecordID: null };
 }
+
+function deriveDeterministicEventID(
+    event: NormalizedEngagementEventItem,
+    batchID: string | undefined,
+    index: number,
+): string {
+    const existing = NormalizeUuidOrNull(event.EventID);
+    if (existing) {
+        return existing;
+    }
+    const seed = [
+        batchID ?? '',
+        String(index),
+        event.EventType,
+        event.Channel,
+        event.VisitorKeyHash ?? event.VisitorID ?? '',
+        event.OccurredAt,
+        event.PageURL ?? '',
+    ].join('|');
+    const digest = crypto.createHash('sha256').update(seed, 'utf8').digest();
+    digest[6] = (digest[6] & 0x0f) | 0x50;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    const hex = digest.subarray(0, 16).toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+function extractErrorDetails(err: unknown): { Message: string; Code: string } {
+    if (err instanceof Error) {
+        const coded = err as Error & { code?: unknown; number?: unknown };
+        const code = coded.code != null
+            ? String(coded.code)
+            : coded.number != null
+                ? String(coded.number)
+                : '';
+        return { Message: err.message, Code: code };
+    }
+    return { Message: String(err), Code: '' };
+}
+
+function isDuplicateKeyError(message: string, code: string = ''): boolean {
+    return (
+        code === '23505' ||
+        code === '2627' ||
+        code === '2601' ||
+        DUPLICATE_KEY_ERROR_PATTERN.test(message)
+    );
+}
+
+function isPermanentEventError(message: string, code: string = ''): boolean {
+    return PERMANENT_ERROR_CODES.has(code.toUpperCase()) || PERMANENT_PERSISTENCE_ERROR_PATTERN.test(message);
+}
+
+type SingleEventPersistOutcome =
+    | { Status: 'persisted'; EventID: string }
+    | { Status: 'duplicate'; EventID: string }
+    | { Status: 'permanent_error'; Message: string }
+    | { Status: 'transient_error'; Message: string };
 
 function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunViewProvider {
     return (
@@ -739,12 +840,24 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         events: ReadonlyArray<NormalizedEngagementEventItem>,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        options?: ProcessIngestBatchOptions,
     ): Promise<EngagementBatchProcessResult> {
         if (events.length === 0) {
-            return { PersistedCount: 0, SkippedConsentOrErasedCount: 0, ErrorCount: 0, PersistedEventIDs: [] };
+            return {
+                PersistedCount: 0,
+                DuplicateSkippedCount: 0,
+                SkippedConsentOrErasedCount: 0,
+                PermanentErrorCount: 0,
+                TransientErrorCount: 0,
+                ErrorCount: 0,
+                PersistedEventIDs: [],
+                SettledIndexes: [],
+                RetryableIndexes: [],
+            };
         }
 
         const visitorHashes = events
+            .filter((_, idx) => !options?.SkipIndexes?.has(idx))
             .map((e) => e.VisitorKeyHash)
             .filter((h): h is string => Boolean(h && IsValidVisitorKeyHash(h)));
         const visitorsByHash = await CoreVisitorService.Instance.FindVisitorsByHashes(
@@ -759,11 +872,21 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         );
 
         let persistedCount = 0;
+        let duplicateSkippedCount = 0;
         let skippedConsentOrErasedCount = 0;
-        let errorCount = 0;
+        let permanentErrorCount = 0;
+        let transientErrorCount = 0;
         const persistedEventIDs: string[] = [];
+        const settledIndexes: number[] = [];
+        const retryableIndexes: number[] = [];
 
-        for (const event of events) {
+        for (let i = 0; i < events.length; i++) {
+            if (options?.SkipIndexes?.has(i)) {
+                duplicateSkippedCount++;
+                settledIndexes.push(i);
+                continue;
+            }
+            const event = events[i];
             try {
                 const resolution = await this.resolveVisitorForEvent(
                     event,
@@ -774,30 +897,56 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 );
                 if (!resolution.Allowed) {
                     skippedConsentOrErasedCount++;
+                    settledIndexes.push(i);
                     continue;
                 }
-                const savedID = await this.persistSingleEvent(event, resolution.VisitorID, contextUser, provider);
-                if (savedID) {
+                const eventID = deriveDeterministicEventID(event, options?.BatchID, i);
+                const persistOutcome = await this.persistSingleEvent(
+                    event,
+                    eventID,
+                    resolution.VisitorID,
+                    contextUser,
+                    provider,
+                );
+                if (persistOutcome.Status === 'persisted') {
                     persistedCount++;
-                    persistedEventIDs.push(savedID);
+                    persistedEventIDs.push(persistOutcome.EventID);
+                    settledIndexes.push(i);
+                } else if (persistOutcome.Status === 'duplicate') {
+                    duplicateSkippedCount++;
+                    settledIndexes.push(i);
+                } else if (persistOutcome.Status === 'permanent_error') {
+                    permanentErrorCount++;
+                    settledIndexes.push(i);
                 } else {
-                    errorCount++;
+                    transientErrorCount++;
+                    retryableIndexes.push(i);
                 }
             } catch (err) {
-                errorCount++;
+                const details = extractErrorDetails(err);
                 LogError(
-                    `[EngagementEventService] Failed processing engagement event '${event.EventType}': ${
-                        err instanceof Error ? err.message : String(err)
-                    }`,
+                    `[EngagementEventService] Failed processing engagement event '${event.EventType}': ${details.Message}`,
                 );
+                if (isPermanentEventError(details.Message, details.Code)) {
+                    permanentErrorCount++;
+                    settledIndexes.push(i);
+                } else {
+                    transientErrorCount++;
+                    retryableIndexes.push(i);
+                }
             }
         }
 
         return {
             PersistedCount: persistedCount,
+            DuplicateSkippedCount: duplicateSkippedCount,
             SkippedConsentOrErasedCount: skippedConsentOrErasedCount,
-            ErrorCount: errorCount,
+            PermanentErrorCount: permanentErrorCount,
+            TransientErrorCount: transientErrorCount,
+            ErrorCount: permanentErrorCount + transientErrorCount,
             PersistedEventIDs: persistedEventIDs,
+            SettledIndexes: settledIndexes,
+            RetryableIndexes: retryableIndexes,
         };
     }
 
@@ -921,16 +1070,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             : occurredAtDate.toISOString();
 
         return {
+            EventID: crypto.randomUUID(),
             EventType: input.EventType,
             Channel: channel,
-            VisitorID: truncateString(input.VisitorID, MAX_SESSION_ID_LENGTH),
+            VisitorID: NormalizeUuidOrNull(input.VisitorID),
             VisitorKeyHash: visitorKeyHash,
             PrincipalEntityID: principalPair.EntityID,
             PrincipalRecordID: principalPair.RecordID,
             SourceEntityID: sourcePair.EntityID,
             SourceRecordID: sourcePair.RecordID,
-            SplitTestID: truncateString(input.SplitTestID, MAX_SESSION_ID_LENGTH),
-            SplitTestVariantID: truncateString(input.SplitTestVariantID, MAX_SESSION_ID_LENGTH),
+            SplitTestID: NormalizeUuidOrNull(input.SplitTestID),
+            SplitTestVariantID: NormalizeUuidOrNull(input.SplitTestVariantID),
             CampaignCode: truncateString(input.CampaignCode, MAX_CAMPAIGN_CODE_LENGTH),
             UTMSource: truncateString(input.UTMSource, MAX_UTM_SHORT_LENGTH),
             UTMMedium: truncateString(input.UTMMedium, MAX_UTM_SHORT_LENGTH),
@@ -1051,15 +1201,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
 
     private async persistSingleEvent(
         event: NormalizedEngagementEventItem,
+        eventID: string,
         resolvedVisitorID: string | null,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-    ): Promise<string | null> {
+    ): Promise<SingleEventPersistOutcome> {
         const entity = await provider.GetEntityObject<MJEngagementEventEntity>(
             ENGAGEMENT_EVENTS_ENTITY,
             contextUser,
         );
         entity.NewRecord();
+        entity.ID = eventID;
         entity.VisitorID = resolvedVisitorID;
         entity.PrincipalEntityID = event.PrincipalEntityID;
         entity.PrincipalRecordID = event.PrincipalRecordID;
@@ -1092,30 +1244,46 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 if (!validation.Success) {
                     const details = validation.Errors.map((e) => e.Message).join('; ') || 'validation failed';
                     LogError(`[EngagementEventService] Validation failed for EngagementEvent '${event.EventType}': ${details}`);
-                    return null;
+                    return { Status: 'permanent_error', Message: details };
                 }
             }
-            return this.insertEngagementEventDirect(entity, provider, contextUser);
+            return this.insertEngagementEventDirect(entity, eventID, provider, contextUser);
         }
 
-        const saved = await entity.Save();
-        if (!saved) {
-            LogError(
-                `[EngagementEventService] Failed to save EngagementEvent '${event.EventType}': ${
-                    entity.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`,
-            );
-            return null;
+        try {
+            const saved = await entity.Save();
+            if (saved) {
+                return { Status: 'persisted', EventID: entity.ID?.trim() || eventID };
+            }
+            const message = entity.LatestResult?.CompleteMessage ?? 'unknown error';
+            if (isDuplicateKeyError(message)) {
+                return { Status: 'duplicate', EventID: eventID };
+            }
+            LogError(`[EngagementEventService] Failed to save EngagementEvent '${event.EventType}': ${message}`);
+            if (isPermanentEventError(message)) {
+                return { Status: 'permanent_error', Message: message };
+            }
+            return { Status: 'transient_error', Message: message };
+        } catch (err) {
+            const details = extractErrorDetails(err);
+            if (isDuplicateKeyError(details.Message, details.Code)) {
+                return { Status: 'duplicate', EventID: eventID };
+            }
+            LogError(`[EngagementEventService] Failed to save EngagementEvent '${event.EventType}': ${details.Message}`);
+            if (isPermanentEventError(details.Message, details.Code)) {
+                return { Status: 'permanent_error', Message: details.Message };
+            }
+            return { Status: 'transient_error', Message: details.Message };
         }
-        return entity.ID;
     }
 
     private async insertEngagementEventDirect(
         entity: MJEngagementEventEntity,
+        eventID: string,
         provider: IMetadataProvider & DirectSqlInsertProvider,
         contextUser: UserInfo,
-    ): Promise<string | null> {
-        const recordId = entity.ID?.trim() || crypto.randomUUID();
+    ): Promise<SingleEventPersistOutcome> {
+        const recordId = NormalizeUuidOrNull(eventID) ?? entity.ID?.trim() ?? crypto.randomUUID();
         const schema = entity.EntityInfo?.SchemaName || provider.ConfigData?.MJCoreSchemaName || '__mj';
         const baseTable = entity.EntityInfo?.BaseTable || 'EngagementEvent';
         const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
@@ -1150,8 +1318,20 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         const params = columns.map(([, value]) => value);
         const sql = `INSERT INTO ${tableRef} (${colSql}) VALUES (${placeholders})`;
 
-        await provider.ExecuteSQL(sql, params, { isMutation: true }, contextUser);
-        return recordId;
+        try {
+            await provider.ExecuteSQL(sql, params, { isMutation: true }, contextUser);
+            return { Status: 'persisted', EventID: recordId };
+        } catch (err) {
+            const details = extractErrorDetails(err);
+            if (isDuplicateKeyError(details.Message, details.Code)) {
+                return { Status: 'duplicate', EventID: recordId };
+            }
+            LogError(`[EngagementEventService] Direct insert failed for EngagementEvent '${entity.EventType}': ${details.Message}`);
+            if (isPermanentEventError(details.Message, details.Code)) {
+                return { Status: 'permanent_error', Message: details.Message };
+            }
+            return { Status: 'transient_error', Message: details.Message };
+        }
     }
 
     private async loadJurisdictionCodesForVisitors(
@@ -1257,6 +1437,11 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
  */
 @RegisterClass(BaseWorkHandler, ENGAGEMENT_INGEST_HANDLER_KEY)
 export class EngagementIngestWorkHandler extends BaseWorkHandler<EngagementIngestWorkPayload & WorkJson> {
+    /** 15-minute TTL for per-batch settled-index tracking, exceeding WorkQueue retry backoff windows without an arbitrary count cap. */
+    private static readonly BATCH_SETTLED_TTL_MS = 15 * 60 * 1000;
+
+    private readonly settledIndexesByBatch = new Map<string, { Indexes: Set<number>; UpdatedAtMs: number }>();
+
     public async Handle(
         message: WorkMessage<EngagementIngestWorkPayload & WorkJson>,
         context: WorkContext,
@@ -1268,16 +1453,53 @@ export class EngagementIngestWorkHandler extends BaseWorkHandler<EngagementInges
         if (payload.Events.length === 0) {
             return Outcome.Complete();
         }
+
+        const nowMs = Date.now();
+        this.pruneExpiredBatchTracking(nowMs);
+        const batchKey = `${message.MessageID ?? ''}::${payload.BatchID ?? ''}`;
+        const existingEntry = this.settledIndexesByBatch.get(batchKey);
+        const settledIndexes = existingEntry?.Indexes ?? new Set<number>();
+
         const result = await EngagementEventService.Instance.ProcessIngestBatch(
             payload.Events,
             this.ContextUser,
             this.Provider,
+            {
+                BatchID: payload.BatchID,
+                SkipIndexes: settledIndexes,
+            },
         );
-        if (result.ErrorCount > 0) {
-            const reason = `${result.ErrorCount} engagement event(s) failed to persist in batch ${payload.BatchID ?? 'unknown'}`;
+
+        for (const idx of result.SettledIndexes) {
+            settledIndexes.add(idx);
+        }
+        this.settledIndexesByBatch.set(batchKey, { Indexes: settledIndexes, UpdatedAtMs: nowMs });
+
+        if (result.TransientErrorCount > 0) {
+            const reason = `${result.TransientErrorCount} engagement event(s) transiently failed in batch ${payload.BatchID ?? 'unknown'}`;
             context.Log.Warn(reason);
             return Outcome.Retry(reason);
         }
+        if (result.PermanentErrorCount > 0) {
+            const reason = `${result.PermanentErrorCount} engagement event(s) permanently failed validation/persistence in batch ${payload.BatchID ?? 'unknown'}`;
+            context.Log.Error(reason);
+            if (
+                result.PersistedCount === 0 &&
+                result.DuplicateSkippedCount === 0 &&
+                result.SkippedConsentOrErasedCount === 0
+            ) {
+                return Outcome.DeadLetter(reason);
+            }
+        }
         return Outcome.Complete();
+    }
+
+    private pruneExpiredBatchTracking(nowMs: number): void {
+        const cutoff = nowMs - EngagementIngestWorkHandler.BATCH_SETTLED_TTL_MS;
+        for (const [key, entry] of this.settledIndexesByBatch.entries()) {
+            if (entry.UpdatedAtMs < cutoff) {
+                this.settledIndexesByBatch.delete(key);
+            }
+        }
     }
 }

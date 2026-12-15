@@ -21,6 +21,7 @@ import {
     ExtractReferrerHost,
     SanitizePageURL,
     type EngagementIngestWorkPayload,
+    type NormalizedEngagementEventItem,
 } from '../../visitors/EngagementEventService.js';
 
 interface MemoryRow {
@@ -753,5 +754,290 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(pgResult.ErrorCount).toBe(0);
         expect(pgResult.PersistedCount).toBe(1);
         expect(pgExecuteSQL).toHaveBeenCalledTimes(1);
+    });
+
+    it('retrying a partially failed batch must not duplicate already-persisted events', async () => {
+        const makeNormalized = (
+            overrides: Partial<NormalizedEngagementEventItem> = {},
+        ): NormalizedEngagementEventItem => ({
+            EventType: 'Page View',
+            Channel: 'Web',
+            VisitorID: null,
+            VisitorKeyHash: null,
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            SourceEntityID: null,
+            SourceRecordID: null,
+            SplitTestID: null,
+            SplitTestVariantID: null,
+            CampaignCode: null,
+            UTMSource: null,
+            UTMMedium: null,
+            UTMCampaign: null,
+            UTMTerm: null,
+            UTMContent: null,
+            ClickID: null,
+            ReferrerHost: null,
+            PageURL: null,
+            SessionID: null,
+            IsMachineEvent: false,
+            Properties: null,
+            OccurredAt: new Date().toISOString(),
+            JurisdictionCode: 'US',
+            GlobalPrivacyControl: false,
+            ...overrides,
+        });
+
+        const inserted: string[] = [];
+        const provider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            async GetEntityObject<T>(): Promise<T> {
+                const entity: Record<string, unknown> = {
+                    ID: '',
+                    SplitTestID: null,
+                    EntityInfo: { AllowCreateAPI: true },
+                    LatestResult: { CompleteMessage: 'uniqueidentifier conversion failed' },
+                    NewRecord(): void {},
+                    async Save(): Promise<boolean> {
+                        if (entity.SplitTestID === 'not-a-uuid') {
+                            return false;
+                        }
+                        const id = typeof entity.ID === 'string' && entity.ID.trim()
+                            ? entity.ID
+                            : crypto.randomUUID();
+                        entity.ID = id;
+                        inserted.push(id);
+                        return true;
+                    },
+                };
+                return entity as T;
+            },
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const handler = new EngagementIngestWorkHandler();
+        handler.BindExecutionContext({
+            ContextUser: { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo,
+            Provider: provider,
+        });
+        const msg: WorkMessage<EngagementIngestWorkPayload & WorkJson> = {
+            MessageID: 'm',
+            TopicName: 'engagement.ingest',
+            PublishedAt: new Date(),
+            Payload: {
+                BatchID: 'b1',
+                EnqueuedAt: new Date().toISOString(),
+                Events: [makeNormalized(), makeNormalized({ SplitTestID: 'not-a-uuid' })],
+            } as EngagementIngestWorkPayload & WorkJson,
+        };
+        const ctx: WorkContext = {
+            MessageID: 'm',
+            DeliveryID: 'd1',
+            SubscriptionName: 'engagement.ingest-worker',
+            Attempt: 1,
+            Signal: new AbortController().signal,
+            Log: { Info: () => undefined, Warn: () => undefined, Error: () => undefined },
+        };
+
+        await handler.Handle(msg, ctx);
+        await handler.Handle(msg, { ...ctx, Attempt: 2 });
+        expect(inserted.length).toBe(1);
+    });
+
+    it('sanitizes invalid UUID fields to null in normalizeEvent and assigns a deterministic EventID', () => {
+        const validUuid = '11111111-2222-3333-4444-555555555555';
+        const badResult = EngagementEventService.Instance.EnqueueEvent({
+            EventType: 'Split Test Expose',
+            Channel: 'Web',
+            VisitorID: 'not-a-uuid',
+            SplitTestID: 'bad-split-test',
+            SplitTestVariantID: 'bad-variant',
+            SourceEntityID: 'bad-entity-id',
+            SourceRecordID: 'rec-1',
+            PrincipalEntityID: 'bad-principal-entity',
+            PrincipalRecordID: 'user-1',
+            BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+        });
+        expect(badResult.Accepted).toBe(true);
+        expect(badResult.NormalizedEvent?.EventID).toMatch(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        );
+        expect(badResult.NormalizedEvent?.VisitorID).toBeNull();
+        expect(badResult.NormalizedEvent?.SplitTestID).toBeNull();
+        expect(badResult.NormalizedEvent?.SplitTestVariantID).toBeNull();
+        expect(badResult.NormalizedEvent?.SourceEntityID).toBeNull();
+        expect(badResult.NormalizedEvent?.SourceRecordID).toBeNull();
+        expect(badResult.NormalizedEvent?.PrincipalEntityID).toBeNull();
+        expect(badResult.NormalizedEvent?.PrincipalRecordID).toBeNull();
+
+        const validResult = EngagementEventService.Instance.EnqueueEvent({
+            EventType: 'Split Test Expose',
+            Channel: 'Web',
+            VisitorID: validUuid,
+            SplitTestID: validUuid,
+            SplitTestVariantID: validUuid,
+            SourceEntityID: validUuid,
+            SourceRecordID: 'page-42',
+            BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+        });
+        expect(validResult.Accepted).toBe(true);
+        expect(validResult.NormalizedEvent?.VisitorID).toBe(validUuid);
+        expect(validResult.NormalizedEvent?.SplitTestID).toBe(validUuid);
+        expect(validResult.NormalizedEvent?.SplitTestVariantID).toBe(validUuid);
+        expect(validResult.NormalizedEvent?.SourceEntityID).toBe(validUuid);
+        expect(validResult.NormalizedEvent?.SourceRecordID).toBe('page-42');
+    });
+
+    it('handles cross-replica duplicate-key inserts idempotently and retries only transient failures without duplicating saved events', async () => {
+        const persistedById = new Map<string, string>();
+        let transientFailureRemaining = 1;
+        const eventsEntityInfo = new EntityInfo({
+            ID: '30000000-0000-0000-0000-000000000002',
+            Name: 'MJ: Engagement Events',
+            SchemaName: '__mj',
+            BaseTable: 'EngagementEvent',
+            AllowCreateAPI: false,
+            EntityFields: [],
+        });
+        const directProvider = {
+            Entities: [eventsEntityInfo],
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            QuoteSchemaAndView: (schema: string, table: string) => `"${schema}"."${table}"`,
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            EntityByName: (name: string) =>
+                name.trim().toLowerCase() === 'mj: engagement events' ? eventsEntityInfo : undefined,
+            async GetEntityObject<T>(): Promise<T> {
+                const state: Record<string, unknown> = { ID: '' };
+                const host: Record<string, unknown> = {
+                    EntityInfo: eventsEntityInfo,
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => undefined,
+                    Validate: () => ({ Success: true, Errors: [] }),
+                    Save: async () => false,
+                };
+                return new Proxy(host, {
+                    get: (target, prop: string) => (prop in target ? target[prop] : state[prop] ?? null),
+                    set: (target, prop: string, value: unknown) => {
+                        if (prop in target) target[prop] = value;
+                        else state[prop] = value;
+                        return true;
+                    },
+                }) as T;
+            },
+            async ExecuteSQL(_sql: string, params?: unknown[]): Promise<Record<string, unknown>[]> {
+                const id = String(params?.[0] ?? '');
+                const pageUrl = String(params?.[18] ?? '');
+                if (pageUrl.includes('flaky') && transientFailureRemaining > 0) {
+                    transientFailureRemaining--;
+                    throw new Error('ETIMEDOUT transient connection reset');
+                }
+                if (persistedById.has(id)) {
+                    const dupErr = Object.assign(
+                        new Error('duplicate key value violates unique constraint "PK_EngagementEvent"'),
+                        { code: '23505' },
+                    );
+                    throw dupErr;
+                }
+                persistedById.set(id, pageUrl);
+                return [];
+            },
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const eventAId = crypto.randomUUID();
+        const eventBId = crypto.randomUUID();
+        const payload: EngagementIngestWorkPayload = {
+            BatchID: 'b-cross-replica',
+            EnqueuedAt: new Date().toISOString(),
+            Events: [
+                {
+                    EventID: eventAId,
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: null,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/ok',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: new Date().toISOString(),
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: false,
+                },
+                {
+                    EventID: eventBId,
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: null,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://example.com/flaky',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: new Date().toISOString(),
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: false,
+                },
+            ],
+        };
+        const user = { ID: '90000000-0000-0000-0000-000000000001', Name: 'System', Email: 'system@memberjunction.org' } as UserInfo;
+        const msg: WorkMessage<EngagementIngestWorkPayload & WorkJson> = {
+            MessageID: 'msg-x-replica',
+            TopicName: 'engagement.ingest',
+            PublishedAt: new Date(),
+            Payload: payload as EngagementIngestWorkPayload & WorkJson,
+        };
+        const ctx: WorkContext = {
+            MessageID: 'msg-x-replica',
+            DeliveryID: 'del-1',
+            SubscriptionName: 'engagement.ingest-worker',
+            Attempt: 1,
+            Signal: new AbortController().signal,
+            Log: { Info: vi.fn(), Warn: vi.fn(), Error: vi.fn() },
+        };
+
+        // Replica 1: Event A persists, Event B transiently fails -> Outcome.Retry
+        const replica1 = new EngagementIngestWorkHandler();
+        replica1.BindExecutionContext({ ContextUser: user, Provider: directProvider });
+        const attempt1 = await replica1.Handle(msg, ctx);
+        expect(attempt1.Kind).toBe('Retry');
+        expect(persistedById.size).toBe(1);
+
+        // Replica 2 (fresh instance, no in-memory state): Event A hits PK 23505 -> idempotent skip; Event B persists -> Complete
+        const replica2 = new EngagementIngestWorkHandler();
+        replica2.BindExecutionContext({ ContextUser: user, Provider: directProvider });
+        const attempt2 = await replica2.Handle(msg, { ...ctx, Attempt: 2 });
+        expect(attempt2.Kind).toBe('Complete');
+        expect(persistedById.size).toBe(2);
+        expect(persistedById.has(eventAId)).toBe(true);
+        expect(persistedById.has(eventBId)).toBe(true);
     });
 });
