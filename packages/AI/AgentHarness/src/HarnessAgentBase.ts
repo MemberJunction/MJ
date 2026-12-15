@@ -2,13 +2,13 @@ import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import { BaseAgent } from '@memberjunction/ai-agents';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { CredentialEngine } from '@memberjunction/credentials';
 import { AIPromptParams, AIPromptRunResult } from '@memberjunction/ai-core-plus';
 import { ChatResult, ModelUsage } from '@memberjunction/ai';
 import {
     MJAIAgentHarnessEntity,
     MJAIAgentCredentialEntity,
     MJAIPromptRunEntity,
-    MJCredentialEntity,
 } from '@memberjunction/core-entities';
 import { BaseHarnessAdapter } from './adapters/BaseHarnessAdapter.js';
 import { ScrubHarnessSecrets } from './HarnessCredentialResolver.js';
@@ -625,19 +625,19 @@ export class HarnessAgentBase extends BaseAgent {
     }
 
     /**
-     * Reads a credential's value.
-     *
-     * Custody stays in `MJ: Credentials` — this only reads what the agent was granted, and does not
-     * cache it beyond the session.
+     * Reads a granted credential through `CredentialEngine`, which reads credentials as the server
+     * and logs the access. Callers pass only credential IDs from the agent's active grants.
      */
     private async loadCredentialValue(credentialId: string, contextUser?: UserInfo): Promise<string | null> {
         try {
-            const md = this.ProviderToUse;
-            const credential = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
-            if (!(await credential.Load(credentialId))) {
-                return null;
-            }
-            return credential.Values ?? null;
+            const engine = CredentialEngine.Instance;
+            await engine.Config(false, contextUser);
+            const resolved = await engine.getCredential(credentialId, {
+                credentialId,
+                contextUser,
+                subsystem: 'AgentHarness',
+            });
+            return resolved.credential?.Values ?? null;
         } catch (e) {
             LogError(`Failed to load credential ${credentialId}: ${describeError(e)}`);
             return null;
