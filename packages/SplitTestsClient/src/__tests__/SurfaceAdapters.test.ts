@@ -279,4 +279,69 @@ describe('@memberjunction/split-tests-client', () => {
       });
     });
   });
+
+  describe('AppendCarryoverTokenToURL preserves protocol-relative, non-HTTP, relative, anchor, and template links', () => {
+    it('preserves host on protocol-relative URLs and leaves mailto:/tel:/anchor/template links uncorrupted', () => {
+      const adapter = new CommsSurfaceAdapter();
+      const applied = adapter.ApplyVariant(
+        {
+          PrincipalEntityID: 'ent-1',
+          PrincipalRecordID: 'rec-1',
+          OutboundLinks: [
+            '//cdn.meridian.test/offer?utm_source=email',
+            'mailto:support@meridian.test',
+            'tel:+18005551234',
+            '#pricing-section',
+            '{{UnsubscribeURL}}',
+          ],
+        },
+        {
+          AssignmentID: 'assign-1',
+          SplitTestID: 'test-1',
+          VariantID: 'var-1',
+          VariantKey: 'roi-angle',
+          VariantName: 'ROI Angle',
+          IsControl: false,
+          IsHoldout: false,
+          SubjectKey: 'p:ent-1:rec-1',
+          AssignmentSource: 'Audience Partition',
+          CarryoverToken: 'grp1:roi-angle:sig123',
+        },
+      );
+
+      expect(applied.DecoratedLinks[0]).toBe('//cdn.meridian.test/offer?utm_source=email&mj_stg=grp1%3Aroi-angle%3Asig123');
+      expect(ExtractCarryoverTokenFromURL(applied.DecoratedLinks[0])).toBe('grp1:roi-angle:sig123');
+      expect(applied.DecoratedLinks[1]).toBe('mailto:support@meridian.test');
+      expect(applied.DecoratedLinks[2]).toBe('tel:+18005551234');
+      expect(applied.DecoratedLinks[3]).toBe('#pricing-section');
+      expect(applied.DecoratedLinks[4]).toBe('{{UnsubscribeURL}}');
+      expect(AppendCarryoverTokenToURL('../pricing?plan=pro', 'grp1:roi-angle:sig123')).toBe(
+        '../pricing?plan=pro&mj_stg=grp1%3Aroi-angle%3Asig123',
+      );
+    });
+
+    it('handles sms:, javascript:, data:, ./relative, query-only, and malformed URLs safely without throwing', () => {
+      const token = 'grp1:roi-angle:sig123';
+      expect(AppendCarryoverTokenToURL('sms:+18005551234', token)).toBe('sms:+18005551234');
+      expect(AppendCarryoverTokenToURL('javascript:void(0)', token)).toBe('javascript:void(0)');
+      expect(AppendCarryoverTokenToURL('data:text/plain,hello', token)).toBe('data:text/plain,hello');
+      expect(AppendCarryoverTokenToURL('https://[invalid-host', token)).toBe('https://[invalid-host');
+      expect(AppendCarryoverTokenToURL('', token)).toBe('');
+      expect(AppendCarryoverTokenToURL('./pricing?plan=pro#cta', token)).toBe(
+        './pricing?plan=pro&mj_stg=grp1%3Aroi-angle%3Asig123#cta',
+      );
+      expect(AppendCarryoverTokenToURL('../../pricing?mj_stg=old#sec', token)).toBe(
+        '../../pricing?mj_stg=grp1%3Aroi-angle%3Asig123#sec',
+      );
+      expect(AppendCarryoverTokenToURL('?plan=pro', token)).toBe('?plan=pro&mj_stg=grp1%3Aroi-angle%3Asig123');
+      expect(AppendCarryoverTokenToURL('//cdn.meridian.test:8443/offer#top', token)).toBe(
+        '//cdn.meridian.test:8443/offer?mj_stg=grp1%3Aroi-angle%3Asig123#top',
+      );
+      expect(ExtractCarryoverTokenFromURL('//cdn.meridian.test:8443/offer?mj_stg=grp1%3Aroi-angle%3Asig123#top')).toBe(
+        token,
+      );
+      expect(ExtractCarryoverTokenFromURL('mailto:support@meridian.test')).toBeNull();
+      expect(ExtractCarryoverTokenFromURL('{{UnsubscribeURL}}')).toBeNull();
+    });
+  });
 });

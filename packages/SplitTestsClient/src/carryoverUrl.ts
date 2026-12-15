@@ -119,27 +119,78 @@ export function ParseCarryoverTokenParts(token: string | null | undefined): Pars
   };
 }
 
+const URL_SCHEME_PREFIX_PATTERN = /^([a-zA-Z][a-zA-Z\d+\-.]*):/;
+const ABSOLUTE_HTTP_URL_PATTERN = /^https?:\/\//i;
+const TEMPLATE_PLACEHOLDER_PREFIX_PATTERN = /^(?:\{\{|\{%|<%|\$\{)/;
+
+function appendParamToRelativeUrl(relativeUrl: string, paramName: string, token: string): string {
+  const hashIndex = relativeUrl.indexOf('#');
+  const beforeHash = hashIndex >= 0 ? relativeUrl.slice(0, hashIndex) : relativeUrl;
+  const hash = hashIndex >= 0 ? relativeUrl.slice(hashIndex) : '';
+  const queryIndex = beforeHash.indexOf('?');
+  const pathPart = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash;
+  const searchPart = queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '';
+  const params = new URLSearchParams(searchPart);
+  params.set(paramName, token);
+  return `${pathPart}?${params.toString()}${hash}`;
+}
+
 /**
- * Appends or updates the `?mj_stg=<token>` query parameter on an absolute or
- * relative URL while preserving existing query parameters and fragments.
+ * Appends or updates the `?mj_stg=<token>` query parameter on an HTTP(S),
+ * protocol-relative (`//host/...`), or relative URL while preserving existing
+ * query parameters, fragments, and `./`/`../` prefixes.
+ *
+ * Non-HTTP(S) schemes (e.g. `mailto:`, `tel:`, `sms:`, `javascript:`, `data:`),
+ * pure `#fragment` links, template placeholders (`{{...}}`), and unparseable
+ * strings are returned unchanged without throwing.
  */
 export function AppendCarryoverTokenToURL(
   url: string,
   token: string,
   paramName: string = SPLIT_TEST_CARRYOVER_QUERY_PARAM,
 ): string {
-  const isAbsolute = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(url);
-  const parsed = isAbsolute ? new URL(url) : new URL(url, 'https://mj-relative.invalid');
-  parsed.searchParams.set(paramName, token);
-  if (isAbsolute) {
-    return parsed.toString();
+  const trimmed = url.trim();
+  if (trimmed.length === 0 || trimmed.startsWith('#') || TEMPLATE_PLACEHOLDER_PREFIX_PATTERN.test(trimmed)) {
+    return url;
   }
-  const pathWithQuery = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-  return url.startsWith('/') ? pathWithQuery : pathWithQuery.replace(/^\//, '');
+
+  if (trimmed.startsWith('//')) {
+    if (trimmed.startsWith('///')) {
+      return url;
+    }
+    try {
+      const parsed = new URL(`https:${trimmed}`);
+      if (!parsed.host) {
+        return url;
+      }
+      parsed.searchParams.set(paramName, token);
+      return parsed.toString().replace(/^https:/i, '');
+    } catch {
+      return url;
+    }
+  }
+
+  const schemeMatch = URL_SCHEME_PREFIX_PATTERN.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if ((scheme !== 'http' && scheme !== 'https') || !ABSOLUTE_HTTP_URL_PATTERN.test(trimmed)) {
+      return url;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      parsed.searchParams.set(paramName, token);
+      return parsed.toString();
+    } catch {
+      return url;
+    }
+  }
+
+  return appendParamToRelativeUrl(trimmed, paramName, token);
 }
 
 /**
- * Extracts the raw carryover token from a URL or query string.
+ * Extracts the raw carryover token from an HTTP(S), protocol-relative (`//host/...`),
+ * relative URL, or query string.
  */
 export function ExtractCarryoverTokenFromURL(
   urlOrQuery: string | null | undefined,
@@ -149,7 +200,7 @@ export function ExtractCarryoverTokenFromURL(
     return null;
   }
   const trimmed = urlOrQuery.trim();
-  if (trimmed.length === 0) {
+  if (trimmed.length === 0 || trimmed.startsWith('#') || TEMPLATE_PLACEHOLDER_PREFIX_PATTERN.test(trimmed)) {
     return null;
   }
   try {
@@ -158,8 +209,25 @@ export function ExtractCarryoverTokenFromURL(
       const val = params.get(paramName);
       return val && val.trim().length > 0 ? val.trim() : null;
     }
-    const isAbsolute = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed);
-    const parsed = isAbsolute ? new URL(trimmed) : new URL(trimmed, 'https://mj-relative.invalid');
+    if (trimmed.startsWith('//')) {
+      if (trimmed.startsWith('///')) {
+        return null;
+      }
+      const parsed = new URL(`https:${trimmed}`);
+      const val = parsed.searchParams.get(paramName);
+      return val && val.trim().length > 0 ? val.trim() : null;
+    }
+    const schemeMatch = URL_SCHEME_PREFIX_PATTERN.exec(trimmed);
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      if ((scheme !== 'http' && scheme !== 'https') || !ABSOLUTE_HTTP_URL_PATTERN.test(trimmed)) {
+        return null;
+      }
+      const parsed = new URL(trimmed);
+      const val = parsed.searchParams.get(paramName);
+      return val && val.trim().length > 0 ? val.trim() : null;
+    }
+    const parsed = new URL(trimmed, 'https://mj-relative.invalid');
     const val = parsed.searchParams.get(paramName);
     return val && val.trim().length > 0 ? val.trim() : null;
   } catch {
