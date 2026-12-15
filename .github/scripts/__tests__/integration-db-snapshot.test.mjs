@@ -314,6 +314,88 @@ describe('restore-sqlserver-db-snapshot — restore lookup order', () => {
     });
 });
 
+// Run the real login script and the action's shell control flow. Only the container
+// transport and CLI are simulated. Keep passwords out of recorded arguments.
+function runMigration({ warm = true, failure = '', principal } = {}) {
+    const dir = mkdtempSync(join(work, 'migration-'));
+    const calls = join(dir, 'calls');
+    writeFileSync(calls, '');
+    writeExecutable(join(dir, 'docker'), `#!/usr/bin/env bash
+set -eu
+[[ " $* " == *" -b "* ]] || exit 4
+case "$*" in
+  *"DROP DATABASE"*) echo rebuild >> "$CALLS" ;;
+  *"CREATE LOGIN"*)
+    [[ "$*" == *"sid <> SUSER_SID("* && "$*" == *"ALTER USER [$EXPECTED] WITH LOGIN = [$EXPECTED]"* ]] || exit 5
+    if [[ "$EXPECTED" == mj_api_svc ]]; then
+      [[ "$*" != *"db_owner"* && "$*" != *"mj_rls_bypass"* && "$*" == *"cdp_UI"* ]] || exit 6
+    fi
+    echo provision >> "$CALLS"
+    if [[ "$FAILURE" == provision ]]; then exit 7; fi ;;
+  *"USER_NAME()"*)
+    [[ " $* " == *" -U $EXPECTED "* && " $* " == *" -d test "* ]] || exit 8
+    echo verify >> "$CALLS"
+    if [[ "$FAILURE" == login ]]; then exit 9; fi ;;
+  *) exit 10 ;;
+esac
+`);
+    writeExecutable(join(dir, 'node'), `#!/usr/bin/env bash
+set -eu
+[[ "$*" == 'packages/MJCLI/bin/run.js migrate' && "$DB_USERNAME" == "$EXPECTED" ]] || exit 11
+echo migrate >> "$CALLS"
+if [[ "$FAILURE" == migrate ]] && ! grep -q rebuild "$CALLS"; then exit 12; fi
+`);
+    const script = principal
+        ? 'bash "$GITHUB_ACTION_PATH/provision-login.sh" "$EXPECTED"'
+        : runScript(actionStep('Migrate — apply committed migrations to the fresh DB'));
+    const result = runBash(script, {
+        pathPrefix: dir,
+        env: {
+            WARM: warm ? '1' : '0', FAILURE: failure, CALLS: calls, EXPECTED: principal ?? 'mj_rls_codegen',
+            GITHUB_ACTION_PATH: resolve(GITHUB_DIR, 'actions', 'restore-sqlserver-db-snapshot'),
+        },
+    });
+    return { ...result, calls: readFileSync(calls, 'utf8').trim().split('\n') };
+}
+
+describe('SQL Server login checks and migration boundary', () => {
+    it.each([true, false])('migrates once and reapplies the post-migration role (warm=%s)', (warm) => {
+        const result = runMigration({ warm });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.calls).toEqual(['provision', 'verify', 'migrate', 'provision', 'verify']);
+        expect(result.outputs.retried).toBe('0');
+    });
+
+    it.each(['provision', 'login'])('fails before migration without discarding the snapshot on %s failure', (failure) => {
+        const result = runMigration({ failure });
+        expect(result.status).not.toBe(0);
+        expect(result.calls).toEqual(failure === 'login' ? ['provision', 'verify'] : ['provision']);
+        expect(result.summary).toContain('mj_rls_codegen');
+    });
+
+    it('rebuilds once after a warm migration fails and never retries a cold failure', () => {
+        const warm = runMigration({ failure: 'migrate' });
+        expect(warm.status, warm.stderr).toBe(0);
+        expect(warm.outputs.retried).toBe('1');
+        expect(warm.calls).toEqual(['provision', 'verify', 'migrate', 'rebuild',
+            'provision', 'verify', 'migrate', 'provision', 'verify']);
+        const cold = runMigration({ warm: false, failure: 'migrate' });
+        expect(cold.status).not.toBe(0);
+        expect(cold.calls).toEqual(['provision', 'verify', 'migrate']);
+    });
+
+    it('requires a separate non-exempt service login in both snapshot consumers', () => {
+        for (const name of ['integration-sqlserver', 'cross-server-invalidation']) {
+            const step = stepBlock(jobBlock(name), 'Provision non-exempt MJAPI service login (SQL Server)');
+            expect(step).toContain('provision-login.sh mj_api_svc');
+        }
+        const service = runMigration({ principal: 'mj_api_svc' });
+        expect(service.status, service.stderr).toBe(0);
+        expect(service.calls).toEqual(['provision', 'verify']);
+        expect(runMigration({ principal: 'mj_api_svc', failure: 'login' }).status).not.toBe(0);
+    });
+});
+
 // ── exact hit → skip sync push ───────────────────────────────────────────────────────────────
 
 const KEY = 'mj-ci-db-v4-next-0123456789abcdef0123456789abcdef';
