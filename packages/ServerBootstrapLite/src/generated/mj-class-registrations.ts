@@ -2513,14 +2513,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetArchitectureDiagramReferenceAction,
-    GetDefaultFormScaffoldForEntityAction,
-    GetDownloadUrlAction,
-    GetEntityDetailsAction,
-    GetEntityListAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetDefaultFormScaffoldForEntityAction,
+    GetDownloadUrlAction,
+    GetEntityDetailsAction,
+    GetEntityListAction,
     GetEntitySchemaForFormAction,
     GetFileContentAction,
     GetFormCompositionForEntityAction,

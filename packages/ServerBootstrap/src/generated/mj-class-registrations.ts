@@ -2841,14 +2841,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
-    MJEntityFieldPermissionEntityServer,
-    MJEntityFormContributionEntityServer,
-    MJEntityFormOverrideEntityServer,
-    MJFileEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJEntityFieldPermissionEntityServer,
+    MJEntityFormContributionEntityServer,
+    MJEntityFormOverrideEntityServer,
+    MJFileEntityServer,
     MJInteractionEventEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
@@ -3045,14 +3045,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     RenderArchitectureDiagramAction,
     ResolveAudienceAction,
     RetryAction,
-    ReverseGeocodeAction,
-    RevertInteractiveFormAction,
-    RevokeListInvitationAction,
-    RunAdhocQueryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ReverseGeocodeAction,
+    RevertInteractiveFormAction,
+    RevokeListInvitationAction,
+    RunAdhocQueryAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
