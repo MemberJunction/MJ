@@ -74,7 +74,7 @@ const REPO_ROOT = process.cwd();
 const PACKAGES = join(REPO_ROOT, 'packages');
 const MANIFEST_BASENAMES = ['mj-class-registrations.ts', 'class-registrations-manifest.ts'];
 const ALLOW_MARKER = 'manifest-registration-ok:';
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo']);
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo', 'scripts']);
 
 /** Every .ts file under packages/, minus build output and tests. */
 function collectSourceFiles(dir, out = []) {
@@ -157,20 +157,24 @@ export function parseManifestImports(text) {
    return { identifiers, packages, byPackage };
 }
 
-const MONITORED_BASE_CLASSES = [
-   'BaseEntity',
-   'BaseRealtimeChannelServer',
-   'BaseRealtimeChannelClient',
-   'BaseArtifactToolLibrary',
-   'BaseArtifactViewerPluginComponent',
-];
+// Base-class families loaded outside the bootstrap class-registration manifests (e.g., lazy
+// Angular forms/dashboards/resources, linter rules, CLI plugins, work-queue/transport loaders).
+const EXCLUDED_BASE_CLASSES = new Set([
+   'BaseFormComponent',
+   'BaseLintRule',
+   'BaseCLIPlugin',
+   'BaseTransportDriverFactory',
+   'BaseResourceComponent',
+   'BaseDashboard',
+   'BaseWorkHandler',
+]);
 
 /** An optional trailing `// …` comment after a decorator. */
 const TRAILING_COMMENT = String.raw`(?:[ \t]*\/\/[^\n]*)?`;
 /** Zero or more further decorators, each `@Name` or `@Name(…)`, each with an optional trailing comment. */
 const STACKED_DECORATORS = String.raw`(?:\s*@[A-Za-z_$][\w$.]*(?:\([^)]*\))?` + TRAILING_COMMENT + ')*';
 const MONITORED_REGISTRATION_PATTERN = new RegExp(
-   String.raw`@RegisterClass\(\s*(${MONITORED_BASE_CLASSES.join('|')})\b[^)]*\)` +
+   String.raw`@RegisterClass\(\s*([A-Za-z0-9_$]+)\b[^)]*\)` +
       TRAILING_COMMENT +
       STACKED_DECORATORS +
       String.raw`\s*export\s+(abstract\s+)?class\s+([A-Za-z0-9_$]+)`,
@@ -192,6 +196,7 @@ export function extractMonitoredRegistrations(raw) {
       const baseClass = match[1];
       const isAbstract = Boolean(match[2]);
       const className = match[3];
+      if (EXCLUDED_BASE_CLASSES.has(baseClass)) continue;
       if (match[0].includes('${') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) continue;
       if (baseClass !== 'BaseEntity' && isAbstract) continue;
       const lineIndex = text.slice(0, match.index).split('\n').length - 1;

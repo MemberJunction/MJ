@@ -179,6 +179,9 @@ jobs:
             # script itself lives in scripts/ — without this entry a detector-only PR never
             # runs its tests.
             scripts/check-pg-migration-content.mjs
+            scripts/sync-pg-metadata-support-objects.mjs
+            migrations-pg/v5/R__RefreshMetadata.pg-only.sql
+            .github/scripts/validate-package-repository.sh
             # Same trap, same fix, for the CodeGen-tail guard: its unit suite lives in __tests__
             # above, but a PR touching only the guard would never run the tests that prove its
             # parsing is sane. Those extractors are pinned to CodeGen's exact emitted shape, so
@@ -584,6 +587,14 @@ jobs:
       - name: Guard-script unit tests
         if: ${{ !cancelled() }}
         run: npx vitest run --config .github/scripts/vitest.config.mts
+
+      - name: Package repository.url provenance guard
+        if: ${{ !cancelled() }}
+        run: ./.github/scripts/validate-package-repository.sh
+
+      - name: PG R__RefreshMetadata support objects guard
+        if: ${{ !cancelled() }}
+        run: node --import tsx scripts/sync-pg-metadata-support-objects.mjs --check
 
   # ---------------------------------------------------------------------------------------
   # Build every in-scope package ONCE, then hand the resulting turbo cache to the test shards.

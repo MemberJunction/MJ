@@ -110,12 +110,34 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
 
-      # ─── Step 1: Validate PG migration filenames ─────────────────────
+      # ─── Step 1: Validate PG migration filenames & static content ───
+      # Pure file checks run BEFORE pnpm install and Build MJ CLI + SQLConverter so an invalid
+      # filename or empty/broken .pg.sql counterpart fails in seconds instead of waiting ~5-8 min.
       - name: Validate PG migration filenames
         run: |
           for d in migrations-pg/v*/; do
             ./.github/scripts/validate-migration-filenames.sh "${d%/}"
           done
+
+      - name: Verify committed PG migration files
+        id: verify_committed
+        run: |
+          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
+          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
+          echo "Committed PG migration files: $PG_FILES"
+          echo "Baseline file: ${BASELINE:-(none)}"
+          if [ "$PG_FILES" -eq 0 ]; then
+            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
+            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Self-test the PG content detector
+        run: node scripts/check-pg-migration-content.mjs --self-test
+
+      - name: Verify PG migration content
+        run: node scripts/check-pg-migration-content.mjs
 
       # ─── Step 2: Build MJCLI + SQLConverter ─────────────────────────
       # MJCLI (`@memberjunction/cli`) is the production migration entry point —
@@ -151,73 +173,6 @@ jobs:
       # fails when metadataSupportObjects.ts changed and the file was not regenerated (#6570).
       - name: Verify R__RefreshMetadata support objects match CodeGenLib
         run: node scripts/sync-pg-metadata-support-objects.mjs --check
-
-      # ─── Step 3: Verify committed PG migration files exist ──────────
-      # Previously this step regenerated all V*.pg.sql from T-SQL via the
-      # converter. We've moved away from regenerate-on-CI for two reasons:
-      #
-      #   1. Real `mj migrate` (the install path) applies the COMMITTED
-      #      .pg.sql files as-is. Regenerating during CI tested something
-      #      different from what users actually run.
-      #   2. Some PG migrations have hand-fixes that the converter doesn't
-      #      produce natively (managed-PG boolean rewrites, the
-      #      vwEntityPermissions RoleName alias fix, the Scoped_EntityField_SPs
-      #      hand-port). Regenerating overwrites those fixes.
-      #
-      # Coverage of the converter is preserved by:
-      #   - packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts
-      #     (107 conversion tests + sequence-dedup + TODO-marker check)
-      #   - The CONTENT check in Step 3b below, for the counterparts that exist.
-      #
-      # Counterpart EXISTENCE is deliberately NOT gated here — see Step 3b's note.
-      #
-      # If the migrations-pg version folders are empty (e.g. on a tooling-only PR before the
-      # migrations PR has merged), this step skips the apply gracefully so the
-      # workflow doesn't block.
-      - name: Verify committed PG migration files
-        id: verify_committed
-        run: |
-          PG_FILES=$(ls migrations-pg/v*/*.pg.sql migrations-pg/v*/*.pg-only.sql 2>/dev/null | wc -l)
-          BASELINE=$(ls migrations-pg/v*/B*.pg.sql 2>/dev/null | head -1)
-          echo "Committed PG migration files: $PG_FILES"
-          echo "Baseline file: ${BASELINE:-(none)}"
-          if [ "$PG_FILES" -eq 0 ]; then
-            echo "::notice::No committed PG migration files — skipping apply step. Migration content lives in the companion PR."
-            echo "skip_apply=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip_apply=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # ─── Step 3b: Verify PG counterparts have CONTENT, not just existence ──
-      # NOTE ON COUNTERPART EXISTENCE: there is deliberately no gate for it.
-      # Authoring the `.pg.sql` counterpart is BUILD-ENGINEER work performed at
-      # release time, not something a feature PR does — see migrations/CLAUDE.md
-      # ("PostgreSQL counterparts are BUILD-ENGINEER work"). An unconverted
-      # migration between releases is therefore the EXPECTED state, and failing
-      # feature PRs for it only taught engineers to convert against a moving
-      # schema. The former check-pg-migration-parity.mjs gate was removed for
-      # this reason. This step still runs, because a counterpart that DOES exist
-      # and is empty is a real defect at any time.
-      #
-      # Step 3 asserts a .pg.sql counterpart EXISTS. Nothing
-      # asserted it contains anything, and that gap shipped a broken release:
-      # v5.45's Metadata_Sync.pg.sql is 126 bytes against 12,041 lines of T-SQL,
-      # so PG deployments migrating through v5.45 silently received none of that
-      # release's metadata.
-      #
-      # Critically, the apply step below CANNOT catch this. An empty migration
-      # applies perfectly cleanly — there is nothing in it to fail. So this must
-      # be its own gate, and it must run BEFORE the apply, where the failure is
-      # still attributable to conversion rather than to SQL.
-      #
-      # The detector self-tests first (same convention as changes.yml running
-      # check-migration-id-determinism.sh --self-test), so a broken detector
-      # fails loudly instead of silently passing everything.
-      - name: Self-test the PG content detector
-        run: node scripts/check-pg-migration-content.mjs --self-test
-
-      - name: Verify PG migration content
-        run: node scripts/check-pg-migration-content.mjs
 
       # ─── Step 4: Bootstrap PG roles ─────────────────────────────────
       # Skyway creates `__mj.flyway_schema_history` itself at startup, so the

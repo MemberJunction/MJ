@@ -636,4 +636,25 @@ describe('Area 1 CI bug fixes and cache hygiene', () => {
         }
         expect(offenders).toEqual([]);
     });
+
+    it('Source guards runs package repository.url and zero-build PG R__RefreshMetadata checks on PRs', () => {
+        const guardSteps = readJobSteps('guards');
+        const repoUrlStep = guardSteps.find((s) => s.name === 'Package repository.url provenance guard');
+        expect(repoUrlStep, 'Source guards must validate repository.url on PRs').toBeDefined();
+        expect(repoUrlStep.body.join('\n')).toMatch(/\.\/\.github\/scripts\/validate-package-repository\.sh/);
+
+        const pgSupportStep = guardSteps.find((s) => s.name === 'PG R__RefreshMetadata support objects guard');
+        expect(pgSupportStep, 'Source guards must verify PG R__RefreshMetadata support objects on PRs').toBeDefined();
+        expect(pgSupportStep.body.join('\n')).toMatch(/scripts\/sync-pg-metadata-support-objects\.mjs --check/);
+
+        const changesBody = readJobSteps('changes').find((s) => s.name === 'Check changed paths').body.join('\n');
+        expect(changesBody).toContain('.github/scripts/validate-package-repository.sh');
+        expect(changesBody).toContain('scripts/sync-pg-metadata-support-objects.mjs');
+        expect(changesBody).toContain('migrations-pg/v5/R__RefreshMetadata.pg-only.sql');
+    });
+
+    it('changes.yml runs validate-migration-filenames.sh on PRs with migrations', () => {
+        const changesYml = readFileSync(join(REPO_ROOT, '.github/workflows/changes.yml'), 'utf8');
+        expect(changesYml).toMatch(/\.\/\.github\/scripts\/validate-migration-filenames\.sh/);
+    });
 });
