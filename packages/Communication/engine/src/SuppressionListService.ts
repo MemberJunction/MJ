@@ -1,4 +1,5 @@
 import {
+  type EntityInfo,
   type IEntityDataProvider,
   type IMetadataProvider,
   LogError,
@@ -15,7 +16,7 @@ import type {
   MJListEntity,
 } from '@memberjunction/core-entities';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
-import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 
 const INACTIVE_LIST_DETAIL_STATUSES: ReadonlySet<string> = new Set([
   'Disabled',
@@ -174,13 +175,21 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       };
     }
 
-    const activeMemberIds = memberLoad.Members;
+    const sourceEntity = md.Entities?.find((e) => UUIDsEqual(e.ID, sourceList.EntityID));
+    const isUuidPk = isSingleUuidPrimaryKey(sourceEntity);
+    const activeMembersByKey = new Map<string, string>();
+    for (const memberId of memberLoad.Members) {
+      const key = normalizeListRecordId(memberId, isUuidPk);
+      if (!activeMembersByKey.has(key)) {
+        activeMembersByKey.set(key, memberId);
+      }
+    }
     const ownedActiveRows = ownedLoad.Rows;
 
     const ownedByRecordKey = new Map<string, MJCommunicationSuppressionEntity[]>();
     for (const row of ownedActiveRows) {
       if (!row.RecordID) continue;
-      const key = row.RecordID.toLowerCase();
+      const key = normalizeListRecordId(row.RecordID, isUuidPk);
       const bucket = ownedByRecordKey.get(key) ?? [];
       bucket.push(row);
       ownedByRecordKey.set(key, bucket);
@@ -188,8 +197,8 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
 
     let addedCount = 0;
     let unchangedCount = 0;
-    for (const memberId of activeMemberIds) {
-      if (ownedByRecordKey.has(memberId.toLowerCase())) {
+    for (const [memberKey, memberId] of activeMembersByKey.entries()) {
+      if (ownedByRecordKey.has(memberKey)) {
         unchangedCount++;
         continue;
       }
@@ -209,7 +218,6 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       }
     }
 
-    const activeMemberKeySet = new Set(Array.from(activeMemberIds).map((id) => id.toLowerCase()));
     let revokedCount = 0;
     for (const row of ownedActiveRows) {
       // Defense-in-depth ownership check: never revoke a row not explicitly owned by this list ID.
@@ -219,7 +227,7 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       ) {
         continue;
       }
-      if (row.RecordID && activeMemberKeySet.has(row.RecordID.toLowerCase())) {
+      if (row.RecordID && activeMembersByKey.has(normalizeListRecordId(row.RecordID, isUuidPk))) {
         continue;
       }
       const revoked = await this.revokeOwnedSuppression(md, row, listConfig, now, contextUser);
@@ -244,7 +252,7 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       AddedCount: addedCount,
       RevokedCount: revokedCount,
       UnchangedCount: unchangedCount,
-      TotalMemberCount: activeMemberIds.size,
+      TotalMemberCount: activeMembersByKey.size,
       SyncedAt: now,
       Errors: errors,
     };
@@ -606,6 +614,23 @@ function isTransactionalProvider(
   provider: object,
 ): provider is Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> {
   return 'BeginEntityTransaction' in provider && typeof provider.BeginEntityTransaction === 'function';
+}
+
+function isSingleUuidPrimaryKey(entityInfo: Pick<EntityInfo, 'PrimaryKeys'> | undefined): boolean {
+  if (!entityInfo || !Array.isArray(entityInfo.PrimaryKeys) || entityInfo.PrimaryKeys.length !== 1) {
+    return false;
+  }
+  return entityInfo.PrimaryKeys.every((pkField) => {
+    if (typeof pkField.IsUniqueIdentifier === 'boolean') {
+      return pkField.IsUniqueIdentifier;
+    }
+    const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
+    return typeName === 'uniqueidentifier' || typeName === 'uuid';
+  });
+}
+
+function normalizeListRecordId(recordId: string, isUuidPk: boolean): string {
+  return isUuidPk ? NormalizeUUID(recordId) : recordId;
 }
 
 function resolveProvider(provider?: IMetadataProvider): IMetadataProvider {

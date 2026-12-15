@@ -9,6 +9,7 @@ import {
   type RunViewResult,
   type UserInfo,
 } from '@memberjunction/core';
+import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import {
@@ -515,5 +516,113 @@ describe('SuppressionListService.SyncList beyond default MaxRows', () => {
     expect(res.AddedCount).toBe(0);
     expect(res.Errors[0]).toMatch(/partial|TotalRowCount/i);
     expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it('compares non-UUID RecordIDs case-sensitively while normalizing single-UUID primary keys with NormalizeUUID', async () => {
+    const NON_UUID_ENTITY_ID = '55551111-1111-4111-8111-111111111111';
+    const UUID_ENTITY_ID = '55552222-2222-4222-8222-222222222222';
+    const NON_UUID_LIST_ID = '66661111-1111-4111-8111-111111111111';
+    const UUID_LIST_ID = '66662222-2222-4222-8222-222222222222';
+    const NON_UUID_SUPP_LIST_ID = '77771111-1111-4111-8111-111111111111';
+    const UUID_SUPP_LIST_ID = '77772222-2222-4222-8222-222222222222';
+    const RECORD_UUID_LOWER = '88881111-1111-4111-8111-111111111111';
+    const RECORD_UUID_UPPER = RECORD_UUID_LOWER.toUpperCase();
+
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    db.Seed('MJ: Lists', { ID: NON_UUID_LIST_ID, Name: 'String PK List', EntityID: NON_UUID_ENTITY_ID });
+    db.Seed('MJ: Lists', { ID: UUID_LIST_ID, Name: 'UUID PK List', EntityID: UUID_ENTITY_ID });
+    db.Seed('MJ: Communication Suppression Lists', {
+      ID: NON_UUID_SUPP_LIST_ID,
+      Name: 'Non-UUID Suppression List',
+      ListID: NON_UUID_LIST_ID,
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      AutoSync: true,
+      Status: 'Active',
+    });
+    db.Seed('MJ: Communication Suppression Lists', {
+      ID: UUID_SUPP_LIST_ID,
+      Name: 'UUID Suppression List',
+      ListID: UUID_LIST_ID,
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      AutoSync: true,
+      Status: 'Active',
+    });
+
+    // Attach entity metadata to provider: one nvarchar PK entity, one uniqueidentifier PK entity
+    const baseProvider = CommunicationEngineBase.Instance.ProviderToUse;
+    const providerWithEntities = Object.assign(
+      Object.create(Object.getPrototypeOf(baseProvider)),
+      baseProvider,
+      {
+        Entities: [
+          { ID: NON_UUID_ENTITY_ID, Name: 'ExternalCodes', PrimaryKeys: [{ Name: 'Code', Type: 'nvarchar', IsUniqueIdentifier: false }] },
+          { ID: UUID_ENTITY_ID, Name: 'Contacts', PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', IsUniqueIdentifier: true }] },
+        ],
+      },
+    ) as IMetadataProvider;
+
+    // 1. Non-UUID entity: 'Abc' and 'abc' are distinct records!
+    // Pre-existing active suppression for 'abc', list now has ONLY 'Abc' -> must ADD 'Abc' and REVOKE 'abc'!
+    const existingLower = db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: NON_UUID_ENTITY_ID,
+      RecordID: 'abc',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-01T00:00:00Z'),
+      CommunicationSuppressionListID: NON_UUID_SUPP_LIST_ID,
+    });
+    db.Seed('MJ: List Details', { ListID: NON_UUID_LIST_ID, RecordID: 'Abc', Status: 'Active' });
+
+    const nonUuidRes = await SuppressionListService.Instance.SyncList(NON_UUID_SUPP_LIST_ID, users.CallerUser, {
+      Provider: providerWithEntities,
+      Now: new Date('2026-12-14T00:00:00Z'),
+    });
+    expect(nonUuidRes.Success).toBe(true);
+    expect(nonUuidRes.AddedCount).toBe(1);
+    expect(nonUuidRes.RevokedCount).toBe(1);
+    expect(nonUuidRes.UnchangedCount).toBe(0);
+
+    const lowerRow = db.Rows(ENTITY.Suppressions).find((r) => r.ID === existingLower.ID);
+    expect(lowerRow?.Status).toBe('Revoked');
+    const upperRow = db.Rows(ENTITY.Suppressions).find((r) => r.RecordID === 'Abc');
+    expect(upperRow?.Status).toBe('Active');
+
+    // 2. Single-UUID entity: uppercase UUID in list matches lowercase UUID in owned suppression (no duplicate, no revoke!)
+    db.Seed(ENTITY.Suppressions, {
+      CommunicationEndpointID: null,
+      EntityID: UUID_ENTITY_ID,
+      RecordID: RECORD_UUID_LOWER,
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      Reason: 'Admin Block',
+      Source: 'Admin',
+      Status: 'Active',
+      EffectiveAt: new Date('2026-11-01T00:00:00Z'),
+      CommunicationSuppressionListID: UUID_SUPP_LIST_ID,
+    });
+    db.Seed('MJ: List Details', { ListID: UUID_LIST_ID, RecordID: RECORD_UUID_UPPER, Status: 'Active' });
+
+    const uuidRes = await SuppressionListService.Instance.SyncList(UUID_SUPP_LIST_ID, users.CallerUser, {
+      Provider: providerWithEntities,
+      Now: new Date('2026-12-14T00:00:00Z'),
+    });
+    expect(uuidRes.Success).toBe(true);
+    expect(uuidRes.AddedCount).toBe(0);
+    expect(uuidRes.RevokedCount).toBe(0);
+    expect(uuidRes.UnchangedCount).toBe(1);
   });
 });
