@@ -173,21 +173,31 @@ jobs:
       share: ${{ steps.tier.outputs.integration == 'true' && (steps.filter.outputs.exercise_shared == 'true' || steps.plan.outputs.share == 'true') }}
       fingerprint: ${{ steps.fingerprint.outputs.fingerprint }}
     steps:
+      # Non-PR events use fixed decisions below. A PR needs the tested tree and
+      # both parents. Only verification of a previous pass needs older history.
       - name: Checkout repo
+        if: github.event_name == 'pull_request'
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           filter: blob:none
           persist-credentials: false
       - name: Check changed paths
         id: filter
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            # --no-renames: a file moved out of a watched directory must list its old path too.
-            CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
+            # Compare the tested merge to its first parent, as the fingerprint does.
+            # A rename out of a watched directory must list its old path too.
+            if ! parents=$(git rev-list --parents -n 1 HEAD) ||
+               [[ "$parents" != "$GITHUB_SHA $PR_BASE_SHA $PR_HEAD_SHA" ]] ||
+               ! CHANGED=$(git diff --name-only --no-renames HEAD^1 HEAD); then
+              echo "::warning::Cannot verify the PR merge diff. Running all integration gates."
+              printf '%s\n' uncertain=true exercise_shared=true codegen=true cachestack=true migrations=true vectors=true pg=gate >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             # Exercise a changed producer on its own PR, even before next has a seed index.
             if grep -Fxq '.github/scripts/integration-build.mjs' <<< "$CHANGED"; then
               echo "exercise_shared=true" >> "$GITHUB_OUTPUT"
@@ -270,7 +280,7 @@ jobs:
       # merge's backstop.
       - name: Fingerprint the PR changes
         id: fingerprint
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.filter.outputs.uncertain != 'true'
         run: node .github/scripts/select-integration-tier.mjs fingerprint
 
       # The cache is only an index from fingerprint to run URL. The selection step verifies the
@@ -292,7 +302,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           FINGERPRINT: ${{ steps.fingerprint.outputs.fingerprint }}
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          if [[ "${{ github.event_name }}" != "pull_request" || "${{ steps.filter.outputs.uncertain }}" == "true" ]]; then
             echo "integration=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -528,8 +538,8 @@ jobs:
       - name: Create docker network
         run: docker network create -d bridge local-net
 
-      - name: Pull SQL Server images during setup and build
-        run: bash .github/scripts/integration-sql-images.sh start
+      - name: Pull images and boot SQL Server during setup and build
+        run: bash .github/scripts/integration-sql-images.sh start --boot
 
       - uses: ./.github/actions/mj-setup
         with:
@@ -592,45 +602,8 @@ jobs:
           read -ra FILTERS <<< "$INTEGRATION_BUILD_FILTERS"
           npx turbo build "${FILTERS[@]}"
 
-      - name: Check SQL Server image pulls
+      - name: Require successful image pulls and SQL Server readiness
         run: bash .github/scripts/integration-sql-images.sh wait
-
-      - name: Create SQL Server container
-        # Retry transient container startup failures independently of the image pulls.
-        run: |
-          for attempt in 1 2 3; do
-            if docker run --rm -d --network local-net --name sql \
-                 -e "ACCEPT_EULA=Y" -e "MSSQL_SA_PASSWORD=VeryStr0ngP@ssw0rd" \
-                 -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest; then
-              exit 0
-            fi
-            docker rm -f sql >/dev/null 2>&1 || true
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::SQL Server container did not start (attempt ${attempt}/3) — retrying in $((attempt * 10))s."
-              sleep $((attempt * 10))
-            fi
-          done
-          echo "::error::Could not start SQL Server after 3 attempts — see the docker error above."
-          exit 1
-
-      # Poll until SQL Server actually answers a query, rather than a blind sleep. A cold
-      # container that merely started (but is still doing recovery/tempdb setup) will accept
-      # a connection yet stall the first heavy transaction — which is what tripped the sync
-      # push's 15s request timeout. Waiting for a real `SELECT 1` before migrate/sync ensures
-      # those run against a warm server. ~60s budget (30 × 2s); fails the step if never ready.
-      - name: Wait for SQL Server to be ready
-        run: |
-          for i in $(seq 1 30); do
-            if docker run --rm --network local-net mcr.microsoft.com/mssql-tools \
-                 /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "SELECT 1" >/dev/null 2>&1; then
-              echo "SQL Server is ready (attempt $i)."
-              exit 0
-            fi
-            echo "Waiting for SQL Server... (attempt $i/30)"
-            sleep 2
-          done
-          echo "SQL Server did not become ready within the timeout." >&2
-          exit 1
 
       - name: Create SQL database
         run: docker run --rm --network local-net mcr.microsoft.com/mssql-tools /opt/mssql-tools/bin/sqlcmd -S sql -U SA -P 'VeryStr0ngP@ssw0rd' -Q "CREATE DATABASE [test];"

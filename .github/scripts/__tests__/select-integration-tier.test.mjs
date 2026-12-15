@@ -414,6 +414,25 @@ describe('verifyPassRecord', () => {
 
     const verify = (r, fingerprint, api) => verifyPassRecord({ runId: '1', fingerprint, prNumber: PR, repository: 'o/r', api, cwd: r.dir });
 
+    it('fingerprints a depth-two merge and restores history only to verify a prior pass', async () => {
+        const r = repo();
+        r.commit('base', 'other.txt', 'base change\n');
+        const fingerprint = r.mergeRef();
+        const dir = mkdtempSync(join(tmpdir(), 'select-tier-shallow-'));
+        repos.push({ dir });
+        r.git('clone', '--depth=2', `file://${r.dir}`, dir);
+        expect(computeFingerprint(dir)).toBe(fingerprint);
+        expect(changedPathsOfMergeCommit(dir)).toEqual(['pr-file.txt']);
+        const shallow = () => r.git('-C', dir, 'rev-parse', '--is-shallow-repository').trim();
+        expect(shallow()).toBe('true');
+        const verifyPrevious = () => verify({ dir }, fingerprint, fakeApi(honestRun(r.prHead(), fingerprint)));
+        r.git('-C', dir, 'remote', 'set-url', 'origin', join(dir, 'offline'));
+        await expect(verifyPrevious()).rejects.toThrow(/unshallow/);
+        r.git('-C', dir, 'remote', 'set-url', 'origin', `file://${r.dir}`);
+        await expect(verifyPrevious()).resolves.toBeUndefined();
+        expect(shallow()).toBe('false');
+    });
+
     it('trusts an honest passing run of the same changes after an unrelated catch-up merge', async () => {
         const r = repo();
         const fingerprint = r.mergeRef();
