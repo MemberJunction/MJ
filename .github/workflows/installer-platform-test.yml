@@ -60,5 +60,11 @@ jobs:
       - name: Run unit tests
         run: pnpm --filter @memberjunction/installer run test
 
+      # Loaded with `node --import tsx`, not `npx tsx`. npm 11.21.2 and later quote the command
+      # name they hand to cmd.exe, and pnpm's generated `tsx.CMD` shim then resolves its own
+      # folder (%~dp0) to the working directory, so it looks for tsx beside the checkout:
+      # "Cannot find module 'D:\a\MJ\tsx\dist\cli.mjs'". The windows-latest image picked that
+      # npm up on 2026-12-11 and this step failed on every run after. Node resolving the `tsx`
+      # package itself goes through no shim.
       - name: Run cross-platform integration smoke
-        run: npx tsx packages/MJInstaller/src/__tests__/integration/cross-platform-smoke.ts
+        run: node --import tsx packages/MJInstaller/src/__tests__/integration/cross-platform-smoke.ts

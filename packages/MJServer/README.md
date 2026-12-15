@@ -1636,6 +1636,30 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 - **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
 - **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
 
+## Public Edge Security & Anonymous Embeds
+
+`@memberjunction/server` provides a reusable security substrate for unauthenticated public endpoints (`MJ: Public Endpoints`) and externally embedded magic-link resources:
+
+### Public Edge Components (`publicEdge/`)
+
+| Component | Responsibility |
+|---|---|
+| `PublicEdgeGuard` | Fail-closed CORS evaluation (`AllowAnyOrigin` defaults to `false`; empty `AllowedOrigins` rejects cross-origin requests and wildcards never emit `Access-Control-Allow-Credentials: true`), automatic `Content-Security-Policy: frame-ancestors` emission (`'none'` when `AllowedFrameDomains` is empty), payload size checks, bot filtering, rate limiting, Turnstile verification, honeypot verification, and scoped public session validation. |
+| `RedisPublicRateLimiter` / `InMemoryPublicRateLimiter` | Executes an atomic Lua ZSET sliding-window script (`ZREMRANGEBYSCORE`, `ZCARD`, optional burst `ZCOUNT`, `ZADD`, `PEXPIRE`) on Redis and automatically degrades to `InMemoryPublicRateLimiter` whenever Redis is disconnected or errors so rate-limit enforcement never drops silently. |
+| `PublicClientIdentityResolver` | Resolves client IP (`CF-Connecting-IP`, right-to-left `X-Forwarded-For`, `X-Real-IP`) and edge geo headers strictly when the peer IP belongs to `TrustedProxyCIDRs` / `TrustedProxyCount`, and projects cookies/hidden fields through `CookieCaptureAllowlist` and `HiddenFieldAllowlist` into `PublicTrackingContext`. |
+| `PublicEndpointResolver` | Resolves active `MJ: Public Endpoints` policies by `PublicKey` or `(ResourceType, Slug)` with TTL caching (`InvalidateCache` support) and fail-closed header normalization. |
+| `TurnstileVerifier` | Verifies Cloudflare Turnstile tokens against `/siteverify`, forwards `remoteip`, enforces `ExpectedHostnames` (rejecting tokens solved on foreign domains even if upstream `success` is `true`), and fails closed on network or timeout errors. |
+| `CreateHoneypotChallenge` / `VerifyHoneypot` | Mints and validates HMAC-SHA256 signed timestamp tokens bound to optional endpoint keys alongside empty-trap checks, minimum fill duration, expiration, and optional single-use nonce `ReplayStore` protection. |
+| `PublicSessionTokenService` | Mints and verifies scope-confined RS256 public session JWTs bound to an endpoint resource, and resolves principals exclusively to the shared `Anonymous` user (`PUBLIC_ANONYMOUS_USER_ID`)—explicitly refusing any fallback to `SystemUser` or privileged owners (`AssertNonSystemPublicPrincipal`). |
+
+### Anonymous Embed Invites (`MagicLinkService`)
+
+`MagicLinkService` (and the `IServerExtensionMagicLinkService` contract in `@memberjunction/server-extensions-core`) supports `Kind = 'anonymous-embed'` invites alongside `'app-session'` and `'resource-share'`:
+
+- **`MintAnonymousResourceInvite(params, actingUser, provider)`**: Creates an anonymous resource-scoped invite. When `Kind` is `'anonymous-embed'`, non-empty `AllowedDomains` are validated, normalized, persisted into `MJ: Magic Link Invite Allowed Domains` (failing closed and revoking the invite if domain persistence fails), and optional `RedirectPathTemplate` values are validated as safe relative paths.
+- **Embed Frame & Origin Enforcement**: `GetEmbedFramePolicyForToken` and `RedeemInvite` enforce `MJ: Magic Link Invite Allowed Domains` against request `Origin`/`Referer` headers and emit matching `Content-Security-Policy: frame-ancestors` headers (`403` `domain_not_allowed` on violations without burning invite uses).
+- **Lifecycle Controls**: `RevokeInvite` and `SetInviteExpiry` allow authorized issuers and server extensions to revoke links or adjust expiration timestamps dynamically.
+
 ## Contributing
 
 See the [MemberJunction Contributing Guide](../../CONTRIBUTING.md) for development setup and guidelines.

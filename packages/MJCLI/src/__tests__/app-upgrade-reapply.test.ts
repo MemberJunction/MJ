@@ -22,6 +22,7 @@ vi.mock('../lib/derived-security.js', () => ({
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({})),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');

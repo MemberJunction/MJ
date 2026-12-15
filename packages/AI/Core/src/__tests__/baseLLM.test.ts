@@ -635,3 +635,49 @@ describe('BaseLLM — trailing volatile-state seam', () => {
         expect(llm.Split([volatile])).toBeNull();
     });
 });
+
+describe('BaseLLM — driver capability flags and keyless construction', () => {
+    class KeylessOptInLLM extends TestLLM {
+        public static override readonly RequiresAPIKey: boolean = false;
+        public static override readonly RequiresExplicitVendorOptIn: boolean = true;
+    }
+
+    class KeylessChildLLM extends KeylessOptInLLM {}
+
+    it('defaults RequiresAPIKey to true and RequiresExplicitVendorOptIn to false', () => {
+        expect(BaseLLM.RequiresAPIKey).toBe(true);
+        expect(BaseLLM.RequiresExplicitVendorOptIn).toBe(false);
+        const standard = new TestLLM('sk-test');
+        expect(standard.RequiresAPIKey).toBe(true);
+        expect(standard.RequiresExplicitVendorOptIn).toBe(false);
+    });
+
+    it('exposes subclass overrides via both static properties and instance getters', () => {
+        expect(KeylessOptInLLM.RequiresAPIKey).toBe(false);
+        expect(KeylessOptInLLM.RequiresExplicitVendorOptIn).toBe(true);
+        const keyless = new KeylessOptInLLM('');
+        expect(keyless.RequiresAPIKey).toBe(false);
+        expect(keyless.RequiresExplicitVendorOptIn).toBe(true);
+
+        const child = new KeylessChildLLM('');
+        expect(child.RequiresAPIKey).toBe(false);
+        expect(child.RequiresExplicitVendorOptIn).toBe(true);
+    });
+
+    it('suppresses empty API key console.warn for keyless subclasses while preserving it for standard drivers', () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            new KeylessOptInLLM('');
+            new KeylessChildLLM('   ');
+            expect(warnSpy).not.toHaveBeenCalled();
+
+            new TestLLM('');
+            expect(warnSpy).toHaveBeenCalledTimes(1);
+            expect(warnSpy).toHaveBeenCalledWith(
+                'BaseModel: API key is empty, this might cause issues with model execution'
+            );
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+});

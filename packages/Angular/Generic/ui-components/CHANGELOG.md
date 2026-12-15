@@ -1,5 +1,32 @@
 # @memberjunction/ng-ui-components
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 8bd7a1d: Deliver the platform-wide User Views, Data Explorer, cross-stack viewing, and Explorer consolidation capabilities (with zero SQL migrations and declarative `metadata/` additions for view types, viewing components, User Views actions, Query Builder agent integration, and consolidated Explorer applications):
+  - Extract the framework-agnostic L0 `@memberjunction/viewing-core` runtime (`ViewerQueryPlanner`, `FilterPillAdapter`, `GridEditSessionCore`, `WorkspaceDraftState`, `DataExplorerLayoutPrefsV1`, `ViewTypeRegistryCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, and field/column/card formatters).
+  - Upgrade `<mj-view-workspace>`, `DataExplorerDashboardComponent`, `UserViewResource`, and `<mj-entity-data-grid>` with `<mj-split-pane>`, `UserInfoEngine` preference persistence, FLS/RLS/concurrency-gated inline editing, FK lookup editor, context menus, `TransactionGroup` bulk edits, visual filter pills, `<mj-ai-filter-bar>` + `SmartFilterPreviewResolver` (`PreviewSmartFilter`), Alternate Base View selector, and the zero-cycle tabbed `RichRecordInspectorDrawerComponent`.
+  - Add pluggable Kanban, Chart, and Pivot view types, `<mj-view-sharing-panel>` (`MJ: Resource Permissions` + `IsShared` sync), User View Categories, Pin to Home, Add to Dashboard, and columnar/keyset (`AfterKey`) query planning.
+  - Support pure-TS utility parts (`language: "ts"`, `type: "utility"`), host `utilities.views` + `callbacks.OpenUserView` with default-deny `dataRequirements.views` allowlist and host FLS scrubbing, reusable viewing TSX/TS `ComponentSpec`s (`UserViewViewer`, `EntityDataGrid`, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`, `ViewingQueryHelpers`, `ViewingFilterHelpers`), Query Builder `Create User View` / `Update User View` / `List User Views` actions, and consolidated Explorer application routing (`MOVED_NAV_ITEMS`).
+
+- 3d22d7c: Admin → Identity & Access gains a Security Center that replaces the Permissions section: an entity browser with field-level security status, the field × role matrix for Allow/Deny/No Access rules with an atomic Save All, the enable-and-snapshot flow for turning field-level security on, entity-level permissions as a second tab, and an effective-access simulator that previews unsaved edits for a user or a set of roles. The Admin containers also stop mounting two sections at once when a `?section=` link opens a tab that had a different section restored.
+
+  The old Entity Permissions page is retired: its dashboard now points to the Security Center, and its PermissionDialog is removed. Four components that nothing rendered are removed too: `EntityPermissionsSelectorWithGridComponent`, `AgentPermissionsSlideoverComponent`, the conversations `ShareModalComponent` (conversation sharing uses the resource share dialog) and the Actions `SecurityPermissionsComponent` placeholder (`ActionsSecurityResource`).
+
+  A browser tab that the shared worker dropped while the machine slept (or the tab was throttled) no longer hangs every data load until a reload: when the worker stops answering, the tab runs its own queries. A Save All that gives a role its first entity permission and sets field rules for it now saves in one batch.
+
+### Patch Changes
+
+- 583550d: Add accessible `<mj-split-pane>` component with ARIA separator keyboard resize/collapse, typed `UserInfoEngine` JSON preference helpers, upgraded `<mj-view-workspace>` layout/density/drawer-slot architecture, `UserViewResource` workspace parity, slimmed `DataExplorerDashboardComponent` with dynamic `ViewTypeEngine` mode discovery, and FLS/RLS/concurrency-gated grid keyboard navigation, context menus, FK lookup editor, and `TransactionGroup` bulk editing.
+- e566359: Improve mobile responsiveness (`390×844`) across **My Agents**, **Explorer Shell**, **Data Explorer**, **Home**, **Conversations**, and **Workflows** with zero desktop (`1440×900`) regressions:
+  - **`@memberjunction/ng-ui-components`**: Allow `<mj-page-header>` primary row to wrap cleanly on mobile (`<= 768px`) so multi-action headers and `[meta]` stat badges never collapse the title, overlap pills, or clip past the viewport; add `visibility: hidden` + `pointer-events: none` to closed `<mj-slide-panel>` and `<mj-dialog>` surfaces and use `100dvh` / `100vw` on mobile.
+  - **`@memberjunction/ng-explorer-core`**: Compact mobile shell header spacing and icon button widths (`<= 768px` / `<= 480px`) so all header controls including the user avatar fit cleanly within `390px` viewports without right-edge clipping.
+  - **`@memberjunction/ng-dashboards`**: Align My Agents panel headers and collapse controls cleanly on narrow viewports, make compact agent strips fluid (`minmax(min(100%, 220px), 1fr)`), collapse Data Explorer's left navigation rail into a mobile slide-over drawer (`<= 768px`) while preserving desktop split-pane layout and saved preferences, hide closed Quick Access panels from hit-testing/overflow, reserve bottom clearance for the floating chat FAB on Home/Data Explorer/Workflows, and stack Workflows Studio run split panes on narrow viewports.
+  - **`@memberjunction/ng-conversations`**: Align mobile conversation sidebar drawer flush with the `60px` Explorer header (`top: 60px; height: calc(100dvh - 60px)`), prevent off-screen visibility/hit-testing when closed, and size cleanly to `min(300px, 85vw)`.
+
+- f06203a: Wave 2 responsive mobile fixes for shared `<mj-tab-nav>` and `<mj-split-pane>` components plus remaining MJ Explorer dashboards (AI Agents/Prompts/Models cards, MCP, Duplicate Detection, Testing Overview, Dashboards Library, Component Studio, Login Studio, Permissions, Bulk Operations, Archiving, and Agent Feedback) with zero desktop regressions.
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

@@ -384,9 +384,18 @@ describe('calibration against MJ core entity field names', () => {
         // `OAuthConfigJSON`, all matching `auth`, and `OrgAppCredentialID`, `OrgAppCredential`, both
         // matching `credential`). Neither holds a secret (org OAuth credentials live in `Credential`,
         // user tokens live in `EncryptedTokenJSON`); they are counted here rather than exempted.
+        //
+        // Raised to 87 for Wave 1A Marketing Core Primitives & MJ Pages security fields
+        // (`Visitor.VisitorKeyHash` matching `hash` and `PageDomain.VerificationToken` matching
+        // `token`, both of which genuinely MUST be refused from vector embeddings).
+        //
+        // The count of 89 includes `MJ: Telemetry Configs.SigningKeyCredentialID` and its name
+        // column `SigningKeyCredential` (both match `credential`): a reference to the `Credential`
+        // row that holds the install's telemetry signing key. Neither holds a secret; they are
+        // counted here rather than exempted.
         const refused = FIELDS.filter((f) => IsSensitiveFieldName(f));
         expect(refused.length).toBeGreaterThanOrEqual(30);
-        expect(refused.length).toBeLessThanOrEqual(86);
+        expect(refused.length).toBeLessThanOrEqual(89);
         // And as a rate, so the bracket keeps its meaning if the fixture doubles in size.
         // 40/2111 is 1.9%; 3% leaves room for real additions and none for a broad one.
         expect(refused.length / FIELDS.length).toBeLessThan(0.03);

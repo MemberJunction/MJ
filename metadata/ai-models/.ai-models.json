@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Grok 4",
       "PowerRank": 19,
-      "Description": "x.ai's frontier reasoning model with advanced capabilities for complex tasks. Features a 256K token context window and state-of-the-art performance across various domains. RETIRED May 15, 2026 — API requests now auto-redirect to grok-4.3 at grok-4.3 pricing ($1.25/$2.50 per 1M). See https://docs.x.ai/developers/migration/may-15-retirement",
+      "Description": "x.ai's frontier reasoning model with advanced capabilities for complex tasks. Features a 256K token context window and state-of-the-art performance across various domains. RETIRED May 15, 2026 \u2014 API requests now auto-redirect to grok-4.3 at grok-4.3 pricing ($1.25/$2.50 per 1M). See https://docs.x.ai/developers/migration/may-15-retirement",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": false,
       "SpeedRank": 6,
@@ -2476,7 +2476,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 8,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "o3",
             "MaxInputTokens": 200000,
@@ -2489,8 +2489,8 @@
             "ID": "2FBC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:27.953Z",
-            "checksum": "8cda90c7392cba9dfa73c4b34020233787f6fba333302a0cf919eafa095974fb"
+            "lastModified": "2026-12-14T19:03:56.712Z",
+            "checksum": "049b745a7f48a3e4a67afe6146c026be6a69a464834dc3c0e94bcd8d4512fe51"
           }
         },
         {
@@ -3972,6 +3972,25 @@
             "lastModified": "2026-06-16T01:17:09.766Z",
             "checksum": "2f2a364eeef4140fe80da768eb77034fbd76bafb4d9c153f82afbca6bfbab57b"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.1-codex-max",
+            "MaxInputTokens": 272000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "F116727C-521D-49AD-B1E4-40746A66E12E"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -4408,6 +4427,25 @@
             "lastModified": "2026-06-16T01:17:09.799Z",
             "checksum": "4a28d954ec8c824e3d4f0550ea421a9a647caa8899412f29cd2afd61481b2b2f"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.2",
+            "MaxInputTokens": 400000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "42CEEB07-321E-4E7A-A886-F1E4C2BCECFC"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -4582,6 +4620,25 @@
             "lastModified": "2026-06-16T01:17:09.820Z",
             "checksum": "4ac7e1821c26f7302b04df03016d26f194d1f9ec2cf93601149535aaa1717894"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.1-codex-mini",
+            "MaxInputTokens": 400000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "AC251A79-2070-4315-BE8D-B98879F9DADB"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -4755,6 +4812,25 @@
           "sync": {
             "lastModified": "2026-06-16T01:17:09.833Z",
             "checksum": "15f0d454f67bc42b59996b2a76267c984b47348a75b8524a92cb43a7cbc489fb"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.2-codex",
+            "MaxInputTokens": 272000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "167B3469-EADE-4CBA-9EE7-490641568BA7"
           }
         }
       ],
@@ -6508,6 +6584,25 @@
             "lastModified": "2026-06-16T01:17:09.972Z",
             "checksum": "816a8e2eecefc3a2083cb25e837d5bc9af9e821d6cc7ffa3f510ed2e9859176a"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-haiku-4-5-20251001",
+            "MaxInputTokens": 200000,
+            "MaxOutputTokens": 64000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "DB533BD6-3F3B-4CFA-B878-ABD02E3F2FC5"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -7544,7 +7639,7 @@
   {
     "fields": {
       "Name": "Grok 4-1 Fast Non-Reasoning",
-      "Description": "x.AI's fast non-reasoning model with 2M token context window. Optimized for speed without extended reasoning overhead. Supports text and image input with function calling. Rate limited to 4M tokens per minute and 480 requests per minute. RETIRED May 15, 2026 — API requests now auto-redirect to grok-4.3 with reasoning_effort=none, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
+      "Description": "x.AI's fast non-reasoning model with 2M token context window. Optimized for speed without extended reasoning overhead. Supports text and image input with function calling. Rate limited to 4M tokens per minute and 480 requests per minute. RETIRED May 15, 2026 \u2014 API requests now auto-redirect to grok-4.3 with reasoning_effort=none, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 6,
       "IsActive": false,
@@ -7643,7 +7738,7 @@
   {
     "fields": {
       "Name": "Grok 4 Fast (Non-Reasoning)",
-      "Description": "x.ai's cost-efficient non-reasoning model for quick responses. Features a 2M token context window with the same unified architecture as the reasoning version but optimized for faster, lighter use cases without chain-of-thought processing. RETIRED May 15, 2026 — API requests now auto-redirect to grok-4.3 with reasoning_effort=none, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
+      "Description": "x.ai's cost-efficient non-reasoning model for quick responses. Features a 2M token context window with the same unified architecture as the reasoning version but optimized for faster, lighter use cases without chain-of-thought processing. RETIRED May 15, 2026 \u2014 API requests now auto-redirect to grok-4.3 with reasoning_effort=none, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 11,
       "IsActive": false,
@@ -7841,7 +7936,7 @@
   {
     "fields": {
       "Name": "Grok 4-1 Fast Reasoning",
-      "Description": "x.AI's fast reasoning model with 2M token context window. Features reasoning capabilities with JSON and function calling support. Optimized for speed while maintaining reasoning depth. Rate limited to 4M tokens per minute and 480 requests per minute. RETIRED May 15, 2026 — API requests now auto-redirect to grok-4.3 with reasoning_effort=low, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
+      "Description": "x.AI's fast reasoning model with 2M token context window. Features reasoning capabilities with JSON and function calling support. Optimized for speed while maintaining reasoning depth. Rate limited to 4M tokens per minute and 480 requests per minute. RETIRED May 15, 2026 \u2014 API requests now auto-redirect to grok-4.3 with reasoning_effort=low, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 8,
       "IsActive": false,
@@ -7940,7 +8035,7 @@
   {
     "fields": {
       "Name": "Grok 4 Fast (Reasoning)",
-      "Description": "x.ai's cost-efficient reasoning model with long chain-of-thought capabilities. Features a 2M token context window, frontier-level performance, and state-of-the-art search capabilities. Optimized for complex reasoning tasks while using 40% fewer thinking tokens than Grok 4. RETIRED May 15, 2026 — API requests now auto-redirect to grok-4.3 with reasoning_effort=low, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
+      "Description": "x.ai's cost-efficient reasoning model with long chain-of-thought capabilities. Features a 2M token context window, frontier-level performance, and state-of-the-art search capabilities. Optimized for complex reasoning tasks while using 40% fewer thinking tokens than Grok 4. RETIRED May 15, 2026 \u2014 API requests now auto-redirect to grok-4.3 with reasoning_effort=low, billed at grok-4.3 pricing. See https://docs.x.ai/developers/migration/may-15-retirement",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 13,
       "IsActive": false,
@@ -10446,7 +10541,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5-mini",
             "MaxInputTokens": 128000,
@@ -10460,8 +10555,8 @@
             "ID": "945C1236-B7C2-4F6B-A535-0915BF861CC0"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:30.209Z",
-            "checksum": "6a2cd39b4821a7854cfac2f26fb2179ec94e92718fb9131425a917495bcb6146"
+            "lastModified": "2026-12-14T19:03:57.116Z",
+            "checksum": "c5ef757dd0622c24eb08d044dc6d3cef0312bd543c94493a6fc6b1b63b445bfa"
           }
         },
         {
@@ -10514,6 +10609,25 @@
             "lastModified": "2026-06-16T01:17:10.224Z",
             "checksum": "f3bd0c2f01002ecd47496cda81b498eae4d98c3ce856971ff7dab4bd49d34fdb"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5-mini",
+            "MaxInputTokens": 128000,
+            "MaxOutputTokens": 32000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "23F86331-B779-40F8-9780-F6599F4A05BB"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -10547,14 +10661,14 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "StartedAt": "2026-01-08T14:56:21.963Z",
             "EndedAt": "2026-12-11T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.25,
             "OutputPricePerUnit": 2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-5 Mini pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models",
+            "Comments": "GPT-5 Mini pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models EXPIRED 2026-12-11: OpenAI shut down this direct API route on 2026-12-11. Row preserved for historical pricing lookups.",
             "CacheReadPricePerUnit": 0.025,
             "CacheWritePricePerUnit": null
           },
@@ -10562,8 +10676,8 @@
             "ID": "4D4CB947-AA09-48E6-9FF3-43C6AA75D58E"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:50.295Z",
-            "checksum": "801135c85d98967fb1b7487af1d01eaf5cf3b0004d0de4f4171b4db3c38ebc90"
+            "lastModified": "2026-12-14T19:03:57.147Z",
+            "checksum": "722124260e69821f8f7a0f289b12274e26aecaebb3ac4d6e1ca8c2c567c85819"
           }
         }
       ]
@@ -10631,7 +10745,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "Priority": 1,
-            "Status": "Deprecated",
+            "Status": "Inactive",
             "DriverClass": "OpenAILLM",
             "APIName": "gpt-5",
             "MaxInputTokens": 272000,
@@ -10645,8 +10759,8 @@
             "ID": "FC307EF5-EA02-4EBF-8553-8A81A436702B"
           },
           "sync": {
-            "lastModified": "2026-12-10T03:03:30.228Z",
-            "checksum": "b5d3e0f6819420c033dd0733eb644b6a9962086fb15c794196efdc6671ccd022"
+            "lastModified": "2026-12-14T19:03:57.155Z",
+            "checksum": "bdb79fd1a29278dcda0e025130c79724d1469f34bea880a1b9fd9d0b71f232aa"
           }
         },
         {
@@ -10690,6 +10804,25 @@
             "lastModified": "2026-06-16T01:17:10.238Z",
             "checksum": "eb87967ff475f2844cc9ff30058be2ed2be8d1c98512998db66e5efc564ec10b"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5",
+            "MaxInputTokens": 272000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "C24088BC-6040-4330-AF30-428CC1E7113E"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -10723,14 +10856,14 @@
             "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
             "StartedAt": "2026-01-08T14:56:21.963Z",
             "EndedAt": "2026-12-11T00:00:00.000Z",
-            "Status": "Active",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 1.25,
             "OutputPricePerUnit": 10,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-5 pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models",
+            "Comments": "GPT-5 pricing on OpenAI as of August 2025 PRICE WINDOW CLOSED 2026-12-11: OpenAI retires gpt-5, gpt-5-mini, gpt-5-nano, gpt-5-pro, o3, o3-pro and their dated snapshots from the API on 2026-12-11 (notice dated 2026-06-11); requests to these model IDs return errors afterwards. EndedAt is set to the shutdown date so cost reporting stops selecting this price on 2026-12-12 without a further edit. Status stays Active until the date passes; the follow-up edit (vendor route Inactive, cost row Expired) belongs to the first weekly run after 2026-12-11. The Azure and OpenRouter rows are deliberately untouched - those platforms set their own lifecycle dates. Sources: https://dev.to/aideprecations/what-to-do-before-openai-gpt-5-and-o3-shut-down-on-december-11-2026-fap ; https://brco.dev/insights/updates/openai-api-deprecations-2026/ ; https://www.layer3labs.io/guides/openai-deprecated-models EXPIRED 2026-12-11: OpenAI shut down this direct API route on 2026-12-11. Row preserved for historical pricing lookups.",
             "CacheReadPricePerUnit": 0.125,
             "CacheWritePricePerUnit": null
           },
@@ -10738,8 +10871,8 @@
             "ID": "5F8BC862-CFAF-4DD9-BEB0-C723C8447597"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:50.308Z",
-            "checksum": "a31c5552e5f92b49f08b05792e166218e2bfd130c6c864f02637469b15fe80d7"
+            "lastModified": "2026-12-14T19:03:57.163Z",
+            "checksum": "a52ff122f9b40421cc2300fb918c77b6b438a76a92ede4a62f500b44cf7043d2"
           }
         }
       ]
@@ -11017,6 +11150,25 @@
             "lastModified": "2026-06-16T01:17:10.262Z",
             "checksum": "2fe463bd430e411632f0309f891072583d96db495b3cad35313b64ee3180e9ae"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5-nano",
+            "MaxInputTokens": 512000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "282D6AE8-0674-4013-9F98-AD48F64B1193"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -11082,7 +11234,7 @@
   {
     "fields": {
       "Name": "Claude Opus 4.1",
-      "Description": "Anthropic's most advanced model with 74.5% on SWE-bench Verified. Released August 5, 2025, with improved agentic tasks, real-world coding, and reasoning capabilities. Supports 200k token context window. RETIRED 2026-08-05: claude-opus-4-1-20250805 was deprecated 2026-06-05 and reached hard retirement on the Claude API on August 5, 2026 (60-day window); calls now fail permanently. IsActive was flipped to false in the 2026-08-08 weekly report — the first report dated on/after the retirement date, exactly as the 2026-07-31 and 2026-08-03 reports specified, and matching the Grok 4 and Mistral summer-2026 precedent of deactivating only once retirement has actually occurred. RECOMMENDED REPLACEMENT: migrate to claude-opus-5 (per the 2026-07-24 update) rather than claude-opus-4-8 — Opus 5 is the current Opus flagship at the same $5/$25 per-1M pricing as 4.8 and is Anthropic's official post-4.1 migration target. Source: https://platform.claude.com/docs/en/about-claude/models/migration-guide#migrating-from-claude-opus-4-8-to-claude-opus-5 ; https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      "Description": "Anthropic's most advanced model with 74.5% on SWE-bench Verified. Released August 5, 2025, with improved agentic tasks, real-world coding, and reasoning capabilities. Supports 200k token context window. RETIRED 2026-08-05: claude-opus-4-1-20250805 was deprecated 2026-06-05 and reached hard retirement on the Claude API on August 5, 2026 (60-day window); calls now fail permanently. IsActive was flipped to false in the 2026-08-08 weekly report \u2014 the first report dated on/after the retirement date, exactly as the 2026-07-31 and 2026-08-03 reports specified, and matching the Grok 4 and Mistral summer-2026 precedent of deactivating only once retirement has actually occurred. RECOMMENDED REPLACEMENT: migrate to claude-opus-5 (per the 2026-07-24 update) rather than claude-opus-4-8 \u2014 Opus 5 is the current Opus flagship at the same $5/$25 per-1M pricing as 4.8 and is Anthropic's official post-4.1 migration target. Source: https://platform.claude.com/docs/en/about-claude/models/migration-guide#migrating-from-claude-opus-4-8-to-claude-opus-5 ; https://platform.claude.com/docs/en/about-claude/model-deprecations",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "PowerRank": 19,
       "IsActive": false,
@@ -12444,7 +12596,7 @@
     "fields": {
       "Name": "Kimi K2.5",
       "PowerRank": 15,
-      "Description": "Moonshot AI's 1T parameter native multimodal Mixture-of-Experts model, released January 27, 2026 with 256K token context window and reasoning capabilities (Thinking Mode / Instant Mode). SUNSET ON MOONSHOT AI DIRECT API 2026-08-31: Moonshot has completed the sunset of `moonshotai/Kimi-K2.5` (and the `moonshot-v1-*` series) alongside the Kimi K3 rollout that started in July; new signups have been blocked since the K3 launch. Weights remain MIT-licensed, so Fireworks.ai and OpenRouter passthroughs may continue to serve the model — those vendor rows are left Active pending confirmation. Source: https://platform.kimi.ai/docs/models",
+      "Description": "Moonshot AI's 1T parameter native multimodal Mixture-of-Experts model, released January 27, 2026 with 256K token context window and reasoning capabilities (Thinking Mode / Instant Mode). SUNSET ON MOONSHOT AI DIRECT API 2026-08-31: Moonshot has completed the sunset of `moonshotai/Kimi-K2.5` (and the `moonshot-v1-*` series) alongside the Kimi K3 rollout that started in July; new signups have been blocked since the K3 launch. Weights remain MIT-licensed, so Fireworks.ai and OpenRouter passthroughs may continue to serve the model \u2014 those vendor rows are left Active pending confirmation. Source: https://platform.kimi.ai/docs/models",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -13631,6 +13783,25 @@
             "lastModified": "2026-06-16T01:17:10.712Z",
             "checksum": "2f94ce35017d690255149e595a52a808301b024d8e0b5fd07f27f492ee940fd4"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.4",
+            "MaxInputTokens": 272000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "4D79BE6F-D812-41F8-959A-656DCBD80995"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -13805,6 +13976,25 @@
           "sync": {
             "lastModified": "2026-06-16T01:17:10.737Z",
             "checksum": "f9974a6b6f853d95b3599ac12b321838e4003eb81ce4dd4a915c7bb66686724d"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-4-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "D6F468B6-34D9-4C53-831A-24462F04CC86"
           }
         }
       ],
@@ -13981,6 +14171,25 @@
             "lastModified": "2026-10-06T20:21:37.544Z",
             "checksum": "f2a54e7f489597641ab30bed9e78b37f25abc4e3f8d59babb72e468be0be35ac"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-sonnet-4-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "E9CBECBD-8414-4383-BE8A-9A2ECD5447DE"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -14155,6 +14364,25 @@
           "sync": {
             "lastModified": "2026-06-16T01:17:10.919Z",
             "checksum": "9581a65da6aca136403a40ef147a35ebe80d192d2854b2889449d14525c610b3"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-4-7",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "CD48F9E0-27D0-44FE-AF0A-1D3ADC0F1022"
           }
         }
       ],
@@ -14331,6 +14559,25 @@
             "lastModified": "2026-06-16T01:17:10.772Z",
             "checksum": "21a7c3cec22d28ba36ae938e6d812bde9d909e22ff3754741c1a85f10307419c"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.4-mini",
+            "MaxInputTokens": 400000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "A93FB600-9507-495C-9F96-42DF981E0641"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -14346,7 +14593,7 @@
             "OutputPricePerUnit": 4.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT 5.4-mini pricing on OpenAI as of March 2026. $0.75/$4.50 per 1M tokens — ~70% cheaper input than full GPT 5.4.",
+            "Comments": "GPT 5.4-mini pricing on OpenAI as of March 2026. $0.75/$4.50 per 1M tokens \u2014 ~70% cheaper input than full GPT 5.4.",
             "CacheReadPricePerUnit": 0.075,
             "CacheWritePricePerUnit": null
           },
@@ -14506,6 +14753,25 @@
             "lastModified": "2026-06-16T01:17:10.797Z",
             "checksum": "eea8afddf739974102fc5418b11948dec9edef7d7e020a1e1a2c495049e2e094"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.4-nano",
+            "MaxInputTokens": 400000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "2687803D-4E76-4618-ABB1-A646B9778269"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -14521,7 +14787,7 @@
             "OutputPricePerUnit": 1.25,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT 5.4-nano pricing on OpenAI as of March 2026. $0.20/$1.25 per 1M tokens — undercuts most alternatives on input price. Suited for classification, extraction, ranking, and sub-agent workloads.",
+            "Comments": "GPT 5.4-nano pricing on OpenAI as of March 2026. $0.20/$1.25 per 1M tokens \u2014 undercuts most alternatives on input price. Suited for classification, extraction, ranking, and sub-agent workloads.",
             "CacheReadPricePerUnit": 0.02,
             "CacheWritePricePerUnit": null
           },
@@ -14652,6 +14918,25 @@
           "sync": {
             "lastModified": "2026-06-16T01:17:10.814Z",
             "checksum": "81d9db90becab9830fee548e164ab65b1010ba0c4d2d3f0d142eb1aa9d1517ad"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.20-0309-reasoning",
+            "MaxInputTokens": 2000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6632AA51-E4A8-48A1-B50C-36638136330C"
           }
         }
       ],
@@ -14961,7 +15246,7 @@
     "fields": {
       "Name": "Qwen 3.6 35B A3B",
       "PowerRank": 14,
-      "Description": "Alibaba's open-weights Qwen 3.6 MoE model (April 15, 2026): 35B total parameters / 3B active. Reasoning/chain-of-thought model targeting agentic coding and multimodal (text + image input, text output). 262K native context, extensible to ~1M. Apache 2.0 license. Artificial Analysis Intelligence Index of 43 — top-tier for open-weights; some multimodal metrics reach Claude Sonnet 4.5 level. RefCOCO 92.0 for visual grounding.",
+      "Description": "Alibaba's open-weights Qwen 3.6 MoE model (April 15, 2026): 35B total parameters / 3B active. Reasoning/chain-of-thought model targeting agentic coding and multimodal (text + image input, text output). 262K native context, extensible to ~1M. Apache 2.0 license. Artificial Analysis Intelligence Index of 43 \u2014 top-tier for open-weights; some multimodal metrics reach Claude Sonnet 4.5 level. RefCOCO 92.0 for visual grounding.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 11,
@@ -15062,7 +15347,7 @@
             "OutputPricePerUnit": 2.25,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Qwen 3.6 35B A3B pricing on Alibaba Cloud Bailian as of April 2026. $0.38/$2.25 per 1M tokens. Open-weights Apache 2.0 — also available for local deployment via Hugging Face / ModelScope. ~211 tokens/second output speed.",
+            "Comments": "Qwen 3.6 35B A3B pricing on Alibaba Cloud Bailian as of April 2026. $0.38/$2.25 per 1M tokens. Open-weights Apache 2.0 \u2014 also available for local deployment via Hugging Face / ModelScope. ~211 tokens/second output speed.",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -15237,7 +15522,7 @@
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.7 pricing on OpenRouter as of March 2026. Routed inference — provider may vary.",
+            "Comments": "MiniMax-M2.7 pricing on OpenRouter as of March 2026. Routed inference \u2014 provider may vary.",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -16016,6 +16301,25 @@
             "lastModified": "2026-06-16T01:17:10.938Z",
             "checksum": "a8287f4734db8372981aeef381b6815245c406ea0dafcce68cb19dffda986610"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.5",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "571A5C89-8278-4653-893A-9C73D052C606"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -16163,6 +16467,25 @@
             "lastModified": "2026-06-16T01:17:11.072Z",
             "checksum": "d1015a9e873d5fb4e16f6245ce50c20850c7572828a70202d6658c351d81a429"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.5-pro",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "14C1424B-A0D4-4F27-9B83-7108C85193EE"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -16285,6 +16608,25 @@
           "sync": {
             "lastModified": "2026-06-16T01:17:10.960Z",
             "checksum": "3e9a09a32c2bd96b9516224888c31a4f5a39c3f16cd24a080616f3571644f7ef"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.3",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "D2518216-25A8-4AB0-8F7E-92C1CF951C3F"
           }
         }
       ],
@@ -16580,7 +16922,7 @@
             "OutputPricePerUnit": 0.87,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "DeepSeek V4 Pro permanent price cut effective May 23, 2026. The April 24, 2026 promotional pricing ($0.435 input cache miss / $0.87 output) — originally scheduled to expire May 31 — was made PERMANENT and replaces the prior list price of $1.74/$3.48 per 1M. Cache hit input pricing is $0.003625/1M (effectively 10x cheaper post the April 26 cache-hit reduction). Sources: https://api-docs.deepseek.com/quick_start/pricing ; https://www.engadget.com/2180062/deepseek-permanently-reduces-the-price-of-its-flagship-v4-model-by-75-percent/"
+            "Comments": "DeepSeek V4 Pro permanent price cut effective May 23, 2026. The April 24, 2026 promotional pricing ($0.435 input cache miss / $0.87 output) \u2014 originally scheduled to expire May 31 \u2014 was made PERMANENT and replaces the prior list price of $1.74/$3.48 per 1M. Cache hit input pricing is $0.003625/1M (effectively 10x cheaper post the April 26 cache-hit reduction). Sources: https://api-docs.deepseek.com/quick_start/pricing ; https://www.engadget.com/2180062/deepseek-permanently-reduces-the-price-of-its-flagship-v4-model-by-75-percent/"
           },
           "primaryKey": {
             "ID": "ED8D5CC8-8D61-4A68-B500-6E2CE5F341E3"
@@ -16991,7 +17333,7 @@
             "OutputPricePerUnit": 0.053,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Image",
             "ProcessingType": "Realtime",
-            "Comments": "GPT Image 2 (snapshot gpt-image-2-2026-04-21) pricing as of May 2026. OpenAI charges by tokens, not flat per-image: $5/M text input, $8/M image input (cached $2/M), $30/M image output. The per-image figure here ($0.053) is the representative cost for a 1024x1024 medium-quality image based on OpenAI's calculator — low quality ~$0.006/image, high quality ~$0.211/image. Batch API offers 50% discount on all token rates with 24h latency. Released April 21, 2026; API available early May 2026.",
+            "Comments": "GPT Image 2 (snapshot gpt-image-2-2026-04-21) pricing as of May 2026. OpenAI charges by tokens, not flat per-image: $5/M text input, $8/M image input (cached $2/M), $30/M image output. The per-image figure here ($0.053) is the representative cost for a 1024x1024 medium-quality image based on OpenAI's calculator \u2014 low quality ~$0.006/image, high quality ~$0.211/image. Batch API offers 50% discount on all token rates with 24h latency. Released April 21, 2026; API available early May 2026.",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -17017,7 +17359,7 @@
     "fields": {
       "Name": "GPT 5.5 Instant",
       "PowerRank": 15,
-      "Description": "OpenAI's latest low-latency default ChatGPT model (May 5, 2026). Replaces GPT-5.3 Instant as the default in ChatGPT. API NOTE: there is no `gpt-5.5-instant` or `gpt-5.5-chat-latest` model id — OpenAI exposes this family as `gpt-5.5` (verified against /v1/models), which is what this record's APIName uses. Headline metric: 52.5% fewer hallucinated claims than GPT-5.3 Instant on high-stakes prompts (legal, medical, financial). Inherits the GPT-5.5 family context: 1,050,000 input tokens, 128,000 output. Supports configurable reasoning_effort. PRICING NOTE: provisional rate uses the GPT-5.5 standard $5/$30 per 1M tokens; Instant SKU may carry a lower rate once OpenAI's pricing page differentiates it.",
+      "Description": "OpenAI's latest low-latency default ChatGPT model (May 5, 2026). Replaces GPT-5.3 Instant as the default in ChatGPT. API NOTE: there is no `gpt-5.5-instant` or `gpt-5.5-chat-latest` model id \u2014 OpenAI exposes this family as `gpt-5.5` (verified against /v1/models), which is what this record's APIName uses. Headline metric: 52.5% fewer hallucinated claims than GPT-5.3 Instant on high-stakes prompts (legal, medical, financial). Inherits the GPT-5.5 family context: 1,050,000 input tokens, 128,000 output. Supports configurable reasoning_effort. PRICING NOTE: provisional rate uses the GPT-5.5 standard $5/$30 per 1M tokens; Instant SKU may carry a lower rate once OpenAI's pricing page differentiates it.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 9,
@@ -17091,7 +17433,7 @@
             "OutputPricePerUnit": 30,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-5.5 Instant pricing as of May 2026. Provisionally recorded at the GPT-5.5 standard family rate ($5/$30 per 1M tokens) — OpenAI's pricing page may differentiate Instant to a lower rate; verify on next pricing-page review. Batch and Flex are 50% off; Priority is 2.5x standard. Released May 5, 2026 as the new default ChatGPT model; also surfaces in API as `chat-latest`.",
+            "Comments": "GPT-5.5 Instant pricing as of May 2026. Provisionally recorded at the GPT-5.5 standard family rate ($5/$30 per 1M tokens) \u2014 OpenAI's pricing page may differentiate Instant to a lower rate; verify on next pricing-page review. Batch and Flex are 50% off; Priority is 2.5x standard. Released May 5, 2026 as the new default ChatGPT model; also surfaces in API as `chat-latest`.",
             "CacheReadPricePerUnit": 0.5,
             "CacheWritePricePerUnit": null
           },
@@ -17189,7 +17531,7 @@
             "OutputPricePerUnit": 24,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-Realtime-2 has multi-channel token pricing — the rates here ($4 input / $24 output per 1M) cover the TEXT channel only. Audio channels: $32/M audio input ($0.40 cached), $64/M audio output. Image input: $5/M. Released May 7, 2026 alongside GPT-Realtime-Translate and GPT-Realtime-Whisper (both minute-billed and flagged for human review pending Per-Minute PriceUnitType + Speech-to-Text AIModelType additions to MJ schema).",
+            "Comments": "GPT-Realtime-2 has multi-channel token pricing \u2014 the rates here ($4 input / $24 output per 1M) cover the TEXT channel only. Audio channels: $32/M audio input ($0.40 cached), $64/M audio output. Image input: $5/M. Released May 7, 2026 alongside GPT-Realtime-Translate and GPT-Realtime-Whisper (both minute-billed and flagged for human review pending Per-Minute PriceUnitType + Speech-to-Text AIModelType additions to MJ schema).",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -17317,7 +17659,7 @@
             "OutputPricePerUnit": 4,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GLM-5V Turbo pricing on Z.AI direct API as of May 2026: $1.20/M input, $4.00/M output. Released April 1, 2026 — Z.AI's first native multimodal agent model with image, video, and text input. Proprietary (not open-source) per the launch announcement.",
+            "Comments": "GLM-5V Turbo pricing on Z.AI direct API as of May 2026: $1.20/M input, $4.00/M output. Released April 1, 2026 \u2014 Z.AI's first native multimodal agent model with image, video, and text input. Proprietary (not open-source) per the launch announcement.",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -17443,7 +17785,7 @@
             "OutputPricePerUnit": 7.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Mistral Medium 3.5 pricing on Mistral direct API as of May 2026: $1.50/M input, $7.50/M output. Released May 1, 2026 as a public preview. Sibling of Mistral Medium 3.1 (already in inventory) — this is the new release, not a replacement.",
+            "Comments": "Mistral Medium 3.5 pricing on Mistral direct API as of May 2026: $1.50/M input, $7.50/M output. Released May 1, 2026 as a public preview. Sibling of Mistral Medium 3.1 (already in inventory) \u2014 this is the new release, not a replacement.",
             "CacheReadPricePerUnit": 0.15,
             "CacheWritePricePerUnit": null
           },
@@ -18067,7 +18409,7 @@
             "OutputPricePerUnit": 0,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Cohere Embed v4 text pricing: $0.12/1M tokens. NOTE: Image embeddings priced separately at $0.47/1M image tokens — not represented in this cost row because the existing schema is single-input-token-rate. Sources: https://cohere.com/pricing ; https://cloudprice.net/models/cohere-embed-4",
+            "Comments": "Cohere Embed v4 text pricing: $0.12/1M tokens. NOTE: Image embeddings priced separately at $0.47/1M image tokens \u2014 not represented in this cost row because the existing schema is single-input-token-rate. Sources: https://cohere.com/pricing ; https://cloudprice.net/models/cohere-embed-4",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -18092,7 +18434,7 @@
   {
     "fields": {
       "Name": "Gemini Embedding 2",
-      "Description": "Google's natively multimodal embedding model — maps text, images, video, audio, and PDF into one shared 3072-dimensional vector space (Matryoshka: truncatable down to 128 dims). 8,192 token input context; retrieval task instructions are carried in the text. GA April 2026.",
+      "Description": "Google's natively multimodal embedding model \u2014 maps text, images, video, audio, and PDF into one shared 3072-dimensional vector space (Matryoshka: truncatable down to 128 dims). 8,192 token input context; retrieval task instructions are carried in the text. GA April 2026.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Embeddings",
       "IsActive": true,
       "InheritTypeModalities": true
@@ -18591,7 +18933,7 @@
     "fields": {
       "Name": "Qwen 3.8 Max",
       "PowerRank": 21,
-      "Description": "Alibaba Cloud's flagship Qwen 3.8 series reasoning model, generally available via Alibaba Cloud Model Studio on 2026-08-03 (API id qwen3.8-max). Successor to Qwen 3.7 Max. Features a 1M token context window billed at a single flat rate across the whole window (no long-context price tier), 991.8K max input standard / 983.6K in Thinking Mode, and 131K max output. reasoning_effort defaults to 'xhigh' and preserve_thinking is on by default, so thinking tokens bill as output tokens — budget above the headline output rate. Open weights were announced for release on Hugging Face and ModelScope shortly after launch.",
+      "Description": "Alibaba Cloud's flagship Qwen 3.8 series reasoning model, generally available via Alibaba Cloud Model Studio on 2026-08-03 (API id qwen3.8-max). Successor to Qwen 3.7 Max. Features a 1M token context window billed at a single flat rate across the whole window (no long-context price tier), 991.8K max input standard / 983.6K in Thinking Mode, and 131K max output. reasoning_effort defaults to 'xhigh' and preserve_thinking is on by default, so thinking tokens bill as output tokens \u2014 budget above the headline output rate. Open weights were announced for release on Hugging Face and ModelScope shortly after launch.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 6,
@@ -18692,7 +19034,7 @@
             "OutputPricePerUnit": 6,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Qwen 3.8 Max pricing on Alibaba Cloud Model Studio at global API general availability, 2026-08-03. $2.00/1M input, $6.00/1M output, $0.25/1M cached (implicit) input. Flat rate across the entire 1M context window — unlike other Qwen tiers there is no long-prompt price step-up. Limits: 1M context, 991.8K max input (983.6K in Thinking Mode), 131K max output. NOTE: reasoning_effort defaults to 'xhigh' with preserve_thinking on, so thinking tokens bill at the output rate and effective cost runs above the headline $6. Sources: https://aireiter.com/blog/qwen3-8-max-api-pricing ; https://www.techrepublic.com/article/news-alibaba-qwen3-8-max-pricing-open-weights/",
+            "Comments": "Qwen 3.8 Max pricing on Alibaba Cloud Model Studio at global API general availability, 2026-08-03. $2.00/1M input, $6.00/1M output, $0.25/1M cached (implicit) input. Flat rate across the entire 1M context window \u2014 unlike other Qwen tiers there is no long-prompt price step-up. Limits: 1M context, 991.8K max input (983.6K in Thinking Mode), 131K max output. NOTE: reasoning_effort defaults to 'xhigh' with preserve_thinking on, so thinking tokens bill at the output rate and effective cost runs above the headline $6. Sources: https://aireiter.com/blog/qwen3-8-max-api-pricing ; https://www.techrepublic.com/article/news-alibaba-qwen3-8-max-pricing-open-weights/",
             "CacheReadPricePerUnit": 0.25,
             "CacheWritePricePerUnit": null
           },
@@ -18828,6 +19170,25 @@
             "lastModified": "2026-06-16T01:17:11.091Z",
             "checksum": "646596f32af35ac92058885dfe7288220f53a53ed21fb7950a2c9b9d43545130"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-4-8",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "87725319-DEFF-4ADF-9879-CC95022BECAB"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -18843,7 +19204,7 @@
             "OutputPricePerUnit": 25,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Claude Opus 4.8 pricing on Anthropic as of May 28, 2026 launch. Same per-token rates as Opus 4.7 ($5/$25 per 1M tokens). 5min cache write $6.25/1M, 1hr cache write $10/1M, cache hit $0.50/1M. Batch pricing $2.50/$12.50 per 1M (50% discount). Fast Mode tier $10/$50 per 1M (Opus 4.8 only — substantially cheaper than 4.6/4.7 Fast Mode at $30/$150). Sources: https://platform.claude.com/docs/en/about-claude/pricing ; https://platform.claude.com/docs/en/about-claude/models/overview. Cache rates added 2026-10-05 from Anthropic's own rate card: cache read/refresh $0.5/1M, 5-minute cache write $6.25/1M. The base $5/$25 rate is unchanged, so this row is amended rather than superseded. Source: https://platform.claude.com/docs/en/about-claude/pricing",
+            "Comments": "Claude Opus 4.8 pricing on Anthropic as of May 28, 2026 launch. Same per-token rates as Opus 4.7 ($5/$25 per 1M tokens). 5min cache write $6.25/1M, 1hr cache write $10/1M, cache hit $0.50/1M. Batch pricing $2.50/$12.50 per 1M (50% discount). Fast Mode tier $10/$50 per 1M (Opus 4.8 only \u2014 substantially cheaper than 4.6/4.7 Fast Mode at $30/$150). Sources: https://platform.claude.com/docs/en/about-claude/pricing ; https://platform.claude.com/docs/en/about-claude/models/overview. Cache rates added 2026-10-05 from Anthropic's own rate card: cache read/refresh $0.5/1M, 5-minute cache write $6.25/1M. The base $5/$25 rate is unchanged, so this row is amended rather than superseded. Source: https://platform.claude.com/docs/en/about-claude/pricing",
             "CacheReadPricePerUnit": 0.5,
             "CacheWritePricePerUnit": 6.25
           },
@@ -18974,6 +19335,25 @@
           "sync": {
             "lastModified": "2026-06-05T02:25:07.771Z",
             "checksum": "e4c5d92ffd715b00413e9df89b3bcee1ef22248dc886cd993cf1d5efb746a104"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-build-0.1",
+            "MaxInputTokens": 256000,
+            "MaxOutputTokens": 2000000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "9E24EE6D-6853-4BCB-A681-60A748140ACE"
           }
         }
       ],
@@ -19282,7 +19662,7 @@
     "fields": {
       "Name": "Qwen 3.7 Plus",
       "PowerRank": 18,
-      "Description": "Alibaba Cloud's Plus-tier model in the Qwen 3.7 series, GA on Alibaba Cloud Model Studio (Bailian) on 2026-06-01 at endpoint qwen3.7-plus. Multimodal (text, vision, video understanding) with deep-reasoning, tool invocation, and autonomous iteration capabilities. 1M token context window. Positioned as the cost-efficient sibling of Qwen 3.7 Max — roughly 1/6 the per-token price while preserving most of the agentic and reasoning capability of the Max tier. OpenAI-compatible API via DashScope; also surfaced on OpenRouter 2026-06-03.",
+      "Description": "Alibaba Cloud's Plus-tier model in the Qwen 3.7 series, GA on Alibaba Cloud Model Studio (Bailian) on 2026-06-01 at endpoint qwen3.7-plus. Multimodal (text, vision, video understanding) with deep-reasoning, tool invocation, and autonomous iteration capabilities. 1M token context window. Positioned as the cost-efficient sibling of Qwen 3.7 Max \u2014 roughly 1/6 the per-token price while preserving most of the agentic and reasoning capability of the Max tier. OpenAI-compatible API via DashScope; also surfaced on OpenRouter 2026-06-03.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -19430,7 +19810,7 @@
     "fields": {
       "Name": "Gemini 3.1 Flash Live",
       "PowerRank": 11,
-      "Description": "Google's Gemini 3.1 Flash Live model — its highest-quality native-audio realtime model (supersedes the deprecated 2.5 native-audio previews): streaming, full-duplex, tool-calling, for low-latency voice conversations over the Gemini Live API. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
+      "Description": "Google's Gemini 3.1 Flash Live model \u2014 its highest-quality native-audio realtime model (supersedes the deprecated 2.5 native-audio previews): streaming, full-duplex, tool-calling, for low-latency voice conversations over the Gemini Live API. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GeminiRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 8,
@@ -19488,7 +19868,7 @@
     "fields": {
       "Name": "ElevenLabs Agents",
       "PowerRank": 10,
-      "Description": "ElevenLabs Agents Platform — an orchestrated STT→LLM→TTS conversational stack treated as a realtime model: streaming, full-duplex, client-tool-calling voice sessions over the Agents websocket. The driver uses a MANAGED-AGENT strategy: the Model Vendor APIName is the managed agent's NAME (find-by-name, create-if-missing with the session tool set and per-session prompt-override enablement, PATCH on tool-set drift); deployments may instead set APIName to a concrete agent_… id to use a hand-configured agent verbatim. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass ElevenLabsRealtime).",
+      "Description": "ElevenLabs Agents Platform \u2014 an orchestrated STT\u2192LLM\u2192TTS conversational stack treated as a realtime model: streaming, full-duplex, client-tool-calling voice sessions over the Agents websocket. The driver uses a MANAGED-AGENT strategy: the Model Vendor APIName is the managed agent's NAME (find-by-name, create-if-missing with the session tool set and per-session prompt-override enablement, PATCH on tool-set drift); deployments may instead set APIName to a concrete agent_\u2026 id to use a hand-configured agent verbatim. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass ElevenLabsRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 7,
@@ -19550,7 +19930,7 @@
     "fields": {
       "Name": "AssemblyAI Voice Agent",
       "PowerRank": 9,
-      "Description": "AssemblyAI's Voice Agent API (launched April 2026) — a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update — no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
+      "Description": "AssemblyAI's Voice Agent API (launched April 2026) \u2014 a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update \u2014 no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 8,
@@ -19594,7 +19974,7 @@
     "fields": {
       "Name": "Grok Voice",
       "PowerRank": 11,
-      "Description": "xAI's Grok Voice Agent API — a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
+      "Description": "xAI's Grok Voice Agent API \u2014 a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 8,
@@ -19647,7 +20027,7 @@
     "fields": {
       "Name": "Inworld Realtime",
       "PowerRank": 11,
-      "Description": "Inworld's Realtime API — a single-WebSocket, full-duplex, tool-calling speech-to-speech realtime stack. Input is streamed audio (server-side STT with voice profiling); output is synthesized speech via Realtime TTS-2 (supports inline steering tags like [laugh]). Inworld brokers many underlying LLMs selected per session via modelId (e.g. anthropic/claude-sonnet-4-6); STT engine and TTS voice are configured independently. Turn-taking is semantic VAD with adjustable eagerness, handling true barge-in. Session components are swappable mid-session without reconnect via session.update. Supports fluent tool calling. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass InworldRealtime).",
+      "Description": "Inworld's Realtime API \u2014 a single-WebSocket, full-duplex, tool-calling speech-to-speech realtime stack. Input is streamed audio (server-side STT with voice profiling); output is synthesized speech via Realtime TTS-2 (supports inline steering tags like [laugh]). Inworld brokers many underlying LLMs selected per session via modelId (e.g. anthropic/claude-sonnet-4-6); STT engine and TTS voice are configured independently. Turn-taking is semantic VAD with adjustable eagerness, handling true barge-in. Session components are swappable mid-session without reconnect via session.update. Supports fluent tool calling. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass InworldRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 9,
@@ -20005,7 +20385,7 @@
             "OutputPricePerUnit": 4.4,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GLM 5.2 Standard-tier serverless pricing on Fireworks.ai: $1.40/$4.40 per 1M tokens with $0.14 cached-input — vendor-parity with Z.AI direct. Live on Fireworks day-zero. Batch inference is billed at 50% of these rates. Priority tier is $1.75/$5.50 / $0.18 cached and Fast tier (accounts/fireworks/routers/glm-5p2-fast, ~2x throughput) is $2.10/$6.60 / $0.21 cached — neither is modeled here. Sources: https://docs.fireworks.ai/serverless/pricing ; https://fireworks.ai/models/fireworks/glm-5p2 ; https://fireworks.ai/blog/glm-5p2. EXPIRED 2026-09-26: Fireworks removed glm-5p2 from serverless. Row preserved for historical pricing lookups. Source: https://docs.fireworks.ai/updates/changelog",
+            "Comments": "GLM 5.2 Standard-tier serverless pricing on Fireworks.ai: $1.40/$4.40 per 1M tokens with $0.14 cached-input \u2014 vendor-parity with Z.AI direct. Live on Fireworks day-zero. Batch inference is billed at 50% of these rates. Priority tier is $1.75/$5.50 / $0.18 cached and Fast tier (accounts/fireworks/routers/glm-5p2-fast, ~2x throughput) is $2.10/$6.60 / $0.21 cached \u2014 neither is modeled here. Sources: https://docs.fireworks.ai/serverless/pricing ; https://fireworks.ai/models/fireworks/glm-5p2 ; https://fireworks.ai/blog/glm-5p2. EXPIRED 2026-09-26: Fireworks removed glm-5p2 from serverless. Row preserved for historical pricing lookups. Source: https://docs.fireworks.ai/updates/changelog",
             "CacheReadPricePerUnit": 0.14,
             "CacheWritePricePerUnit": null,
             "EndedAt": "2026-09-26T00:00:00.000Z"
@@ -20258,7 +20638,7 @@
             "OutputPricePerUnit": 5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Magistral Medium 1.2 (magistral-medium-2509) pricing on Mistral direct API. $2.00 / $5.00 per 1M tokens. Reasoning model — expect 2-5x more output tokens than a generalist for the same task. Sources: https://mistral.ai/pricing/ ; https://docs.mistral.ai/models/magistral-medium-1-2-25-09 ; https://artificialanalysis.ai/providers/mistral EXPIRED 2026-07-31: Mistral retired this model on its own platform. Its catalogue entry carries status \"Deprecated\", legacy true and retirementDate 2026-07-31, naming Mistral Medium 3.5 as the replacement. Only the Mistral-direct route is retired - the Amazon Bedrock and OpenRouter rows are untouched, and AWS still sells the Bedrock edition. Row preserved for historical pricing lookups. Source: https://github.com/mistralai/platform-docs-public/blob/main/src/schema/models/models/magistral-medium-1-2-25-09.ts",
+            "Comments": "Magistral Medium 1.2 (magistral-medium-2509) pricing on Mistral direct API. $2.00 / $5.00 per 1M tokens. Reasoning model \u2014 expect 2-5x more output tokens than a generalist for the same task. Sources: https://mistral.ai/pricing/ ; https://docs.mistral.ai/models/magistral-medium-1-2-25-09 ; https://artificialanalysis.ai/providers/mistral EXPIRED 2026-07-31: Mistral retired this model on its own platform. Its catalogue entry carries status \"Deprecated\", legacy true and retirementDate 2026-07-31, naming Mistral Medium 3.5 as the replacement. Only the Mistral-direct route is retired - the Amazon Bedrock and OpenRouter rows are untouched, and AWS still sells the Bedrock edition. Row preserved for historical pricing lookups. Source: https://github.com/mistralai/platform-docs-public/blob/main/src/schema/models/models/magistral-medium-1-2-25-09.ts",
             "EndedAt": "2026-07-31T00:00:00.000Z"
           },
           "primaryKey": {
@@ -20491,7 +20871,7 @@
         }
       },
       "PowerRank": 21,
-      "Description": "Anthropic's next-generation Sonnet-class flagship, released June 30, 2026 with simultaneous availability on Anthropic API, Amazon Bedrock, Vertex AI, and Microsoft Foundry. 1M-token context, 128K max output. Uses a new Claude 5 tokenizer that produces ~30-35% more tokens per input than Sonnet 4.6 — factor into per-request cost projections. Launch pricing $2/$10 per 1M tokens is in effect through August 31, 2026, after which standard pricing steps to $3/$15 per 1M (parity with Sonnet 4.6 per-token pricing). Supports streaming, JSON output, and adaptive effort levels. Positioned as a cost-neutral capability upgrade over Sonnet 4.6, closing much of the gap with Opus 4.8.",
+      "Description": "Anthropic's next-generation Sonnet-class flagship, released June 30, 2026 with simultaneous availability on Anthropic API, Amazon Bedrock, Vertex AI, and Microsoft Foundry. 1M-token context, 128K max output. Uses a new Claude 5 tokenizer that produces ~30-35% more tokens per input than Sonnet 4.6 \u2014 factor into per-request cost projections. Launch pricing $2/$10 per 1M tokens is in effect through August 31, 2026, after which standard pricing steps to $3/$15 per 1M (parity with Sonnet 4.6 per-token pricing). Supports streaming, JSON output, and adaptive effort levels. Positioned as a cost-neutral capability upgrade over Sonnet 4.6, closing much of the gap with Opus 4.8.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -20593,6 +20973,25 @@
             "lastModified": "2026-07-07T15:18:22.972Z",
             "checksum": "b9a75f80754b7c311a20f1e944018d5aee056ddf196e9bb0ef2a8d297fd7295e"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-sonnet-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "141BC6F8-39E0-4E97-8CAD-00BA1F627049"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -20677,7 +21076,7 @@
             "OutputPricePerUnit": 10,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Claude Sonnet 5 PERMANENT pricing effective September 1, 2026 on Anthropic direct. Anthropic announced 2026-08-10 that the introductory $2/$10 per 1M rate — originally scheduled to expire August 31, 2026 and step up to $3/$15 (parity with Sonnet 4.6 per-token pricing) — is now PERMANENT. This row exists to document the price freeze in the cost history: it fires on the same date the previously-scheduled step-up would have taken effect, at the introductory rate rather than the cancelled $3/$15. Prices are unchanged from the 2026-06-30 launch row. Cache-read and cache-write rates are unchanged from the prior row (previously not recorded; leaving null to avoid asserting values not verified from a first-party source at this cutover). The stale 'steps up on Sept 1' guidance in the June 30 row's Comments field should be understood as superseded by this row's presence. Sources: https://x.com/claudeai/status/2086891169217122586 ; https://platform.claude.com/docs/en/about-claude/pricing ; https://www.anthropic.com/news/claude-sonnet-5. Cache rates added 2026-10-05 from Anthropic's own rate card: cache read/refresh $0.2/1M, 5-minute cache write $2.5/1M. The base $2/$10 rate is unchanged, so this row is amended rather than superseded. Source: https://platform.claude.com/docs/en/about-claude/pricing",
+            "Comments": "Claude Sonnet 5 PERMANENT pricing effective September 1, 2026 on Anthropic direct. Anthropic announced 2026-08-10 that the introductory $2/$10 per 1M rate \u2014 originally scheduled to expire August 31, 2026 and step up to $3/$15 (parity with Sonnet 4.6 per-token pricing) \u2014 is now PERMANENT. This row exists to document the price freeze in the cost history: it fires on the same date the previously-scheduled step-up would have taken effect, at the introductory rate rather than the cancelled $3/$15. Prices are unchanged from the 2026-06-30 launch row. Cache-read and cache-write rates are unchanged from the prior row (previously not recorded; leaving null to avoid asserting values not verified from a first-party source at this cutover). The stale 'steps up on Sept 1' guidance in the June 30 row's Comments field should be understood as superseded by this row's presence. Sources: https://x.com/claudeai/status/2086891169217122586 ; https://platform.claude.com/docs/en/about-claude/pricing ; https://www.anthropic.com/news/claude-sonnet-5. Cache rates added 2026-10-05 from Anthropic's own rate card: cache read/refresh $0.2/1M, 5-minute cache write $2.5/1M. The base $2/$10 rate is unchanged, so this row is amended rather than superseded. Source: https://platform.claude.com/docs/en/about-claude/pricing",
             "CacheReadPricePerUnit": 0.2,
             "CacheWritePricePerUnit": 2.5
           },
@@ -21370,6 +21769,25 @@
             "lastModified": "2026-09-28T17:25:50.215Z",
             "checksum": "74ed58958ad39dc21b879bf87f08f64bdd13b3756f3da7051f106f38b8aa7a3d"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.6",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "21F8C25B-54C0-48DC-BBC6-C1DBBDC02FCF"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -21494,6 +21912,25 @@
             "lastModified": "2026-09-28T17:25:50.111Z",
             "checksum": "190abef76346267b7c96754461e788247f2bc305b670d894628b8db5197803fe"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.6-terra",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "2F03C500-6CAA-4214-9709-8916A11E93DA"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -21536,7 +21973,7 @@
             "CacheWritePricePerUnit": null,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT 5.6-terra price cut effective 2026-07-30: 20% reduction from $2.50/$15.00 to $2.00/$12.00 per 1M tokens (source: OpenAI 'Advancing the price-performance frontier with GPT-5.6', July 30, 2026; VentureBeat, CNBC, MLQ News coverage). Prompt-caching discount continues to apply at 10% of input price. No architecture or capability change — pricing-only update."
+            "Comments": "GPT 5.6-terra price cut effective 2026-07-30: 20% reduction from $2.50/$15.00 to $2.00/$12.00 per 1M tokens (source: OpenAI 'Advancing the price-performance frontier with GPT-5.6', July 30, 2026; VentureBeat, CNBC, MLQ News coverage). Prompt-caching discount continues to apply at 10% of input price. No architecture or capability change \u2014 pricing-only update."
           },
           "primaryKey": {
             "ID": "1E444DB9-773B-4B41-B1DA-F03A3EDDEA92"
@@ -21618,6 +22055,25 @@
             "lastModified": "2026-09-28T17:25:50.112Z",
             "checksum": "881afe572f7234b8da3bd42589d25bfc37fee8c76bc517f776ac4947a76559de"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-5.6-luna",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "301A58D5-456D-4396-9BB9-CF7CB4F9275C"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -21660,7 +22116,7 @@
             "CacheWritePricePerUnit": null,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT 5.6-luna price cut effective 2026-07-30: 80% reduction from $1.00/$6.00 to $0.20/$1.20 per 1M tokens (source: OpenAI 'Advancing the price-performance frontier with GPT-5.6', July 30, 2026; VentureBeat, CNBC, MLQ News coverage; positioned to compete on cost with DeepSeek V4 Flash at $0.14/$0.28). Prompt-caching discount continues at 10% of input price. No architecture or capability change — pricing-only update."
+            "Comments": "GPT 5.6-luna price cut effective 2026-07-30: 80% reduction from $1.00/$6.00 to $0.20/$1.20 per 1M tokens (source: OpenAI 'Advancing the price-performance frontier with GPT-5.6', July 30, 2026; VentureBeat, CNBC, MLQ News coverage; positioned to compete on cost with DeepSeek V4 Flash at $0.14/$0.28). Prompt-caching discount continues at 10% of input price. No architecture or capability change \u2014 pricing-only update."
           },
           "primaryKey": {
             "ID": "95987637-46A3-4C7A-85C3-9660767001BB"
@@ -21810,6 +22266,25 @@
             "lastModified": "2026-07-14T20:47:45.914Z",
             "checksum": "3e0905a7d8583a4455e554046c071d9a110294020c6f8ad1f908feefc86957bf"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.5",
+            "MaxInputTokens": 500000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "862ED852-5C9F-4871-84AF-D8905044462E"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -21851,7 +22326,7 @@
     "fields": {
       "Name": "GPT Realtime 2.1",
       "PowerRank": 11,
-      "Description": "OpenAI's speech-to-speech voice model released July 6, 2026 — the 2.1 update to GPT Realtime 2. Delivers GPT-5-class reasoning through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool/function calls, and a 128K token context (32K max output). Improves on GPT Realtime 2 with better alphanumeric recognition, silence/noise handling, and interruption/barge-in behavior, plus ~25% lower p95 latency from improved caching; pricing is unchanged from GPT Realtime 2. Multi-channel token pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input ($0.40 cached), $24/M text output, $5/M image input ($0.50 cached). Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime). A smaller gpt-realtime-2.1-mini variant also exists.",
+      "Description": "OpenAI's speech-to-speech voice model released July 6, 2026 \u2014 the 2.1 update to GPT Realtime 2. Delivers GPT-5-class reasoning through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool/function calls, and a 128K token context (32K max output). Improves on GPT Realtime 2 with better alphanumeric recognition, silence/noise handling, and interruption/barge-in behavior, plus ~25% lower p95 latency from improved caching; pricing is unchanged from GPT Realtime 2. Multi-channel token pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input ($0.40 cached), $24/M text output, $5/M image input ($0.50 cached). Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime). A smaller gpt-realtime-2.1-mini variant also exists.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 8,
@@ -21925,7 +22400,7 @@
             "OutputPricePerUnit": 24,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-Realtime-2.1 has multi-channel token pricing — the rates here ($4 input / $24 output per 1M) cover the TEXT channel only, with cache read $0.40 (published text cached-input price; OpenAI Family B, no cache-write charge). Audio channels: $32/M audio input ($0.40 cached), $64/M audio output. Image input: $5/M ($0.50 cached). Released July 6, 2026 alongside gpt-realtime-2.1-mini; pricing identical to GPT Realtime 2.",
+            "Comments": "GPT-Realtime-2.1 has multi-channel token pricing \u2014 the rates here ($4 input / $24 output per 1M) cover the TEXT channel only, with cache read $0.40 (published text cached-input price; OpenAI Family B, no cache-write charge). Audio channels: $32/M audio input ($0.40 cached), $64/M audio output. Image input: $5/M ($0.50 cached). Released July 6, 2026 alongside gpt-realtime-2.1-mini; pricing identical to GPT Realtime 2.",
             "CacheReadPricePerUnit": 0.4,
             "CacheWritePricePerUnit": null
           },
@@ -21951,7 +22426,7 @@
     "fields": {
       "Name": "GPT Realtime 2.1-mini",
       "PowerRank": 9,
-      "Description": "OpenAI's compact speech-to-speech voice model (gpt-realtime-2.1-mini), released July 6, 2026 alongside GPT Realtime 2.1. Brings the GPT Realtime 2.1 reasoning realtime stack — five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool/function calls, 128K token context (32K max output), and audio/text/image input — to a cost-optimized tier for high-volume voice workloads. Multi-channel token pricing: $10/M audio input ($0.30 cached), $20/M audio output, $0.60/M text input ($0.06 cached), $2.40/M text output, $0.80/M image input ($0.08 cached). Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
+      "Description": "OpenAI's compact speech-to-speech voice model (gpt-realtime-2.1-mini), released July 6, 2026 alongside GPT Realtime 2.1. Brings the GPT Realtime 2.1 reasoning realtime stack \u2014 five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool/function calls, 128K token context (32K max output), and audio/text/image input \u2014 to a cost-optimized tier for high-volume voice workloads. Multi-channel token pricing: $10/M audio input ($0.30 cached), $20/M audio output, $0.60/M text input ($0.06 cached), $2.40/M text output, $0.80/M image input ($0.08 cached). Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 9,
@@ -22024,7 +22499,7 @@
             "OutputPricePerUnit": 2.4,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GPT-Realtime-2.1-mini has multi-channel token pricing — the rates here ($0.60 input / $2.40 output per 1M) cover the TEXT channel only, with cache read $0.06 (published text cached-input price; OpenAI Family B, no cache-write charge). Audio channels: $10/M audio input ($0.30 cached), $20/M audio output. Image input: $0.80/M ($0.08 cached). Released July 6, 2026; the cost-optimized variant of GPT Realtime 2.1.",
+            "Comments": "GPT-Realtime-2.1-mini has multi-channel token pricing \u2014 the rates here ($0.60 input / $2.40 output per 1M) cover the TEXT channel only, with cache read $0.06 (published text cached-input price; OpenAI Family B, no cache-write charge). Audio channels: $10/M audio input ($0.30 cached), $20/M audio output. Image input: $0.80/M ($0.08 cached). Released July 6, 2026; the cost-optimized variant of GPT Realtime 2.1.",
             "CacheReadPricePerUnit": 0.06,
             "CacheWritePricePerUnit": null
           },
@@ -22582,7 +23057,7 @@
             "OutputPricePerUnit": 15,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Kimi K3 Standard-tier serverless pricing on Fireworks.ai: $3.00/$15.00 per 1M tokens with $0.30 cached-input — vendor-parity with Moonshot direct. Moonshot's early-access license bars third-party hosts from undercutting its own API, so Fireworks competes on US-hosted infrastructure and zero data retention rather than price. Batch inference is billed at 50% of these rates. Priority tier (accounts/fireworks/models/kimi-k3 with priority routing) is $3.75/$18.75 / $0.375 cached — not modeled here. Fast tier is a distinct router endpoint, modeled as the separate \"Kimi K3 Fast\" entry. Sources: https://docs.fireworks.ai/serverless/pricing ; https://fireworks.ai/models/fireworks/kimi-k3 ; https://fireworks.ai/blog/kimik3-on-fireworks",
+            "Comments": "Kimi K3 Standard-tier serverless pricing on Fireworks.ai: $3.00/$15.00 per 1M tokens with $0.30 cached-input \u2014 vendor-parity with Moonshot direct. Moonshot's early-access license bars third-party hosts from undercutting its own API, so Fireworks competes on US-hosted infrastructure and zero data retention rather than price. Batch inference is billed at 50% of these rates. Priority tier (accounts/fireworks/models/kimi-k3 with priority routing) is $3.75/$18.75 / $0.375 cached \u2014 not modeled here. Fast tier is a distinct router endpoint, modeled as the separate \"Kimi K3 Fast\" entry. Sources: https://docs.fireworks.ai/serverless/pricing ; https://fireworks.ai/models/fireworks/kimi-k3 ; https://fireworks.ai/blog/kimik3-on-fireworks",
             "CacheReadPricePerUnit": 0.3,
             "CacheWritePricePerUnit": null
           },
@@ -22608,7 +23083,7 @@
     "fields": {
       "Name": "Inkling",
       "PowerRank": 20,
-      "Description": "Thinking Machines Lab's inaugural open-weights frontier model, released July 15, 2026. 975B total / 41B active mixture-of-experts transformer, multimodal pretraining on 45T tokens (text/image/audio/video), 1M token architectural context. NOTE: served context is provider-specific and lower than the architectural maximum — OpenRouter (Together-backed) serves 524,288 tokens, and Tinker offers 64K/256K options; the vendor rows carry the provider limits, not the 1M architectural figure. Apache 2.0 license with weights on Hugging Face at launch. Positioned by Artificial Analysis at release as the leading U.S. open-weights model. Accessible via Thinking Machines Lab's Tinker direct API (`inkling`, currently at 50% launch-promo pricing of $1.87/$4.68 per 1M) and via OpenRouter as `thinkingmachines/inkling` at $1.00 input / $4.05 output per 1M tokens. First major open-weights frontier release from a U.S. lab in 2026, from the team led by former OpenAI CTO Mira Murati.",
+      "Description": "Thinking Machines Lab's inaugural open-weights frontier model, released July 15, 2026. 975B total / 41B active mixture-of-experts transformer, multimodal pretraining on 45T tokens (text/image/audio/video), 1M token architectural context. NOTE: served context is provider-specific and lower than the architectural maximum \u2014 OpenRouter (Together-backed) serves 524,288 tokens, and Tinker offers 64K/256K options; the vendor rows carry the provider limits, not the 1M architectural figure. Apache 2.0 license with weights on Hugging Face at launch. Positioned by Artificial Analysis at release as the leading U.S. open-weights model. Accessible via Thinking Machines Lab's Tinker direct API (`inkling`, currently at 50% launch-promo pricing of $1.87/$4.68 per 1M) and via OpenRouter as `thinkingmachines/inkling` at $1.00 input / $4.05 output per 1M tokens. First major open-weights frontier release from a U.S. lab in 2026, from the team led by former OpenAI CTO Mira Murati.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 6,
@@ -22681,7 +23156,7 @@
             "OutputPricePerUnit": 4.05,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Inkling launch pricing on OpenRouter (July 15, 2026): $1.00/$4.05 per 1M tokens for `thinkingmachines/inkling`. Direct Tinker API (thinkingmachines.ai) is currently running a 50% launch promo at $1.87 input / $0.374 cached-input / $4.68 output — not recorded here to avoid tying the cost history to a temporary discount. 975B total / 41B active MoE, Apache 2.0. Sources: https://thinkingmachines.ai/news/introducing-inkling/ ; https://openrouter.ai/thinkingmachines/inkling ; https://artificialanalysis.ai/models/inkling ; https://techcrunch.com/2026/07/15/thinking-machines-amps-up-its-bet-against-one-size-fits-all-ai-with-its-first-open-model-inkling/",
+            "Comments": "Inkling launch pricing on OpenRouter (July 15, 2026): $1.00/$4.05 per 1M tokens for `thinkingmachines/inkling`. Direct Tinker API (thinkingmachines.ai) is currently running a 50% launch promo at $1.87 input / $0.374 cached-input / $4.68 output \u2014 not recorded here to avoid tying the cost history to a temporary discount. 975B total / 41B active MoE, Apache 2.0. Sources: https://thinkingmachines.ai/news/introducing-inkling/ ; https://openrouter.ai/thinkingmachines/inkling ; https://artificialanalysis.ai/models/inkling ; https://techcrunch.com/2026/07/15/thinking-machines-amps-up-its-bet-against-one-size-fits-all-ai-with-its-first-open-model-inkling/",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -22817,6 +23292,25 @@
             "lastModified": "2026-07-28T16:46:12.663Z",
             "checksum": "a1644618067999b7de16b2e9717a73f2d6456c32264fe6cce02d94f56bfadf9d"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "5367211C-AE23-46C6-B2B5-FE9979EE9EDD"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -22832,7 +23326,7 @@
             "OutputPricePerUnit": 25,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Claude Opus 5 launch pricing on Anthropic direct as of July 24, 2026: $5/$25 per 1M tokens — same as Opus 4.8 at doubled Frontier-Bench performance. Cache hit at $0.50/1M (up to 90% savings). Batch API 50% discount ($2.50/$12.50). Fast mode at $10/$50 per 1M (2.5x throughput / 2x price). Sources: https://www.anthropic.com/news/claude-opus-5 ; https://platform.claude.com/docs/en/about-claude/models/overview ; https://platform.claude.com/docs/en/about-claude/pricing ; https://openrouter.ai/anthropic/claude-opus-5 AMENDED 2026-10-12: 5-minute cache write recorded as $6.25/1M from https://platform.claude.com/docs/en/about-claude/pricing (1-hour cache write $10/1M is not representable in this schema). Base rates unchanged.",
+            "Comments": "Claude Opus 5 launch pricing on Anthropic direct as of July 24, 2026: $5/$25 per 1M tokens \u2014 same as Opus 4.8 at doubled Frontier-Bench performance. Cache hit at $0.50/1M (up to 90% savings). Batch API 50% discount ($2.50/$12.50). Fast mode at $10/$50 per 1M (2.5x throughput / 2x price). Sources: https://www.anthropic.com/news/claude-opus-5 ; https://platform.claude.com/docs/en/about-claude/models/overview ; https://platform.claude.com/docs/en/about-claude/pricing ; https://openrouter.ai/anthropic/claude-opus-5 AMENDED 2026-10-12: 5-minute cache write recorded as $6.25/1M from https://platform.claude.com/docs/en/about-claude/pricing (1-hour cache write $10/1M is not representable in this schema). Base rates unchanged.",
             "CacheReadPricePerUnit": 0.5,
             "CacheWritePricePerUnit": 6.25
           },
@@ -22906,7 +23400,7 @@
     "fields": {
       "Name": "Kimi K3 Fast",
       "PowerRank": 22,
-      "Description": "Fireworks.ai's Fast-tier serving path for Moonshot AI's Kimi K3 — identical weights and capabilities to standard Kimi K3, served on a dedicated high-throughput endpoint at roughly 2x the generated-token speed (~200 tps vs ~100 tps Standard) for roughly 1.5x the price. Invoked through a distinct router model ID (`accounts/fireworks/routers/kimi-k3-fast`), not a per-request flag, which is why it is modeled as its own entry rather than a second vendor row on Kimi K3. 1M-token context, 131,072 max output, function calling supported. Use for latency-sensitive agentic loops where iteration speed dominates token cost; use standard Kimi K3 for batch and throughput-insensitive work. Fast tier has no Priority variant.",
+      "Description": "Fireworks.ai's Fast-tier serving path for Moonshot AI's Kimi K3 \u2014 identical weights and capabilities to standard Kimi K3, served on a dedicated high-throughput endpoint at roughly 2x the generated-token speed (~200 tps vs ~100 tps Standard) for roughly 1.5x the price. Invoked through a distinct router model ID (`accounts/fireworks/routers/kimi-k3-fast`), not a per-request flag, which is why it is modeled as its own entry rather than a second vendor row on Kimi K3. 1M-token context, 131,072 max output, function calling supported. Use for latency-sensitive agentic loops where iteration speed dominates token cost; use standard Kimi K3 for batch and throughput-insensitive work. Fast tier has no Priority variant.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -22984,7 +23478,7 @@
             "OutputPricePerUnit": 22.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Kimi K3 Fast-tier serverless pricing on Fireworks.ai: $4.50/$22.50 per 1M tokens with $0.45 cached-input — 1.5x the Standard tier ($3.00/$15.00/$0.30) for ~2x generated-token throughput. Same weights as standard Kimi K3; the premium buys latency, not capability. Fast tier has no Priority variant. Sources: https://docs.fireworks.ai/serverless/pricing ; https://docs.fireworks.ai/serverless/priority-and-fast ; https://fireworks.ai/blog/kimik3-on-fireworks",
+            "Comments": "Kimi K3 Fast-tier serverless pricing on Fireworks.ai: $4.50/$22.50 per 1M tokens with $0.45 cached-input \u2014 1.5x the Standard tier ($3.00/$15.00/$0.30) for ~2x generated-token throughput. Same weights as standard Kimi K3; the premium buys latency, not capability. Fast tier has no Priority variant. Sources: https://docs.fireworks.ai/serverless/pricing ; https://docs.fireworks.ai/serverless/priority-and-fast ; https://fireworks.ai/blog/kimik3-on-fireworks",
             "CacheReadPricePerUnit": 0.45,
             "CacheWritePricePerUnit": null
           },
@@ -23010,7 +23504,7 @@
     "fields": {
       "Name": "Claude Opus 5 Fast",
       "PowerRank": 26,
-      "Description": "Anthropic's Fast-mode variant of Claude Opus 5 — identical weights, capabilities, and 1M-token context, served at approximately 2.5x output throughput for 2x the price ($10/$50 per 1M vs $5/$25). The premium buys latency, not intelligence. DEPRECATED AS AN API MODEL ID (2026-09-01): Anthropic retired the dedicated `claude-opus-5-fast` model id (and `claude-opus-4-8-fast`) in favour of requesting fast mode on the base model — `claude-opus-5` with `speed: \"fast\"` (or `service_tier: \"fast\"`) and the `fast-mode-2026-02-01` beta header. Anthropic's fast-mode documentation now lists only `claude-opus-5` and `claude-opus-4-8` as supported models. Existing requests to the dedicated id keep working and are served by the same fast-tier capacity, so this record's Anthropic route is marked Deprecated rather than Inactive and its cost row stays Active — but new integrations should target the base model. MJ has no schema field for a per-request speed tier, so how (or whether) to express fast mode once the dedicated id is withdrawn is an open modelling decision; see the 2026-09-21 research report. OTHER AVAILABILITY LIMITS: fast mode is a research preview on the Anthropic first-party API only (access is account-managed / waitlisted) — it is NOT available on Amazon Bedrock, Claude Platform on AWS, Google Vertex AI, or Microsoft Foundry, and is NOT supported by the Batch API or Priority Tier. Also routable via OpenRouter as `anthropic/claude-opus-5-fast`, whose listing carries the same deprecation notice. Use standard Claude Opus 5 for batch workloads and any cloud-hosted deployment.",
+      "Description": "Anthropic's Fast-mode variant of Claude Opus 5 \u2014 identical weights, capabilities, and 1M-token context, served at approximately 2.5x output throughput for 2x the price ($10/$50 per 1M vs $5/$25). The premium buys latency, not intelligence. DEPRECATED AS AN API MODEL ID (2026-09-01): Anthropic retired the dedicated `claude-opus-5-fast` model id (and `claude-opus-4-8-fast`) in favour of requesting fast mode on the base model \u2014 `claude-opus-5` with `speed: \"fast\"` (or `service_tier: \"fast\"`) and the `fast-mode-2026-02-01` beta header. Anthropic's fast-mode documentation now lists only `claude-opus-5` and `claude-opus-4-8` as supported models. Existing requests to the dedicated id keep working and are served by the same fast-tier capacity, so this record's Anthropic route is marked Deprecated rather than Inactive and its cost row stays Active \u2014 but new integrations should target the base model. MJ has no schema field for a per-request speed tier, so how (or whether) to express fast mode once the dedicated id is withdrawn is an open modelling decision; see the 2026-09-21 research report. OTHER AVAILABILITY LIMITS: fast mode is a research preview on the Anthropic first-party API only (access is account-managed / waitlisted) \u2014 it is NOT available on Amazon Bedrock, Claude Platform on AWS, Google Vertex AI, or Microsoft Foundry, and is NOT supported by the Batch API or Priority Tier. Also routable via OpenRouter as `anthropic/claude-opus-5-fast`, whose listing carries the same deprecation notice. Use standard Claude Opus 5 for batch workloads and any cloud-hosted deployment.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 9,
@@ -23106,7 +23600,7 @@
             "OutputPricePerUnit": 50,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Claude Opus 5 Fast mode on Anthropic direct: $10/$50 per 1M tokens — exactly 2x standard Opus 5 ($5/$25) for ~2.5x output throughput. Research preview on the first-party API only; not on Bedrock/Vertex/Foundry and not supported by the Batch API, so no batch cost row exists for this model. CacheReadPricePerUnit is intentionally left null: Anthropic has not published a separate cache-read rate for fast mode, and it is NOT safe to assume it is 2x the standard $0.50/1M — verify before relying on cache economics. Sources: https://platform.claude.com/docs/en/about-claude/pricing ; https://www.anthropic.com/news/claude-opus-5 ; https://openrouter.ai/anthropic/claude-opus-5-fast",
+            "Comments": "Claude Opus 5 Fast mode on Anthropic direct: $10/$50 per 1M tokens \u2014 exactly 2x standard Opus 5 ($5/$25) for ~2.5x output throughput. Research preview on the first-party API only; not on Bedrock/Vertex/Foundry and not supported by the Batch API, so no batch cost row exists for this model. CacheReadPricePerUnit is intentionally left null: Anthropic has not published a separate cache-read rate for fast mode, and it is NOT safe to assume it is 2x the standard $0.50/1M \u2014 verify before relying on cache economics. Sources: https://platform.claude.com/docs/en/about-claude/pricing ; https://www.anthropic.com/news/claude-opus-5 ; https://openrouter.ai/anthropic/claude-opus-5-fast",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -23157,7 +23651,7 @@
     "fields": {
       "Name": "Qwen 3.7 Flash",
       "PowerRank": 15,
-      "Description": "Alibaba Cloud's Flash-tier model in the Qwen 3.7 series, released 2026-07-27 at endpoint qwen3.7-flash. A vision-language reasoning model built for multimodal agents, visual coding, search, and computer/UI interaction, with claimed strengths in object recognition and spatial understanding. 1M token context window, 65,536 max output tokens. Positioned as the low-cost speed tier of the 3.7 family at $0.03/$0.13 per 1M tokens — roughly an order of magnitude cheaper than Qwen 3.7 Plus while retaining the series' vision and reasoning capability. OpenAI-compatible Chat Completions API via DashScope; also listed on OpenRouter as qwen/qwen3.7-flash on 2026-07-29. Direct successor to Qwen 3.6 Flash.",
+      "Description": "Alibaba Cloud's Flash-tier model in the Qwen 3.7 series, released 2026-07-27 at endpoint qwen3.7-flash. A vision-language reasoning model built for multimodal agents, visual coding, search, and computer/UI interaction, with claimed strengths in object recognition and spatial understanding. 1M token context window, 65,536 max output tokens. Positioned as the low-cost speed tier of the 3.7 family at $0.03/$0.13 per 1M tokens \u2014 roughly an order of magnitude cheaper than Qwen 3.7 Plus while retaining the series' vision and reasoning capability. OpenAI-compatible Chat Completions API via DashScope; also listed on OpenRouter as qwen/qwen3.7-flash on 2026-07-29. Direct successor to Qwen 3.6 Flash.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 10,
@@ -23259,7 +23753,7 @@
             "OutputPricePerUnit": 0.13,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Qwen 3.7 Flash launch pricing on Alibaba Cloud DashScope as of the 2026-07-27 release: $0.03/1M input, $0.13/1M output — the cheapest entry in the Qwen 3.7 family and ~8x cheaper on input than Qwen 3.6 Flash. Sources: https://openrouter.ai/qwen/qwen3.7-flash ; https://www.orcarouter.ai/blog/what-is-qwen-3-7-flash",
+            "Comments": "Qwen 3.7 Flash launch pricing on Alibaba Cloud DashScope as of the 2026-07-27 release: $0.03/1M input, $0.13/1M output \u2014 the cheapest entry in the Qwen 3.7 family and ~8x cheaper on input than Qwen 3.6 Flash. Sources: https://openrouter.ai/qwen/qwen3.7-flash ; https://www.orcarouter.ai/blog/what-is-qwen-3-7-flash",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -23309,7 +23803,7 @@
     "fields": {
       "Name": "Grok Voice Think Fast 2.0",
       "PowerRank": 12,
-      "Description": "xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think — ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
+      "Description": "xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think \u2014 ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 9,
@@ -23473,7 +23967,7 @@
             "CacheWritePricePerUnit": null,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Hour",
             "ProcessingType": "Realtime",
-            "Comments": "Groq list pricing for whisper-large-v3 as of August 2026: $0.111 per hour of audio transcribed. Transcription has no output side, so the whole rate sits in InputPricePerUnit with OutputPricePerUnit 0 — the same single-blended-rate convention the Grok Voice per-minute row uses, so consumers never double-count. Priced on the Per Hour unit type while the Minutes price type describes what is metered; the TimePerHour driver converts recorded seconds. Groq bills a 10-second minimum per request, which this row does not model. Cache pricing does not apply to audio (both cache columns null)."
+            "Comments": "Groq list pricing for whisper-large-v3 as of August 2026: $0.111 per hour of audio transcribed. Transcription has no output side, so the whole rate sits in InputPricePerUnit with OutputPricePerUnit 0 \u2014 the same single-blended-rate convention the Grok Voice per-minute row uses, so consumers never double-count. Priced on the Per Hour unit type while the Minutes price type describes what is metered; the TimePerHour driver converts recorded seconds. Groq bills a 10-second minimum per request, which this row does not model. Cache pricing does not apply to audio (both cache columns null)."
           },
           "primaryKey": {
             "ID": "3D58D634-FA79-4ED7-9BE0-7238FDF39729"
@@ -23562,7 +24056,7 @@
             "CacheWritePricePerUnit": null,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Hour",
             "ProcessingType": "Realtime",
-            "Comments": "Groq list pricing for whisper-large-v3-turbo as of August 2026: $0.04 per hour of audio transcribed. Same single-blended-rate convention as the Large v3 row — whole rate in InputPricePerUnit, OutputPricePerUnit 0, cache columns null — and the same unmodelled 10-second per-request minimum."
+            "Comments": "Groq list pricing for whisper-large-v3-turbo as of August 2026: $0.04 per hour of audio transcribed. Same single-blended-rate convention as the Large v3 row \u2014 whole rate in InputPricePerUnit, OutputPricePerUnit 0, cache columns null \u2014 and the same unmodelled 10-second per-request minimum."
           },
           "primaryKey": {
             "ID": "9CC9F694-C4C9-4DB2-987C-5E8188A7F5CC"
@@ -23591,7 +24085,7 @@
       "IsActive": true,
       "SpeedRank": 5,
       "CostRank": 5,
-      "ModelSelectionInsights": "Choose when the workload already runs on OpenAI credentials, or when Groq is unavailable — accuracy is close to Whisper Large v3 but throughput and price are both markedly worse ($0.006/min = $0.36/hour, roughly 3x Groq's Large v3 and 9x its Turbo). Kept as a separate model record because the endpoint serves large-v2 weights: attaching it as a vendor of Whisper Large v3 would misreport which checkpoint transcribed a given run. No speaker diarization; OpenAI caps uploads at 25MB per request, so longer audio must be split.",
+      "ModelSelectionInsights": "Choose when the workload already runs on OpenAI credentials, or when Groq is unavailable \u2014 accuracy is close to Whisper Large v3 but throughput and price are both markedly worse ($0.006/min = $0.36/hour, roughly 3x Groq's Large v3 and 9x its Turbo). Kept as a separate model record because the endpoint serves large-v2 weights: attaching it as a vendor of Whisper Large v3 would misreport which checkpoint transcribed a given run. No speaker diarization; OpenAI caps uploads at 25MB per request, so longer audio must be split.",
       "InheritTypeModalities": true
     },
     "relatedEntities": {
@@ -23675,7 +24169,7 @@
     "fields": {
       "Name": "Inkling Small",
       "PowerRank": 17,
-      "Description": "Thinking Machines Lab's distilled open-weights sibling to Inkling, released July 30, 2026 with full Apache 2.0 weights on Hugging Face. 276B total / 12B active mixture-of-experts, multimodal (text + image + audio), variable thinking effort, and a context window up to 1M tokens architecturally. NOTE: served context is provider-specific — OpenRouter (`thinkingmachines/inkling-small`) currently serves 524,288 input tokens with a 262,144 max output. Thinking Machines Lab's own tables show Small ahead of full Inkling on Humanity's Last Exam (text-only) and SWE-bench Verified while trailing on SimpleQA — a distillation trade-off, not a strict subset of capability. Direct Tinker API meters prefill/sampled/training/cached-prefill tokens rather than input/output (promotional launch rates $0.58/$1.44/$1.73/$0.116 per 1M), which does not map cleanly onto MJ's per-1M-input/output cost schema — the cost row here uses the OpenRouter route ($0.45/$1.20 per 1M) instead, matching how the base Inkling entry handled the same asymmetry.",
+      "Description": "Thinking Machines Lab's distilled open-weights sibling to Inkling, released July 30, 2026 with full Apache 2.0 weights on Hugging Face. 276B total / 12B active mixture-of-experts, multimodal (text + image + audio), variable thinking effort, and a context window up to 1M tokens architecturally. NOTE: served context is provider-specific \u2014 OpenRouter (`thinkingmachines/inkling-small`) currently serves 524,288 input tokens with a 262,144 max output. Thinking Machines Lab's own tables show Small ahead of full Inkling on Humanity's Last Exam (text-only) and SWE-bench Verified while trailing on SimpleQA \u2014 a distillation trade-off, not a strict subset of capability. Direct Tinker API meters prefill/sampled/training/cached-prefill tokens rather than input/output (promotional launch rates $0.58/$1.44/$1.73/$0.116 per 1M), which does not map cleanly onto MJ's per-1M-input/output cost schema \u2014 the cost row here uses the OpenRouter route ($0.45/$1.20 per 1M) instead, matching how the base Inkling entry handled the same asymmetry.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -23748,7 +24242,7 @@
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Inkling Small on OpenRouter (`thinkingmachines/inkling-small`) at $0.45 input / $1.20 output per 1M tokens as of the July 30, 2026 open-weights release. Direct Tinker API is priced by prefill/sampled/training/cached-prefill tokens (promotional launch rates $0.58/$1.44/$1.73/$0.116 per 1M), which does not map to MJ's input/output cost schema — hence the OpenRouter route is used here, mirroring how the base Inkling record handled the same asymmetry. Some third-party aggregators cite $0.30/$1.20 for the direct Thinking Machines rate; the OpenRouter number is the one recorded because it matches an actually invoiceable input/output route. If Thinking Machines publishes a token-model rate card, add a second cost row rather than editing this one. Sources: https://thinkingmachines.ai/news/inkling-small/ ; https://openrouter.ai/thinkingmachines/inkling-small ; https://artificialanalysis.ai/models/inkling-small ; https://venturebeat.com/technology/thinking-machines-debuts-inkling-small-open-source-ai-model-nearing-performance-of-predecessor-at-about-1-4-size ; https://dataconomy.com/2026/07/31/thinking-machines-launches-open-source-inkling-small-model/",
+            "Comments": "Inkling Small on OpenRouter (`thinkingmachines/inkling-small`) at $0.45 input / $1.20 output per 1M tokens as of the July 30, 2026 open-weights release. Direct Tinker API is priced by prefill/sampled/training/cached-prefill tokens (promotional launch rates $0.58/$1.44/$1.73/$0.116 per 1M), which does not map to MJ's input/output cost schema \u2014 hence the OpenRouter route is used here, mirroring how the base Inkling record handled the same asymmetry. Some third-party aggregators cite $0.30/$1.20 for the direct Thinking Machines rate; the OpenRouter number is the one recorded because it matches an actually invoiceable input/output route. If Thinking Machines publishes a token-model rate card, add a second cost row rather than editing this one. Sources: https://thinkingmachines.ai/news/inkling-small/ ; https://openrouter.ai/thinkingmachines/inkling-small ; https://artificialanalysis.ai/models/inkling-small ; https://venturebeat.com/technology/thinking-machines-debuts-inkling-small-open-source-ai-model-nearing-performance-of-predecessor-at-about-1-4-size ; https://dataconomy.com/2026/07/31/thinking-machines-launches-open-source-inkling-small-model/",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -23912,6 +24406,25 @@
             "lastModified": "2026-09-22T18:52:51.849Z",
             "checksum": "504fa9e606f5ee3b1209445209ee5aef50304a9cd5e50e61cf87cca7fa5a51c1"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.6",
+            "MaxInputTokens": 500000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "FFAAA317-CB79-4F08-A2B3-FD45D338407D"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -23975,7 +24488,7 @@
             "OutputPricePerUnit": 6,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "Grok 4.6 on Amazon Bedrock — availability announced week of 2026-08-25 via US Geo and Global cross-region inference. Vendor parity with x.ai direct sub-200K tier ($2/$6 per 1M). Same tiered long-context structure applies for prompts >= 200K tokens (see the x.ai direct cost record Comments). Reasoning-effort levels (low/medium/high/xhigh) exposed. Sources: https://x.ai/news/grok-4-6-amazon-bedrock ; https://aws.amazon.com/about-aws/whats-new/2026/08/amazon-bedrock-grok-4-6/",
+            "Comments": "Grok 4.6 on Amazon Bedrock \u2014 availability announced week of 2026-08-25 via US Geo and Global cross-region inference. Vendor parity with x.ai direct sub-200K tier ($2/$6 per 1M). Same tiered long-context structure applies for prompts >= 200K tokens (see the x.ai direct cost record Comments). Reasoning-effort levels (low/medium/high/xhigh) exposed. Sources: https://x.ai/news/grok-4-6-amazon-bedrock ; https://aws.amazon.com/about-aws/whats-new/2026/08/amazon-bedrock-grok-4-6/",
             "CacheReadPricePerUnit": 0.5,
             "CacheWritePricePerUnit": null
           },
@@ -24001,7 +24514,7 @@
             "ProcessingType": "Realtime",
             "CacheReadPricePerUnit": 0.5,
             "CacheWritePricePerUnit": null,
-            "Comments": "Grok 4.6 in Microsoft Foundry (Azure), Global Standard deployment — public preview from 2026-08-26. Rate is at parity with x.ai direct's sub-200K tier: $2/$6 per 1M input/output, $0.50/1M cached input. IMPORTANT: Foundry caps the context window at 200,000 tokens rather than xAI's 500,000, which is why this vendor row records MaxInputTokens 200000 and why xAI's tiered >=200K long-context rate ($4/$12) does not arise on this route. The vendor row Status is `Preview` (not `Active`) because Microsoft lists the deployment as public preview; MaxOutputTokens is carried over from the x.ai direct route as Microsoft has not published a separate completion cap. Sources: https://juliangoldie.com/grok-4-6-microsoft-foundry/ ; https://tokencost.app/blog/grok-4-6-long-context-cloud-pricing ; https://www.eesel.ai/blog/grok-4-6-pricing"
+            "Comments": "Grok 4.6 in Microsoft Foundry (Azure), Global Standard deployment \u2014 public preview from 2026-08-26. Rate is at parity with x.ai direct's sub-200K tier: $2/$6 per 1M input/output, $0.50/1M cached input. IMPORTANT: Foundry caps the context window at 200,000 tokens rather than xAI's 500,000, which is why this vendor row records MaxInputTokens 200000 and why xAI's tiered >=200K long-context rate ($4/$12) does not arise on this route. The vendor row Status is `Preview` (not `Active`) because Microsoft lists the deployment as public preview; MaxOutputTokens is carried over from the x.ai direct route as Microsoft has not published a separate completion cap. Sources: https://juliangoldie.com/grok-4-6-microsoft-foundry/ ; https://tokencost.app/blog/grok-4-6-long-context-cloud-pricing ; https://www.eesel.ai/blog/grok-4-6-pricing"
           },
           "primaryKey": {
             "ID": "4E02B191-7723-46F7-905B-F29A4C4C8366"
@@ -24561,7 +25074,7 @@
             "OutputPricePerUnit": 0.1667,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GLM-5.3-Flash on OpenRouter listed at $0.05/$0.1667 per 1M input/output as of 2026-08-26. Values reflect a limited-time 50% Z.AI promo (through 2026-09-09 16:00 UTC); a follow-up cost row should be added once the promo expires so the historical rate is preserved and post-promo pricing is captured accurately. Source: https://openrouter.ai/z-ai/glm-5.3-flash. EXPIRED 2026-09-09T16:00Z: Z.AI's 50% launch promo ended at 24:00 Singapore time (UTC+8) on 2026-09-09, the date and time pre-announced in the 2026-09-07 research report. Superseded by the list-rate row below. Note the promo figure recorded here ($0.05/$0.1667) is the rate captured at 2026-08-26; Z.AI's own later materials describe the promo as $0.075/$0.25, so the two disagree — the discrepancy is left as recorded rather than rewritten after the fact, and it does not affect the forward rate.",
+            "Comments": "GLM-5.3-Flash on OpenRouter listed at $0.05/$0.1667 per 1M input/output as of 2026-08-26. Values reflect a limited-time 50% Z.AI promo (through 2026-09-09 16:00 UTC); a follow-up cost row should be added once the promo expires so the historical rate is preserved and post-promo pricing is captured accurately. Source: https://openrouter.ai/z-ai/glm-5.3-flash. EXPIRED 2026-09-09T16:00Z: Z.AI's 50% launch promo ended at 24:00 Singapore time (UTC+8) on 2026-09-09, the date and time pre-announced in the 2026-09-07 research report. Superseded by the list-rate row below. Note the promo figure recorded here ($0.05/$0.1667) is the rate captured at 2026-08-26; Z.AI's own later materials describe the promo as $0.075/$0.25, so the two disagree \u2014 the discrepancy is left as recorded rather than rewritten after the fact, and it does not affect the forward rate.",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null,
             "EndedAt": "2026-09-09T16:00:00.000Z"
@@ -24610,7 +25123,7 @@
             "OutputPricePerUnit": 0.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GLM-5.3-Flash serverless pricing on Fireworks.ai: $0.15/$0.50 per 1M input/output with $0.03 cached input (0.2x input, Family B published absolute) — vendor-parity with Z.AI list. Live on Fireworks day-zero (2026-08-26). The route was wired by an earlier run without a cost row; this closes that gap. Fireworks lists the context as 1040k, consistent with 1,048,576 (Artificial Analysis shows 1.05M), so the route's MaxInputTokens was corrected from 1,310,720. No cache-write charge. Sources: https://fireworks.ai/models/fireworks/glm-5p3-flash ; https://artificialanalysis.ai/models/glm-5-3-flash/providers",
+            "Comments": "GLM-5.3-Flash serverless pricing on Fireworks.ai: $0.15/$0.50 per 1M input/output with $0.03 cached input (0.2x input, Family B published absolute) \u2014 vendor-parity with Z.AI list. Live on Fireworks day-zero (2026-08-26). The route was wired by an earlier run without a cost row; this closes that gap. Fireworks lists the context as 1040k, consistent with 1,048,576 (Artificial Analysis shows 1.05M), so the route's MaxInputTokens was corrected from 1,310,720. No cache-write charge. Sources: https://fireworks.ai/models/fireworks/glm-5p3-flash ; https://artificialanalysis.ai/models/glm-5-3-flash/providers",
             "CacheReadPricePerUnit": 0.03,
             "CacheWritePricePerUnit": null
           },
@@ -24658,7 +25171,7 @@
             "OutputPricePerUnit": 0.5,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "GLM-5.3-Flash on SiliconFlow (international platform): $0.15/$0.50 per 1M input/output with $0.03 cached input — parity with Z.AI list. StartedAt is SiliconFlow's listing timestamp (2026-09-28 11:25 UTC). Context listed as 1049K (1,048,576). No cache-write charge. Sources: https://www.siliconflow.com/pricing ; https://www.siliconflow.com/models/glm-5-3-flash",
+            "Comments": "GLM-5.3-Flash on SiliconFlow (international platform): $0.15/$0.50 per 1M input/output with $0.03 cached input \u2014 parity with Z.AI list. StartedAt is SiliconFlow's listing timestamp (2026-09-28 11:25 UTC). Context listed as 1049K (1,048,576). No cache-write charge. Sources: https://www.siliconflow.com/pricing ; https://www.siliconflow.com/models/glm-5-3-flash",
             "CacheReadPricePerUnit": 0.03,
             "CacheWritePricePerUnit": null
           },
@@ -25219,6 +25732,25 @@
             "lastModified": "2026-10-20T23:18:42.891Z",
             "checksum": "6504ee430df26f98c5d4a00072f367f4e2fdc44a48b7db11c65eb3aaa6b736d5"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6-astra",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "FAF323BB-CE02-41B3-92A1-23496A9C8822"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -25723,7 +26255,7 @@
     "fields": {
       "Name": "GPT-Live 1",
       "PowerRank": 14,
-      "Description": "OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 μ-law, and A-law formats with per-minute billing ($0.05/min).",
+      "Description": "OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 \u03bc-law, and A-law formats with per-minute billing ($0.05/min).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 10,
@@ -26592,7 +27124,7 @@
     "fields": {
       "Name": "GLM-5.3-FlashX",
       "PowerRank": 17,
-      "Description": "Z.AI (Zhipu AI) high-speed serving variant of GLM-5.3-Flash, released 2026-09-18. Same capability base as GLM-5.3-Flash — native multimodal (text/image/video/agentic), 320B total / 18B active parameters on a hybrid sparse + linear attention MoE, 1M-token context and 131,072 max output — served at up to 200 tokens/s for roughly 2.5x the per-token price ($0.37/$1.25 against Flash's $0.15/$0.50). FlashX is a serving and inference upgrade, not a separately documented intelligence checkpoint, so PowerRank matches GLM-5.3-Flash and only CostRank moves. Targeted at visual coding, tool use and long-horizon agent workloads that are latency-bound rather than quality-bound. Note that Z.AI added GLM-5.3-Flash to its GLM Coding Plan subscription but left FlashX off it, so FlashX is metered API only. Sources: https://openrouter.ai/z-ai/glm-5.3-flashx ; https://docs.z.ai/guides/vlm/glm-5.3-flash ; https://www.cometapi.com/what-is-glm-5-3-flashx/ ; https://www.orcarouter.ai/blog/glm-5-3-flashx-release ; https://apimaster.ai/blog/glm-5-3-flashx-api",
+      "Description": "Z.AI (Zhipu AI) high-speed serving variant of GLM-5.3-Flash, released 2026-09-18. Same capability base as GLM-5.3-Flash \u2014 native multimodal (text/image/video/agentic), 320B total / 18B active parameters on a hybrid sparse + linear attention MoE, 1M-token context and 131,072 max output \u2014 served at up to 200 tokens/s for roughly 2.5x the per-token price ($0.37/$1.25 against Flash's $0.15/$0.50). FlashX is a serving and inference upgrade, not a separately documented intelligence checkpoint, so PowerRank matches GLM-5.3-Flash and only CostRank moves. Targeted at visual coding, tool use and long-horizon agent workloads that are latency-bound rather than quality-bound. Note that Z.AI added GLM-5.3-Flash to its GLM Coding Plan subscription but left FlashX off it, so FlashX is metered API only. Sources: https://openrouter.ai/z-ai/glm-5.3-flashx ; https://docs.z.ai/guides/vlm/glm-5.3-flash ; https://www.cometapi.com/what-is-glm-5-3-flashx/ ; https://www.orcarouter.ai/blog/glm-5-3-flashx-release ; https://apimaster.ai/blog/glm-5-3-flashx-api",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 10,
@@ -26854,6 +27386,44 @@
             "lastModified": "2026-09-29T19:19:10.320Z",
             "checksum": "6de344f9152089b73b82a3703780ec3afec920efa9e7e6df207829ffa723bd8e"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "claude-opus-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "2F9155F2-D15E-4A14-B5A1-9AA9AEAA05EB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "AB12549D-03F1-4FCF-A659-AD2007A7E51B"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -27065,6 +27635,25 @@
             "lastModified": "2026-09-29T19:19:10.216Z",
             "checksum": "6dd3de6b1382053a198d286f2694c061f0c770be3eace1c4b017b12d9f55d18f"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.7",
+            "MaxInputTokens": 500000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "745F0981-9EC7-48AA-B704-D4DEE8FD25AB"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -27266,6 +27855,25 @@
           "sync": {
             "lastModified": "2026-09-29T19:19:09.622Z",
             "checksum": "ab2ff393bc05e3f40faaedbe8be94dc067e8342da4ed45db9271fd955da5436d"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6-sol",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "8E891301-235F-4713-AD6E-9394F53548C1"
           }
         }
       ],
@@ -27522,6 +28130,25 @@
           "sync": {
             "lastModified": "2026-09-29T19:19:10.044Z",
             "checksum": "441975f3c8eca52452ff9aea2ac73f028508be77e2b90eac2474aaac9d01f4dc"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6-luna",
+            "MaxInputTokens": 1050000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "24604839-8B6A-4CF2-AF80-25DF3AC23D7E"
           }
         }
       ],
@@ -28141,6 +28768,44 @@
             "lastModified": "2026-10-02T21:42:02.422Z",
             "checksum": "3d5c37e9d6bc3972d2678353df80d2054850812384a9c7a4081033607ef7b1ce"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "claude-sonnet-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "AF31EBA7-D44F-42C5-8E5D-CD17C8F27294"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-sonnet-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7C0C7552-25DF-4F1A-BD58-4499B51F651B"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -28158,7 +28823,7 @@
             "ProcessingType": "Realtime",
             "CacheReadPricePerUnit": 0.1,
             "CacheWritePricePerUnit": 2.5,
-            "Comments": "Claude Sonnet 5.5 launch pricing on Anthropic direct (2026-09-28), from Anthropic's own rate card: $2/$10 per 1M in/out, cache reads $0.20/1M, 5-minute cache write $2.50/1M, 1-hour cache write $4/1M (not representable in this schema). Batch API is half rate ($1/$5). Source: https://platform.claude.com/docs/en/about-claude/pricing CORRECTION 2026-10-12: cache reads are $0.10/1M, not $0.20 — Anthropic prices cache hits and refreshes on Claude Sonnet 5.5 at 0.05x the base input price (footnote 2 on the rate card), not the standard 0.1x. Re-verified at https://platform.claude.com/docs/en/about-claude/pricing on 2026-10-12."
+            "Comments": "Claude Sonnet 5.5 launch pricing on Anthropic direct (2026-09-28), from Anthropic's own rate card: $2/$10 per 1M in/out, cache reads $0.20/1M, 5-minute cache write $2.50/1M, 1-hour cache write $4/1M (not representable in this schema). Batch API is half rate ($1/$5). Source: https://platform.claude.com/docs/en/about-claude/pricing CORRECTION 2026-10-12: cache reads are $0.10/1M, not $0.20 \u2014 Anthropic prices cache hits and refreshes on Claude Sonnet 5.5 at 0.05x the base input price (footnote 2 on the rate card), not the standard 0.1x. Re-verified at https://platform.claude.com/docs/en/about-claude/pricing on 2026-10-12."
           },
           "primaryKey": {
             "ID": "D5CC6302-C694-4FDD-ADC5-96C1428819BC"
@@ -28408,6 +29073,25 @@
             "lastModified": "2026-10-02T21:42:02.206Z",
             "checksum": "e4043a1c5e8cb2fb2beb5b028f7c1755ad5bd8e49a561377404f610a64e67db0"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.1-sol",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "403D1B17-61D8-480F-ABDE-4313A7A888B2"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -28606,6 +29290,25 @@
           "sync": {
             "lastModified": "2026-10-20T23:18:42.511Z",
             "checksum": "a1a27f0deb06659a9a6d14654b798126ebdee840c45ca8395aa1f78986d768ac"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-haiku-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7922DCD5-39D9-44B2-BF65-DB718CBDF07D"
           }
         }
       ],
@@ -29763,7 +30466,7 @@
     "fields": {
       "Name": "Grok Voice 3.0",
       "PowerRank": 13,
-      "Description": "xAI's third-generation speech-to-speech realtime voice model, launched October 14, 2026; the grok-voice-latest alias resolves to it as of that date, taking over from Grok Voice Think Fast 2.0. xAI reports a 86.9 Artificial Analysis speech index score, which it presents as first place on that index — a vendor-reported benchmark, not independently verified here. Priced per minute of audio at $0.08/min, unchanged from the previous generation. OpenAI-Realtime-API compatible over a WebSocket endpoint (wss://api.x.ai/v1/realtime) with the model id passed as a query parameter, so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). xAI has marked Grok Voice 2.0 deprecated without publishing a retirement date.",
+      "Description": "xAI's third-generation speech-to-speech realtime voice model, launched October 14, 2026; the grok-voice-latest alias resolves to it as of that date, taking over from Grok Voice Think Fast 2.0. xAI reports a 86.9 Artificial Analysis speech index score, which it presents as first place on that index \u2014 a vendor-reported benchmark, not independently verified here. Priced per minute of audio at $0.08/min, unchanged from the previous generation. OpenAI-Realtime-API compatible over a WebSocket endpoint (wss://api.x.ai/v1/realtime) with the model id passed as a query parameter, so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). xAI has marked Grok Voice 2.0 deprecated without publishing a retirement date.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
       "IsActive": true,
       "SpeedRank": 9,
@@ -29862,7 +30565,7 @@
     "fields": {
       "Name": "Muse Spark Open",
       "PowerRank": 22,
-      "Description": "Meta's open-weight natively multimodal sparse mixture-of-experts model, released October 15, 2026: ~816B total parameters with ~42B active per token, a 1,048,576-token context window, and text / image / video / audio input producing text output. Meta presents it as the most capable US open-weight model to date. Checkpoints ship in BF16 and NVFP4 and are small enough to run on two paired Mac desktops. Weights are published under the \"Muse Model License\", which is not a fully open licence — notably, organisations above $20M gross revenue in any consecutive twelve-month period must enter a separate written agreement with Meta before offering it as a Model-as-a-Service. MJ reaches it through OpenRouter; it is also offered by Together AI and in Amazon SageMaker JumpStart, neither of which is modelled here.",
+      "Description": "Meta's open-weight natively multimodal sparse mixture-of-experts model, released October 15, 2026: ~816B total parameters with ~42B active per token, a 1,048,576-token context window, and text / image / video / audio input producing text output. Meta presents it as the most capable US open-weight model to date. Checkpoints ship in BF16 and NVFP4 and are small enough to run on two paired Mac desktops. Weights are published under the \"Muse Model License\", which is not a fully open licence \u2014 notably, organisations above $20M gross revenue in any consecutive twelve-month period must enter a separate written agreement with Meta before offering it as a Model-as-a-Service. MJ reaches it through OpenRouter; it is also offered by Together AI and in Amazon SageMaker JumpStart, neither of which is modelled here.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 6,
@@ -30098,7 +30801,7 @@
     "fields": {
       "Name": "Kimi K3.1 Pro",
       "PowerRank": 23,
-      "Description": "Moonshot AI's frontier open-weight MoE, released October 23, 2026 as the direct successor to Kimi K3. 3T-class sparse-activation parameters, 1M (1,048,576) token context, native multimodal input, and a benchmark sheet Moonshot positions at or near the open-weights frontier. Priced at $2.00 input / $10.00 output per 1M tokens with a $0.20 cached-input rate — a one-third reduction from Kimi K3's $3/$15 — and flat across the full context window with no long-prompt surcharge. API id `kimi-k3.1-pro` on the OpenAI-compatible endpoint https://api.moonshot.ai/v1. Open weights were announced for release by November 4, 2026 and were not yet published at the time of this record. MaxOutputTokens mirrors Kimi K3's 262,144: reachable sources disagree (a documented `max_completion_tokens` default of 131,072 configurable upward, versus listings of 512K and 1M), and Moonshot's own pricing page was not reachable from this environment to settle it.",
+      "Description": "Moonshot AI's frontier open-weight MoE, released October 23, 2026 as the direct successor to Kimi K3. 3T-class sparse-activation parameters, 1M (1,048,576) token context, native multimodal input, and a benchmark sheet Moonshot positions at or near the open-weights frontier. Priced at $2.00 input / $10.00 output per 1M tokens with a $0.20 cached-input rate \u2014 a one-third reduction from Kimi K3's $3/$15 \u2014 and flat across the full context window with no long-prompt surcharge. API id `kimi-k3.1-pro` on the OpenAI-compatible endpoint https://api.moonshot.ai/v1. Open weights were announced for release by November 4, 2026 and were not yet published at the time of this record. MaxOutputTokens mirrors Kimi K3's 262,144: reachable sources disagree (a documented `max_completion_tokens` default of 131,072 configurable upward, versus listings of 512K and 1M), and Moonshot's own pricing page was not reachable from this environment to settle it.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 6,
@@ -30202,7 +30905,7 @@
             "ProcessingType": "Realtime",
             "CacheReadPricePerUnit": 0.2,
             "CacheWritePricePerUnit": null,
-            "Comments": "Kimi K3.1 Pro pricing on the Moonshot AI first-party API as of its 2026-10-23 launch: $2.00/1M input, $10.00/1M output, $0.20/1M cached input, flat across the full 1M-token context (no long-prompt surcharge). VERIFICATION STANDARD: corroborated — platform.moonshot.ai was DNS-blocked from the research environment on 2026-10-26, so this is multi-source agreement across independent launch coverage rather than a first-party rate-card read. Re-verify against https://platform.moonshot.ai/docs/pricing/chat when egress allows. Sources: https://www.yottalabs.ai/post/kimi-k3-1-pro-specs-price-open-weights-benchmarks ; https://kingy.ai/blog/kimi-k3-1-pro-launch-features-benchmarks-access/ ; https://www.orcarouter.ai/blog/kimi-k3-1-pro-release"
+            "Comments": "Kimi K3.1 Pro pricing on the Moonshot AI first-party API as of its 2026-10-23 launch: $2.00/1M input, $10.00/1M output, $0.20/1M cached input, flat across the full 1M-token context (no long-prompt surcharge). VERIFICATION STANDARD: corroborated \u2014 platform.moonshot.ai was DNS-blocked from the research environment on 2026-10-26, so this is multi-source agreement across independent launch coverage rather than a first-party rate-card read. Re-verify against https://platform.moonshot.ai/docs/pricing/chat when egress allows. Sources: https://www.yottalabs.ai/post/kimi-k3-1-pro-specs-price-open-weights-benchmarks ; https://kingy.ai/blog/kimi-k3-1-pro-launch-features-benchmarks-access/ ; https://www.orcarouter.ai/blog/kimi-k3-1-pro-release"
           },
           "primaryKey": {
             "ID": "0DAE39D4-7C94-4C6B-95CC-8FC68BEFAA18"
@@ -30226,7 +30929,7 @@
     "fields": {
       "Name": "Kimi K3.1 Pro Highspeed",
       "PowerRank": 23,
-      "Description": "Moonshot AI's high-throughput serving tier for Kimi K3.1 Pro, launched alongside it on October 23, 2026. Identical weights and capabilities to standard Kimi K3.1 Pro; Moonshot claims equivalent intelligence at roughly 2-3x the generated-token speed for 2x the price ($4.00 input / $20.00 output per 1M tokens, cached input unchanged at $0.20). Invoked through its own API id (`kimi-k3.1-pro-highspeed`), not a per-request flag, which is why it is modelled as its own record rather than a second vendor row on Kimi K3.1 Pro — the same convention MJ already uses for Kimi K3 Fast. Use for latency-sensitive agentic loops where iteration speed dominates token cost; use standard Kimi K3.1 Pro for batch and throughput-insensitive work.",
+      "Description": "Moonshot AI's high-throughput serving tier for Kimi K3.1 Pro, launched alongside it on October 23, 2026. Identical weights and capabilities to standard Kimi K3.1 Pro; Moonshot claims equivalent intelligence at roughly 2-3x the generated-token speed for 2x the price ($4.00 input / $20.00 output per 1M tokens, cached input unchanged at $0.20). Invoked through its own API id (`kimi-k3.1-pro-highspeed`), not a per-request flag, which is why it is modelled as its own record rather than a second vendor row on Kimi K3.1 Pro \u2014 the same convention MJ already uses for Kimi K3 Fast. Use for latency-sensitive agentic loops where iteration speed dominates token cost; use standard Kimi K3.1 Pro for batch and throughput-insensitive work.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": false,
       "SpeedRank": 8,
@@ -30306,7 +31009,7 @@
             "ProcessingType": "Realtime",
             "CacheReadPricePerUnit": 0.2,
             "CacheWritePricePerUnit": null,
-            "Comments": "Kimi K3.1 Pro Highspeed pricing on the Moonshot AI first-party API as of its 2026-10-23 launch: $4.00/1M input, $20.00/1M output (2x the standard tier), cached input unchanged at $0.20/1M. VERIFICATION STANDARD: corroborated — platform.moonshot.ai was DNS-blocked from the research environment on 2026-10-26, so this is multi-source agreement across independent launch coverage rather than a first-party rate-card read. Re-verify against https://platform.moonshot.ai/docs/pricing/chat when egress allows. Sources: https://www.yottalabs.ai/post/kimi-k3-1-pro-specs-price-open-weights-benchmarks ; https://kingy.ai/blog/kimi-k3-1-pro-launch-features-benchmarks-access/"
+            "Comments": "Kimi K3.1 Pro Highspeed pricing on the Moonshot AI first-party API as of its 2026-10-23 launch: $4.00/1M input, $20.00/1M output (2x the standard tier), cached input unchanged at $0.20/1M. VERIFICATION STANDARD: corroborated \u2014 platform.moonshot.ai was DNS-blocked from the research environment on 2026-10-26, so this is multi-source agreement across independent launch coverage rather than a first-party rate-card read. Re-verify against https://platform.moonshot.ai/docs/pricing/chat when egress allows. Sources: https://www.yottalabs.ai/post/kimi-k3-1-pro-specs-price-open-weights-benchmarks ; https://kingy.ai/blog/kimi-k3-1-pro-launch-features-benchmarks-access/"
           },
           "primaryKey": {
             "ID": "5890B0BD-053E-45BC-9760-D8F8C2671F1D"
@@ -30330,7 +31033,7 @@
     "fields": {
       "Name": "MiniMax-M3.1-Flash",
       "PowerRank": 19,
-      "Description": "MiniMax's agent-focused Flash-tier model, generally available October 19, 2026 after a September 27 preview (`MiniMax-M3.1-Flash-Preview`). Sparse-attention MoE in the M3 line, 1M token context with flat pricing across the whole window and no long-context step-up — unlike MiniMax-M3, which doubles above 512K. Thinking is always on with effort levels low through max. Text, image and video input. MiniMax reports roughly one-third the cost and about 3x the speed of M3 on agentic workloads. Priced at $0.15/1M input, $0.60/1M output, $0.015/1M cached input. Open weights were announced for release shortly after launch; reports as of 2026-10-26 conflict on whether they have been published. MaxOutputTokens mirrors MiniMax-M3's 131,072 — third-party listings disagree (128K on some, 512K on others) and platform.minimax.io was not reachable from this environment to settle it.",
+      "Description": "MiniMax's agent-focused Flash-tier model, generally available October 19, 2026 after a September 27 preview (`MiniMax-M3.1-Flash-Preview`). Sparse-attention MoE in the M3 line, 1M token context with flat pricing across the whole window and no long-context step-up \u2014 unlike MiniMax-M3, which doubles above 512K. Thinking is always on with effort levels low through max. Text, image and video input. MiniMax reports roughly one-third the cost and about 3x the speed of M3 on agentic workloads. Priced at $0.15/1M input, $0.60/1M output, $0.015/1M cached input. Open weights were announced for release shortly after launch; reports as of 2026-10-26 conflict on whether they have been published. MaxOutputTokens mirrors MiniMax-M3's 131,072 \u2014 third-party listings disagree (128K on some, 512K on others) and platform.minimax.io was not reachable from this environment to settle it.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 10,
@@ -30428,7 +31131,7 @@
             "ProcessingType": "Realtime",
             "CacheReadPricePerUnit": 0.015,
             "CacheWritePricePerUnit": null,
-            "Comments": "MiniMax-M3.1-Flash pricing on the MiniMax first-party API as of its 2026-10-19 GA: $0.15/1M input, $0.60/1M output, $0.015/1M cached input, flat across the full 1M-token context with no long-context surcharge. VERIFICATION STANDARD: corroborated — MiniMax's own announcement (https://www.minimax.io/blog/minimax-m31f) carries these figures and is quoted consistently by independent coverage, but minimax.io was DNS-blocked from the research environment on 2026-10-26, so the page was not read directly. Third-party hosts charge more (Venice.ai lists $0.19/$0.75) and are not modelled here. Sources: https://www.minimax.io/blog/minimax-m31f ; https://www.marktechpost.com/2026/10/19/minimax-m3-1-flash-release/ ; https://llm-stats.com/models/minimax-m3.1-flash"
+            "Comments": "MiniMax-M3.1-Flash pricing on the MiniMax first-party API as of its 2026-10-19 GA: $0.15/1M input, $0.60/1M output, $0.015/1M cached input, flat across the full 1M-token context with no long-context surcharge. VERIFICATION STANDARD: corroborated \u2014 MiniMax's own announcement (https://www.minimax.io/blog/minimax-m31f) carries these figures and is quoted consistently by independent coverage, but minimax.io was DNS-blocked from the research environment on 2026-10-26, so the page was not read directly. Third-party hosts charge more (Venice.ai lists $0.19/$0.75) and are not modelled here. Sources: https://www.minimax.io/blog/minimax-m31f ; https://www.marktechpost.com/2026/10/19/minimax-m3-1-flash-release/ ; https://llm-stats.com/models/minimax-m3.1-flash"
           },
           "primaryKey": {
             "ID": "597A19C6-2E26-4AE8-998A-36612F82B41D"
@@ -30562,6 +31265,25 @@
             "lastModified": "2026-11-01T22:53:22.163Z",
             "checksum": "5d18c6f8541d95e01629f4ede29a8179a41486716fdd8edc3ee2aff91f227cad"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.1-terra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6EAB9EFE-0D75-47C3-8218-03978510724C"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -30672,7 +31394,7 @@
     "fields": {
       "Name": "Qwen 3.8 27B",
       "PowerRank": 15,
-      "Description": "Alibaba's dense 27B-parameter update to the Qwen 3.6 27B open-weights model, and the model Groq names as the direct replacement for `qwen/qwen3.6-27b` on its deprecation schedule (qwen3.6-27b shut down 2026-09-14). Carried here for the Groq route: ~131K-token context with up to 16,384 output tokens, tool calling, structured outputs and vision input. Served on Groq's Preview tier, which Groq documents as intended for evaluation and subject to discontinuation at short notice, so the route is seeded at Preview and is never selected automatically. Reported Groq pricing is $0.80/1M input and $4.00/1M output (against $0.60/$3.00 for qwen3.6-27b), but that figure comes only from third-party aggregators — Groq's own pricing page was unreachable when this record was added on 2026-11-02 — so no cost row is seeded. Add one once the rate is confirmed first-party.",
+      "Description": "Alibaba's dense 27B-parameter update to the Qwen 3.6 27B open-weights model, and the model Groq names as the direct replacement for `qwen/qwen3.6-27b` on its deprecation schedule (qwen3.6-27b shut down 2026-09-14). Carried here for the Groq route: ~131K-token context with up to 16,384 output tokens, tool calling, structured outputs and vision input. Served on Groq's Preview tier, which Groq documents as intended for evaluation and subject to discontinuation at short notice, so the route is seeded at Preview and is never selected automatically. Reported Groq pricing is $0.80/1M input and $4.00/1M output (against $0.60/$3.00 for qwen3.6-27b), but that figure comes only from third-party aggregators \u2014 Groq's own pricing page was unreachable when this record was added on 2026-11-02 \u2014 so no cost row is seeded. Add one once the rate is confirmed first-party.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -31083,7 +31805,7 @@
     "fields": {
       "Name": "Claude Mythos 5.1",
       "PowerRank": 27,
-      "Description": "Anthropic's Mythos-class Claude 5.1 flagship, released September 1, 2026 as the successor to Claude Mythos 5 and the companion to Claude Fable 5.1. Same specifications and rate card as Fable 5.1 (1M-token context, 128K max output, adaptive thinking with a five-level effort setting, $10/$50 per 1M tokens, cache hits and refreshes at $0.25/1M — 0.025x base input) but WITHOUT Fable's safety-classifier routing layer. Limited-availability: access runs through Anthropic's Cyber Verification and Life Sciences Verification programs (Project Glasswing). Uses the Claude 4.7-and-later tokenizer (~30% more tokens for the same text than Sonnet 4.6 and earlier). Listed as Active on the Claude API with a tentative retirement not sooner than September 1, 2027. Modelled here per the routine's standing decision on limited-availability models: the Inference Provider route is seeded at Preview so model selection never routes to it automatically; a customer with access flips it to Active.",
+      "Description": "Anthropic's Mythos-class Claude 5.1 flagship, released September 1, 2026 as the successor to Claude Mythos 5 and the companion to Claude Fable 5.1. Same specifications and rate card as Fable 5.1 (1M-token context, 128K max output, adaptive thinking with a five-level effort setting, $10/$50 per 1M tokens, cache hits and refreshes at $0.25/1M \u2014 0.025x base input) but WITHOUT Fable's safety-classifier routing layer. Limited-availability: access runs through Anthropic's Cyber Verification and Life Sciences Verification programs (Project Glasswing). Uses the Claude 4.7-and-later tokenizer (~30% more tokens for the same text than Sonnet 4.6 and earlier). Listed as Active on the Claude API with a tentative retirement not sooner than September 1, 2027. Modelled here per the routine's standing decision on limited-availability models: the Inference Provider route is seeded at Preview so model selection never routes to it automatically; a customer with access flips it to Active.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 6,
@@ -31224,7 +31946,7 @@
     "fields": {
       "Name": "GPT Image 2.6 Sunburst",
       "PowerRank": 21,
-      "Description": "OpenAI's image generation and editing model, released November 4, 2026 as the engine behind ChatGPT Images 2.6. Sunburst is the higher-detail variant, targeted at detail and cross-generation consistency at medium/high quality; the Flare variant trades that for speed. New in 2.6 over 2.5: animated GIF output, SVG export, markup-guided edits, and a complexity parameter (defaults to high). Quality settings low/medium/high/xhigh/max. Token-billed at $5/1M text input, $8/1M image input ($2/1M cached) and $30/1M image output — unchanged from GPT Image 2.5. MJ never carried the 2.5 generation, so PriorVersionID points at GPT Image 2.",
+      "Description": "OpenAI's image generation and editing model, released November 4, 2026 as the engine behind ChatGPT Images 2.6. Sunburst is the higher-detail variant, targeted at detail and cross-generation consistency at medium/high quality; the Flare variant trades that for speed. New in 2.6 over 2.5: animated GIF output, SVG export, markup-guided edits, and a complexity parameter (defaults to high). Quality settings low/medium/high/xhigh/max. Token-billed at $5/1M text input, $8/1M image input ($2/1M cached) and $30/1M image output \u2014 unchanged from GPT Image 2.5. MJ never carried the 2.5 generation, so PriorVersionID points at GPT Image 2.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Image Generator",
       "IsActive": true,
       "SpeedRank": 7,
@@ -31404,7 +32126,7 @@
     "fields": {
       "Name": "Gemini 4 Hydrogen (Medium)",
       "PowerRank": 26,
-      "Description": "Google Gemini 4 Hydrogen (Medium effort) — deprecated split-effort row; superseded by unified Gemini 4 Hydrogen with AIPrompt.EffortLevel.",
+      "Description": "Google Gemini 4 Hydrogen (Medium effort) \u2014 deprecated split-effort row; superseded by unified Gemini 4 Hydrogen with AIPrompt.EffortLevel.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": false,
       "SpeedRank": 11,
@@ -31503,7 +32225,7 @@
     "fields": {
       "Name": "Gemini 4 Hydrogen (High)",
       "PowerRank": 27,
-      "Description": "Google Gemini 4 Hydrogen (High effort) — deprecated split-effort row; superseded by unified Gemini 4 Hydrogen with AIPrompt.EffortLevel.",
+      "Description": "Google Gemini 4 Hydrogen (High effort) \u2014 deprecated split-effort row; superseded by unified Gemini 4 Hydrogen with AIPrompt.EffortLevel.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": false,
       "SpeedRank": 8,
@@ -32035,6 +32757,25 @@
             "lastModified": "2026-11-24T20:26:49.083Z",
             "checksum": "be95c59b84985c80990d1b43abfa8781832a01313b959382c4fc6268be27f4f0"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-carbon",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B9B98AD0-EC98-4E54-A81A-75F4DBAD5703"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32273,6 +33014,25 @@
             "lastModified": "2026-11-22T16:47:40.427Z",
             "checksum": "1d144422916edeb14c68d74745db25af2ee1ef9d1980f970d4b4c83076b3c768"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-neon",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6B97E6B7-7FED-4264-99CA-913BE58A95A4"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32460,6 +33220,25 @@
           "sync": {
             "lastModified": "2026-11-22T16:47:40.564Z",
             "checksum": "217e6269b76c3bcda8d980376d63ddf2849040c98d8dae00e10eaa453117212c"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-hydrogen",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "F999EF95-6234-479F-A534-2678377A7454"
           }
         }
       ],
@@ -32831,6 +33610,25 @@
             "lastModified": "2026-12-02T00:02:40.770Z",
             "checksum": "8456425cf296891e041094dea63979ff16315eff10e9eb77a76242d872c2f644"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.2-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6BC098F1-C43D-41BC-B467-D7F80170C5D6"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -33010,6 +33808,25 @@
           "sync": {
             "lastModified": "2026-12-02T00:02:40.631Z",
             "checksum": "d3eea298a8b1a1b31dfc66c3ed77b5dc585248c1144b81f6d530352c526be6d1"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.2-sol",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "1543F421-3D9D-4B41-A0E9-7711EDA08F9E"
           }
         }
       ],
@@ -34066,6 +34883,250 @@
     "sync": {
       "lastModified": "2026-12-10T03:03:27.635Z",
       "checksum": "1f90f9dac18953c6699ed5577646473943605cbaf280805675cc5d51626781b2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GPT-6.3 Astra",
+      "PowerRank": 29,
+      "Description": "OpenAI's GPT-6.3 flagship release of the Astra model, released December 11, 2026 as the successor to GPT-6.2 Astra. 1,050,000-token context window (up to 922,000 input tokens, 128,000 output tokens), native audio/video/text multimodal comprehension, and Persistent Mode for long-running autonomous workflows. Headline OpenAI API pricing matches GPT-6.2 Astra at $8.00/1M input, $40.00/1M output, $0.40/1M cached input, and $10.00/1M cache write (30-minute retention); LONG-CONTEXT SURCHARGE applies above 272,000 input tokens ($16.00/1M input, $0.80/1M cached input, $60.00/1M output across the full payload; the cost row below records the <=272K tier only). Azure (Microsoft Foundry) route is set to Preview during staged rollout. Sources: https://openai.com ; https://openrouter.ai",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 7,
+      "CostRank": 10,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GPT-6.2 Astra",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "538D4E7C-1545-4072-A593-00A7F0988B09"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.386Z",
+            "checksum": "db9988b1fb179ac0486cdcb4e12b30449b84028f060dab24f6d2084074045fe3"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAILLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "0C6555BB-AC3A-433A-8267-3118CBECEBF8"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.403Z",
+            "checksum": "c9d0f099f86a91b6d6dee43556200bbcb0d5c214f2d7223b27dea9808985edc2"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Azure",
+            "Priority": 2,
+            "Status": "Preview",
+            "DriverClass": "AzureLLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            },
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "52C3B9B4-8586-4D52-B70C-1ED33CE22325"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.431Z",
+            "checksum": "f9ade91d51a6301cb4bf6275468545748f1be22c9a836b80cefdf32a95a4ce75"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 3,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "openai/gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "5BBCCAA9-E6DA-48A6-B43F-8F2DF863FD09"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.446Z",
+            "checksum": "d680337b599b8c635f878966d3602dedc009ee40a888aa0f443bdb0213bec5a4"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "48E432AD-2D17-4161-922D-778AF6B87588"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "StartedAt": "2026-12-11T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 8,
+            "OutputPricePerUnit": 40,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.4,
+            "CacheWritePricePerUnit": 10,
+            "Comments": "OpenAI direct API standard tier (<=272K input tokens) at launch 2026-12-11: $8.00/1M input, $40.00/1M output, $0.40/1M cached input, $10.00/1M cache write. Requests >272K input tokens trigger long-context surcharge ($16/$60/$0.80); Batch is 50% ($4/$20); Fast is 2x. Verified via web search 2026-12-14."
+          },
+          "primaryKey": {
+            "ID": "7EDAED41-F3B1-4D7F-8851-39B2AB25F0B4"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.517Z",
+            "checksum": "4ff48a86372aeca92a091ab65ef145964102a5c885b77d075bddbe799542d902"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "68C00C2E-E421-48E2-BE4A-7F6EEC70CAA2"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:03:57.369Z",
+      "checksum": "47d85e49428a9c3d403f32ec24b522afc182067bc64bea3a22c3d892b938f290"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Qwen4-35B-A3B",
+      "PowerRank": 19,
+      "Description": "Alibaba Cloud's open-weight (Apache 2.0) Qwen4 sparse Mixture-of-Experts model released December 2026: 35B total parameters with ~3B active per token, hybrid Gated DeltaNet linear + sparse attention, native 1,048,576-token (1M) context window (up to 991,808 input / 65,536 output), accepting text, image, and video inputs. Routed via OpenRouter (`qwen/qwen4-35b-a3b`) because no direct Alibaba Cloud/DashScope LLM driver is registered in packages/AI/Providers. Reference Alibaba Cloud International/Singapore list pricing is $0.06/1M input, $0.36/1M output, $0.003/1M cache read (not stored as an OpenRouter cost row per standing rule \u00a70.7 #4).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 9,
+      "CostRank": 1,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Alibaba Cloud",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "8616B892-A2CF-45E6-8F47-F6FE70A3F59A"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.075Z",
+            "checksum": "98ce0a4e83ae6a9cb3f3b849a20a4cbef8e8d1deb8e82010c412576efe27537a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "qwen/qwen4-35b-a3b",
+            "MaxInputTokens": 991808,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B1C52FFD-364E-4DE0-8171-4BD9E09CECF4"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:57.101Z",
+            "checksum": "f9da955cbf41f98fbc54b7d3200c5856ebda379e3a8993421b667348126879d1"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": []
+    },
+    "primaryKey": {
+      "ID": "3DAED8CB-EE73-4E5A-B68D-D519A51D15B4"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:03:56.629Z",
+      "checksum": "be6bd721c703c233013c8dd5210fb22507d8e32e025f8e80830199a8950f5133"
     }
   }
 ]

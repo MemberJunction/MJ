@@ -48,8 +48,9 @@ jobs:
           CHANGED="$(git diff --name-only "origin/$PR_BASE_REF...HEAD")"
           # The old paths filter (**/package.json, pnpm-lock.yaml, this workflow), plus patches/ and
           # pnpm-workspace.yaml: editing a patchedDependencies patch without the lockfile fails
-          # frozen-lockfile installs (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH).
-          if echo "$CHANGED" | grep -qE '(^|/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches/|^\.github/workflows/lockfile-guard\.yml$'; then
+          # frozen-lockfile installs (ERR_PNPM_LOCKFILE_CONFIG_MISMATCH). vendor/ holds the
+          # tarballs the root overrides point at; the lockfile records each one's hash.
+          if echo "$CHANGED" | grep -qE '(^|/)package\.json$|^pnpm-lock\.yaml$|^pnpm-workspace\.yaml$|^patches/|^vendor/|^\.github/workflows/lockfile-guard\.yml$'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -65,6 +66,23 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
+
+      # pnpm 10.33 and 10.34 can write a tarball dependency's lockfile entry without its hash:
+      # a `--lockfile-only` run skips the download when the store already holds an entry for the
+      # tarball from an earlier `--lockfile-only` run, and a skipped download has no hash to record.
+      # Renovate shares one store across every branch in a run, so its pull requests hit this.
+      # pnpm 10.33 accepts such a lockfile silently, so the frozen-lockfile step further down
+      # does not catch it; pnpm 10.34 refuses it (ERR_PNPM_MISSING_TARBALL_INTEGRITY).
+      # A tarball that has to be a dependency belongs in vendor/ (see vendor/README.md).
+      # Matched on a `tarball:` key with no `integrity:` on the same line, so the check does not
+      # depend on the order pnpm writes the two keys in.
+      - name: Every tarball dependency carries an integrity hash
+        run: |
+          if grep -nE '^[[:space:]]+resolution: \{[^}]*tarball:' pnpm-lock.yaml | grep -v 'integrity:'; then
+            echo "::error file=pnpm-lock.yaml::pnpm-lock.yaml has a tarball dependency with no integrity hash (the lines above). Nothing verifies what that tarball contains. Restore the entry from the base branch, or run 'pnpm install --lockfile-only' with an empty store (--store-dir \"\$(mktemp -d)\") and commit pnpm-lock.yaml."
+            exit 1
+          fi
+          echo "Every tarball dependency in pnpm-lock.yaml carries an integrity hash."
 
       - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 

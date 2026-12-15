@@ -1,0 +1,42 @@
+{
+  "name": "@memberjunction/browser-extension-builder",
+  "version": "6.3.0-edge.5",
+  "description": "White-label Chrome Extension brand-stamping CLI (mj-ext-build) and programmatic builder for MemberJunction Browser Extensions (MJ Co-Pilot and custom tenant brands).",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "mj-ext-build": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && tsc-alias -f",
+    "watch": "tsc --watch",
+    "test": "vitest run",
+    "test:e2e": "MJ_EXTENSION_E2E_REQUIRED=1 vitest run src/__tests__/playwright-live-websites.e2e.test.ts src/__tests__/four-brand-playwright.e2e.test.ts",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@memberjunction/browser-extension-core": "6.3.0-edge.5",
+    "@memberjunction/browser-extension-host": "6.3.0-edge.5",
+    "@memberjunction/theme-engine": "6.3.0-edge.5",
+    "tslib": "^2.8.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "playwright": "^1.51.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.0.18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ.git"
+  },
+  "license": "BUSL-1.1",
+  "author": "MemberJunction.com"
+}

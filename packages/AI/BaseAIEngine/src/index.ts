@@ -6,3 +6,4 @@ export * from './AIAgentPermissionHelper';
 export * from './AISkillPermissionHelper';
 export * from './MJAICredentialBindingEntityExtended';
 export * from './agent-preset-resolution';
+export * from './VendorPreferenceResolver';

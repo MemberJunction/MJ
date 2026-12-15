@@ -1,0 +1,89 @@
+/**
+ * JSON shapes for Core Split Tests (`MJ: Split Test Groups`, `MJ: Split Tests`,
+ * `MJ: Split Test Variants`, and `MJ: Split Test Goals`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `SplitTestGroup.Configuration` — cross-channel carryover token settings and fallback policies. */
+export interface ISplitTestGroupConfiguration {
+    /** Lifetime in hours of HMAC-signed `?mj_stg=` cross-channel carryover tokens. */
+    CarryoverTokenTTLHours?: number;
+    /** Behavior when a carried-over VariantKey does not exist on a downstream test. */
+    MissingVariantFallback?: 'control' | 'reassign' | 'none';
+    /** Extensible split test group settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTest.AudienceSourceJSON` — persisted AudienceSource definition for pre-partitioned tests. */
+export interface ISplitTestAudienceSource {
+    /** Source kind matching Core AudienceResolver. */
+    Kind: 'list' | 'view' | 'adhoc';
+    /** Target entity name (for example MJ: Users or MJ_BizApps_Common: People). */
+    EntityName: string;
+    /** `MJ: Lists` ID when Kind is list. */
+    ListID?: string;
+    /** `MJ: User Views` ID when Kind is view. */
+    ViewID?: string;
+    /** Optional extra SQL filter when Kind is adhoc or view. */
+    ExtraFilter?: string;
+    /** Explicit record IDs when Kind is adhoc. */
+    RecordIDs?: string[];
+}
+
+/** `SplitTest.Configuration` — bandit tuning, burn-in, predictive model links, and test controls. */
+export interface ISplitTestConfiguration {
+    /** Minimum traffic weight floor (0..1) retained per active arm during bandit exploration. */
+    BanditMinWeightFloor?: number;
+    /** Snapshot recomputation cadence in minutes. */
+    SnapshotIntervalMinutes?: number;
+    /** Optional `MJ: ML Models` ID used to pre-score variants in Predictive Studio. */
+    PredictiveModelID?: string;
+    /** Optional deterministic hash salt overriding default Slug-based hashing. */
+    HashSalt?: string;
+    /** Whether to automatically promote a winner once ConfidenceThreshold and MinSampleSizePerVariant are met. */
+    AutoPromoteWinner?: boolean;
+    /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
+    AutoKillOnGuardrailBreach?: boolean;
+    /** Extensible split test settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestVariant.Configuration` — surface-specific payload overrides and variant metadata. */
+export interface ISplitTestVariantConfiguration {
+    /** Surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps). */
+    Payload?: Record<string, unknown>;
+    /** Optional `MJ: Templates` ID override for email/comms tests. */
+    TemplateID?: string;
+    /** Optional subject line override for email tests. */
+    SubjectOverride?: string;
+    /** Optional `MJ: AI Prompts` ID override for prompt tests. */
+    PromptID?: string;
+    /** Optional `MJ: Page Versions` ID or block override map for page tests. */
+    PageVersionID?: string;
+    /** Extensible variant configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestGoal.Configuration` — event, comms activity, or entity condition matching rules. */
+export interface ISplitTestGoalConfiguration {
+    /** Matching `EngagementEvent.EventType` when GoalKind is Engagement Event. */
+    EventType?: string;
+    /** Optional matching `EngagementEvent.Channel`. */
+    Channel?: string;
+    /** Optional matching `EngagementEvent.SourceEntityID`. */
+    SourceEntityID?: string;
+    /** Optional matching `EngagementEvent.SourceRecordID`. */
+    SourceRecordID?: string;
+    /** Matching `CommunicationActivity.EventType` when GoalKind is Comms Activity. */
+    CommsEventType?: string;
+    /** Entity name and filter expression when GoalKind is Entity Condition. */
+    EntityName?: string;
+    /** Filter expression evaluated against EntityName. */
+    EntityFilter?: string;
+    /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
+    ValuePropertyPath?: string;
+    /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}

@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import { GraphQLDataProvider, gql } from '@memberjunction/graphql-dataprovider';
+import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
 
 // ============================================================================
 // Strongly-Typed Models
@@ -140,11 +141,18 @@ export interface ShareLayerPreviewModel {
     aggregatedUsageCount: number;
     featureUsageCount: number;
     allowlistCompliant: boolean;
+    /** Row count of each section in the package, keyed by section name. */
+    sectionRowCounts: Record<string, number>;
 }
 
 // ============================================================================
 // Service Implementation (Powered by MemberJunction BaseRemotableOperation)
 // ============================================================================
+
+/** True when the provider can route remote operations. */
+function isRemoteOperationProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRemoteOperationProvider {
+    return 'RouteOperation' in provider && typeof provider.RouteOperation === 'function';
+}
 
 @Injectable({
     providedIn: 'root',
@@ -396,13 +404,9 @@ export class HealthObservatoryService {
      */
     public async PreviewSharePackage(
         tier: string = 'HealthAndAggregatedUsage',
+        provider?: IMetadataProvider,
     ): Promise<ShareLayerPreviewModel> {
-        const raw = await this.executeOperation<
-            { ConsentTier: string },
-            Record<string, unknown>
-        >('Health.PreviewSharePackage', {
-            ConsentTier: tier,
-        });
+        const raw = await this.routePreview(tier, provider);
 
         return {
             consentTier: String(raw.ConsentTier ?? raw.consentTier ?? tier),
@@ -413,7 +417,31 @@ export class HealthObservatoryService {
             aggregatedUsageCount: Number(raw.AggregatedUsageCount ?? raw.aggregatedUsageCount ?? 0),
             featureUsageCount: Number(raw.FeatureUsageCount ?? raw.featureUsageCount ?? 0),
             allowlistCompliant: Boolean(raw.AllowlistCompliant ?? raw.allowlistCompliant ?? true),
+            sectionRowCounts: this.mapSectionRowCounts(raw.SectionRowCounts ?? raw.sectionRowCounts),
         };
+    }
+
+    /** Routes Health.PreviewSharePackage through the given provider when it can route operations, else through the default path. */
+    private async routePreview(tier: string, provider?: IMetadataProvider): Promise<Record<string, unknown>> {
+        const input = { ConsentTier: tier };
+        if (provider && isRemoteOperationProvider(provider)) {
+            const result = await provider.RouteOperation<{ ConsentTier: string }, Record<string, unknown>>('Health.PreviewSharePackage', input);
+            if (!result.Success) {
+                throw new Error(result.ErrorMessage || `Remote operation 'Health.PreviewSharePackage' failed with resultCode '${result.ResultCode}'`);
+            }
+            return result.Output ?? {};
+        }
+        return this.executeOperation<{ ConsentTier: string }, Record<string, unknown>>('Health.PreviewSharePackage', input);
+    }
+
+    private mapSectionRowCounts(value: unknown): Record<string, number> {
+        const counts: Record<string, number> = {};
+        if (value && typeof value === 'object') {
+            for (const [section, count] of Object.entries(value)) {
+                counts[section] = Number(count ?? 0);
+            }
+        }
+        return counts;
     }
 
     /** @deprecated Use PreviewSharePackage instead */

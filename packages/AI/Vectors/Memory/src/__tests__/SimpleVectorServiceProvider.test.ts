@@ -185,6 +185,46 @@ describe('SimpleVectorServiceProvider', () => {
         SimpleVectorServiceProvider.TtlMs = 15 * 60 * 1000; // reset to default
     });
 
+    describe('PrepareIndex', () => {
+        const row = { ID: 'erd-A', RecordID: 'A', VectorJSON: vec(1, 0, 0) };
+
+        it('shares one cold read with a concurrent query and reuses it after preparation', async () => {
+            const release = deferRunView<LoadRow>();
+            const preparing = new SimpleVectorServiceProvider().PrepareIndex('doc', TEST_USER);
+            await loaderStarted();
+            expect(runViewCall(0).User).toBe(TEST_USER);
+            const pending = queryDoc('doc', [1, 0, 0]);
+            release(viewResult([row]));
+            expect(await preparing).toBe(true);
+            expect(recordIdsOf(await pending)).toEqual(['A']);
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['A']);
+            expect(runViewMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('respects invalidation and a changed permission class before ranking', async () => {
+            runViewMock.mockResolvedValueOnce(viewResult([row]));
+            await new SimpleVectorServiceProvider().PrepareIndex('doc', TEST_USER);
+            SimpleVectorServiceProvider.InvalidateIndex('doc');
+            runViewMock.mockResolvedValueOnce(viewResult([{ ...row, RecordID: 'B' }]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['B']);
+            erdAccess.rowFilters.set(TEST_USER.ID, 'Visible = 1');
+            runViewMock.mockResolvedValueOnce(viewResult([]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual([]);
+            expect(runViewMock).toHaveBeenCalledTimes(3);
+        });
+
+        it('defers uncacheable reads and a failed cold load leaves the next query free to retry', async () => {
+            const provider = new SimpleVectorServiceProvider();
+            await provider.PrepareIndex('doc', Object.assign(new UserInfo(), { ID: '' }));
+            expect(runViewMock).not.toHaveBeenCalled();
+            runViewMock.mockResolvedValueOnce(viewFailure('not available'));
+            expect(await provider.PrepareIndex('doc', TEST_USER)).toBe(false);
+            runViewMock.mockResolvedValueOnce(viewResult([row]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['A']);
+            expect(runViewMock).toHaveBeenCalledTimes(2);
+        });
+    });
+
     describe('QueryIndex', () => {
         it('returns an empty match list when the EntityDocument has no embedded records', async () => {
             runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });

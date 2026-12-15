@@ -540,6 +540,31 @@ describe('dependency security in this repository', () => {
         expect(preset.postUpdateOptions ?? []).not.toContain('pnpmDedupe');
     });
 
+    it('opens the weekly batch in one run and rebuilds a pull request only when it must', () => {
+        // Renovate's default of 2 new pull requests an hour needed an hourly run to open the batch.
+        expect(preset.prHourlyLimit).toBeGreaterThanOrEqual(preset.prConcurrentLimit);
+        // Under the default, every run rebuilt every open pull request once the base branch had
+        // moved, and each rebuild runs the full CI suite. A pull request that merges itself is the
+        // exception: it has to be current with the base branch to merge.
+        expect(preset.rebaseWhen).toBe('conflicted');
+        const selfMerging = preset.packageRules.filter((rule) => rule.automerge === true);
+        expect(selfMerging.length).toBeGreaterThan(0);
+        for (const rule of selfMerging) expect(rule.rebaseWhen, rule.description).toBe('behind-base-branch');
+        // A rule's rebaseWhen stays set for every later rule that matches the same update, and
+        // Renovate applies vulnerabilityAlerts last of all. Each of those that turns automerge off
+        // must also put rebaseWhen back, or its pull requests are rebuilt on every run.
+        expect(preset.vulnerabilityAlerts.automerge).toBe(false);
+        expect(preset.vulnerabilityAlerts.rebaseWhen).toBe('conflicted');
+        const firstSelfMerging = preset.packageRules.findIndex((rule) => rule.automerge === true);
+        const laterHeld = preset.packageRules.slice(firstSelfMerging + 1).filter((rule) => rule.automerge === false);
+        expect(laterHeld.length).toBeGreaterThan(0);
+        for (const rule of laterHeld) expect(rule.rebaseWhen, rule.description).toBe('conflicted');
+        // One run in four hours, plus a single second pass on Monday inside the opening window.
+        const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'renovate.yml'), 'utf8');
+        const schedule = [...workflow.matchAll(/^ {4}- cron: '([^']+)'$/gm)].map((match) => match[1]);
+        expect(schedule).toEqual(['17 */4 * * *', '17 10 * * 1']);
+    });
+
     it("has an exceptions file the weekly report accepts", () => {
         const { exceptions } = loadExceptions(join(REPO_ROOT, '.github', 'dependency-exceptions.json'));
         expect(validateExceptions(exceptions, new Date().toISOString().slice(0, 10)).problems).toEqual([]);
@@ -548,6 +573,63 @@ describe('dependency security in this repository', () => {
     it('extends the shared preset from its own renovate.json', () => {
         const config = JSON.parse(readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8'));
         expect(config.extends).toContain('local>MemberJunction/MJ//renovate/default');
+    });
+
+    it('lets Renovate update an npm lockfile only where npm waits for release age', () => {
+        // Every package-lock.json here sits outside the pnpm workspace, so the wait in
+        // pnpm-workspace.yaml does not reach it. Renovate must either skip the directory or find
+        // `min-release-age` in an .npmrc beside the lockfile; otherwise the gate holds every
+        // pull request that touches it.
+        const config = JSON.parse(readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8'));
+        const escape = (text) => text.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+        const ignored = config.ignorePaths.map(
+            (glob) => new RegExp(`^${glob.split('**/').map((part) => part.split('**').map(escape).join('.*')).join('(?:.*/)?')}$`),
+        );
+        const listed = spawnSync('git', ['ls-files', '--', '*package-lock.json'], { cwd: REPO_ROOT, encoding: 'utf8' });
+        expect(listed.status, listed.stderr).toBe(0);
+        const updated = listed.stdout.split('\n').filter((file) => /(^|\/)package-lock\.json$/.test(file) && !ignored.some((re) => re.test(file)));
+        expect(updated).toEqual(['docs-site/package-lock.json']);
+        for (const lock of updated) {
+            const npmrc = join(REPO_ROOT, dirname(lock), '.npmrc');
+            expect(existsSync(npmrc) && hasReleaseAgeWait(readFileSync(npmrc, 'utf8'), npmrc), `${lock} needs min-release-age in an .npmrc beside it`).toBe(true);
+        }
+        // npm before 11.10 ignores `min-release-age`, so the gate would pass on a wait nobody enforced.
+        // The constraint is one exact version, never a range: to resolve a range Renovate downloads
+        // every release of the npm package, that request timed out on the runner, and Renovate ends
+        // the whole run on a registry error. It installs an exact version as written.
+        const npm = /^(\d+)\.(\d+)\.(\d+)$/.exec(config.constraints?.npm ?? '');
+        expect(npm, 'constraints.npm must be an exact version such as 11.21.3').not.toBeNull();
+        const [major, minor] = [Number(npm[1]), Number(npm[2])];
+        expect(major > 11 || (major === 11 && minor >= 10), 'constraints.npm must be 11.10.0 or later').toBe(true);
+        // Nothing raises an exact version on its own, so a custom manager reads this line and
+        // takes new versions from npm/cli's GitHub releases. Its pattern has to keep matching the
+        // file as it is written, or the version silently stops being tracked.
+        const tracker = (config.customManagers ?? []).find((manager) => manager.packageNameTemplate === 'npm/cli');
+        expect(tracker, 'renovate.json needs the custom manager that tracks npm/cli').toBeDefined();
+        expect(tracker.datasourceTemplate).toBe('github-releases');
+        expect(tracker.managerFilePatterns).toEqual(['/^renovate\\.json$/']);
+        const text = readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8');
+        const found = tracker.matchStrings.map((pattern) => new RegExp(pattern).exec(text)).find(Boolean);
+        expect(found?.groups?.currentValue).toBe(config.constraints.npm);
+        // Another tool's constraint placed before npm must not hide it, or be taken for it.
+        const reordered = '"constraints": {\n    "node": "22.11.0",\n    "npm": "11.21.3"\n  }';
+        expect(new RegExp(tracker.matchStrings[0]).exec(reordered)?.groups?.currentValue).toBe('11.21.3');
+        // A person approves every npm version, and only a non-major one is labelled Tier 1: a major
+        // one keeps the shared policy's Tier 2 label, which a label set for all update types here
+        // would overwrite, because this file's rules apply after the policy's.
+        const npmRules = (config.packageRules ?? []).filter((rule) => rule.matchDepNames?.includes('npm'));
+        for (const rule of npmRules) expect(rule.matchManagers, rule.description).toEqual(['custom.regex']);
+        const always = npmRules.filter((rule) => !rule.matchUpdateTypes);
+        expect(always.some((rule) => rule.automerge === false && rule.rebaseWhen === 'conflicted')).toBe(true);
+        for (const rule of always) expect(rule.labels, rule.description).toBeUndefined();
+        const labelled = npmRules.filter((rule) => rule.labels);
+        expect(labelled.map((rule) => rule.labels)).toEqual([['dependencies', 'deps:tier-1']]);
+        expect(labelled[0].matchUpdateTypes).toEqual(['minor', 'patch']);
+        for (const rule of npmRules) expect(rule.automerge, rule.description).not.toBe(true);
+        // npm/cli also tags its sub-packages and pre-releases; only vX.Y.Z is an npm release.
+        const version = new RegExp(tracker.extractVersionTemplate);
+        expect(version.exec('v11.21.3')?.groups?.version).toBe('11.21.3');
+        for (const tag of ['arborist-v9.1.6', 'libnpmexec-v10.3.5', 'v12.0.0-pre.1']) expect(version.test(tag), tag).toBe(false);
     });
 
     it('runs the tool from both workflows, by the path that exists', () => {
