@@ -217,7 +217,7 @@ deployment requirements and the extension points; this section is the package's 
 | `ReadParamValue`, `ReadBooleanParam`, `ReadNumberParam`, `ReadStringParam` | Helpers for reading rule parameters in camelCase or PascalCase |
 | `DefaultCommunicationPrincipal` | Metadata-driven principal driver, used for any entity without its own |
 | `PrincipalRecordKey`, `NormalizeEndpointAddress`, `ComputeEndpointHash` | Keys, address normalization and the endpoint hash |
-| `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows, consent bridge fan-out; `EraseEndpointPII()` |
+| `CommsActivityWorker` | Applies `NormalizedActivityEvent`s: endpoint health, suppressions, opt-outs, audit log, activity rows, post-commit consent bridge batch fan-out (`NotifyConsentBridgesBatch`); `EraseEndpointPII()` |
 | `SuppressionListService` | Non-destructive delta sync of `MJ: Lists` members into `MJ: Communication Suppressions` strictly scoped by `CommunicationSuppressionListID` |
 | `SendToAudience`, `SendAudienceParams`, `SendToAudienceResult` | Audience-level send helper with `ExcludeSources`, `PerRecipientCorrelation`, and `PreviewOnly` dry-run estimation |
 | `InitiateDoubleOptIn`, `RecordPublicConsent`, `BulkImportConsent`, `SyncExternalConsent`, `DiscoverConsentBridges`, `ConsentBridgeDiscoveryCache`, `EvaluateConsentBridges`, `EvaluateConsentBridgesBatch`, `NotifyConsentBridges`, `NotifyConsentBridgesBatch` | Consent lifecycle APIs (atomic preference + audit persistence) and cached, bounded-concurrency `BaseCommunicationConsentBridge` ClassFactory orchestration |
@@ -361,7 +361,10 @@ const erased = await worker.EraseEndpointPII('person@example.org', emailChannelI
 ```
 
 MJAPI calls `ProcessActivityBatch` from its `comms.activity` work-queue handler; call it yourself only when you
-ingest events another way.
+ingest events another way. For `Unsubscribed` events, `CommsActivityWorker` stages pending `ConsentChangeEvent`
+notifications per event, appends them only after the event's persistence and database transaction commit succeed,
+and flushes the committed batch outside open transactions via `NotifyConsentBridgesBatch` (catching and logging
+bridge notification errors so external bridge failures cannot fail an already-committed activity batch).
 
 ### Configuration
 
