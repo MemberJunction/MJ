@@ -333,9 +333,10 @@ function createEntityProxy(
   const recordObj: RowRecord = {
     LatestResult: { CompleteMessage: '' },
     NewRecord(): void {
-      if (!state['ID']) {
-        state['ID'] = randomUUID();
+      for (const key of Object.keys(state)) {
+        delete state[key];
       }
+      state['ID'] = randomUUID();
     },
     Get(fieldName: string): unknown {
       return state[fieldName];
@@ -427,6 +428,10 @@ function createEntityProxy(
         return false;
       }
       rows.splice(idx, 1);
+      // Mirror BaseEntity._innerDelete() calling NewRecord(): clear all field state after a successful delete.
+      for (const key of Object.keys(state)) {
+        delete state[key];
+      }
       return true;
     },
   };

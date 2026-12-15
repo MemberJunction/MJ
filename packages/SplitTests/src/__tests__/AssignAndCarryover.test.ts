@@ -2503,6 +2503,29 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     expect(await absentRow.Delete()).toBe(false);
     expect(absentRow.LatestResult?.CompleteMessage).toContain('not found');
 
+    // Verify Delete() clears all entity field state (including ID) after a successful delete, mirroring BaseEntity.NewRecord().
+    const insertedForDelete = absentCheckProvider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: '99000001-0000-0000-0000-000000000010',
+      SplitTestVariantID: '99000001-0000-0000-0000-000000000011',
+      SubjectKind: 'Visitor',
+      VisitorID: '99000001-0000-0000-0000-000000000012',
+      SubjectKey: 'v:99000001-0000-0000-0000-000000000012',
+      ExposureCount: 4,
+      FirstExposedAt: t0,
+      LastExposedAt: t1,
+    });
+    const loadedForDelete = await absentCheckProvider.GetEntityObject<MJSplitTestAssignmentEntity>(
+      'MJ: Split Test Assignments',
+      contextUser,
+    );
+    expect(await loadedForDelete.Load(String(insertedForDelete['ID']))).toBe(true);
+    expect(await loadedForDelete.Delete()).toBe(true);
+    expect(loadedForDelete.ID).toBeUndefined();
+    expect(loadedForDelete.SplitTestVariantID).toBeUndefined();
+    expect(loadedForDelete.ExposureCount).toBeUndefined();
+    expect(loadedForDelete.FirstExposedAt).toBeUndefined();
+    expect(loadedForDelete.LastExposedAt).toBeUndefined();
+
     // (b) FailDeleteOnEntities on Assign fails open (serves sticky principal, WasPromoted: false, no exposure inflation)
     // while PromoteVisitorAssignments rolls back ExposureCount and rejects.
     const failDeleteProvider = CreateInMemorySplitTestProvider({

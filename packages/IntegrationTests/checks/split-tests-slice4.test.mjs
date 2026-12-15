@@ -130,7 +130,10 @@ function createSplitTestsWorldProvider() {
     const entity = {
       LatestResult: { CompleteMessage: '' },
       NewRecord() {
-        if (!state.ID) state.ID = randomUUID();
+        for (const key of Object.keys(state)) {
+          delete state[key];
+        }
+        state.ID = randomUUID();
       },
       Get(field) {
         return state[field];
@@ -181,7 +184,15 @@ function createSplitTestsWorldProvider() {
       async Delete() {
         const rows = tables.get(entityName) ?? [];
         const idx = rows.findIndex((r) => String(r.ID ?? '').toLowerCase() === String(state.ID).toLowerCase());
-        if (idx >= 0) rows.splice(idx, 1);
+        if (idx < 0) {
+          entity.LatestResult = { CompleteMessage: `Record '${String(state.ID ?? '')}' not found in ${entityName}` };
+          return false;
+        }
+        rows.splice(idx, 1);
+        // Mirror BaseEntity._innerDelete() calling NewRecord(): clear all field state after a successful delete.
+        for (const key of Object.keys(state)) {
+          delete state[key];
+        }
         return true;
       },
     };
