@@ -1115,7 +1115,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             return {
                 Success: merged.Success,
                 CanonicalVisitor: merged.CanonicalVisitor,
-                MergedSourceVisitorID: visitor.ID,
+                MergedSourceVisitorID: merged.Success ? visitor.ID : undefined,
                 Reason: merged.Reason,
             };
         }
@@ -1201,24 +1201,22 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
         const priorChildren = await this.loadMergedChildrenOfVisitor(source.ID, contextUser, provider);
 
-        const savePair = async (): Promise<boolean> => {
+        const savePair = async (): Promise<void> => {
             const targetSaved = await canonicalTarget.Save();
             if (!targetSaved) {
-                LogError(
-                    `[CoreVisitorService] MergeVisitorIdentity failed saving target ${canonicalTarget.ID}: ${
-                        canonicalTarget.LatestResult?.CompleteMessage ?? 'unknown'
-                    }`,
-                );
-                return false;
+                const msg = `MergeVisitorIdentity failed saving target ${canonicalTarget.ID}: ${
+                    canonicalTarget.LatestResult?.CompleteMessage ?? 'unknown'
+                }`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                throw new Error(msg);
             }
             const sourceSaved = await source.Save();
             if (!sourceSaved) {
-                LogError(
-                    `[CoreVisitorService] MergeVisitorIdentity failed saving source ${source.ID}: ${
-                        source.LatestResult?.CompleteMessage ?? 'unknown'
-                    }`,
-                );
-                return false;
+                const msg = `MergeVisitorIdentity failed saving source ${source.ID}: ${
+                    source.LatestResult?.CompleteMessage ?? 'unknown'
+                }`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                throw new Error(msg);
             }
             for (const child of priorChildren) {
                 if (child.IsErased || UUIDsEqual(child.ID, canonicalTarget.ID)) {
@@ -1236,19 +1234,23 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 }
                 const childSaved = await child.Save();
                 if (!childSaved) {
-                    LogError(
-                        `[CoreVisitorService] MergeVisitorIdentity failed repointing child ${child.ID}: ${
-                            child.LatestResult?.CompleteMessage ?? 'unknown'
-                        }`,
-                    );
-                    return false;
+                    const msg = `MergeVisitorIdentity failed repointing child ${child.ID}: ${
+                        child.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`;
+                    LogError(`[CoreVisitorService] ${msg}`);
+                    throw new Error(msg);
                 }
             }
-            return true;
         };
 
-        const committed = await this.runOptionalTransaction(provider, savePair);
-        if (!committed) {
+        try {
+            await this.runOptionalTransaction(provider, savePair);
+        } catch (err) {
+            LogError(
+                `[CoreVisitorService] MergeVisitorIdentity transaction failed and rolled back: ${
+                    err instanceof Error ? err.message : String(err)
+                }`,
+            );
             return {
                 Success: false,
                 CanonicalVisitor: null,
@@ -1296,8 +1298,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     contextUser,
                     provider,
                 );
-                canonicalVisitorID = promoted.CanonicalVisitor?.ID ?? visitorResult.Visitor.ID;
-                mergedIntoExistingVisitor = Boolean(promoted.MergedSourceVisitorID);
+                canonicalVisitorID = promoted.Success ? (promoted.CanonicalVisitor?.ID ?? visitorResult.Visitor.ID) : null;
+                mergedIntoExistingVisitor = promoted.Success && Boolean(promoted.MergedSourceVisitorID);
             }
         } catch (err) {
             LogError(

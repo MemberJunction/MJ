@@ -1093,4 +1093,155 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(rollbackWidgetFail).toHaveBeenCalledTimes(1);
         expect(commitWidgetFail).not.toHaveBeenCalled();
     });
+
+    it('MergeVisitorIdentity rolls back when source save fails after target save', async () => {
+        const SOURCE = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const TARGET = 'bbbbbbbb-0000-4000-8000-000000000002';
+        const rows: Record<string, MemoryRow> = {
+            [SOURCE]: {
+                ID: SOURCE,
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Unknown',
+                IsErased: false,
+                MergedIntoVisitorID: null,
+            },
+            [TARGET]: {
+                ID: TARGET,
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Unknown',
+                IsErased: false,
+                MergedIntoVisitorID: null,
+            },
+        };
+        const makeEntity = (row: MemoryRow) => ({
+            ...row,
+            LatestResult: { CompleteMessage: 'boom' },
+            Save: vi.fn(async () => row.ID !== SOURCE),
+        });
+        const scope = { IsNested: false, Commit: vi.fn(async () => {}), Rollback: vi.fn(async () => {}) };
+        const runView = async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+            const m = /^ID = '([^']+)'$/.exec(p.ExtraFilter ?? '');
+            const results = (m && rows[m[1]] ? [makeEntity(rows[m[1]])] : []) as T[];
+            return {
+                Success: true,
+                Results: results,
+                RowCount: results.length,
+                TotalRowCount: results.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        };
+        const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => scope),
+            EntityByName: () => undefined,
+            RunView: runView,
+            RunViews: async <T>(ps: RunViewParams[]): Promise<RunViewResult<T>[]> =>
+                Promise.all(ps.map((p) => runView<T>(p))),
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: SOURCE, TargetVisitorID: TARGET },
+            harness.User,
+            provider,
+        );
+        expect(res.Success).toBe(false);
+        expect(res.Reason).toBe('merge_save_failed');
+        expect(res.CanonicalVisitor).toBeNull();
+        expect(scope.Commit).not.toHaveBeenCalled();
+        expect(scope.Rollback).toHaveBeenCalledTimes(1);
+    });
+
+    it('MergeVisitorIdentity rolls back when repointing a merged child fails after target and source saves', async () => {
+        const CHILD = 'cccccccc-0000-4000-8000-000000000001';
+        const SOURCE = 'cccccccc-0000-4000-8000-000000000002';
+        const TARGET = 'cccccccc-0000-4000-8000-000000000003';
+        const rows: Record<string, MemoryRow> = {
+            [CHILD]: {
+                ID: CHILD,
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Unknown',
+                IsErased: false,
+                MergedIntoVisitorID: SOURCE,
+            },
+            [SOURCE]: {
+                ID: SOURCE,
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Unknown',
+                IsErased: false,
+                MergedIntoVisitorID: null,
+            },
+            [TARGET]: {
+                ID: TARGET,
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Unknown',
+                IsErased: false,
+                MergedIntoVisitorID: null,
+            },
+        };
+        const makeEntity = (row: MemoryRow) => ({
+            ...row,
+            LatestResult: { CompleteMessage: 'child repoint conflict' },
+            Save: vi.fn(async () => row.ID !== CHILD),
+        });
+        const scope = { IsNested: false, Commit: vi.fn(async () => {}), Rollback: vi.fn(async () => {}) };
+        const runView = async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+            const idMatch = /^ID = '([^']+)'$/.exec(p.ExtraFilter ?? '');
+            if (idMatch && rows[idMatch[1]]) {
+                return {
+                    Success: true,
+                    Results: [makeEntity(rows[idMatch[1]])] as T[],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            const mergedMatch = /^MergedIntoVisitorID = '([^']+)'$/.exec(p.ExtraFilter ?? '');
+            if (mergedMatch) {
+                const matched = Object.values(rows)
+                    .filter((r) => r.MergedIntoVisitorID === mergedMatch[1])
+                    .map((r) => makeEntity(r)) as T[];
+                return {
+                    Success: true,
+                    Results: matched,
+                    RowCount: matched.length,
+                    TotalRowCount: matched.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            }
+            return {
+                Success: true,
+                Results: [] as T[],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
+        };
+        const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => scope),
+            EntityByName: () => undefined,
+            RunView: runView,
+            RunViews: async <T>(ps: RunViewParams[]): Promise<RunViewResult<T>[]> =>
+                Promise.all(ps.map((p) => runView<T>(p))),
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: SOURCE, TargetVisitorID: TARGET },
+            harness.User,
+            provider,
+        );
+        expect(res.Success).toBe(false);
+        expect(res.Reason).toBe('merge_save_failed');
+        expect(res.CanonicalVisitor).toBeNull();
+        expect(scope.Commit).not.toHaveBeenCalled();
+        expect(scope.Rollback).toHaveBeenCalledTimes(1);
+    });
 });
