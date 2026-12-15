@@ -48,6 +48,28 @@ function harness() {
 }
 
 describe('Chat send feedback', () => {
+  it('restores each draft after New conversation unmounts the cached inputs without rewriting a live editor', () => {
+    const { component } = harness();
+    const drafts = new Map<string | null, string>();
+    Object.assign(component, { draftStore: {
+      Flush: vi.fn(),
+      GetDraft: (id: string | null) => drafts.get(id) ?? null,
+      SetDraft: (id: string | null, text: string) => drafts.set(id, text)
+    } });
+    const id = turn.ConversationID;
+    expect(component.GetInitialDraftFor(id)).toBeNull();
+    component.OnDraftStateChanged(id, 'Original conversation draft');
+    expect(component.GetInitialDraftFor(id)).toBeNull();
+
+    component.ConversationId = null;
+    expect(component.GetInitialDraftFor(null)).toBeNull();
+    component.OnDraftStateChanged(null, 'Separate new draft');
+    component.ConversationId = id;
+    expect(component.GetInitialDraftFor(id)).toBe('Original conversation draft');
+    component.ConversationId = null;
+    expect(component.GetInitialDraftFor(null)).toBe('Separate new draft');
+  });
+
   it('keeps a populated host transcript visible while startup is pending', () => {
     const { component } = harness();
     Object.assign(component, { isInitialized: false, IsLoadingConversation: false });

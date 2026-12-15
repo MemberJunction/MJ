@@ -57,6 +57,13 @@
   min-width: 0;
 }
 
+.chat-navigation {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--mj-space-1);
+}
+
 /* Sidebar toggle button in header */
 .sidebar-toggle-btn {
   display: flex;
@@ -94,9 +101,17 @@
 .chat-title-bar {
   display: flex;
   align-items: center;
+  /* Reserve the small action buttons' line before Share and Export are available. */
+  min-block-size: max(34px, var(--mj-button-sm-height, var(--mj-control-height-sm, 32px)));
   gap: var(--mj-space-1);
   flex: 0 1 auto;
   min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .chat-title-bar {
+    min-block-size: max(var(--mj-control-height-sm, 44px), var(--mj-button-sm-height, 44px));
+  }
 }
 
 .chat-title {

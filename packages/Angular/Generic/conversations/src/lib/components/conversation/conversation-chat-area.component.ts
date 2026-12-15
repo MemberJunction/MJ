@@ -219,6 +219,7 @@ function isInOpenMenuTrigger(target: EventTarget | null): boolean {
 const NO_DETAILS: MJConversationDetailEntity[] = [];
 /** No fork rows; one shared instance for the same reason. */
 const NO_BRANCHES: ConversationBranchRow[] = [];
+const NEW_CONVERSATION_TITLE = 'New Conversation';
 
 /** Local display time until the saved detail supplies its creation time. */
 interface DisplayedSend extends ChatSendProgress {
@@ -274,6 +275,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Leaving a conversation is a save point for its in-progress draft.
       // (Optional-chained: harness-constructed instances may skip field initializers.)
       this.draftStore?.Flush();
+      // Switching between the welcome screen and a saved chat unmounts the
+      // entire composer list. Re-read drafts on the next mount, never while
+      // typing or switching between two still-mounted conversation inputs.
+      if (!value || !this._conversationId) {
+        this.initialDraftSnapshots?.clear();
+      }
       this._conversationId = value;
       this.SourceFilterMode = 'all';
       this.IsSourceFilterDrawerOpen = false;
@@ -1175,23 +1182,16 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   public ActiveAgentConfigurationPresetId: string | null = null;
 
-  /**
-   * Agent the mode picker should target. Mirrors the routing precedence
-   * minus message-history continuity (the picker is persistent UI; it
-   * shouldn't flip as the user scrolls history).
-   *
-   * Order: conversation-pinned default → embedder default → Sage.
-   */
-  /**
-   * True when the chat header should render even before a conversation
-   * row exists (e.g. a sidebar toggle or host-projected `headerActions`
-   * slot). The mode picker now lives in the composer bottom-left toolbar,
-   * so pre-conversation chats no longer need an empty phantom header bar.
-   */
-  public get HasPreConversationHeader(): boolean {
-    return Boolean(this.ShowSidebarToggle || this.slotTemplate('headerActions'));
+  /** An explicit new chat or its first send, never an idle or loading host. */
+  public get ShowNewConversationTitle(): boolean {
+    return this.IsNewConversation || !!this.FirstTurnFeedback;
   }
 
+  public get HasPreConversationHeader(): boolean {
+    return this.ShowNewConversationTitle || Boolean(this.ShowSidebarToggle || this.slotTemplate('headerActions'));
+  }
+
+  /** Target the conversation owner, pinned or host default, then Sage. */
   public get ModePickerTargetAgentId(): string | null {
     return this.CurrentOwnerAgent?.ID
         ?? this.Conversation?.DefaultAgentID
@@ -1726,6 +1726,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   @Output() sidebarToggleClicked = this.SidebarToggleClicked;
 
+  /** Hosts with a collapsed conversation list can opt in to a direct compose action. */
+  @Output() NewConversationRequested = new EventEmitter<void>();
+
   // STATE CHANGE OUTPUTS - notify parent of state changes
   // conversationCreated now includes pendingMessage and pendingAttachments to ensure atomic state update
   @Output() ConversationCreated = new EventEmitter<{
@@ -1893,7 +1896,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * the store updates on every keystroke (DraftStateChanged), and a live binding
    * would re-stage the serialized draft into the composer while the user types —
    * rewriting content and scrambling the caret. The first evaluation per key wins
-   * for the life of this chat area: a pending agent pre-address or host-supplied
+   * for the life of the mounted input: a pending agent pre-address or host-supplied
    * composerDraft outranks the persisted draft (fresher intent); afterwards the
    * binding returns the frozen snapshot so the initialDraft setter's dedupe holds.
    */
@@ -4501,6 +4504,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       this.messages = [];
       this.ArtifactsByDetailId?.clear();
       this.SystemArtifactsByDetailId?.clear();
+      this.ArtifactCount = 0;
+      this.ArtifactCountDisplay = 0;
+      this.MemberCount = 1;
       this.IsLoadingConversation = false;
       this.currentlyLoadingConversationId = null;
       this.lastLoadedConversationId = null;
@@ -5917,7 +5923,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** The header title: the conversation name in Main, the open fork's display name in a fork or draft. */
   public get HeaderTitle(): string {
-    return this.OpenView.Kind === 'Main' ? (this.Conversation?.Name || '') : this.OpenViewTitle;
+    return this.OpenView.Kind === 'Main' ? (this.Conversation?.Name || NEW_CONVERSATION_TITLE) : this.OpenViewTitle;
   }
 
   /** The label of the title rename button and name field. */
@@ -6859,7 +6865,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   /** True when the top-right `⋯` overflow menu has at least one action to surface. */
   public get HasHeaderOverflowActions(): boolean {
-    return Boolean(this.ShowExportButton || this.CanMakeHomeConversationTarget);
+    return Boolean(this.Conversation && (this.ShowExportButton || this.CanMakeHomeConversationTarget));
   }
 
   /** Toggles the top-right `⋯` overflow popover menu. */
@@ -9429,7 +9435,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // skip the linkage rather than failing the save.
       const hasLink = !!this.LinkedEntityId && !!this.LinkedRecordId;
       const newConversation = await this.engine.CreateConversation(
-        'New Conversation', // Temporary name - will be auto-named after first message
+        NEW_CONVERSATION_TITLE, // Temporary name - will be auto-named after first message
         this.EnvironmentId,
         this.CurrentUser,
         undefined,

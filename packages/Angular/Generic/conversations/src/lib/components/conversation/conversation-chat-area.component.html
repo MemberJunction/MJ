@@ -41,24 +41,30 @@
     }"></ng-container>
   } @else if (conversation || HasPreConversationHeader) {
     @if (!AccessDeniedMessage) {
-    <!-- Default header — also renders BEFORE a conversation exists when the
-         embedder has pre-conversation chrome to surface (currently just the
-         mode picker — agent / share / export / members / artifacts all
-         require a conversation row and stay hidden). Lets embedded surfaces
-         like the Form Builder cockpit show the mode picker above the
-         empty-state on a fresh chat instead of waiting for the first
-         message to round-trip. -->
+    <!-- Keep the same title bar from New Conversation through automatic naming.
+         The host can also supply header controls without selecting a chat. -->
     <div class="chat-header" (keydown.escape)="OnViewEscape($event)">
       <div class="chat-info" [class.with-sidebar-toggle]="showSidebarToggle">
         @if (showSidebarToggle) {
-          <button class="sidebar-toggle-btn"
-            (click)="sidebarToggleClicked.emit()"
-            title="Show conversations">
-            <i class="fa-solid fa-table-columns"></i>
-          </button>
+          <div class="chat-navigation">
+            <button class="sidebar-toggle-btn" type="button"
+              (click)="sidebarToggleClicked.emit()"
+              title="Show conversations" aria-label="Show conversations">
+              <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+            </button>
+            @if (conversation && NewConversationRequested.observed) {
+              <button mjButton Variant="icon" Size="sm" type="button"
+                (click)="NewConversationRequested.emit()"
+                title="New conversation" aria-label="New conversation">
+                <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+              </button>
+            }
+          </div>
+        }
+        @if (conversation || ShowNewConversationTitle) {
+          <ng-container *ngTemplateOutlet="titleBar"></ng-container>
         }
         @if (conversation) {
-          <ng-container *ngTemplateOutlet="titleBar"></ng-container>
           @if (HomeThreadAgent; as homeAgent) {
             <span class="primary-thread-header-badge"
                   data-testid="primary-thread-header-badge"
@@ -119,7 +125,7 @@
             <span class="filter-indicator-dot" [class.filter-indicator-dot--active]="SourceFilterMode !== 'all'" aria-hidden="true"></span>
           </button>
         }
-        @if (ForkSummaries.length > 0) {
+        @if (conversation && ForkSummaries.length > 0) {
           <button mjButton #forksButton Variant="flat" Size="sm" class="forks-button" [class.active]="ShowForksPopover"
             aria-haspopup="dialog" [attr.aria-expanded]="ShowForksPopover" [attr.aria-controls]="ShowForksPopover ? ForksPopoverID : null"
             (click)="ToggleForksPopover()" title="Forks in this conversation">
@@ -128,13 +134,13 @@
             <span class="forks-count">{{ ForkSummaries.length }}</span>
           </button>
         }
-        @if (allowPinning && pinnedMessageCount > 0) {
+        @if (conversation && allowPinning && pinnedMessageCount > 0) {
           <button class="pin-chip" [class.active]="showPinsPanel" (click)="TogglePinsPanel()" title="View pinned messages">
             <i class="fa-solid fa-thumbtack"></i>
             <span class="pin-chip-count">{{ pinnedMessageCount }}</span>
           </button>
         }
-        @if (showArtifactIndicator && artifactCountDisplay > 0) {
+        @if (conversation && showArtifactIndicator && artifactCountDisplay > 0) {
           <button class="artifact-indicator" (click)="viewArtifacts()" title="View artifacts">
             <i class="fa-solid fa-cube"></i>
             <span class="artifact-badge">{{ artifactCountDisplay }}</span>
@@ -150,7 +156,7 @@
             <span class="btn-label">Browser</span>
           </button>
         }
-        @if (memberCount > 1) {
+        @if (conversation && memberCount > 1) {
           <button class="chat-members" (click)="toggleMembersModal()" title="View members">
             <i class="fa-solid fa-users"></i>
             <span class="members-badge">{{ memberCount }}</span>

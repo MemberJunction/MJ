@@ -8,6 +8,10 @@
 
 [Read the live timing analysis](sage-trace.md) · [Download nine real turns](sage-timings.csv)
 
+When the Explorer sidebar is collapsed, **New conversation** appears beside **Show conversations**. The compose button calls the same command as the sidebar. It opens an unsaved chat, keeps the sidebar closed and shows **New Conversation** immediately. The first send creates the conversation record. The generated title replaces the default in place. Hosts that do not listen for `NewConversationRequested` get no extra button.
+
+In a Chromium test, we entered a draft, opened a fresh chat by mouse, returned to verify the draft and opened another by keyboard. Opening the chat caused zero conversation or detail writes. With the conversation creation request held, the first message was visible at the same vertical position as after automatic naming (151 px at 1400 px wide and 141 px at 390 px wide). Releasing the request produced one conversation, one detail write from the client and one Sage run. Text drafts are restored from the existing draft store when the composer remounts. The restore value stays fixed while typing so it cannot reset the caret.
+
 The first 40 sends below measured the earlier delivery UI at commit `7781f8419a`. The current UI shows a normal transcript row with the local submission time from the first frame. A known responder appears just below it with *Getting ready…* in the same position as the live reply. Confirmation replaces the local time with the server timestamp. Uploads still show progress. A rejected write shows **Not sent**, **Retry** and **Edit**.
 
 In a held-write Chromium check, the user text, Sage avatar and status line stayed at the same x/y coordinates as the live run started at 1400 and 390 CSS pixels. There was one detail write and one agent request. Across 939 sampled frames from the first local row onward, neither row disappeared from the DOM or appeared twice. The responsive sidebar briefly covered text during viewport resizes. A profile image can replace the fallback avatar when it loads. This was a layout check with an artificial hold, separate from the timing samples.
@@ -63,6 +67,6 @@ The first baseline block ran under higher machine load. The second baseline bloc
 
 ## Scope and release checks
 
-The shared package is `@memberjunction/ng-conversations`. No database migration, GraphQL schema change, cache policy or host-specific option is required. Builds must include the updated package. Recovery state lives in the mounted chat area. Reloading the whole browser discards that local state. A lost response after an ambiguous server commit is outside the tested rejection case. Verify history before manually resending a message whose commit is uncertain.
+The shared UI lives in `@memberjunction/ng-conversations`. Include the updated `@memberjunction/ng-explorer-core` for the direct compose action in Explorer. No database migration, GraphQL schema change or cache policy change is required. Failed-send recovery state lives in the mounted chat area. Reloading the whole browser discards that local state. A lost response after an ambiguous server commit is outside the tested rejection case. Verify history before manually resending a message whose commit is uncertain.
 
 The initial revision passed the package build, test type check, 3,642 tests in 270 files, source guards, standards, UI checks and patch changeset. See [the pull request](https://github.com/MemberJunction/MJ/pull/7744) for the revised package tests and repository-wide deterministic and live-model results. To roll back the UX change, deploy the preceding client package and rebuild the consuming host.
