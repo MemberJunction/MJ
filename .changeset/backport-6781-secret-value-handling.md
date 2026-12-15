@@ -5,6 +5,7 @@
 "@memberjunction/communication-types": patch
 "@memberjunction/encryption": patch
 "@memberjunction/server": patch
+"@memberjunction/credentials": patch
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/sqlserver-dataprovider": patch
 "@memberjunction/postgresql-dataprovider": patch
@@ -19,3 +20,4 @@ Security fix in secret value handling (#6781).
 - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
 - A message marked `ContainsSecrets` is logged without its body; magic-link invites set it.
 - Metadata (and the line migration `V202611161610`) encrypts the MCP server OAuth client secret, the OAuth client registration secret, access token and registration response, and MCP connection environment variables. The UI role no longer reads Credentials, O Auth Client Registrations or Communication Logs, and reads only its own Action Execution Logs.
+- On the server, `CredentialEngine` loads its shared credential cache as the MJ system user (`GetSystemUserLookup`), and MJAPI registers that lookup on both SQL Server and PostgreSQL.
