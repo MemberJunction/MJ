@@ -18,6 +18,8 @@ import type { MJCommunicationBaseMessageTypeEntity } from '@memberjunction/core-
 import { ComplianceGate } from '../compliance/ComplianceGate';
 import { ComplianceMetadataSource, JurisdictionResolver } from '../compliance/JurisdictionResolver';
 import {
+  ConsentEvidenceRuleDriver,
+  ConsentExpiryRuleDriver,
   ConsentModelRuleDriver,
   QuietHoursRuleDriver,
   RequireDoubleOptInRuleDriver,
@@ -175,6 +177,10 @@ describe('JurisdictionResolver & ComplianceGate', () => {
             return new TrackingConsentRuleDriver() as unknown as BaseComplianceRule;
           case 'RequireDoubleOptInRuleDriver':
             return new RequireDoubleOptInRuleDriver() as unknown as BaseComplianceRule;
+          case 'ConsentExpiryRuleDriver':
+            return new ConsentExpiryRuleDriver() as unknown as BaseComplianceRule;
+          case 'ConsentEvidenceRuleDriver':
+            return new ConsentEvidenceRuleDriver() as unknown as BaseComplianceRule;
           default:
             return null;
         }
@@ -971,6 +977,241 @@ describe('JurisdictionResolver & ComplianceGate', () => {
 
       expect(res.Decision).toBe('Blocked');
       expect(res.SuppressionID).toBe('supp-newer');
+    });
+  });
+
+  describe('Agent endpoint OwnerPrincipalPreference expiry & opt-in regime enforcement', () => {
+    const makeRegimeGate = (model: 'opt-in' | 'opt-out', extraRules: Array<{
+      ID: string;
+      RuleTypeID: string;
+      RuleTypeName: string;
+      DriverClass: string;
+      Parameters: string;
+    }> = []) => {
+      const ruleTypes = [
+        { ID: 'rt-cm', Name: 'ConsentModel', DriverClass: 'ConsentModelRuleDriver', Status: 'Active' },
+        { ID: 'rt-exp', Name: 'ConsentExpiry', DriverClass: 'ConsentExpiryRuleDriver', Status: 'Active' },
+        ...extraRules.map((r) => ({ ID: r.RuleTypeID, Name: r.RuleTypeName, DriverClass: r.DriverClass, Status: 'Active' })),
+      ];
+      const rules = [
+        {
+          ID: 'r-cm',
+          CommunicationComplianceRegimeID: 'reg-1',
+          CommunicationComplianceRuleTypeID: 'rt-cm',
+          BaseMessageTypeID: null,
+          MessageClass: 'Marketing',
+          Parameters: JSON.stringify({ model, softOptIn: false }),
+          Status: 'Active',
+        },
+        {
+          ID: 'r-exp',
+          CommunicationComplianceRegimeID: 'reg-1',
+          CommunicationComplianceRuleTypeID: 'rt-exp',
+          BaseMessageTypeID: null,
+          MessageClass: 'Marketing',
+          Parameters: JSON.stringify({ maxDays: 365 }),
+          Status: 'Active',
+        },
+        ...extraRules.map((r) => ({
+          ID: r.ID,
+          CommunicationComplianceRegimeID: 'reg-1',
+          CommunicationComplianceRuleTypeID: r.RuleTypeID,
+          BaseMessageTypeID: null,
+          MessageClass: 'Marketing',
+          Parameters: r.Parameters,
+          Status: 'Active',
+        })),
+      ];
+      return new ComplianceGate(
+        new JurisdictionResolver({
+          Jurisdictions: [{ ID: 'jur-1', Code: 'CA', Name: 'Canada', Type: 'Country', Status: 'Active' }],
+          JurisdictionMembers: [],
+          ComplianceRuleTypes: ruleTypes,
+          ComplianceRegimes: [
+            { ID: 'reg-1', Name: 'TestRegime', AppliesBy: 'Recipient', AppliesWhenJurisdictionUnknown: true, Status: 'Active' },
+          ],
+          ComplianceRegimeJurisdictions: [{ ID: 'rj-1', CommunicationComplianceRegimeID: 'reg-1', JurisdictionID: 'jur-1' }],
+          ComplianceRegimeRules: rules,
+        } as never),
+      );
+    };
+
+    const baseCtx = {
+      Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as MJCommunicationSenderEntity,
+      SenderAncestors: [] as string[],
+      Endpoint: {
+        ID: 'ep-agent',
+        Status: 'Active',
+        EndpointKind: 'Agent',
+        OwnerPrincipalEntityID: '11111111-1111-4111-8111-111111111111',
+        OwnerPrincipalRecordID: 'owner-1',
+      } as MJCommunicationEndpointEntity,
+      Preference: {
+        ID: 'p1',
+        Name: 'News',
+        Status: 'Active',
+        MessageClass: 'Marketing',
+        DefaultState: 'Opted Out',
+      } as MJCommunicationPreferenceEntity,
+      MessageClass: 'Marketing' as const,
+      ChannelID: '11111111-1111-4111-8111-111111111119',
+      Now: new Date('2026-06-15T12:00:00Z'),
+    };
+
+    it('blocks an Agent endpoint when OwnerPrincipalPreference is expired and allows valid OwnerPrincipalPreference under an opt-in regime', () => {
+      // 1. Expired OwnerPrincipalPreference MUST block on Agent endpoint even under opt-out ConsentModel
+      const expiredRes = makeRegimeGate('opt-out').Evaluate(
+        {
+          ...baseCtx,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-01-01T00:00:00Z'),
+            ExpiresAt: new Date('2026-05-01T00:00:00Z'),
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(expiredRes.Decision).toBe('Blocked');
+
+      // 2. Valid unexpired OwnerPrincipalPreference MUST satisfy opt-in ConsentModel (CASL/GDPR)
+      const validRes = makeRegimeGate('opt-in').Evaluate(
+        {
+          ...baseCtx,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-06-01T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(validRes.Decision).toBe('Allowed');
+    });
+
+    it('blocks an Agent endpoint when OwnerPrincipalPreference is expired by ExpiresAt or maxDays even if Agent PrincipalPreference is valid and unexpired', () => {
+      const validAgentPref = {
+        State: 'Opted In',
+        OptInMethod: 'Double',
+        ConsentSource: 'Signup Form',
+        ConsentAt: new Date('2026-06-10T00:00:00Z'),
+        ExpiresAt: null,
+      } as MJCommunicationPrincipalPreferenceEntity;
+
+      // Owner expired by ExpiresAt under a regime with ConsentExpiry
+      const expiredOwnerWithAgentPref = makeRegimeGate('opt-in').Evaluate(
+        {
+          ...baseCtx,
+          PrincipalPreference: validAgentPref,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-01-01T00:00:00Z'),
+            ExpiresAt: new Date('2026-05-01T00:00:00Z'),
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(expiredOwnerWithAgentPref.Decision).toBe('Blocked');
+
+      // Owner expired by maxDays (ConsentAt > 365 days old) even when ExpiresAt is null
+      const maxDaysExpiredOwner = makeRegimeGate('opt-in').Evaluate(
+        {
+          ...baseCtx,
+          PrincipalPreference: validAgentPref,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2025-01-01T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(maxDaysExpiredOwner.Decision).toBe('Blocked');
+
+      // Direct ExpiresAt <= Now check blocks unconditionally even when no ConsentExpiry regime rule is active
+      const noRegimeGate = new ComplianceGate(
+        new JurisdictionResolver({
+          Jurisdictions: [],
+          JurisdictionMembers: [],
+          ComplianceRuleTypes: [],
+          ComplianceRegimes: [],
+          ComplianceRegimeJurisdictions: [],
+          ComplianceRegimeRules: [],
+        }),
+      );
+      const directExpiredOwner = noRegimeGate.Evaluate(
+        {
+          ...baseCtx,
+          PrincipalPreference: validAgentPref,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-01-01T00:00:00Z'),
+            ExpiresAt: new Date('2026-05-01T00:00:00Z'),
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [] },
+      );
+      expect(directExpiredOwner.Decision).toBe('Blocked');
+    });
+
+    it('evaluates RequireDoubleOptIn and TrackingConsent against OwnerPrincipalPreference when Agent PrincipalPreference is absent', () => {
+      const doiGate = makeRegimeGate('opt-in', [
+        {
+          ID: 'r-doi',
+          RuleTypeID: 'rt-doi',
+          RuleTypeName: 'RequireDoubleOptIn',
+          DriverClass: 'RequireDoubleOptInRuleDriver',
+          Parameters: JSON.stringify({ required: true }),
+        },
+        {
+          ID: 'r-track',
+          RuleTypeID: 'rt-track',
+          RuleTypeName: 'TrackingConsent',
+          DriverClass: 'TrackingConsentRuleDriver',
+          Parameters: JSON.stringify({ openPixel: 'consent-required', clickTracking: 'consent-required' }),
+        },
+      ]);
+
+      const singleOptInOwner = doiGate.Evaluate(
+        {
+          ...baseCtx,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Single',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-06-01T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(singleOptInOwner.Decision).toBe('Blocked');
+
+      const doubleOptInOwner = doiGate.Evaluate(
+        {
+          ...baseCtx,
+          OwnerPrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-06-01T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        { Suppressions: [], RecipientJurisdiction: 'CA' },
+      );
+      expect(doubleOptInOwner.Decision).toBe('Allowed');
+      expect(doubleOptInOwner.Obligations.AllowOpenPixel).toBe(true);
+      expect(doubleOptInOwner.Obligations.AllowClickTracking).toBe(true);
     });
   });
 });

@@ -465,6 +465,10 @@ export class ComplianceGate {
 
     const mergedRules: Record<string, Record<string, unknown>> = {};
     const jurisdictionTimezones = this.resolver.GetJurisdictionTimezones(recipientJurisdiction);
+    const isAgentWithOwnerPref =
+      ctx.Endpoint.EndpointKind === 'Agent' && Boolean(ctx.OwnerPrincipalPreference);
+    const effectiveRegimePrincipalPref =
+      ctx.PrincipalPreference ?? (isAgentWithOwnerPref ? ctx.OwnerPrincipalPreference : undefined);
     let blockedReason: string | undefined;
     let quietHoursDeferral: ComplianceRuleOutcome | undefined;
 
@@ -508,6 +512,7 @@ export class ComplianceGate {
 
       const evalCtx: QuietHoursEvalContext = {
         ...ctx,
+        PrincipalPreference: effectiveRegimePrincipalPref,
         JurisdictionTimezones: jurisdictionTimezones,
       };
       const outcome = driver.Evaluate(merged, evalCtx);
@@ -522,6 +527,37 @@ export class ComplianceGate {
           blockedReason = outcome.FailureReason ?? `Blocked by ${group.RuleType.Name}`;
         }
       }
+
+      // Agent endpoints unconditionally inherit owner principal consent expiry even when the
+      // agent principal also carries its own unexpired PrincipalPreference row.
+      if (
+        !blockedReason &&
+        isAgentWithOwnerPref &&
+        ctx.OwnerPrincipalPreference &&
+        effectiveRegimePrincipalPref !== ctx.OwnerPrincipalPreference &&
+        isConsentExpiryRule(group.RuleType.Name, group.RuleType.DriverClass)
+      ) {
+        const ownerExpiryOutcome = driver.Evaluate(merged, {
+          ...evalCtx,
+          PrincipalPreference: ctx.OwnerPrincipalPreference,
+        });
+        if (!ownerExpiryOutcome.Passed && ownerExpiryOutcome.Decision !== 'Deferred') {
+          blockedReason =
+            ownerExpiryOutcome.FailureReason ?? `Owner principal consent blocked by ${group.RuleType.Name}`;
+        }
+      }
+    }
+
+    // Direct ExpiresAt check for Agent owner principal preference even when no ConsentExpiry
+    // regime rule is active.
+    if (
+      !blockedReason &&
+      ctx.MessageClass !== 'Transactional' &&
+      isAgentWithOwnerPref &&
+      ctx.OwnerPrincipalPreference?.ExpiresAt &&
+      ctx.OwnerPrincipalPreference.ExpiresAt.getTime() <= ctx.Now.getTime()
+    ) {
+      blockedReason = 'Owner principal consent has expired (ExpiresAt)';
     }
 
     return {
@@ -900,6 +936,10 @@ export class ComplianceGate {
       return { Params: {}, Error: 'Malformed JSON in rule parameters' };
     }
   }
+}
+
+function isConsentExpiryRule(ruleTypeName: string, driverClass: string): boolean {
+  return driverClass === 'ConsentExpiryRuleDriver' || ruleTypeName === 'ConsentExpiry';
 }
 
 function effectiveLocalConsentMs(
