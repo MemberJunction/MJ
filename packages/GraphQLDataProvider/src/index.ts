@@ -87,6 +87,7 @@ export type {
     LiveKitClientTokenResult,
     StartLiveKitAgentRoomSessionInput,
     LiveKitAgentRoomSessionResult,
+    LiveKitRoomAgentInfo,
     LiveKitRecordingMode,
     LiveKitRecordingOptions,
     LiveKitRecordingStorageStatus,

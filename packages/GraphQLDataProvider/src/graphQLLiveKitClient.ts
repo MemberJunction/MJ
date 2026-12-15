@@ -70,6 +70,25 @@ export interface StartLiveKitAgentRoomSessionInput {
    * name matching otherwise), `ModelSide`, or `Regex`.
    */
   TurnAddressing?: 'Auto' | 'ModelSide' | 'Regex';
+  /** The avatar the caller picked for this agent (overrides the agent's configured avatar). Absent: the agent's own. */
+  PreferredAvatarId?: string;
+}
+
+/**
+ * One AI agent currently present in a LiveKit room — lets a client that joins mid-meeting (or reloads) list, and stop,
+ * agents it did not start itself.
+ */
+export interface LiveKitRoomAgentInfo {
+  /** The `MJ: AI Agent Session Bridges` row id (what {@link GraphQLLiveKitClient.StopAgentRoomSession} takes). */
+  SessionBridgeID: string;
+  /** The agent's `MJ: AI Agent Sessions` id. */
+  AgentSessionID: string;
+  /** The TARGET agent the co-agent voices, when the server knows it. */
+  TargetAgentID?: string | null;
+  /** The agent's display name. */
+  Name: string;
+  /** The agent bot's LiveKit participant identity. */
+  BotIdentity: string;
 }
 
 /** Result of starting an agent room session (includes a client token so the caller can immediately join). */
@@ -462,6 +481,34 @@ export class GraphQLLiveKitClient {
       return (result?.GetRealtimeModelVoices as RealtimeModelVoices[] | undefined) ?? [];
     } catch (e: any) {
       LogError('GraphQLLiveKitClient.GetRealtimeModelVoices failed', undefined, e);
+      return [];
+    }
+  }
+
+  /**
+   * Lists the AI agents currently in a room (any server instance), so a client that joins mid-meeting can show them
+   * and stop ones it did not start. Best-effort: any failure (including an unauthorized room) resolves to `[]`.
+   *
+   * @param roomName The LiveKit room.
+   * @returns The agents in the room.
+   */
+  public async GetRoomAgents(roomName: string): Promise<LiveKitRoomAgentInfo[]> {
+    try {
+      const query = gql`
+        query GetLiveKitRoomAgents($roomName: String!) {
+          GetLiveKitRoomAgents(roomName: $roomName) {
+            SessionBridgeID
+            AgentSessionID
+            TargetAgentID
+            Name
+            BotIdentity
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { roomName });
+      return (result?.GetLiveKitRoomAgents as LiveKitRoomAgentInfo[] | undefined) ?? [];
+    } catch (e: unknown) {
+      LogError('GraphQLLiveKitClient.GetRoomAgents failed', undefined, e);
       return [];
     }
   }

@@ -49,6 +49,7 @@ const h = vi.hoisted(() => ({
   getRoomForBridge: vi.fn((_id: string): string | undefined => 'room-1'),
   sessionClosedHook: vi.fn(async () => undefined),
   broadcastModerationEvent: vi.fn(async () => ({ Success: true })),
+  getAgentsInRoom: vi.fn((_roomName: string): Array<Record<string, unknown>> => []),
 }));
 
 // These two are instantiated with `new` by the resolver, so they must be constructible. They were
@@ -73,6 +74,7 @@ vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
       StopAgentRoomSession: h.stopAgentRoomSession,
       StopAllAgentsInRoom: h.stopAllAgentsInRoom,
       GetRoomForBridge: h.getRoomForBridge,
+      GetAgentsInRoom: h.getAgentsInRoom,
     },
   },
   LiveKitUserIdentity: (id: string) => `user-${id}`.toLowerCase(),
@@ -162,7 +164,7 @@ import type { GraphQLObjectType } from 'graphql';
 import { GetRealtimeModelVoices } from '@memberjunction/ai-agents';
 import { RegisterMeetingRecordingFile } from '../resolvers/meetingRecordingRegistration';
 import { StartMeetingRoomRecording } from '../resolvers/meetingRecordingStorage';
-import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, PauseLiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
+import { RealtimeBridgeResolver, LiveKitRoomAgentInfo, MintLiveKitClientTokenInput, LiveKitRecordingInput, PauseLiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
 import { RoomAuthorizationService } from '@memberjunction/livekit-room-server';
 import type { AppContext } from '../types.js';
 import type { SessionManager } from '../agentSessions/SessionManager.js';
@@ -507,6 +509,23 @@ describe('RealtimeBridgeResolver', () => {
         expect.objectContaining({ RoomName: 'room-h', AgentID: 'target-agent', AgentName: 'Sage', CallerLabel: 'Amith', RealtimeVoice: 'echo' }),
       );
       expect(h.startAgentRoomSession).not.toHaveBeenCalled();
+    });
+
+    it('forwards the caller-picked PreferredAvatarId to the handoff-capable starter', async () => {
+      const starter = vi.fn(async () => ({ SessionBridgeID: 'bridge-h' }));
+      h.handoffDeps.AgentStarter = starter;
+      await resolver.StartLiveKitAgentRoomSession(input({ EnableHandoff: true, PreferredAvatarId: 'Avery' }), ctx);
+      expect(starter).toHaveBeenCalledWith(expect.objectContaining({ PreferredAvatarId: 'Avery' }));
+    });
+
+    it('forwards the caller-picked PreferredAvatarId to the standard coordinator start', async () => {
+      await resolver.StartLiveKitAgentRoomSession(input({ PreferredAvatarId: 'Avery' }), ctx);
+      expect(h.startAgentRoomSession).toHaveBeenCalledWith(expect.objectContaining({ PreferredAvatarId: 'Avery' }));
+    });
+
+    it('leaves PreferredAvatarId unset when the caller picked none (the agent keeps its own avatar)', async () => {
+      await resolver.StartLiveKitAgentRoomSession(input(), ctx);
+      expect(h.startAgentRoomSession.mock.calls[0][0].PreferredAvatarId).toBeUndefined();
     });
 
     it('falls back to the standard room start when handoff is requested but the server cannot do it', async () => {
@@ -877,6 +896,101 @@ describe('RealtimeBridgeResolver', () => {
     });
   });
 
+  describe('GetLiveKitRoomAgents', () => {
+    type BridgeRow = { ID: string; AgentSessionID: string; BotParticipantID: string | null };
+    type SessionRow = { ID: string; Agent: string | null };
+    const providerCtx = (bridges: BridgeRow[], sessions: SessionRow[], bridgeSuccess = true) => {
+      const runView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: AI Agent Session Bridges') {
+          return { Success: bridgeSuccess, Results: bridgeSuccess ? bridges : [], ErrorMessage: bridgeSuccess ? undefined : 'DB down' };
+        }
+        if (params.EntityName === 'MJ: AI Agent Sessions') {
+          return { Success: true, Results: sessions };
+        }
+        return { Success: true, Results: [] };
+      });
+      const provider = { RunView: runView } as unknown as IMetadataProvider;
+      return { runView, context: { providers: [{ type: 'Read-Write', provider }] } as unknown as AppContext };
+    };
+
+    beforeEach(() => {
+      h.getAgentsInRoom.mockReset();
+      h.getAgentsInRoom.mockReturnValue([]);
+    });
+
+    it('types TargetAgentID as a nullable string and the rest as required strings', async () => {
+      const schema = await buildSchema({ resolvers: [RoomAgentsProbeResolver], validate: false });
+      const fields = (schema.getType('LiveKitRoomAgentInfo') as GraphQLObjectType).getFields();
+      expect(String(fields['SessionBridgeID'].type)).toBe('String!');
+      expect(String(fields['AgentSessionID'].type)).toBe('String!');
+      expect(String(fields['Name'].type)).toBe('String!');
+      expect(String(fields['BotIdentity'].type)).toBe('String!');
+      expect(String(fields['TargetAgentID'].type)).toBe('String');
+    });
+
+    it("returns this instance's live roster with the voiced target agent", async () => {
+      h.getAgentsInRoom.mockReturnValue([
+        { SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage', 'sage'], BotIdentity: 'bot-s1', TargetAgentID: 't1' },
+      ]);
+      const { context } = providerCtx([], []);
+      const result = await resolver.GetLiveKitRoomAgents('room-1', context);
+      expect(h.getAgentsInRoom).toHaveBeenCalledWith('room-1');
+      expect(result).toEqual([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Name: 'Sage', BotIdentity: 'bot-s1', TargetAgentID: 't1' }]);
+    });
+
+    it('adds agents hosted by another instance from the durable bridge rows, named from their sessions, without duplicating local ones', async () => {
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'B1', AgentSessionID: 's1', Names: ['Sage'], BotIdentity: 'bot-s1', TargetAgentID: 't1' }]);
+      const { context, runView } = providerCtx(
+        [
+          { ID: 'b1', AgentSessionID: 's1', BotParticipantID: 'bot-s1' }, // same bridge as the local one, different case
+          { ID: 'b2', AgentSessionID: 's2', BotParticipantID: 'bot-s2' },
+          { ID: 'b3', AgentSessionID: 's3', BotParticipantID: null },
+        ],
+        [{ ID: 's2', Agent: 'Demo' }],
+      );
+      const result = await resolver.GetLiveKitRoomAgents("room-'1", context);
+
+      expect(result.map((a) => a.SessionBridgeID)).toEqual(['B1', 'b2', 'b3']);
+      expect(result[1]).toEqual({ SessionBridgeID: 'b2', AgentSessionID: 's2', Name: 'Demo', BotIdentity: 'bot-s2' });
+      expect(result[2].Name).toBe('Agent');
+      expect(result[2].BotIdentity.length).toBeGreaterThan(0);
+      const bridgeQuery = runView.mock.calls.find((c) => c[0].EntityName === 'MJ: AI Agent Session Bridges')?.[0];
+      expect(bridgeQuery?.ExtraFilter).toContain("ExternalConnectionID = 'room-''1'");
+      expect(bridgeQuery?.ExtraFilter).toContain("Status IN ('Connected','Connecting')");
+    });
+
+    it('still returns the local roster when the durable bridge lookup fails', async () => {
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage'], BotIdentity: 'bot-s1' }]);
+      const { context } = providerCtx([], [], false);
+      const result = await resolver.GetLiveKitRoomAgents('room-1', context);
+      expect(result.map((a) => a.SessionBridgeID)).toEqual(['b1']);
+    });
+
+    it('returns [] for an unauthenticated caller', async () => {
+      resolver.user = undefined;
+      const { context, runView } = providerCtx([{ ID: 'b2', AgentSessionID: 's2', BotParticipantID: null }], []);
+      expect(await resolver.GetLiveKitRoomAgents('room-1', context)).toEqual([]);
+      expect(runView).not.toHaveBeenCalled();
+    });
+
+    it('returns [] for a caller not authorized for the room, without reading the roster', async () => {
+      RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({ Authorized: false, Reason: 'nope' }));
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage'] }]);
+      const { context, runView } = providerCtx([{ ID: 'b2', AgentSessionID: 's2', BotParticipantID: null }], []);
+      expect(await resolver.GetLiveKitRoomAgents('private-room', context)).toEqual([]);
+      expect(h.getAgentsInRoom).not.toHaveBeenCalled();
+      expect(runView).not.toHaveBeenCalled();
+    });
+
+    it('returns [] instead of throwing when the lookup errors', async () => {
+      h.getAgentsInRoom.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const { context } = providerCtx([], []);
+      expect(await resolver.GetLiveKitRoomAgents('room-1', context)).toEqual([]);
+    });
+  });
+
   describe('GetRealtimeModelVoices', () => {
     it("types each voice's persona, avatar and preview image as nullable strings", async () => {
       const schema = await buildSchema({ resolvers: [VoiceProbeResolver], validate: false });
@@ -913,6 +1027,15 @@ describe('RealtimeBridgeResolver', () => {
 class VoiceProbeResolver {
   @Query(() => [RealtimeModelVoicesResult])
   RealtimeVoices(): RealtimeModelVoicesResult[] {
+    return [];
+  }
+}
+
+/** Exposes the room-roster result type in a schema of its own, so the test reads the type the client queries. */
+@Resolver()
+class RoomAgentsProbeResolver {
+  @Query(() => [LiveKitRoomAgentInfo])
+  RoomAgents(): LiveKitRoomAgentInfo[] {
     return [];
   }
 }

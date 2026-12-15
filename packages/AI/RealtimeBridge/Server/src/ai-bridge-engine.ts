@@ -71,12 +71,15 @@ import { MultiAgentRoomCoordinator, RoomCoordinatorLimits, RoomFloorState } from
 import { FullDuplexTurnGate, HumanSpeechDetector, OutputGateResult, OutputVerdict } from './full-duplex-turn-gate';
 import { DtmfCoalescer } from './dtmf-coalescer';
 import { AppendTranscriptTurn, BridgeTranscriptTurn, BuildPriorTranscript } from './bridge-prior-transcript';
+import { BuildRoomRosterContextNote, DedupeRoomHumans, RoomRosterHuman } from './room-roster-context';
 
 /**
  * Entity names — centralised so the `MJ:`-prefix convention is applied in exactly one place.
  */
 const SESSION_BRIDGE_ENTITY = 'MJ: AI Agent Session Bridges';
 const SESSION_BRIDGE_PARTICIPANT_ENTITY = 'MJ: AI Agent Session Bridge Participants';
+/** {@link ActiveBridgeSession.LastRosterSignature} once a session has been told everyone else left. */
+const ROOM_EMPTY_SIGNATURE = '[room:empty]';
 
 /**
  * Grace window after the last human leaves a room before the bot auto-leaves. Long enough that a page
@@ -631,6 +634,18 @@ export interface ActiveBridgeSession {
 
     /** Whether this session has been told how to take turns in a shared room (the framing note is sent once, when the room becomes multi-agent). */
     TurnTakingAnnounced?: boolean;
+
+    /**
+     * The last room-roster context note sent to this session (model-native mode). A roster broadcast skips a session
+     * whose note would be identical, so a roster event that changes nothing this agent can see sends nothing.
+     */
+    LastRosterSignature?: string;
+
+    /**
+     * The humans this session's driver last reported in the room (from its participant roster). Feeds the room-roster
+     * context note; absent when the provider reports no roster.
+     */
+    KnownHumanParticipants?: Array<{ Identity: string; DisplayName: string }>;
 
     /**
      * Whether the model's blind auto-response is OFF for this session (multi-agent meeting). When `true`
@@ -1230,6 +1245,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
 
             this.activeSessions.set(bridgeRow.ID.toLowerCase(), active);
             this.announceTurnTaking(active.RoomKey); // after registration, so the newcomer is counted among the room's agents
+            this.broadcastRoomRosterContext(active.RoomKey);
             LogStatus(`[AIBridgeEngine] Bridge session ${bridgeRow.ID} connected via ${params.Provider.Name}`);
             return active;
         } catch (err) {
@@ -1262,6 +1278,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             active.Ending = true; // ignore model-loss signals that race the teardown
             await this.disconnectDriver(active, reason);
             this.activeSessions.delete(key);
+            // The agents still in the room learn this one left (model-native mode).
+            this.broadcastRoomRosterContext(active.RoomKey);
             // Forget its first-frame diagnostics. A frame that arrives after this can't add the id back: an ending bridge
             // records none.
             this.diagInbound.delete(active.SessionBridgeID);
@@ -1629,6 +1647,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         try {
             active.Bridge.OnParticipantChange((participants: BridgeParticipantInfo[]) => {
                 void this.upsertParticipants(active, participants);
+                this.onRosterParticipantsChanged(active, participants);
                 // Auto-leave an emptied room: the dominant teardown path (the user just closes the tab never
                 // calls StopBridgeSession), so without this the bot lingers Connected and its co-agent run
                 // dangles in Running forever. Routed through the normal stop, so the run finalizes cleanly.
@@ -2085,6 +2104,67 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         return out;
     }
 
+    // ── Model-native room awareness (default, MJ_REALTIME_MODERATOR_MODE !== 'on') ─────────────────────────
+
+    /**
+     * Records the humans a session's driver now reports and, when that changes who is in the room, re-broadcasts the
+     * room roster to its agents.
+     */
+    private onRosterParticipantsChanged(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
+        const humans = DedupeRoomHumans(
+            participants
+                .filter((p) => !p.IsAgent && !IsAgentParticipantIdentity(p.ExternalId))
+                .map((p) => ({ Identity: p.ExternalId, DisplayName: p.DisplayName?.trim() || p.ExternalId })),
+        );
+        const before = (active.KnownHumanParticipants ?? []).map((h) => h.Identity.toLowerCase()).sort().join('|');
+        const after = humans.map((h) => h.Identity.toLowerCase()).sort().join('|');
+        active.KnownHumanParticipants = humans;
+        if (before !== after) {
+            this.broadcastRoomRosterContext(active.RoomKey);
+        }
+    }
+
+    /**
+     * Tells every agent in a room who is in it right now — its own name and specialty, the people present, the other
+     * AI agents with their specialties — plus natural conversational norms when the room is shared. This is how
+     * model-native turn-taking works: no moderator and no turn-taking tools, just a model that knows the room.
+     * Deduplicated per session ({@link ActiveBridgeSession.LastRosterSignature}). A no-op in moderator mode, whose
+     * agents are framed by the moderator path instead.
+     *
+     * @param roomKey The room to broadcast in (no-op when `undefined`).
+     */
+    private broadcastRoomRosterContext(roomKey: string | undefined): void {
+        if (!roomKey || process.env.MJ_REALTIME_MODERATOR_MODE === 'on') {
+            return;
+        }
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        const humans = DedupeRoomHumans(agents.flatMap((a) => a.KnownHumanParticipants ?? []));
+        for (const agent of agents) {
+            this.sendRosterNote(agent, agents, humans);
+        }
+    }
+
+    /** Sends one session its roster note when it differs from the last one it got. */
+    private sendRosterNote(agent: ActiveBridgeSession, roomAgents: ActiveBridgeSession[], humans: RoomRosterHuman[]): void {
+        const others = roomAgents
+            .filter((a) => a.SessionBridgeID !== agent.SessionBridgeID)
+            .map((a) => ({ Name: this.speakerLabel(a, true), Role: a.AgentRole }));
+        const note = BuildRoomRosterContextNote({ Self: { Name: this.speakerLabel(agent, true), Role: agent.AgentRole }, OtherAgents: others, Humans: humans });
+        if (note === null) {
+            // Alone now: say so once, if this session was ever told about others.
+            if (agent.LastRosterSignature !== undefined && agent.LastRosterSignature !== ROOM_EMPTY_SIGNATURE) {
+                agent.RealtimeSession.SendContextNote?.('[room] Everyone else has left the room; you are now on your own.');
+                agent.LastRosterSignature = ROOM_EMPTY_SIGNATURE;
+            }
+            return;
+        }
+        if (note === agent.LastRosterSignature) {
+            return;
+        }
+        agent.RealtimeSession.SendContextNote?.(note);
+        agent.LastRosterSignature = note;
+    }
+
     // ── Room turn moderator (LLM router) — the multi-agent path used when SetTurnModerator is wired ─────────
 
     /** A diarized speaker label for a session (the agent's first name, or a generic human label). */
@@ -2504,7 +2584,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTurnTakingTools(active: ActiveBridgeSession): void {
         const moderatorMode = process.env.MJ_REALTIME_MODERATOR_MODE === 'on';
         const isFullDuplex = active.FullDuplex;
-        if (isFullDuplex && !moderatorMode) {
+        // Model-native mode (the default): no turn-taking tools, except for an explicit model-side opt-in on a
+        // turn-based model. The room roster note ({@link broadcastRoomRosterContext}) carries the turn-taking norms.
+        if (!moderatorMode && !(active.AddressingMode === 'ModelSide' && !isFullDuplex)) {
             return;
         }
         if (!active.RoomKey || !(active.AddressingMode === 'ModelSide' || active.TurnGate)) {

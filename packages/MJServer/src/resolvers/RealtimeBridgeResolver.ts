@@ -1,7 +1,8 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, InputType, Field } from 'type-graphql';
 import { randomUUID } from 'crypto';
 import { LogError, LogStatusEx, UserInfo, IMetadataProvider, RunView } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
+import { AgentParticipantIdentity } from '@memberjunction/ai';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { TurnAddressingMode } from '@memberjunction/ai-bridge-base';
 import {
@@ -208,6 +209,37 @@ export class StartLiveKitAgentRoomSessionInput {
    */
   @Field(() => String, { nullable: true })
   TurnAddressing?: string;
+
+  /** The avatar the caller picked for this agent (overrides the agent's configured avatar). Absent: the agent's own. */
+  @Field(() => String, { nullable: true })
+  PreferredAvatarId?: string;
+}
+
+/**
+ * One AI agent currently present in a LiveKit room — what a client that joins mid-meeting needs to hydrate its agent list
+ * (and stop an agent it did not start).
+ */
+@ObjectType()
+export class LiveKitRoomAgentInfo {
+  /** The `MJ: AI Agent Session Bridges` row id (what stops the agent). */
+  @Field(() => String)
+  SessionBridgeID: string;
+
+  /** The agent's `MJ: AI Agent Sessions` id. */
+  @Field(() => String)
+  AgentSessionID: string;
+
+  /** The agent's display name. */
+  @Field(() => String)
+  Name: string;
+
+  /** The agent bot's LiveKit participant identity. */
+  @Field(() => String)
+  BotIdentity: string;
+
+  /** The TARGET agent the co-agent voices, when known (only from this instance's live roster). */
+  @Field(() => String, { nullable: true })
+  TargetAgentID?: string;
 }
 
 /** The live turn-taking state of a room (floor holder, human speaking, hand-off, loop cap, recent events, seated agents). */
@@ -555,6 +587,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
         TargetAgentID: input.TargetAgentID,
         RealtimeModelID: input.RealtimeModelID,
         RealtimeVoice: input.RealtimeVoice,
+        PreferredAvatarId: input.PreferredAvatarId,
         TurnMode: this.normalizeTurnMode(input.TurnMode),
         TurnAddressing: this.normalizeTurnAddressing(input.TurnAddressing),
         ContextUser: user,
@@ -765,6 +798,121 @@ export class RealtimeBridgeResolver extends ResolverBase {
       LogError(`GetLiveKitRoomTurnState failed: ${msg}`);
       return { Success: false, ErrorMessage: msg };
     }
+  }
+
+  /**
+   * Lists the AI agents currently in a LiveKit room, so a client that joins mid-meeting (or reloads) can show — and stop —
+   * agents it did not start. Merges this instance's live roster (coordinator + bridge engine) with the durable
+   * `MJ: AI Agent Session Bridges` rows still `Connected`/`Connecting` for the room (agents hosted by another instance),
+   * deduplicated by bridge id. Returns `[]` for an unauthenticated or unauthorized caller, and on any error.
+   *
+   * @param roomName The LiveKit room.
+   */
+  @Query(() => [LiveKitRoomAgentInfo])
+  async GetLiveKitRoomAgents(
+    @Arg('roomName', () => String) roomName: string,
+    @Ctx() context: AppContext = {} as AppContext,
+  ): Promise<LiveKitRoomAgentInfo[]> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return [];
+      }
+      const provider = GetReadWriteProvider(context.providers) as IMetadataProvider;
+      const auth = await RoomAuthorizationService.Instance.AuthorizeRoomAccess(roomName, user, provider);
+      if (!auth.Authorized) {
+        return [];
+      }
+      const merged = new UUIDMap<LiveKitRoomAgentInfo>();
+      this.addLocalRoomAgents(roomName, merged);
+      const systemUser = UserCache.Instance.GetSystemUser() ?? user;
+      for (const agent of await this.loadPersistedRoomAgents(roomName, systemUser, provider)) {
+        if (!merged.Has(agent.SessionBridgeID)) {
+          merged.Set(agent.SessionBridgeID, agent);
+        }
+      }
+      return [...merged.Values()];
+    } catch (error) {
+      LogError(`GetLiveKitRoomAgents failed: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
+    }
+  }
+
+  /** Adds the agents this instance hosts in the room: the coordinator's roster first, then any the engine knows besides. */
+  private addLocalRoomAgents(roomName: string, merged: UUIDMap<LiveKitRoomAgentInfo>): void {
+    for (const entry of LiveKitAgentRoomCoordinator.Instance.GetAgentsInRoom(roomName)) {
+      merged.Set(entry.SessionBridgeID, {
+        SessionBridgeID: entry.SessionBridgeID,
+        AgentSessionID: entry.AgentSessionID,
+        Name: entry.Names[0] ?? 'Agent',
+        BotIdentity: entry.BotIdentity ?? AgentParticipantIdentity(entry.AgentSessionID),
+        TargetAgentID: entry.TargetAgentID,
+      });
+    }
+    const snapshot = AIBridgeEngine.Instance.GetRoomTurnSnapshot(roomName);
+    for (const agent of snapshot?.Agents ?? []) {
+      if (!merged.Has(agent.SessionBridgeID)) {
+        merged.Set(agent.SessionBridgeID, {
+          SessionBridgeID: agent.SessionBridgeID,
+          AgentSessionID: agent.AgentSessionID,
+          Name: agent.Names[0] ?? 'Agent',
+          BotIdentity: AgentParticipantIdentity(agent.AgentSessionID),
+        });
+      }
+    }
+  }
+
+  /**
+   * The agents the durable bridge rows say are in the room (any instance), named from their agent sessions. Read as the
+   * system user: the caller is already authorized for the room, and bridge rows are server bookkeeping.
+   */
+  private async loadPersistedRoomAgents(roomName: string, systemUser: UserInfo, provider: IMetadataProvider): Promise<LiveKitRoomAgentInfo[]> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const bridges = await rv.RunView<{ ID: string; AgentSessionID: string; BotParticipantID: string | null }>(
+      {
+        EntityName: 'MJ: AI Agent Session Bridges',
+        ExtraFilter: `ExternalConnectionID = '${EscapeSQLString(roomName)}' AND Status IN ('Connected','Connecting')`,
+        Fields: ['ID', 'AgentSessionID', 'BotParticipantID'],
+        ResultType: 'simple',
+        BypassCache: true,
+      },
+      systemUser,
+    );
+    if (!bridges.Success || bridges.Results.length === 0) {
+      return [];
+    }
+    const names = await this.loadAgentSessionNames(bridges.Results.map((b) => b.AgentSessionID), systemUser, provider);
+    return bridges.Results.map((b) => ({
+      SessionBridgeID: b.ID,
+      AgentSessionID: b.AgentSessionID,
+      Name: names.Get(b.AgentSessionID) ?? 'Agent',
+      BotIdentity: b.BotParticipantID?.trim() || AgentParticipantIdentity(b.AgentSessionID),
+    }));
+  }
+
+  /** The agent name behind each agent session id (`MJ: AI Agent Sessions.Agent`). Missing ones are simply absent. */
+  private async loadAgentSessionNames(agentSessionIDs: string[], systemUser: UserInfo, provider: IMetadataProvider): Promise<UUIDMap<string>> {
+    const names = new UUIDMap<string>();
+    const ids = agentSessionIDs.filter((id) => id && id.trim().length > 0);
+    if (ids.length === 0) {
+      return names;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const sessions = await rv.RunView<{ ID: string; Agent: string | null }>(
+      {
+        EntityName: 'MJ: AI Agent Sessions',
+        ExtraFilter: `ID IN (${ids.map((id) => `'${EscapeSQLString(id)}'`).join(',')})`,
+        Fields: ['ID', 'Agent'],
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    for (const row of sessions.Success ? sessions.Results : []) {
+      if (row.Agent) {
+        names.Set(row.ID, row.Agent);
+      }
+    }
+    return names;
   }
 
   /**
@@ -1325,6 +1473,7 @@ export class RealtimeBridgeResolver extends ResolverBase {
       Provider: provider,
       RealtimeModelID: input.RealtimeModelID,
       RealtimeVoice: input.RealtimeVoice,
+      PreferredAvatarId: input.PreferredAvatarId,
     });
     return started.SessionBridgeID;
   }
