@@ -445,10 +445,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
     if (!ctx.LifecyclePolicy.IsActive && ctx.LifecyclePolicy.EffectiveVariant) {
       return this.handleNonRunningNewSubject(
+        rv,
         splitTest,
+        ctx,
         subjectKey,
         ctx.LifecyclePolicy.EffectiveVariant,
         normalizedInput,
+        options,
       );
     }
 
@@ -1866,15 +1869,49 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return result.Outcome === 'Merged' || result.Outcome === 'AlreadyMerged' || result.Outcome === 'KeptAlias';
   }
 
-  private handleNonRunningNewSubject(
+  private async handleNonRunningNewSubject(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
+    ctx: AssignContext,
     subjectKey: string,
     effectiveVariant: MJSplitTestVariantEntity,
     input: AssignSubjectInput,
-  ): AssignSubjectResult {
-    const carryoverAttempted = Boolean(input.CarryoverToken?.trim()) || splitTest.SplitTestGroupID != null;
-    const carryoverStatus: CarryoverTokenResolutionStatus = carryoverAttempted ? 'IgnoredLifecycle' : 'NotProvided';
+    options: SplitTestExecutionOptions,
+  ): Promise<AssignSubjectResult> {
+    const carryoverStatus = await this.resolveNonRunningCarryoverStatus(
+      rv,
+      splitTest,
+      ctx,
+      subjectKey,
+      input,
+      options,
+    );
     return this.buildEphemeralLifecycleAssignResult(splitTest, subjectKey, effectiveVariant, carryoverStatus);
+  }
+
+  private async resolveNonRunningCarryoverStatus(
+    rv: RunView,
+    splitTest: MJSplitTestEntity,
+    ctx: AssignContext,
+    subjectKey: string,
+    input: AssignSubjectInput,
+    options: SplitTestExecutionOptions,
+  ): Promise<CarryoverTokenResolutionStatus> {
+    if (input.CarryoverToken?.trim()) {
+      return 'IgnoredLifecycle';
+    }
+    if (!splitTest.SplitTestGroupID) {
+      return 'NotProvided';
+    }
+    const dbCarryover = await this.resolveDbGroupCarryover(
+      rv,
+      splitTest.SplitTestGroupID,
+      ctx.Group,
+      ctx.Variants,
+      subjectKey,
+      options,
+    );
+    return dbCarryover.Variant !== null ? 'IgnoredLifecycle' : 'NotProvided';
   }
 
   private async tryHandleVisitorPromotion(

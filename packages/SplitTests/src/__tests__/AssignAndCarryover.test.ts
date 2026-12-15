@@ -3286,3 +3286,90 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     expect(principalRow?.['PromotedFromVisitorID']).toBe(visitorId);
   });
 });
+
+describe('Non-running new subject CarryoverTokenStatus accuracy', () => {
+  it('returns NotProvided on grouped non-running tests when no token is supplied and no DB group carryover would apply', async () => {
+    SetCarryoverTokenSecret(TEST_SECRET);
+    const groupId = '77777777-0000-0000-0000-000000000091';
+    const provider = CreateInMemorySplitTestProvider();
+    provider.InsertRow('MJ: Split Test Groups', {
+      ID: groupId,
+      Name: 'Non-Running Carryover Group',
+      CohesionKey: 'non-running-grp',
+      Status: 'Active',
+    });
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider };
+
+    const upstream = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Upstream Running',
+        Slug: 'non-running-upstream',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Email',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 0 },
+          { VariantKey: 'exclusive-upstream', Name: 'Exclusive Upstream', TrafficWeight: 100 },
+        ],
+      },
+      opts,
+    );
+
+    const pausedGrouped = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Paused Grouped Test',
+        Slug: 'paused-grouped-no-carryover',
+        SplitTestGroupID: groupId,
+        TargetKind: 'Page',
+        Status: 'Paused',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'alt', Name: 'Alt', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    // 1. Brand-new subject with no token and no prior assignment in the group -> NotProvided
+    const freshNoToken = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pausedGrouped.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000091-0000-0000-0000-000000000001' },
+      },
+      opts,
+    );
+    expect(freshNoToken.VariantKey).toBe('control');
+    expect(freshNoToken.CarryoverTokenStatus).toBe('NotProvided');
+
+    // 2. Subject with prior group assignment on a variant key missing from this test (default MissingVariantFallback = 'reassign') -> DB carryover would not apply -> NotProvided
+    const mismatchedPrincipal = {
+      SubjectKind: 'Principal' as const,
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'contact-non-running-mismatch-1',
+    };
+    const upstreamAssigned = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: upstream.SplitTestID, Subject: mismatchedPrincipal },
+      opts,
+    );
+    expect(upstreamAssigned.VariantKey).toBe('exclusive-upstream');
+
+    const mismatchNoToken = await SplitTestEngine.Instance.Assign(
+      { SplitTestID: pausedGrouped.SplitTestID, Subject: mismatchedPrincipal },
+      opts,
+    );
+    expect(mismatchNoToken.VariantKey).toBe('control');
+    expect(mismatchNoToken.CarryoverTokenStatus).toBe('NotProvided');
+
+    // 3. Explicit CarryoverToken on non-running test still reports IgnoredLifecycle
+    const token = GenerateCarryoverToken('non-running-grp', 'alt');
+    const withToken = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: pausedGrouped.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: '52000091-0000-0000-0000-000000000002' },
+        CarryoverToken: token,
+      },
+      opts,
+    );
+    expect(withToken.VariantKey).toBe('control');
+    expect(withToken.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+  });
+});
