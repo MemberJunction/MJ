@@ -10,6 +10,7 @@ import { ConversationAgentService, type SubAgentThreading } from '../../services
 import { BeforeAgentTurnEventArgs, AfterAgentTurnEventArgs } from '../../events/chat-events';
 import type { AgentReplyMode, AgentTurnHandler, AgentTurnRequest, AgentTurnResult, AgentTurnTarget } from '../../models/agent-turn.model';
 import { IsAddressedToHuman, ResolveAgentTurn, FindContinuityAgentMessage, type AgentTurnCandidates, type AgentTurnRules } from '../../utils/agent-turn-routing';
+import { ExpectedAgentID, type ChatSendProgress } from './send-progress';
 import { AgentAccentVar } from './agent-handoff-card.component';
 import {
   ApplyRoutingDecision,
@@ -60,6 +61,12 @@ import {
 import { Subscription } from 'rxjs';
 import { IndexByUUID, NormalizeUUID, UUIDSet, UUIDsEqual, CleanAndParseJSON } from '@memberjunction/global';
 import { InjectFrameZone } from '../../util/frame-zone';
+
+// Unique across cached composers for this page, independent of the eventual entity ID.
+let nextSendAttempt = 0;
+
+type SendSource = 'initial' | 'composer' | 'legacy' | 'programmatic' | 'retry' | 'resend';
+type ReportRouting = (stage: 'routing' | 'preparing' | 'settled', agentId?: string) => void;
 
 /** Streamed-delta render cadence where no animation frame will come (hidden tab, no rAF). */
 const STREAMED_FRAME_FALLBACK_MS = 50;
@@ -529,6 +536,9 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   @Input()
   set InitialAttachments(value: PendingAttachment[] | null) {
     this._initialAttachments = value;
+    if (this._isComponentReady && value?.length) {
+      this.triggerInitialSend();
+    }
   }
   get InitialAttachments(): PendingAttachment[] | null {
     return this._initialAttachments;
@@ -701,6 +711,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
   /** The send slot was clicked in `stop` mode; the chat area stops the run(s). */
   @Output() StopClicked = new EventEmitter<void>();
+  /**
+   * A host tracking sends across input teardown. Captured once per attempt.
+   * Only a detached confirmation includes the detail, since live hosts receive MessageSent.
+   */
+  @Input() TrackSend?: (turn: ChatSendProgress, detachedDetail?: MJConversationDetailEntity) => void;
+
+  /** Local progress for a new top-level message, separate from persisted transcript rows. */
+  @Output() SendProgress = new EventEmitter<ChatSendProgress>();
+
   @Output() MessageSent = new EventEmitter<MJConversationDetailEntity>();
 
   /**
@@ -896,7 +915,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * emitting `valueChange` — so a write is exactly the event {@link mentionedAgentId} has to hear
    * about, and the setter is the one place that cannot be bypassed.
    *
-   * Bypassing it is not hypothetical: `handleSuccessfulSend` and the empty-state submit clear the
+   * Bypassing it is not hypothetical: `clearSentDraft` and the empty-state submit clear the
    * text without touching the editor, and `conversation-chat-area` assigns `messageText` on this
    * component from the outside (three call sites). Invalidating at the individual call sites instead
    * would leave every future one to remember.
@@ -1074,12 +1093,23 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * Puts the text of a send that did not go out back into the composer. Text the composer holds
    * already stays first, and the returned text follows it on a new line.
    */
-  private restoreUnsentText(text: string): void {
+  private restoreUnsentDraft(text: string, attachments: PendingAttachment[]): void {
     const current = this.GetSerializedDraft();
-    this.SetDraft(current ? `${current}\n${text}` : text);
+    const restored = [current, text].filter(Boolean).join('\n');
+    this.SetDraft(restored);
+    if (attachments.length) {
+      const files = new Map([...this.pendingAttachments, ...attachments].map(file => [file.id, file]));
+      const editor = this.InputBox?.MentionEditor;
+      if (editor) {
+        editor.PendingAttachments = [...files.values()];
+        editor.AttachmentsChanged.emit([...files.values()]);
+      }
+    }
+    this.DraftStateChanged?.emit(restored);
   }
 
   public IsSending: boolean = false;
+  private sendsInFlight = 0;
 
   /** @deprecated Use {@link IsSending}. */
   public get isSending(): boolean {
@@ -1286,28 +1316,30 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (!hasContent || !this.ConversationId || UUIDsEqual(this._autoSentForConversationId, this.ConversationId)) {
       return;
     }
-    this._autoSentForConversationId = this.ConversationId;
+    const conversationId = this.ConversationId;
+    this._autoSentForConversationId = conversationId;
 
-    // Set pending attachments before sending
-    if (attachments && attachments.length > 0) {
-      this.pendingAttachments = [...attachments];
-    }
-
-    Promise.resolve().then(() => {
-      this.InitialMessageAutoSendStarted.emit({ conversationId: this.ConversationId });
-    });
-
-    // Use setTimeout to ensure we're outside of change detection cycle
-    setTimeout(async () => {
-      const sent = await this.SendMessageWithText(message || '');
-      if (!sent) {
-        this._autoSentForConversationId = null;
-        this.InitialMessageAutoSendFailed.emit({ conversationId: this.ConversationId });
+    // Defer past input binding so text and attachments arrive together, without
+    // an extra timer or copying the first message into the live draft.
+    void Promise.resolve().then(async () => {
+      if (!UUIDsEqual(conversationId, this.ConversationId) || !this._isComponentReady) {
+        return;
       }
-    }, 100);
+      const files = this._initialAttachments ?? attachments ?? [];
+      const text = this._initialMessage ?? message ?? '';
+      this.InitialMessageAutoSendStarted.emit({ conversationId });
+      const sent = await this.sendUserMessage(text, [...files], 'initial');
+      if (!sent) {
+        if (UUIDsEqual(this._autoSentForConversationId, conversationId)) {
+          this._autoSentForConversationId = null;
+        }
+        this.InitialMessageAutoSendFailed.emit({ conversationId });
+      }
+    });
   }
 
   ngOnDestroy() {
+    this._isComponentReady = false;
     if (this.edgeWarmUpTimer !== null) {
       clearTimeout(this.edgeWarmUpTimer);
       this.edgeWarmUpTimer = null;
@@ -2154,77 +2186,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       return;
     }
 
-    this.IsSending = true;
-
-    // Store attachments locally since we'll clear them after send
-    const attachmentsToSave = [...this.pendingAttachments];
-
-    try {
-      const branchId = await this.resolveSendBranch(undefined);
-      if (branchId === undefined) {
-        this.restoreUnsentText(text);
-        return;
-      }
-      const messageDetail = await this.createMessageDetailFromText(text?.trim() || '', branchId);
-
-      const saved = await messageDetail.Save();
-
-      if (saved) {
-        // Save attachments if any were pending
-        // Attachments are stored in ConversationDetailAttachment table and loaded
-        // separately when building AI messages - no need to add tokens to Message field
-        if (attachmentsToSave.length > 0) {
-          // Show upload indicator for attachments
-          this.IsUploadingAttachments = true;
-          this.UploadingMessage = `Uploading ${attachmentsToSave.length} attachment${attachmentsToSave.length > 1 ? 's' : ''}...`;
-          this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
-
-          let attachmentRejection: string | null = null;
-          try {
-            await this.attachmentService.saveAttachments(
-              messageDetail.ID,
-              attachmentsToSave,
-              this.CurrentUser
-            );
-          } catch (attachmentError) {
-            console.error('Failed to save attachments:', attachmentError);
-            attachmentRejection = attachmentError instanceof Error
-              ? attachmentError.message
-              : 'Some attachments could not be saved';
-          } finally {
-            this.IsUploadingAttachments = false;
-            this.UploadStateChanged.emit({ isUploading: false, message: '' });
-          }
-
-          // Plan §6: when attachments are rejected, the message itself must
-          // not go through. Roll back the ConversationDetail and notify the
-          // user with the server's rejection message so they can see exactly
-          // why and either remove the file or upload a supported one. The
-          // text and pending attachments stay in the input so the user can edit.
-          if (attachmentRejection) {
-            MJNotificationService.Instance?.CreateSimpleNotification(attachmentRejection, 'error', 5000);
-            try {
-              await messageDetail.Delete();
-            } catch (rollbackErr) {
-              console.error('Failed to roll back conversation detail after attachment rejection:', rollbackErr);
-            }
-            this.IsSending = false;
-            return;
-          }
-        }
-
-        // Clear pending attachments after successful send
-        this.pendingAttachments = [];
-
-        await this.handleSuccessfulSend(messageDetail);
-      } else {
-        this.handleSendFailure(messageDetail);
-      }
-    } catch (error) {
-      this.handleSendError(error);
-    } finally {
-      this.IsSending = false;
-    }
+    await this.sendUserMessage(text, [...this.pendingAttachments], 'composer');
   }
 
   /** @deprecated Use {@link OnTextSubmitted}. */
@@ -2244,26 +2206,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   async OnSend(): Promise<void> {
-    if (!this.CanSend) return;
-
-    this.IsSending = true;
-    try {
-      const branchId = await this.resolveSendBranch(undefined);
-      if (branchId === undefined) {
-        return;
-      }
-      const messageDetail = await this.createMessageDetail(branchId);
-      const saved = await messageDetail.Save();
-
-      if (saved) {
-        await this.handleSuccessfulSend(messageDetail);
-      } else {
-        this.handleSendFailure(messageDetail);
-      }
-    } catch (error) {
-      this.handleSendError(error);
-    } finally {
-      this.IsSending = false;
+    if (this.CanSend) {
+      await this.sendUserMessage(this.MessageText, [...this.pendingAttachments], 'legacy');
     }
   }
 
@@ -2294,125 +2238,199 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   public async SendMessageWithText(
     text: string,
     extraAttachments?: PendingAttachment[],
-    options?: { IsResend?: boolean; TargetBranchID?: string | null }
+    options?: { IsResend?: boolean; IsRetry?: boolean; TargetBranchID?: string | null }
   ): Promise<boolean> {
-    if (this.ReadOnly) {
+    // Retries replay only the supplied payload and leave newer drafts alone.
+    const source = options?.IsResend ? 'resend' : options?.IsRetry ? 'retry' : 'programmatic';
+    const draft = source === 'programmatic' ? this.pendingAttachments : [];
+    const attachments = new Map([...draft, ...(extraAttachments ?? [])].map(file => [file.id, file]));
+    return this.sendUserMessage(text, [...attachments.values()], source, options?.TargetBranchID);
+  }
+
+  /** Restore only if the user has not begun another draft. */
+  public EditFailedSend(text: string, attachments: PendingAttachment[]): boolean {
+    const editor = this.InputBox?.MentionEditor;
+    if (this.ReadOnly || this.Disabled || !editor || this.GetSerializedDraft() || this.MessageText?.trim()
+        || this.pendingAttachments.length || editor.PendingAttachments.length) {
       return false;
     }
-    const isResend = options?.IsResend === true;
-    const draftAttachments = isResend ? [] : this.pendingAttachments;
-    const merged: PendingAttachment[] = (() => {
-      if (!extraAttachments || extraAttachments.length === 0) {
-        return [...draftAttachments];
+    this.restoreUnsentDraft(text, attachments);
+    return true;
+  }
+
+  private async sendUserMessage(
+    text: string, attachments: PendingAttachment[], source: SendSource, targetBranch?: string | null
+  ): Promise<boolean> {
+    const message = text?.trim() ?? '';
+    // Ordinary composer turns can overlap on different forks. Programmatic
+    // sends (including retries) retain the existing single-send guard.
+    if (this.ReadOnly || (this.IsSending && source !== 'composer') || (!message && !attachments.length)) {
+      return false;
+    }
+    const user = this.CurrentUser;
+    const parentId = this.ParentMessageId;
+    // A cached composer receives empty history and different bindings when hidden.
+    const first = source !== 'resend' && this.ConversationHistory.length === 0;
+    const trackSend = this.TrackSend;
+    const originalDraft = this.MessageText;
+    const attempt: ChatSendProgress = {
+      AttemptID: String(++nextSendAttempt), ConversationID: this.ConversationId, UserID: user.ID,
+      BranchID: targetBranch !== undefined ? targetBranch : (this.TargetBranchID ?? null),
+      Text: message, Attachments: attachments, Stage: 'sending'
+    };
+    if (!parentId && source !== 'resend' && !this.AgentTurnHandler) {
+      attempt.ExpectedAgentID = ExpectedAgentID({
+        ...this.agentTurnRules, Text: message, EnableDecisionRouting: this.EnableDecisionRouting,
+        Candidates: () => {
+          const mentions = this.parseMentionsFromMessage(message);
+          return this.agentTurnCandidates(this.agentMentionIds(mentions), this.userMentionIds(mentions));
+        }
+      });
+    }
+    let settled = false;
+    const report = (stage: ChatSendProgress['Stage'], detail?: MJConversationDetailEntity, error?: string) => {
+      if (settled || source === 'resend' || parentId) return;
+      settled = stage === 'settled';
+      const turn = { ...attempt, Stage: stage, DetailID: detail?.ID ?? attempt.DetailID, ErrorMessage: error };
+      try {
+        if (stage === 'saved' && this.MessageSent.observed === false) {
+          trackSend?.(turn, detail);
+        } else {
+          trackSend?.(turn);
+        }
+      } catch (trackingError) {
+        // A host rendering failure must not interrupt persistence or agent dispatch.
+        console.error('Could not report send progress:', trackingError);
       }
-      const seen = new Set<string>();
-      const out: PendingAttachment[] = [];
-      for (const a of [...draftAttachments, ...extraAttachments]) {
-        if (seen.has(a.id)) continue;
-        seen.add(a.id);
-        out.push(a);
-      }
-      return out;
-    })();
+      this.SendProgress?.emit(turn);
+    };
 
-    const hasText = text && text.trim().length > 0;
-    const hasAttachments = merged.length > 0;
-
-    if (!hasText && !hasAttachments) {
-      return false;
-    }
-
-    if (this.IsSending) {
-      return false;
-    }
-
+    this.sendsInFlight = (this.sendsInFlight ?? 0) + 1;
     this.IsSending = true;
-    const attachmentsToSave = merged;
-
+    report('sending');
     try {
-      const branchId = await this.resolveSendBranch(options?.TargetBranchID);
+      const branchId = await this.resolveSendBranch(targetBranch);
       if (branchId === undefined) {
+        report('cancelled');
+        if ((source === 'composer' || source === 'initial' || source === 'retry')
+            && UUIDsEqual(this.ConversationId, attempt.ConversationID)) {
+          this.restoreUnsentDraft(text, attachments);
+        }
         return false;
       }
-      const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-      detail.ConversationID = this.ConversationId;
-      detail.Message = text?.trim() || '';
-      detail.Role = 'User';
-      detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-      detail.BranchID = branchId;
-
-      if (this.ParentMessageId) {
-        detail.ParentID = this.ParentMessageId;
+      attempt.BranchID = branchId;
+      const detail = await this.saveUserDetail(attempt, user, parentId, branchId);
+      let route = true;
+      if (attachments.length) {
+        // Realtime can deliver the row while files are uploading. Only publish
+        // its provisional ID here, since an upload rejection may delete that row.
+        report('uploading', detail);
+        route = await this.uploadForSend(detail, attachments, user);
       }
-
-      const saved = await detail.Save();
-
-      if (saved) {
-        // Save attachments if any were pending
-        if (attachmentsToSave.length > 0) {
-          // Show upload indicator for attachments
-          this.IsUploadingAttachments = true;
-          this.UploadingMessage = `Uploading ${attachmentsToSave.length} attachment${attachmentsToSave.length > 1 ? 's' : ''}...`;
-          this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
-
-          let attachmentRejection: string | null = null;
-          try {
-            await this.attachmentService.saveAttachments(
-              detail.ID,
-              attachmentsToSave,
-              this.CurrentUser
-            );
-          } catch (attachmentError) {
-            console.error('Failed to save attachments:', attachmentError);
-            attachmentRejection = attachmentError instanceof Error
-              ? attachmentError.message
-              : 'Some attachments could not be saved';
-          } finally {
-            this.IsUploadingAttachments = false;
-            this.UploadStateChanged.emit({ isUploading: false, message: '' });
-          }
-
-          // Plan §6: roll back the message when attachments are rejected so
-          // the user sees the rejection clearly instead of the agent answering
-          // a question that was supposed to include the file.
-          if (attachmentRejection) {
-            MJNotificationService.Instance?.CreateSimpleNotification(attachmentRejection, 'error', 5000);
-            try {
-              await detail.Delete();
-            } catch (rollbackErr) {
-              console.error('Failed to roll back conversation detail after attachment rejection:', rollbackErr);
-            }
-            this.IsSending = false;
-            return false;
-          }
-        }
-
-        if (!isResend) {
-          // Clear pending attachments after successful send
-          this.pendingAttachments = [];
-
-          // Also clear the mention editor's content + its own attachments list.
-          // The user-initiated send path (MessageInputBoxComponent.onSendClick)
-          // calls mentionEditor.clear() — we bypass that path here, so the chips
-          // would otherwise stay on screen after the message goes out.
-          this.InputBox?.mentionEditor?.clear();
-        }
-
-        this.MessageSent.emit(detail);
-
-        const mentionResult = this.parseMentionsFromMessage(detail.Message);
-        const isFirstMessage = !isResend && this.ConversationHistory.length === 0;
-        await this.routeMessage(detail, mentionResult, isFirstMessage);
-        return true;
-      } else {
-        this.handleSendFailure(detail);
-        return false;
+      attempt.DetailID = detail.ID;
+      const current = UUIDsEqual(attempt.ConversationID, this.ConversationId);
+      report('saved', detail);
+      this.MessageSent.emit(detail);
+      if (current) {
+        this.clearSentDraft(source, originalDraft, attachments);
       }
+      if (route && current) {
+        const mentions = this.parseMentionsFromMessage(detail.Message);
+        await this.routeMessage(detail, mentions, first, undefined, (stage, agentId) => {
+          attempt.ExpectedAgentID = agentId;
+          report(stage);
+        });
+        if (source === 'composer' || source === 'legacy') {
+          this.refocusTextarea();
+        }
+      }
+      report('settled');
+      return true;
     } catch (error) {
-      this.handleSendError(error);
+      console.error('Error sending message:', error);
+      if (attempt.DetailID) {
+        // A persisted row must never be offered for retry if agent dispatch fails.
+        report('settled');
+        this.toastService.error('Message saved, but the reply could not be started.');
+        return true;
+      }
+      const reason = error instanceof Error ? error.message : 'Could not send the message.';
+      report('failed', undefined, reason);
+      // Standalone and thread composers have no transcript retry control.
+      if (source === 'composer' && (parentId || (!trackSend && !this.SendProgress?.observed))
+          && UUIDsEqual(this.ConversationId, attempt.ConversationID)) {
+        this.restoreUnsentDraft(text, attachments);
+      }
+      // The chat area already announces its recoverable error inline.
+      if (!trackSend || parentId || source === 'resend') this.toastService.error(reason);
       return false;
     } finally {
-      this.IsSending = false;
+      this.IsSending = --this.sendsInFlight > 0;
+    }
+  }
+
+  private async saveUserDetail(
+    attempt: ChatSendProgress, user: UserInfo, parentId: string | null | undefined, branchId: string | null
+  ): Promise<MJConversationDetailEntity> {
+    const detail = await this.dataCache.createConversationDetail(user);
+    detail.ConversationID = attempt.ConversationID;
+    detail.Message = attempt.Text;
+    detail.Role = 'User';
+    detail.UserID = attempt.UserID;
+    detail.BranchID = branchId;
+    if (parentId) {
+      detail.ParentID = parentId;
+    }
+    if (!await detail.Save()) {
+      console.error('Failed to send message:', detail.LatestResult?.CompleteMessage);
+      throw new Error('Failed to send message. Please try again.');
+    }
+    return detail;
+  }
+
+  private clearSentDraft(source: SendSource, text: string, attachments: PendingAttachment[]): void {
+    // TextSubmitted clears itself synchronously. A later value belongs to a new draft.
+    if (source !== 'programmatic' && source !== 'legacy') {
+      return;
+    }
+    if (this.pendingAttachments.some(file => !attachments.some(sent => sent.id === file.id))) {
+      return;
+    }
+    this.pendingAttachments = [];
+    if (source === 'programmatic' && this.MessageText === text) {
+      this.InputBox?.mentionEditor?.clear();
+    } else if (this.MessageText === text) {
+      this.MessageText = '';
+    }
+  }
+
+  /** A rejected upload is retryable only after the saved user row is removed. */
+  private async uploadForSend(detail: MJConversationDetailEntity, attachments: PendingAttachment[], user: UserInfo): Promise<boolean> {
+    this.IsUploadingAttachments = true;
+    this.UploadingMessage = 'Uploading ' + attachments.length + (attachments.length > 1 ? ' attachments...' : ' attachment...');
+    this.UploadStateChanged.emit({ isUploading: true, message: this.UploadingMessage });
+    try {
+      await this.attachmentService.saveAttachments(detail.ID, attachments, user);
+      return true;
+    } catch (error) {
+      let removed = false;
+      try {
+        removed = await detail.Delete();
+        if (!removed) {
+          console.error('Could not roll back message:', detail.LatestResult?.CompleteMessage);
+        }
+      } catch (rollbackError) {
+        console.error('Could not roll back message:', rollbackError);
+      }
+      if (removed) {
+        throw error;
+      }
+      const reason = error instanceof Error ? error.message : 'Attachment upload failed.';
+      this.toastService.error(reason + ' The message could not be removed. Check the conversation before sending again.');
+      return false;
+    } finally {
+      this.IsUploadingAttachments = false;
+      this.UploadStateChanged.emit({ isUploading: false, message: '' });
     }
   }
 
@@ -2465,59 +2483,6 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
-   * Creates and configures a new conversation detail message on `branchId` (null is Main)
-   */
-  private async createMessageDetail(branchId: string | null): Promise<MJConversationDetailEntity> {
-    const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-
-    detail.ConversationID = this.ConversationId;
-    detail.Message = this.MessageText.trim();
-    detail.Role = 'User';
-    detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-    detail.BranchID = branchId;
-
-    if (this.ParentMessageId) {
-      detail.ParentID = this.ParentMessageId;
-    }
-
-    return detail;
-  }
-
-  /**
-   * Creates and configures a new conversation detail message from provided text, on `branchId`
-   * (null is Main)
-   */
-  private async createMessageDetailFromText(text: string, branchId: string | null): Promise<MJConversationDetailEntity> {
-    const detail = await this.dataCache.createConversationDetail(this.CurrentUser);
-
-    detail.ConversationID = this.ConversationId;
-    detail.Message = text;
-    detail.Role = 'User';
-    detail.UserID = this.CurrentUser.ID; // Set the user who sent the message
-    detail.BranchID = branchId;
-
-    if (this.ParentMessageId) {
-      detail.ParentID = this.ParentMessageId;
-    }
-
-    return detail;
-  }
-
-  /**
-   * Handles successful message send - routes to appropriate agent
-   */
-  private async handleSuccessfulSend(messageDetail: MJConversationDetailEntity): Promise<void> {
-    this.MessageSent.emit(messageDetail);
-    this.MessageText = '';
-
-    const mentionResult = this.parseMentionsFromMessage(messageDetail.Message);
-    const isFirstMessage = this.ConversationHistory.length === 0;
-
-    await this.routeMessage(messageDetail, mentionResult, isFirstMessage);
-    this.refocusTextarea();
-  }
-
-  /**
    * Parses mentions from the message for routing decisions
    */
   private parseMentionsFromMessage(message: string): MentionParseResult {
@@ -2549,7 +2514,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     messageDetail: MJConversationDetailEntity,
     mentionResult: MentionParseResult,
     isFirstMessage: boolean,
-    turnBranchId?: string | null
+    turnBranchId?: string | null,
+    report?: ReportRouting
   ): Promise<void> {
     const branchId = turnBranchId !== undefined ? turnBranchId : (messageDetail.BranchID ?? null);
 
@@ -2586,20 +2552,28 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       messageDetail.ParentID ?? null,
       messageDetail.UserID ?? this.CurrentUser?.ID ?? null
     );
-    const routing = await this.decideAgentRouting(messageDetail, candidates, branchId);
+    const routing = await this.decideAgentRouting(messageDetail, candidates, branchId, report);
     const appliedCandidates = ApplyRoutingDecision(candidates, routing);
     const target = this.resolveAgentTurnTarget(appliedCandidates);
     if (!target) {
+      report?.('settled');
       const reason = IsAddressedToHuman(appliedCandidates) ? 'AddressedToHuman' : 'NoAgent';
       await this.finishWithoutAgentTurn(messageDetail, reason);
       return;
     }
     const turn = this.announceAgentTurn(messageDetail, target);
     if (!turn) {
+      report?.('settled');
       await this.finishWithoutAgentTurn(messageDetail, 'Declined');
       return;
     }
-    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing);
+    // Only MJ's built-in path will emit a reply placeholder. Host handlers own their own UI.
+    if (this.AgentTurnHandler) {
+      report?.('settled');
+    } else {
+      report?.('preparing', turn.AgentId);
+    }
+    await this.runAgentTurn(messageDetail, mentionResult, turn, branchId, routing, isFirstMessage);
   }
 
   /**
@@ -2613,7 +2587,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   private async decideAgentRouting(
     message: MJConversationDetailEntity,
     candidates: AgentTurnCandidates,
-    branchId: string | null
+    branchId: string | null,
+    report?: ReportRouting
   ): Promise<RoutingDecisionOutcome | null> {
     const continuityAgentId = candidates.ContinuityAgentId;
     const qualifies = ShouldRunRoutingDecision({
@@ -2635,6 +2610,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       if (!CanAskRoutingDecision(input)) {
         return null;
       }
+      report?.('routing');
       input.ArtifactVersions = this.AgentReplyMode === 'Always'
         ? await this.loadRoutingArtifactVersions(message.ConversationID, branchId, input.Participants)
         : [];
@@ -2862,7 +2838,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     mentionResult: MentionParseResult,
     turn: AgentTurnTarget,
     branchId: string | null,
-    routing: RoutingDecisionOutcome | null = null
+    routing: RoutingDecisionOutcome | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const mention = turn.Route === 'Mention' ? this.findAgentMention(mentionResult, turn.AgentId) : null;
     const targetArtifactVersionId = ArtifactVersionForTurn(routing, turn.AgentId);
@@ -2877,7 +2854,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (mention) {
       await this.invokeAgentDirectly(userMessage, mention, userMessage.ConversationID, branchId);
     } else if (isManagerTurn) {
-      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint);
+      await this.runConversationManagerTurn(userMessage, mentionResult, branchId, edgePreDiscoveryHint, isFirstMessage);
     } else {
       // Pinned and host defaults keep their direct call even when they name the manager, as before.
       await this.handleAgentContinuity(userMessage, turn.AgentId, branchId, targetArtifactVersionId);
@@ -2953,10 +2930,15 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     messageDetail: MJConversationDetailEntity,
     mentionResult: MentionParseResult,
     branchId: string | null,
-    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null
+    edgePreDiscoveryHint: EdgePreDiscoveryHint | null = null,
+    isFirstMessage = false
   ): Promise<void> {
     const manager = this.ConverationManagerAgent;
-    const managerPreset = manager?.ID && messageDetail.ConversationID
+    // An empty window alone proves nothing. The saved ordinal confirms no earlier message
+    // can pin a preset, and the fresh-send flag excludes reruns of an old first row.
+    const unmentionedFirst = isFirstMessage && messageDetail.Sequence === 1 && !branchId && !messageDetail.ParentID
+      && !mentionResult.mentions.length && !messageDetail.Message?.includes('@');
+    const managerPreset = !unmentionedFirst && manager?.ID && messageDetail.ConversationID
       ? await this.agentService.FindConfigurationPresetForAgent(messageDetail.ConversationID, manager.ID, branchId)
       : undefined;
     if (manager?.ID && managerPreset) {
@@ -3232,22 +3214,6 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
         this.InputBox.focus();
       }
     }, 100);
-  }
-
-  /**
-   * Handles message send failure
-   */
-  private handleSendFailure(messageDetail: MJConversationDetailEntity): void {
-    console.error('Failed to send message:', messageDetail.LatestResult?.Message);
-    this.toastService.error('Failed to send message. Please try again.');
-  }
-
-  /**
-   * Handles message send error
-   */
-  private handleSendError(error: unknown): void {
-    console.error('Error sending message:', error);
-    this.toastService.error('Error sending message. Please try again.');
   }
 
   /**

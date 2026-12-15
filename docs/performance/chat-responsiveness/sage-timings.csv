@@ -1,0 +1,10 @@
+run,ui,database,turn,first_text_ms,conversation_request_ms,conversation_response_ms,detail_request_ms,detail_response_ms,launch_request_ms,launch_response_ms,server_first_progress_from_launch_ms,server_first_stream_from_launch_ms,answer_ms
+C1,previous,fresh,new,13,7,526,641,3041,3285,5184,4320,4805,8815
+C1,previous,warm,followup,13,,,4,113,174,752,901,1307,1791
+C2,previous,warm_after_api_restart,new,14,7,202,416,583,677,923,1791,2301,3304
+C2,previous,warm,followup,14,,,4,126,188,392,286,611,1093
+C3,previous,fresh,new,11,13,647,1798,4785,5150,8067,5590,6095,13707
+C3,previous,warm,followup,12,,,5,252,339,1332,1400,1828,2495
+C4,inline,used,new,16,12,484,499,1511,1539,1832,2164,2997,5213
+C5,inline,fresh_busy_host,new,24,10,1070,1092,5365,5401,9582,7658,8224,15920
+C5,inline,used_busy_host,followup,14,,,6,296,1404,2877,2479,3060,5408
