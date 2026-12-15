@@ -7250,19 +7250,19 @@ importers:
         specifier: ^21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
       '@memberjunction/ai-core-plus':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../AI/CorePlus
       '@memberjunction/browser-extension-core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../BrowserExtension/Core
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../MJCore
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../../MJGlobal
       '@memberjunction/ng-base-types':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../base-types
       rxjs:
         specifier: ^7.8.2
@@ -7278,7 +7278,7 @@ importers:
         specifier: 21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(typescript@5.9.3)
       '@memberjunction/ng-test-utils':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../test-utils
       vitest:
         specifier: ^4.0.18
@@ -11081,13 +11081,13 @@ importers:
   packages/BrowserExtension/Builder:
     dependencies:
       '@memberjunction/browser-extension-core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Core
       '@memberjunction/browser-extension-host':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Host
       '@memberjunction/theme-engine':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../ThemeEngine
       tslib:
         specifier: ^2.8.1
@@ -11112,31 +11112,31 @@ importers:
   packages/BrowserExtension/Core:
     dependencies:
       '@memberjunction/ai':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/Core
       '@memberjunction/ai-core-plus':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/CorePlus
       '@memberjunction/ai-realtime-client':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/RealtimeClient
       '@memberjunction/computer-use':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/ComputerUse
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCore
       '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCoreEntities
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/realtime-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../RealtimeRuntime
       '@memberjunction/theme-engine':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../ThemeEngine
       rxjs:
         specifier: ^7.8.2
@@ -11188,70 +11188,70 @@ importers:
         specifier: 6.7.2
         version: 6.7.2
       '@memberjunction/ai-agent-client':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/AgentsClient
       '@memberjunction/ai-core-plus':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/CorePlus
       '@memberjunction/ai-engine-base':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/BaseAIEngine
       '@memberjunction/ai-realtime-client':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/RealtimeClient
       '@memberjunction/ai-vectors-memory':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/Vectors/Memory
       '@memberjunction/browser-extension-core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../Core
       '@memberjunction/computer-use':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../AI/ComputerUse
       '@memberjunction/conversations-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../ConversationsRuntime
       '@memberjunction/core':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCore
       '@memberjunction/core-entities':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJCoreEntities
       '@memberjunction/global':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../MJGlobal
       '@memberjunction/graphql-dataprovider':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../GraphQLDataProvider
       '@memberjunction/ng-agent-client':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/agent-client
       '@memberjunction/ng-artifacts':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/artifacts
       '@memberjunction/ng-base-types':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/base-types
       '@memberjunction/ng-browser-extension':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/browser-extension
       '@memberjunction/ng-conversations':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/conversations
       '@memberjunction/ng-notifications':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/notifications
       '@memberjunction/ng-shared-generic':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/shared
       '@memberjunction/ng-ui-components':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../Angular/Generic/ui-components
       '@memberjunction/realtime-runtime':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../RealtimeRuntime
       '@memberjunction/theme-engine':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../ThemeEngine
       ag-grid-angular:
         specifier: ^35.0.1

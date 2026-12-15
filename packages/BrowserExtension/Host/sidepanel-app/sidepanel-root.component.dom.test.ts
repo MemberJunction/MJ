@@ -50,12 +50,12 @@ vi.mock('@memberjunction/graphql-dataprovider', async (importOriginal) => {
 import { BrowserContextEngine, DomainPolicyPreferencesStore, type BrowserPageStateSnapshot, type ExtensionBrandProfile } from '@memberjunction/browser-extension-core';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
-import { ExtensionSidePanelRootComponent } from '../../sidepanel-app/sidepanel-root.component.js';
-import { ExtensionSidePanelController } from '../sidepanel-bootstrap.js';
+import { ExtensionSidePanelRootComponent } from './sidepanel-root.component.js';
+import { ExtensionSidePanelController } from '../src/sidepanel-bootstrap.js';
 
 const SIDEPANEL_ROOT_PATH = path.resolve(
     __dirname,
-    '../../sidepanel-app/sidepanel-root.component.ts'
+    './sidepanel-root.component.ts'
 );
 
 const WHITE_LABEL_PROFILE: ExtensionBrandProfile = {
@@ -434,8 +434,8 @@ describe('Side Panel Root DOM, OAuth, MDM & Brandability Verification', () => {
 
     it('enforces declaration-level JSDoc on every exported interface and type in sidepanel-app declarations', () => {
         const declFiles = [
-            path.resolve(__dirname, '../../sidepanel-app/chrome-extension-ambient.d.ts'),
-            path.resolve(__dirname, '../../sidepanel-app/chrome-extension-types.ts'),
+            path.resolve(__dirname, './chrome-extension-ambient.d.ts'),
+            path.resolve(__dirname, './chrome-extension-types.ts'),
         ];
         for (const filePath of declFiles) {
             const content = fs.readFileSync(filePath, 'utf8');
