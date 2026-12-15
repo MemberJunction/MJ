@@ -165,7 +165,7 @@ export abstract class BaseMessagingAdapter {
      *
      * Entries are evicted after 24 hours to prevent unbounded growth on long-running servers.
      */
-    private threadConversationMap = new Map<string, { conversationId: string; timestamp: number }>();
+    private threadConversationMap = new Map<string, { conversationId: string; timestamp: number; lastAgentId?: string }>();
 
     /** Max age for thread→conversation mappings (24 hours). */
     private static readonly THREAD_MAP_TTL_MS = 24 * 60 * 60 * 1000;
@@ -251,7 +251,9 @@ export abstract class BaseMessagingAdapter {
         }
 
         // 5. Determine which agent to use (checks discoverability, AllowedAgentIDs, CanView, CanRun)
-        const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(message, contextUser, threadHistory);
+        // The agent that answered last in this thread is checked for this user before thread mentions.
+        const rememberedAgentId = this.getThreadLastAgentId(this.getThreadKey(message));
+        const { agent, multiAgentNote, refusalMessage } = await this.resolveAgent(message, contextUser, threadHistory, rememberedAgentId);
         if (!agent) {
             await this.sendRefusal(
                 message,
@@ -742,7 +744,8 @@ export abstract class BaseMessagingAdapter {
     protected async resolveAgent(
         message: IncomingMessage,
         contextUser: UserInfo,
-        threadHistory: IncomingMessage[] = []
+        threadHistory: IncomingMessage[] = [],
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         const rawType = message.RawEvent?.['type'];
         const isProgrammaticMention = rawType === 'slash_command' || rawType === 'form_submit';
@@ -774,20 +777,30 @@ export abstract class BaseMessagingAdapter {
         }
 
         if (mentionedNames.length === 0) {
-            return this.resolveUnmentionedAgent(threadHistory, contextUser);
+            return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
         }
 
-        return this.resolveMentionedAgent(mentionedNames, threadHistory, contextUser);
+        return this.resolveMentionedAgent(mentionedNames, threadHistory, contextUser, rememberedAgentId);
     }
 
     /**
-     * Resolve an agent when the current message names no agent: thread affinity first,
-     * then the default agent — checking access for `contextUser` in both cases.
+     * Resolve an agent when the current message names no agent: the agent that answered last
+     * in the thread first, then thread affinity, then the default agent — checking access for `contextUser` in every case.
      */
     private async resolveUnmentionedAgent(
         threadHistory: IncomingMessage[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
+        if (rememberedAgentId) {
+            const rememberedOutcome = await this.resolveRememberedAgent(rememberedAgentId, contextUser);
+            if (rememberedOutcome.agent) {
+                return { agent: rememberedOutcome.agent, multiAgentNote: null };
+            }
+            if (rememberedOutcome.refusalMessage) {
+                return { agent: null, multiAgentNote: null, refusalMessage: rememberedOutcome.refusalMessage };
+            }
+        }
         const threadOutcome = await this.resolveThreadAgent(threadHistory, contextUser);
         if (threadOutcome.agent) {
             return { agent: threadOutcome.agent, multiAgentNote: null };
@@ -799,13 +812,44 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
+     * Authorize the agent that answered last in this thread (recorded on the thread entry),
+     * checking access for `contextUser` without naming an agent the user cannot view.
+     */
+    private async resolveRememberedAgent(
+        agentId: string,
+        contextUser: UserInfo
+    ): Promise<{ agent: MJAIAgentEntityExtended | null; refusalMessage?: string }> {
+        const catalog = this.allActiveAgents.length > 0 ? this.allActiveAgents : this.availableAgents;
+        const candidate = catalog.find(a => UUIDsEqual(a.ID, agentId));
+        if (!candidate) {
+            return { agent: null };
+        }
+        const verdict = await this.evaluateAgentAccess(candidate, contextUser);
+        if (verdict === 'Allowed') {
+            LogStatus(`Thread affinity: routing to '${candidate.Name}' (last agent in thread)`);
+            return { agent: candidate };
+        }
+        if (verdict === 'NotFound') {
+            return {
+                agent: null,
+                refusalMessage: "You don't have permission to interact with the agent in this conversation.",
+            };
+        }
+        return {
+            agent: null,
+            refusalMessage: this.formatAccessRefusal(verdict, candidate.Name ?? 'agent'),
+        };
+    }
+
+    /**
      * Resolve an agent when `mentionedNames` is non-empty. Names that only match agents
      * `contextUser` cannot view are treated the same as names that match nothing.
      */
     private async resolveMentionedAgent(
         mentionedNames: string[],
         threadHistory: IncomingMessage[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         const evaluated: Array<{
             requestedName: string;
@@ -820,7 +864,7 @@ export abstract class BaseMessagingAdapter {
         }
 
         if (evaluated.length === 0) {
-            return this.resolveUnmentionedAgent(threadHistory, contextUser);
+            return this.resolveUnmentionedAgent(threadHistory, contextUser, rememberedAgentId);
         }
 
         const first = evaluated[0];
@@ -1052,7 +1096,7 @@ export abstract class BaseMessagingAdapter {
 
         // Store the conversation ID for future messages in this thread
         if (conversationId) {
-            this.setThreadConversationId(threadKey, conversationId);
+            this.setThreadConversationId(threadKey, conversationId, agent.ID);
         }
 
         // Check for delegation: payload.invokeAgent indicates the agent wants to hand off
@@ -1401,6 +1445,10 @@ export abstract class BaseMessagingAdapter {
             const targetAgentResult = await this.runAgentWithStreaming(
                 message, targetAgent, contextUser, updatedMessages, conversationId
             );
+            const resolvedTargetConvoId = targetAgentResult.conversationId ?? conversationId;
+            if (resolvedTargetConvoId && targetAgent.ID) {
+                this.setThreadConversationId(this.getThreadKey(message), resolvedTargetConvoId, targetAgent.ID);
+            }
 
             // Check if the target agent also delegates
             const nextDelegation = this.detectDelegation(targetAgentResult.result);
@@ -1781,10 +1829,22 @@ export abstract class BaseMessagingAdapter {
     }
 
     /**
-     * Store a conversation ID in the thread map with TTL and max-size eviction.
+     * The agent that answered last in this thread, respecting TTL.
      */
-    private setThreadConversationId(threadKey: string, conversationId: string): void {
-        this.threadConversationMap.set(threadKey, { conversationId, timestamp: Date.now() });
+    private getThreadLastAgentId(threadKey: string): string | undefined {
+        return this.getThreadConversationId(threadKey) ? this.threadConversationMap.get(threadKey)?.lastAgentId : undefined;
+    }
+
+    /**
+     * Store a conversation ID (and the agent that answered) in the thread map with TTL and max-size eviction.
+     */
+    private setThreadConversationId(threadKey: string, conversationId: string, lastAgentId?: string): void {
+        const prev = this.threadConversationMap.get(threadKey);
+        this.threadConversationMap.set(threadKey, {
+            conversationId,
+            timestamp: Date.now(),
+            lastAgentId: lastAgentId ?? prev?.lastAgentId,
+        });
         this.evictExpiredThreadEntries();
     }
 
