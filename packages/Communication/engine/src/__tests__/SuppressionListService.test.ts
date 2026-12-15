@@ -263,8 +263,19 @@ describe('SuppressionListService.SyncList', () => {
 
   it('compensates and records Errors instead of throwing when audit log persistence fails on create or revoke', async () => {
     // 1. Create path: first member's audit fails -> orphan suppression deleted, second member still succeeds
-    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-fail-audit', Status: 'Active' });
-    db.Seed('MJ: List Details', { ListID: SOURCE_LIST_A_ID, RecordID: 'contact-ok', Status: 'Active' });
+    // Assign deterministic ascending UUIDs so ID ASC ordering always processes contact-fail-audit first.
+    db.Seed('MJ: List Details', {
+      ID: '00000001-0000-4000-8000-000000000001',
+      ListID: SOURCE_LIST_A_ID,
+      RecordID: 'contact-fail-audit',
+      Status: 'Active',
+    });
+    db.Seed('MJ: List Details', {
+      ID: '00000002-0000-4000-8000-000000000002',
+      ListID: SOURCE_LIST_A_ID,
+      RecordID: 'contact-ok',
+      Status: 'Active',
+    });
     db.FailSave('MJ: Communication Consent Audit Logs', { Times: 1, Message: 'Simulated audit create failure' });
 
     const createRes = await SuppressionListService.Instance.SyncList(SUPP_LIST_A_ID, users.CallerUser, {
