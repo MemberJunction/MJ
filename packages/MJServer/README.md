@@ -951,7 +951,11 @@ app.use(ApiRoute('/comms'), CreateCommsWebhookHandler({
 `CommsWebhookHandlerOptions` also lets a host replace how the webhook key is resolved, how activity is
 published, how tokens are verified and how preference data is loaded and saved; each has TSDoc. To mount
 only the pluggable provider webhook router independently (always under `ApiRoute('/comms/webhooks')`), use
-`MountCommsWebhookRouter(app, options)` or `new CommsWebhookRouter(options).Mount(app)`.
+`MountCommsWebhookRouter(app, options)` or `new CommsWebhookRouter(options).Mount(app)`. Mount `/comms`
+before any global body parser so webhook signature verification reads exact wire bytes (or preserve the raw
+payload on `req.rawBody` via the body parser's `verify` hook). Consent bridge notifications triggered by
+`POST /comms/preferences/:token` and `POST /comms/confirm/:token` run asynchronously after the HTTP response
+finishes via `NotifyConsentBridgesBatch`.
 
 ### Work-queue handlers
 
