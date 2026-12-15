@@ -21,6 +21,21 @@ export const OVERRIDE_SCOPE_AUTHORIZATION = 'Clone Records: Override Scope';
 /** Name of the authorization that allows cloning several records in one request (the `Clone Records` action). */
 export const BATCH_AUTHORIZATION = 'Clone Records: Batch';
 
+/**
+ * Entities whose clone needs an Owner whatever the stored clone configuration says. The shipped
+ * configuration sets `RequiredUserType: 'Owner'` on both; this keeps that true on a database whose
+ * `Configuration` was not updated.
+ */
+const OWNER_ONLY_CLONE_ENTITIES = new Set(['mj: actions', 'mj: applications']);
+
+/**
+ * The user type needed to clone records of `entityName`: `Owner` for the entities in
+ * {@link OWNER_ONLY_CLONE_ENTITIES}, otherwise the configuration's `RequiredUserType` (if any).
+ */
+export function RequiredCloneUserType(entityName: string, configured: string | undefined): string | undefined {
+    return OWNER_ONLY_CLONE_ENTITIES.has(entityName.trim().toLowerCase()) ? 'Owner' : configured;
+}
+
 /** Schema that holds MemberJunction's own entities. */
 const PLATFORM_SCHEMA = '__mj';
 

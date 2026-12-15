@@ -1166,6 +1166,8 @@ describe('Phase 4.4: MJ: Actions, MJ: Queries, MJ: Scheduled Jobs Record Cloning
 
     describe('MJ: Actions Record Cloning (IT94 RC8 & IT95 RCU5)', () => {
         it('plans and executes deep clone of Action with child sub-action, params, and JSON remap', async () => {
+            // Cloning an Action needs an Owner.
+            const ownerUser = { ...contextUser, Type: 'Owner' } as UserInfo;
             const rootActionId = 'act-root-111';
             const subActionId = 'act-child-222';
             const paramId = 'param-aaa';
@@ -1283,7 +1285,7 @@ describe('Phase 4.4: MJ: Actions, MJ: Queries, MJ: Scheduled Jobs Record Cloning
                     SourceRecordKey: new CompositeKey([{ FieldName: 'ID', Value: rootActionId }]),
                     Options: { Hierarchy: 'subtree' },
                 },
-                contextUser
+                ownerUser
             );
 
             expect(plan.Blocked).toBe(false);
@@ -1303,7 +1305,7 @@ describe('Phase 4.4: MJ: Actions, MJ: Queries, MJ: Scheduled Jobs Record Cloning
 
             // Execute Clone
             const executor = new CloneExecutor({ Provider: mockMetadata });
-            const execResult = await executor.Execute(plan, contextUser);
+            const execResult = await executor.Execute(plan, ownerUser);
             expect(execResult.Success).toBe(true);
 
             // Verify Root Action resets

@@ -592,6 +592,31 @@ describe('ClonePlanner', () => {
         expect(ownerPlan.Blocked).toBe(false);
     });
 
+    it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to plan a clone of %s even when its configuration names no user type', async (name) => {
+        const root: EntityInfo = { ...parentEntity, Name: name, CloneConfig: { Enabled: true } } as EntityInfo;
+        const provider: IMetadataProvider = {
+            Authorizations: GrantedCloneAuthorizations(),
+            ...mockProvider,
+            Entities: [root, childEntity as EntityInfo],
+            EntityByName: (n: string) => (n === name ? root : childEntity as EntityInfo),
+        } as IMetadataProvider;
+        const planner = new ClonePlanner({ Provider: provider });
+        mockRunViewInstance.mockImplementation(async (params: { EntityName: string }) => {
+            if (params.EntityName === name) {
+                return { Success: true, Results: [{ ID: 'root-1', Name: 'Root' }] };
+            }
+            return { Success: true, Results: [] };
+        });
+        const request: RecordCloneRequest = { EntityName: name, SourceRecordKey: { ID: 'root-1' } };
+
+        const plan = await planner.Plan(request, standardUser);
+        expect(plan.Blocked).toBe(true);
+        expect(plan.Warnings.some((w) => w.Code === 'REQUIRED_USER_TYPE_MISMATCH')).toBe(true);
+
+        const ownerPlan = await planner.Plan(request, ownerUser);
+        expect(ownerPlan.Blocked).toBe(false);
+    });
+
     it('blocks plan with NO_CREATE_PERMISSION when user lacks permission on child node', async () => {
         const unauthorizedChild: EntityInfo = {
             ...childEntity,

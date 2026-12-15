@@ -47,7 +47,10 @@ describe('RecordCloneOperationsHandler', () => {
     const unconfigured = baseEntity({ ID: 'ent-ops-4', Name: 'Plain', CloneConfig: null } as Partial<EntityInfo>);
     const noCreate = baseEntity({ ID: 'ent-ops-3', Name: 'LockedEntity', GetUserPermisions: perms(false), CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
 
-    const entities = [cloneable, disabled, unconfigured, noCreate];
+    const actions = baseEntity({ ID: 'ent-ops-5', Name: 'MJ: Actions', CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
+    const applications = baseEntity({ ID: 'ent-ops-6', Name: 'MJ: Applications', CloneConfig: { Enabled: true } } as Partial<EntityInfo>);
+
+    const entities = [cloneable, disabled, unconfigured, noCreate, actions, applications];
     const providerWith = (granted: boolean): IMetadataProvider =>
         ({
             Authorizations: GrantedCloneAuthorizations(granted),
@@ -174,6 +177,16 @@ describe('RecordCloneOperationsHandler', () => {
             const desc = await handler.Describe({ EntityName: 'LockedEntity' }, mockUser);
             expect(desc.CanClone).toBe(false);
             expect(desc.Reason).toContain('permission to create');
+        });
+
+        it.each(['MJ: Actions', 'MJ: Applications'])('requires an Owner to clone %s even when its configuration names no user type', async (name) => {
+            const ownerUser = { ...mockUser, Type: 'Owner' } as UserInfo;
+            const userDesc = await handler.Describe({ EntityName: name }, { ...mockUser, Type: 'User' } as UserInfo);
+            expect(userDesc.CanClone).toBe(false);
+            expect(userDesc.Reason).toContain("requires user type 'Owner'");
+
+            const ownerDesc = await handler.Describe({ EntityName: name }, ownerUser);
+            expect(ownerDesc.CanClone).toBe(true);
         });
 
         it('refuses and reports the authorization when the user lacks it', async () => {
