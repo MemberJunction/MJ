@@ -43,8 +43,8 @@ itself is the shared media plane.
   `GetMeetingControlsEventSource` for the facilitator channel, the video hooks `OnVideoSourceEnded` and
   `OnAvatarUnavailable`, and a `SendDataMessage` helper.
 - **`ILiveKitRoomSdk`** — the **injectable seam** the driver depends on instead of the real SDK.
-- **`LiveKitMeetingControlsEventSource`** — adapts the seam's roster / speaking / mute into the bridge's
-  `IBridgeMeetingControlsEventSource`, so the engine wires the Meeting Controls channel.
+- **`FakeLiveKitRoomSdk`** — exported in-memory SDK implementation (`fake-livekit-sdk.ts`) for deterministic unit and integration testing.
+- **`LiveKitMeetingControlsEventSource`** — adapts the seam's roster, speaking, `mj.handRaised` data events, and server-side mute actuator (`RoomServiceClient.mutePublishedTrack` via the room coordinator) into `IBridgeMeetingControlsEventSource`.
 
 ## Capability coverage (the LiveKit seed row)
 
@@ -82,7 +82,14 @@ export interface ILiveKitRoomSdk {
     onParticipantJoin(cb: (p: LiveKitParticipant) => void): void;
     onParticipantLeave(cb: (id: string) => void): void;
     getParticipants(): Promise<LiveKitParticipant[]>;
-    sendDataMessage(text: string): Promise<void>;                           // data-channel chat
+    sendDataMessage(text: string, topic?: string): Promise<void>;         // data-channel publish (default canonical 'mj.chat')
+    sendChatMessage?(text: string, topic?: string): Promise<void>;        // text stream / chat send
+    setAgentState?(state: string): Promise<void>;                         // sets canonical 'lk.agent.state' attribute
+    onDataReceived?(cb: (packet: LiveKitInboundDataPacket) => void): void;
+    onTextStream?(cb: (stream: LiveKitInboundTextStream) => void): void;
+    registerRpcMethod?(method: string, handler: LiveKitRpcHandler): void;
+    unregisterRpcMethod?(method: string): void;
+    performRpc?(args: LiveKitPerformRpcArgs): Promise<string>;
     onDisconnected(cb: (reason?: string) => void): void;
 }
 ```
@@ -181,11 +188,11 @@ the [Multi-party section of the guide](../../../../../guides/REALTIME_BRIDGES_GU
 
 ## Testing
 
-`FakeLiveKitRoomSdk` (in `livekit-bridge.test.ts`) implements `ILiveKitRoomSdk` in memory with drive helpers and
+`FakeLiveKitRoomSdk` (exported from `fake-livekit-sdk.ts`) implements `ILiveKitRoomSdk` in memory with drive helpers and
 capture sinks — connect/disconnect, audio in→`OnMedia` (speaker labels) + out→track, camera and screen frames in and
 their ended sources, the avatar out and the dropped raw video and screen frames, participant join/leave→roster, speaking
-attribution, data-channel chat, and capability gating. `livekit-native-sdk.test.ts` tests `LiveKitNativeMeetingSdk`
-against a fake native room client. **76 tests in two files, no network.** Run with `npm test`.
+attribution, canonical `mj.chat`/`mj.handRaised`/`lk.agent.state` protocol packets and attributes, RPC invocation, and capability gating. `livekit-native-sdk.test.ts` tests `LiveKitNativeMeetingSdk`
+against a fake native room client. **No network required.** Run with `pnpm test`.
 
 ## License
 

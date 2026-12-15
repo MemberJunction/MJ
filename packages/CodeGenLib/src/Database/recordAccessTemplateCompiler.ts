@@ -230,6 +230,7 @@ export interface PolymorphicOwnerChainHop {
     readonly NextJoinColumn?: string | null;
     readonly FilterEqualsColumn?: string | null;
     readonly FilterEqualsValue?: string | null;
+    readonly FilterIsNullColumn?: string | null;
 }
 
 /** Multi-hop ownership chain (e.g. `AIAgentSession`, `AIAgentRunMedia -> AIAgentRun`, `AIPromptRunMedia -> AIAgentRunStep -> AIAgentRun`). */
@@ -815,6 +816,9 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
                         throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.Hops[${hIdx}].FilterEqualsValue is required when FilterEqualsColumn is set.`);
                     }
                 }
+                if (h.FilterIsNullColumn?.trim()) {
+                    ValidateSqlIdentifierOrThrow(h.FilterIsNullColumn, `${prefix}.Hops[${hIdx}].FilterIsNullColumn`);
+                }
             }
         } else if (b.Kind === 'CatalogReadCheck') {
             ValidateSqlIdentifierOrThrow(b.TableSchema, `${prefix}.TableSchema`);
@@ -1132,6 +1136,7 @@ function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): P
                 MatchLeftColumn: h.MatchLeftColumn,
                 ...(h.NextJoinColumn ? { NextJoinColumn: h.NextJoinColumn } : {}),
                 ...(h.FilterEqualsColumn ? { FilterEqualsColumn: h.FilterEqualsColumn, FilterEqualsValue: h.FilterEqualsValue ?? '' } : {}),
+                ...(h.FilterIsNullColumn ? { FilterIsNullColumn: h.FilterIsNullColumn } : {}),
             })),
             OwnerColumn: branch.OwnerColumn,
         };
@@ -1692,6 +1697,9 @@ function buildExtraAccessBranch(
                 `${qCol(platform, firstHop.Alias, firstHop.FilterEqualsColumn.trim())} = ${strLit(platform, firstHop.FilterEqualsValue ?? '')}`
             );
         }
+        if (firstHop.FilterIsNullColumn?.trim()) {
+            extraFilters.push(`${qCol(platform, firstHop.Alias, firstHop.FilterIsNullColumn.trim())} IS NULL`);
+        }
         for (let i = 1; i < branch.Hops.length; i++) {
             const prev = branch.Hops[i - 1];
             const cur = branch.Hops[i];
@@ -1700,6 +1708,9 @@ function buildExtraAccessBranch(
                 joinCond.push(
                     `${qCol(platform, cur.Alias, cur.FilterEqualsColumn.trim())} = ${strLit(platform, cur.FilterEqualsValue ?? '')}`
                 );
+            }
+            if (cur.FilterIsNullColumn?.trim()) {
+                joinCond.push(`${qCol(platform, cur.Alias, cur.FilterIsNullColumn.trim())} IS NULL`);
             }
             fromLines.push(
                 `INNER JOIN ${qTbl(platform, cur.SchemaName, cur.TableName, cur.Alias)}\n    ON ${joinCond.join(' AND ')}`
@@ -2874,6 +2885,7 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
                     ...(typeof h.NextJoinColumn === 'string' ? { NextJoinColumn: h.NextJoinColumn } : {}),
                     FilterEqualsColumn: typeof h.FilterEqualsColumn === 'string' ? h.FilterEqualsColumn : null,
                     FilterEqualsValue: typeof h.FilterEqualsValue === 'string' ? h.FilterEqualsValue : null,
+                    FilterIsNullColumn: typeof h.FilterIsNullColumn === 'string' ? h.FilterIsNullColumn : null,
                 }));
             if (hops.length > 0) {
                 out.push({
