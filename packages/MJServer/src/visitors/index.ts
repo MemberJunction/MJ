@@ -20,6 +20,7 @@ export {
     ExtractVisitorKeyFromCookieHeader,
     BuildVisitorSetCookieHeader,
     EvaluateVisitorConsent,
+    ApplyVisitorTouchAttribution,
     CoreVisitorService,
     type VisitorIdentityConfidence,
     type VisitorResolutionSource,

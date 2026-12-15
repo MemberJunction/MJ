@@ -500,6 +500,62 @@ function readVisitorAttribution(
 }
 
 /**
+ * Applies chronological `FirstTouchAttribution`, `LastTouchAttribution`, `FirstSeenAt`, and
+ * `LastSeenAt` updates to a visitor record so out-of-order events are commutative:
+ * - `FirstTouchAttribution` is set when absent or when `eventDate` is strictly earlier than
+ *   the stored first-touch `CapturedAt` (or `FirstSeenAt`).
+ * - `LastTouchAttribution` is set when absent or when `eventDate` is at or after the stored
+ *   last-touch `CapturedAt` (or `LastSeenAt`).
+ *
+ * Returns `true` if at least one column on `visitor` was modified.
+ */
+export function ApplyVisitorTouchAttribution(
+    visitor: MJVisitorEntity,
+    snapshot: VisitorAttributionSnapshot,
+    eventDate: Date,
+): boolean {
+    const eventMs = eventDate.getTime();
+    if (!Number.isFinite(eventMs)) {
+        return false;
+    }
+    let dirty = false;
+
+    const existingFirstSeenMs = toTimestampMs(visitor.FirstSeenAt);
+    if (existingFirstSeenMs == null || eventMs < existingFirstSeenMs) {
+        visitor.FirstSeenAt = eventDate;
+        dirty = true;
+    }
+
+    const existingLastSeenMs = toTimestampMs(visitor.LastSeenAt);
+    if (existingLastSeenMs == null || eventMs > existingLastSeenMs) {
+        visitor.LastSeenAt = eventDate;
+        dirty = true;
+    }
+
+    const existingFirstAttr = readVisitorAttribution(
+        visitor.FirstTouchAttributionObject,
+        visitor.FirstTouchAttribution,
+    );
+    const existingFirstAttrMs = toTimestampMs(existingFirstAttr?.CapturedAt) ?? existingFirstSeenMs;
+    if (!existingFirstAttr || existingFirstAttrMs == null || eventMs < existingFirstAttrMs) {
+        visitor.FirstTouchAttribution = JSON.stringify(snapshot);
+        dirty = true;
+    }
+
+    const existingLastAttr = readVisitorAttribution(
+        visitor.LastTouchAttributionObject,
+        visitor.LastTouchAttribution,
+    );
+    const existingLastAttrMs = toTimestampMs(existingLastAttr?.CapturedAt) ?? existingLastSeenMs;
+    if (!existingLastAttr || existingLastAttrMs == null || eventMs >= existingLastAttrMs) {
+        visitor.LastTouchAttribution = JSON.stringify(snapshot);
+        dirty = true;
+    }
+
+    return dirty;
+}
+
+/**
  * Unified first-party visitor identity service (`MJ: Visitors`).
  *
  * All data access is explicitly parameterized by `contextUser` and `provider` (`IMetadataProvider`)
@@ -1355,21 +1411,25 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             dirty = true;
         }
         if (decision.TrackingAllowed) {
-            const existingLastMs = toTimestampMs(existing.LastSeenAt);
-            if (existingLastMs == null || seenAt.getTime() > existingLastMs) {
-                existing.LastSeenAt = seenAt;
-                dirty = true;
-            }
             if (input.Attribution) {
                 const snapshot: VisitorAttributionSnapshot = {
                     CapturedAt: seenAt.toISOString(),
                     ...input.Attribution,
                 };
-                if (!readVisitorAttribution(existing.FirstTouchAttributionObject, existing.FirstTouchAttribution)) {
-                    this.assignFirstTouchAttribution(existing, snapshot);
+                if (ApplyVisitorTouchAttribution(existing, snapshot, seenAt)) {
+                    dirty = true;
                 }
-                this.assignLastTouchAttribution(existing, snapshot);
-                dirty = true;
+            } else {
+                const existingFirstMs = toTimestampMs(existing.FirstSeenAt);
+                if (existingFirstMs == null || seenAt.getTime() < existingFirstMs) {
+                    existing.FirstSeenAt = seenAt;
+                    dirty = true;
+                }
+                const existingLastMs = toTimestampMs(existing.LastSeenAt);
+                if (existingLastMs == null || seenAt.getTime() > existingLastMs) {
+                    existing.LastSeenAt = seenAt;
+                    dirty = true;
+                }
             }
         }
 

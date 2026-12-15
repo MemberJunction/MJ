@@ -1040,4 +1040,131 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(persistedById.has(eventAId)).toBe(true);
         expect(persistedById.has(eventBId)).toBe(true);
     });
+
+    it('produces identical FirstTouchAttribution and LastTouchAttribution snapshots regardless of event arrival order (metamorphic)', async () => {
+        const makeBatchForVisitor = (visitorKeyHash: string): NormalizedEngagementEventItem[] => [
+            {
+                EventID: crypto.randomUUID(),
+                EventType: 'Page View',
+                Channel: 'Web',
+                VisitorID: null,
+                VisitorKeyHash: visitorKeyHash,
+                PrincipalEntityID: null,
+                PrincipalRecordID: null,
+                SourceEntityID: null,
+                SourceRecordID: null,
+                SplitTestID: null,
+                SplitTestVariantID: null,
+                CampaignCode: 'cmp-first',
+                UTMSource: 'google',
+                UTMMedium: 'cpc',
+                UTMCampaign: 'first-touch',
+                UTMTerm: null,
+                UTMContent: null,
+                ClickID: null,
+                ReferrerHost: 'google.com',
+                PageURL: 'https://example.com/landing',
+                SessionID: 'sess-1',
+                IsMachineEvent: false,
+                Properties: null,
+                OccurredAt: '2026-12-15T08:00:00.000Z',
+                JurisdictionCode: 'US',
+                GlobalPrivacyControl: false,
+            },
+            {
+                EventID: crypto.randomUUID(),
+                EventType: 'Page CTA',
+                Channel: 'Web',
+                VisitorID: null,
+                VisitorKeyHash: visitorKeyHash,
+                PrincipalEntityID: null,
+                PrincipalRecordID: null,
+                SourceEntityID: null,
+                SourceRecordID: null,
+                SplitTestID: null,
+                SplitTestVariantID: null,
+                CampaignCode: 'cmp-mid',
+                UTMSource: 'blog',
+                UTMMedium: 'organic',
+                UTMCampaign: 'middle-touch',
+                UTMTerm: null,
+                UTMContent: null,
+                ClickID: null,
+                ReferrerHost: 'blog.example.com',
+                PageURL: 'https://example.com/pricing',
+                SessionID: 'sess-2',
+                IsMachineEvent: false,
+                Properties: null,
+                OccurredAt: '2026-12-15T09:00:00.000Z',
+                JurisdictionCode: 'US',
+                GlobalPrivacyControl: false,
+            },
+            {
+                EventID: crypto.randomUUID(),
+                EventType: 'Form Submit',
+                Channel: 'Web',
+                VisitorID: null,
+                VisitorKeyHash: visitorKeyHash,
+                PrincipalEntityID: null,
+                PrincipalRecordID: null,
+                SourceEntityID: null,
+                SourceRecordID: null,
+                SplitTestID: null,
+                SplitTestVariantID: null,
+                CampaignCode: 'cmp-last',
+                UTMSource: 'newsletter',
+                UTMMedium: 'email',
+                UTMCampaign: 'last-touch',
+                UTMTerm: null,
+                UTMContent: null,
+                ClickID: null,
+                ReferrerHost: 'mail.example.com',
+                PageURL: 'https://example.com/signup',
+                SessionID: 'sess-3',
+                IsMachineEvent: false,
+                Properties: null,
+                OccurredAt: '2026-12-15T10:00:00.000Z',
+                JurisdictionCode: 'US',
+                GlobalPrivacyControl: false,
+            },
+        ];
+
+        const forwardHarness = createEventTestHarness();
+        const forwardHash = HashVisitorKey('metamorphic-forward-cookie');
+        const forwardEvents = makeBatchForVisitor(forwardHash);
+        await EngagementEventService.Instance.ProcessIngestBatch(
+            forwardEvents,
+            forwardHarness.User,
+            forwardHarness.Provider,
+        );
+
+        const reversedHarness = createEventTestHarness();
+        const reversedHash = HashVisitorKey('metamorphic-reversed-cookie');
+        const reversedEvents = [...makeBatchForVisitor(reversedHash)].reverse();
+        await EngagementEventService.Instance.ProcessIngestBatch(
+            reversedEvents,
+            reversedHarness.User,
+            reversedHarness.Provider,
+        );
+
+        const forwardVisitor = await CoreVisitorService.Instance.FindVisitorByHash(
+            forwardHash,
+            forwardHarness.User,
+            forwardHarness.Provider,
+        );
+        const reversedVisitor = await CoreVisitorService.Instance.FindVisitorByHash(
+            reversedHash,
+            reversedHarness.User,
+            reversedHarness.Provider,
+        );
+
+        expect(forwardVisitor?.FirstTouchAttributionObject).toEqual(reversedVisitor?.FirstTouchAttributionObject);
+        expect(forwardVisitor?.LastTouchAttributionObject).toEqual(reversedVisitor?.LastTouchAttributionObject);
+        expect(forwardVisitor?.FirstTouchAttributionObject?.UTMCampaign).toBe('first-touch');
+        expect(forwardVisitor?.LastTouchAttributionObject?.UTMCampaign).toBe('last-touch');
+        expect(new Date(forwardVisitor!.FirstSeenAt).toISOString()).toBe('2026-12-15T08:00:00.000Z');
+        expect(new Date(reversedVisitor!.FirstSeenAt).toISOString()).toBe('2026-12-15T08:00:00.000Z');
+        expect(new Date(forwardVisitor!.LastSeenAt).toISOString()).toBe('2026-12-15T10:00:00.000Z');
+        expect(new Date(reversedVisitor!.LastSeenAt).toISOString()).toBe('2026-12-15T10:00:00.000Z');
+    });
 });

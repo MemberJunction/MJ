@@ -52,6 +52,7 @@ import {
     type BotClassificationSignals,
 } from './BotEventClassifier.js';
 import {
+    ApplyVisitorTouchAttribution,
     CoreVisitorService,
     EvaluateVisitorConsent,
     HashVisitorKey,
@@ -1174,25 +1175,15 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         const attribution = event.IsMachineEvent ? null : buildAttributionFromEvent(event);
         if (attribution) {
             const eventDate = new Date(event.OccurredAt);
-            const existingLastMs = canonical.LastSeenAt instanceof Date
-                ? canonical.LastSeenAt.getTime()
-                : canonical.LastSeenAt
-                    ? Date.parse(String(canonical.LastSeenAt))
-                    : NaN;
-            if (!Number.isFinite(existingLastMs) || eventDate.getTime() > existingLastMs) {
-                canonical.LastSeenAt = eventDate;
-            }
-            if (!canonical.FirstTouchAttribution) {
-                canonical.FirstTouchAttribution = JSON.stringify(attribution);
-            }
-            canonical.LastTouchAttribution = JSON.stringify(attribution);
-            const canonicalSaved = await canonical.Save();
-            if (!canonicalSaved) {
-                LogError(
-                    `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
-                        canonical.LatestResult?.CompleteMessage ?? 'unknown error'
-                    }`,
-                );
+            if (ApplyVisitorTouchAttribution(canonical, attribution, eventDate)) {
+                const canonicalSaved = await canonical.Save();
+                if (!canonicalSaved) {
+                    LogError(
+                        `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
+                            canonical.LatestResult?.CompleteMessage ?? 'unknown error'
+                        }`,
+                    );
+                }
             }
         }
 
