@@ -19,11 +19,19 @@
  */
 
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { CanonGraphEngine, GraphEngine, type MJGraphConceptEntity } from '@memberjunction/core-entities';
+import {
+    CanonGraphEngine,
+    GraphEngine,
+    type CanonAsOfDateParseOptions,
+    type CanonClarifiedTermsMap,
+    type MJGraphConceptEntity,
+    type ParsedCanonAsOfDateResult,
+} from '@memberjunction/core-entities';
 import { CanonContextResolver } from './CanonContextResolver';
 import { FilterUsableCanonGraphs, ResolveCanonGraphScope } from './CanonQuestionTerms';
 import type {
     CanonAnswerability,
+    CanonAppliedClarifiedTerm,
     CanonContextBudget,
     CanonContextBudgetStats,
     CanonResolvedConceptItem,
@@ -77,6 +85,10 @@ export interface BuildSkipCanonContextInput {
     readonly IncludeProposed?: boolean;
     readonly IncludeSynonymsInPrompt?: boolean;
     readonly AsOfDate?: Date | string;
+    readonly AutoParseAsOfDate?: boolean;
+    readonly AsOfDateParseOptions?: CanonAsOfDateParseOptions;
+    readonly ClarifiedTerms?: CanonClarifiedTermsMap;
+    readonly StickyClarifiedTerms?: boolean;
     readonly AudienceReaders?: readonly UserInfo[];
     readonly Budget?: Partial<CanonContextBudget>;
     readonly AgentRunID?: string | null;
@@ -98,6 +110,10 @@ export interface SkipCanonContextPayload {
     readonly RenderedPromptNote: string;
     readonly BudgetStats: CanonContextBudgetStats;
     readonly Message: string;
+    /** Verified conversation-scoped clarifications applied on this turn (structured-only `PolicyHint`; never raw-injected into `RenderedPromptNote`). */
+    readonly AppliedClarifiedTerms?: readonly CanonAppliedClarifiedTerm[];
+    /** Deterministic time-intent parse metadata when `AutoParseAsOfDate: true` and `AsOfDate` was omitted. */
+    readonly ParsedAsOfDate?: ParsedCanonAsOfDateResult;
 }
 
 /** Maps a Canon concept status to Skip's explicit prompt status tag (Rule 2c exhaustive switch). */
@@ -218,7 +234,7 @@ export async function BuildSkipCanonContextPayload(
 ): Promise<SkipCanonContextPayload> {
     const scope = ResolveCanonGraphScope(input.GraphName ?? undefined, input.GraphNames ?? undefined);
     let explicitScopeDenied = false;
-    if (scope.Explicit && scope.Names.length > 0 && !input.Resolver) {
+    if (scope.Explicit && scope.Names.length > 0 && typeof provider?.EntityByName === 'function') {
         await GraphEngine.Instance.Config(false, contextUser, provider);
         const readable = await CanonGraphEngine.Instance.ResolveReadableActiveGraphs(scope.Names, contextUser, {
             AudienceReaders: input.AudienceReaders,
@@ -240,6 +256,10 @@ export async function BuildSkipCanonContextPayload(
         IncludeProposed: input.IncludeProposed === true,
         IncludeSynonymsInPrompt: input.IncludeSynonymsInPrompt,
         AsOfDate: input.AsOfDate,
+        AutoParseAsOfDate: input.AutoParseAsOfDate,
+        AsOfDateParseOptions: input.AsOfDateParseOptions,
+        ClarifiedTerms: input.ClarifiedTerms,
+        StickyClarifiedTerms: input.StickyClarifiedTerms,
         AudienceReaders: input.AudienceReaders,
         Budget: input.Budget,
         AgentRunID: input.AgentRunID ?? undefined,
@@ -299,6 +319,10 @@ export async function BuildSkipCanonContextPayload(
         NoMatchGuidance: noMatchGuidance,
         BudgetStats: resolved.BudgetStats,
         Message: message,
+        ...(resolved.AppliedClarifiedTerms && resolved.AppliedClarifiedTerms.length > 0
+            ? { AppliedClarifiedTerms: resolved.AppliedClarifiedTerms }
+            : {}),
+        ...(resolved.ParsedAsOfDate ? { ParsedAsOfDate: resolved.ParsedAsOfDate } : {}),
     };
 
     return {

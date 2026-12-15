@@ -19,6 +19,8 @@ import type {
 import type { IMetadataProvider, UserInfo, VisibilityOutcome } from '@memberjunction/core';
 import type {
     AgentConstraintConflict,
+    CanonAsOfDateParseOptions,
+    CanonClarifiedTermsMap,
     ConceptMatchKind,
     GraphNodeRef,
     GraphNodeView,
@@ -31,6 +33,7 @@ import type {
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
     MJScopedPromptPartEntity,
+    ParsedCanonAsOfDateResult,
 } from '@memberjunction/core-entities';
 import type { SearchResultItem } from '@memberjunction/search-engine';
 import type { AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
@@ -51,8 +54,8 @@ export interface CanonContextItemDetails extends MJAIAgentContextItemEntity_IAge
     VisibilityOutcome: VisibilityOutcome;
     /** Optional graph ID owning the concept (for Canon telemetry & Wave 7 scorecard). */
     GraphID?: string;
-    /** Optional origin route that contributed the item before deduplication. */
-    OriginRoute?: CanonConceptOriginRoute;
+    /** Optional origin route persisted in telemetry Details (entity-derived union; `'Clarified'` maps to `'Seed'` at serialization). */
+    OriginRoute?: MJAIAgentContextItemEntity_IAgentContextItemDetails['OriginRoute'];
     /** Distinguishes D34 counterfactual random-holdout withholdings from permission-based withholdings (Finding 597). */
     WithholdReason?: 'Permission' | 'Random Holdout';
     /** D34 counterfactual experiment arm recorded on every run where random holdout is enabled (Finding 1172). */
@@ -68,7 +71,21 @@ export interface CanonContextItemDetails extends MJAIAgentContextItemEntity_IAge
 }
 
 /** Which retrieval route surfaced a Canon concept before deduplication. */
-export type CanonConceptOriginRoute = 'Semantic' | 'Seed' | 'RAGGraphLane' | 'Subgraph';
+export type CanonConceptOriginRoute = 'Semantic' | 'Seed' | 'RAGGraphLane' | 'Subgraph' | 'Clarified';
+
+/**
+ * A verified conversation-scoped disambiguation entry that actually took effect during
+ * {@link CanonContextResolver.Resolve}. Returned structurally so hosts (Betty, Skip, etc.)
+ * can inspect `PolicyHint` without raw prompt injection; `ConceptName` is always the live
+ * FLS-projected concept name (never echoed from unverified client state).
+ */
+export interface CanonAppliedClarifiedTerm {
+    readonly Term: string;
+    readonly ConceptID: string;
+    readonly GraphID: string;
+    readonly ConceptName: string;
+    readonly PolicyHint: string | null;
+}
 
 /**
  * Single budget governing one {@link CanonContextResolver.Resolve} call (D9 / D10).
@@ -277,6 +294,27 @@ export interface CanonContextResolverParams {
     /** Point-in-time date for D16 effective-date filtering (default today). */
     AsOfDate?: Date | string;
     /**
+     * When `true` and `AsOfDate` is omitted, deterministically parse explicit time intent from
+     * `Question` via `ParseCanonAsOfDate` before D16 effective-date filtering (default `false`).
+     * Explicit `AsOfDate` always takes precedence.
+     */
+    AutoParseAsOfDate?: boolean;
+    /** Optional parser settings (`Now`, `FiscalYearStartMonth`, `RangeAnchor`) used when `AutoParseAsOfDate` is `true`. */
+    AsOfDateParseOptions?: CanonAsOfDateParseOptions;
+    /**
+     * Conversation-scoped disambiguation memory (`term -> chosen ConceptID + optional PolicyHint`).
+     * Unlike `Seeds` (U5 Rule 4), `ClarifiedTerms` does NOT skip semantic resolution for other terms
+     * in `Question`; each clarified `ConceptID` is re-verified per turn against `usableGraphIds`,
+     * `FilterNodesForUser`, FLS, `IncludeProposed`, and `AsOfDate`.
+     */
+    ClarifiedTerms?: CanonClarifiedTermsMap;
+    /**
+     * When `true`, verified entries in `ClarifiedTerms` remain active on follow-up turns even when
+     * the term is not repeated verbatim in `Question` (e.g., delta prompts like `"now break it down by region"`).
+     * Defaults to `false` (strictly term/clause-matched).
+     */
+    StickyClarifiedTerms?: boolean;
+    /**
      * D47 setting: retrieval and resolution ALWAYS use synonyms; this controls ONLY whether
      * synonyms are written into the prompt text (default `true` to match current behavior until
      * Wave 7 scorecard compares both modes).
@@ -420,6 +458,10 @@ export interface CanonContextResult {
     readonly RandomHoldoutDecisionClass?: string;
     /** Deterministic bucketing seed (AgentRunID, AgentSessionID, or per-call UUID) whenever D34 random holdout is enabled (Findings 597 & 1172). */
     readonly RandomHoldoutSeed?: string;
+    /** Verified `ClarifiedTerms` entries that survived visibility/budget checks on this turn (structured-only `PolicyHint`). */
+    readonly AppliedClarifiedTerms?: readonly CanonAppliedClarifiedTerm[];
+    /** Deterministic `AsOfDate` parse metadata populated when `AutoParseAsOfDate: true` and `AsOfDate` was omitted. */
+    readonly ParsedAsOfDate?: ParsedCanonAsOfDateResult;
 }
 
 /** Inputs for {@link CanonContextResolver.RecordCitedContextItems}. */
