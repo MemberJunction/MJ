@@ -255,27 +255,24 @@ describe('planShards — intra-package Vitest splitting', () => {
         const allNames = Object.keys(table.packages);
         const allCmds = new Map(allNames.map((p) => [p, 'vitest run']));
 
-        // Full-suite scope (~17,000s total → mean ~2,130s at 8 shards): ng-conversations (777s)
-        // and ai-agents (766s) are well below the mean shard weight, so they stay unsplit inside
-        // the concurrent block and every heavy Angular DOM suite lands on its own shard.
+        const workflow = readFileSync(join(SCRIPTS_DIR, '..', 'workflows', 'test.yml'), 'utf8');
+        const threshold = workflow.match(/plan-test-shards\.mjs\s+[^\n]*--split-above=(\d+)/);
+        expect(threshold).not.toBeNull();
+        const options = { ...table, splitThresholdSeconds: Number(threshold[1]), commands: allCmds };
+
         for (const shardCount of [6, 8]) {
-            const full = planShards(allNames, shardCount, {
-                ...table,
-                splitThresholdSeconds: 700,
-                commands: allCmds,
-            });
+            const full = planShards(allNames, shardCount, options);
             expect(full.every((s) => s.splitPackages === undefined)).toBe(true);
         }
 
-        // Small scoped PR touching ng-conversations: 780s >> mean (~105s across 8 shards), so
-        // it splits into 1/2 and 2/2 across idle shards.
-        const scoped = planShards(['@memberjunction/ng-conversations', '@memberjunction/ng-shared'], 8, {
-            ...table,
-            splitThresholdSeconds: 700,
-            commands: allCmds,
-        });
-        const splits = scoped.flatMap((s) => (s.splitPackages ? s.splitPackages.split(',') : [])).sort();
-        expect(splits).toEqual(['@memberjunction/ng-conversations:1/2', '@memberjunction/ng-conversations:2/2']);
+        // Exercise the checked-in workflow and timing table together. A single slow package
+        // should use two idle runners without also running the whole package via Turbo.
+        for (const name of ['@memberjunction/ng-conversations', '@memberjunction/server']) {
+            const scoped = planShards([name, '@memberjunction/ng-shared'], 8, options);
+            const splitShards = scoped.filter((s) => s.splitPackages);
+            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual([`${name}:1/2`, `${name}:2/2`]);
+            expect(allPackages(scoped)).toEqual(['@memberjunction/ng-shared']);
+        }
     });
 
     it('deals heavy whole suites out evenly instead of stacking them where weight alone would put them', () => {

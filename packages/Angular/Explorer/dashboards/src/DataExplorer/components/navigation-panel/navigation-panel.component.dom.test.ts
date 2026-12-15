@@ -200,4 +200,145 @@ describe('NavigationPanelComponent (DOM)', () => {
     fixture.detectChanges();
     expect(query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(true);
   });
+
+  describe('Rail application group tree collapse/expand', () => {
+    const makeEntity = (id: string, name: string): EntityInfo =>
+      ({
+        ID: id,
+        Name: name,
+        DisplayNameOrName: name,
+        SchemaName: 'dbo',
+        Icon: 'fa-solid fa-table',
+      }) as unknown as EntityInfo;
+
+    const makeGroup = (id: string, name: string, entities: EntityInfo[], isExpanded: boolean): AppEntityGroup => ({
+      applicationId: id,
+      applicationName: name,
+      applicationIcon: 'fa-solid fa-folder',
+      applicationColor: null,
+      entities,
+      isExpanded,
+    });
+
+    it('collapses and re-expands a pre-expanded group when parent controls state via AppGroupToggled', () => {
+      const accounts = makeEntity('e0000000-0000-4000-8000-000000000001', 'Accounts');
+      const crmGroup = makeGroup('a0000000-0000-4000-8000-000000000001', 'CRM', [accounts], true);
+
+      const fixture = render({
+        ShowWorkspaceNav: true,
+        entities: [accounts],
+        appEntityGroups: [crmGroup],
+        RailMode: 'apps',
+      });
+
+      // Simulate parent DataExplorerDashboardComponent.ToggleAppGroup binding
+      const emittedIds: string[] = [];
+      const sub = fixture.componentInstance.AppGroupToggled.subscribe((groupId: string) => {
+        emittedIds.push(groupId);
+        if (crmGroup.applicationId === groupId) {
+          crmGroup.isExpanded = !crmGroup.isExpanded;
+        }
+      });
+
+      try {
+        // Initially expanded: child entity list is visible
+        expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(true);
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(1);
+
+        // Click 1: collapses the pre-expanded group (previously stayed stuck open due to phase-lock)
+        (query(fixture, '.nav-app-group-header') as HTMLElement).click();
+        fixture.detectChanges();
+        expect(emittedIds).toEqual([crmGroup.applicationId]);
+        expect(crmGroup.isExpanded).toBe(false);
+        expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(false);
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(0);
+
+        // Click 2: re-expands the group
+        (query(fixture, '.nav-app-group-header') as HTMLElement).click();
+        fixture.detectChanges();
+        expect(emittedIds).toEqual([crmGroup.applicationId, crmGroup.applicationId]);
+        expect(crmGroup.isExpanded).toBe(true);
+        expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(true);
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(1);
+      } finally {
+        sub.unsubscribe();
+      }
+    });
+
+    it('collapses and re-expands a pre-expanded group in standalone mode without an AppGroupToggled listener', () => {
+      const accounts = makeEntity('e0000000-0000-4000-8000-000000000001', 'Accounts');
+      const crmGroup = makeGroup('a0000000-0000-4000-8000-000000000001', 'CRM', [accounts], true);
+
+      const fixture = render({
+        ShowWorkspaceNav: true,
+        entities: [accounts],
+        appEntityGroups: [crmGroup],
+        RailMode: 'apps',
+      });
+
+      expect(fixture.componentInstance.AppGroupToggled.observed).toBe(false);
+      expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(true);
+      expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(1);
+
+      // Click 1: collapses locally
+      (query(fixture, '.nav-app-group-header') as HTMLElement).click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(false);
+      expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(0);
+
+      // Click 2: re-expands locally
+      (query(fixture, '.nav-app-group-header') as HTMLElement).click();
+      fixture.detectChanges();
+      expect(fixture.componentInstance.IsRailAppGroupExpanded(crmGroup)).toBe(true);
+      expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(1);
+    });
+
+    it('ToggleAllRailAppGroups collapses when 1 of 3 groups is expanded, then expands all 3 on next click', () => {
+      const e1 = makeEntity('e0000000-0000-4000-8000-000000000001', 'Accounts');
+      const e2 = makeEntity('e0000000-0000-4000-8000-000000000002', 'Invoices');
+      const e3 = makeEntity('e0000000-0000-4000-8000-000000000003', 'Users');
+      const groups: AppEntityGroup[] = [
+        makeGroup('a0000000-0000-4000-8000-000000000001', 'CRM', [e1], true),
+        makeGroup('a0000000-0000-4000-8000-000000000002', 'Finance', [e2], false),
+        makeGroup('a0000000-0000-4000-8000-000000000003', 'Admin', [e3], false),
+      ];
+
+      const fixture = render({
+        ShowWorkspaceNav: true,
+        entities: [e1, e2, e3],
+        appEntityGroups: groups,
+        RailMode: 'apps',
+      });
+
+      const sub = fixture.componentInstance.AppGroupToggled.subscribe((groupId: string) => {
+        const match = groups.find((g) => g.applicationId === groupId);
+        if (match) {
+          match.isExpanded = !match.isExpanded;
+        }
+      });
+
+      try {
+        const toggleAllBtn = query(fixture, '.rail-mode-row button[mjButton]') as HTMLButtonElement;
+        expect(toggleAllBtn).not.toBeNull();
+        expect(toggleAllBtn.getAttribute('aria-label')).toBe('Collapse all applications');
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(1);
+
+        // First click: collapses the single open group -> 0 expanded
+        toggleAllBtn.click();
+        fixture.detectChanges();
+        expect(groups.map((g) => g.isExpanded)).toEqual([false, false, false]);
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(0);
+        expect(toggleAllBtn.getAttribute('aria-label')).toBe('Expand all applications');
+
+        // Second click: expands all 3 groups -> 3 expanded
+        toggleAllBtn.click();
+        fixture.detectChanges();
+        expect(groups.map((g) => g.isExpanded)).toEqual([true, true, true]);
+        expect(queryAll(fixture, '.nav-app-group-entities').length).toBe(3);
+        expect(toggleAllBtn.getAttribute('aria-label')).toBe('Collapse all applications');
+      } finally {
+        sub.unsubscribe();
+      }
+    });
+  });
 });

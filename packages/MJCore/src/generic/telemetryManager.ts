@@ -67,7 +67,8 @@ export type TelemetryCategory =
     | 'AI'
     | 'Cache'
     | 'Coalesce'
-    | 'Custom';
+    | 'Custom'
+    | 'Integration';
 
 /**
  * Severity levels for telemetry insights
@@ -367,6 +368,7 @@ export interface TelemetryCategoryParamsMap {
     Coalesce: TelemetryCoalesceParams;
     Network: TelemetryNetworkParams;
     Custom: TelemetryCustomParams;
+    Integration: TelemetryCustomParams;
 }
 
 // ============================================================================
@@ -2285,7 +2287,8 @@ export class TelemetryManager extends BaseSingleton<TelemetryManager> {
             AI: { events: 0, totalMs: 0 },
             Cache: { events: 0, totalMs: 0 },
             Coalesce: { events: 0, totalMs: 0 },
-            Custom: { events: 0, totalMs: 0 }
+            Custom: { events: 0, totalMs: 0 },
+            Integration: { events: 0, totalMs: 0 }
         };
 
         for (const event of this._events) {

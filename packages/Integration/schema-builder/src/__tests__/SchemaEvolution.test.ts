@@ -41,6 +41,7 @@ function MakeExistingTable(columns: Array<{ Name: string; SqlType: string; IsNul
     // EnsureStandardColumns is a no-op for these source-diff tests; tests for the backfill behavior
     // pass an existing table that omits them on purpose.
     const standard = [
+        { Name: '__mj_integration_InstanceCode', SqlType: 'NVARCHAR(50)', IsNullable: true },
         { Name: '__mj_integration_SyncStatus', SqlType: 'NVARCHAR(50)', IsNullable: false },
         { Name: '__mj_integration_LastSyncedAt', SqlType: 'DATETIMEOFFSET', IsNullable: true },
         { Name: '__mj_integration_LastSyncedSnapshot', SqlType: 'NVARCHAR(MAX)', IsNullable: true },
