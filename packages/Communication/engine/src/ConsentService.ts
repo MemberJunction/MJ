@@ -1087,6 +1087,8 @@ export async function SyncExternalConsent(
   if (event.State === 'Pending') {
     pref.OptInMethod = 'Double';
     pref.ConfirmedAt = null;
+    // Only InitiateDoubleOptIn mints an active MJ confirmation token; never reactivate a prior token.
+    pref.ConfirmationToken = null;
   } else {
     pref.OptInMethod = event.OptInMethod ?? (event.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
     pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? consentAt : null;
@@ -1365,6 +1367,8 @@ async function applyBulkImportEntry(
   pref.OptInMethod = effectiveOptInMethod;
   if (item.State === 'Pending') {
     pref.ConfirmedAt = null;
+    // Only InitiateDoubleOptIn mints an active MJ confirmation token; never reactivate a prior token.
+    pref.ConfirmationToken = null;
   } else {
     pref.ConfirmedAt = confirmedAt;
     pref.ConfirmationToken = null;

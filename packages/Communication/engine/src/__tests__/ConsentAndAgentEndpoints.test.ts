@@ -17,7 +17,7 @@ import {
 } from './helpers/CommsDispatchHarness';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
-import { BulkImportConsent, RecordPublicConsent, SyncExternalConsent } from '../ConsentService';
+import { BulkImportConsent, InitiateDoubleOptIn, RecordPublicConsent, SyncExternalConsent } from '../ConsentService';
 
 describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)', () => {
   let db: FakeCommsDb;
@@ -939,6 +939,72 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(clearedRow?.State).toBe('Pending');
       expect(clearedRow?.OptInMethod).toBe('Double');
       expect(clearedRow?.ConfirmedAt).toBeNull();
+    });
+
+    it('clears an existing ConfirmationToken when SyncExternalConsent or BulkImportConsent transitions a previously token-bearing row back to Pending', async () => {
+      // 1. Initiate DOI and simulate POST /comms/confirm/:token (Opted In while retaining ConfirmationToken)
+      const doi1 = await InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-token-replay-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: new Date('2026-10-01T00:00:00Z'),
+        },
+        users.CallerUser,
+      );
+      expect(doi1.ConfirmationToken).toBeTruthy();
+      const stored1 = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'rec-token-replay-1')!;
+      const entity1 = await db.Provider.GetEntityObject('MJ: Communication Principal Preferences', users.CallerUser);
+      Object.assign(entity1, stored1, { State: 'Opted In', ConfirmedAt: new Date('2026-10-01T01:00:00Z') });
+      await entity1.Save();
+
+      // 2. External system resets the principal to Pending -> old ConfirmationToken MUST NOT remain active
+      const syncPending = await SyncExternalConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-token-replay-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Pending',
+          ConsentAt: new Date('2026-12-01T00:00:00Z'),
+          Source: 'Signup Form',
+          OriginBridgeKey: 'crm-bridge',
+        },
+        users.CallerUser,
+      );
+      expect(syncPending.Success).toBe(true);
+      const afterSync = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'rec-token-replay-1');
+      expect(afterSync?.State).toBe('Pending');
+      expect(afterSync?.ConfirmationToken).toBeNull();
+
+      // 3. Same invariant for BulkImportConsent transitioning an existing token-bearing row to Pending
+      const doi2 = await InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-token-replay-2' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: new Date('2026-10-01T00:00:00Z'),
+        },
+        users.CallerUser,
+      );
+      expect(doi2.ConfirmationToken).toBeTruthy();
+      const bulkPending = await BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-token-replay-2' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Pending',
+              ConsentAt: new Date('2026-12-02T00:00:00Z'),
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+      expect(bulkPending.Success).toBe(true);
+      const afterBulk = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === 'rec-token-replay-2');
+      expect(afterBulk?.State).toBe('Pending');
+      expect(afterBulk?.ConfirmationToken).toBeNull();
     });
   });
 
