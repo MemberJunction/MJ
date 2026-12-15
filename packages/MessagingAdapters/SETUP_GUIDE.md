@@ -268,7 +268,7 @@ Watch for: `Slack Socket Mode connected`
 2. Copy the **Microsoft App ID**
 3. Click **Manage Password** → **New client secret**
 4. Copy the secret value — this is `MICROSOFT_APP_PASSWORD`
-5. Note the **Tenant ID** if using Single Tenant
+5. Copy your Entra ID **Tenant ID** (`MICROSOFT_APP_TENANT_ID`) — required for Teams tenant verification (for Multi-Tenant registrations, configure `AllowedTenantIDs` with the trusted Entra tenant IDs)
 
 ### Step 3: Configure the Messaging Endpoint
 
@@ -345,7 +345,7 @@ Add environment variables:
 ```bash
 MICROSOFT_APP_ID=your-app-id-guid
 MICROSOFT_APP_PASSWORD=your-client-secret
-MICROSOFT_APP_TENANT_ID=your-tenant-id  # Only for Single Tenant
+MICROSOFT_APP_TENANT_ID=your-tenant-id  # Required for Teams tenant verification (or configure AllowedTenantIDs)
 ```
 
 Add to `mj.config.cjs`:
@@ -441,7 +441,7 @@ module.exports = {
 | `SLACK_APP_TOKEN` | Slack (Socket) | App-Level Token (`xapp-...`) for Socket Mode |
 | `MICROSOFT_APP_ID` | Teams | Azure Bot Service App ID |
 | `MICROSOFT_APP_PASSWORD` | Teams | Azure Bot Service client secret |
-| `MICROSOFT_APP_TENANT_ID` | Teams (Single Tenant) | Azure AD Tenant ID |
+| `MICROSOFT_APP_TENANT_ID` | Teams | Trusted Entra ID (Azure AD) Tenant ID — required unless `AllowedTenantIDs` is set in `Settings` (Teams messages are refused without a configured tenant) |
 | `MJ_BOT_DEFAULT_AGENT_NAME` | Both | Default agent name (e.g., "Sage") |
 | `MJ_BOT_CONTEXT_USER_EMAIL` | Both | Fallback MJ user email for agent execution |
 | `MJ_EXPLORER_BASE_URL` | Both (optional) | MJ Explorer URL for deep-link buttons |
@@ -459,6 +459,8 @@ module.exports = {
 | `AppToken` | `string` | — | Slack App-Level Token for Socket Mode (`xapp-...`) |
 | `ConnectionMode` | `'http' \| 'socket'` | `'http'` | Slack connection mode |
 | `MaxThreadMessages` | `number` | `50` | Max thread messages fetched for conversation context |
+| `AllowFallbackUser` | `boolean` | `false` | When `true`, senders with no matching active MJ user run as `ContextUserEmail` instead of being refused |
+| `AllowedAgentIDs` | `string[]` | — | Optional allow-list of MJ Agent IDs this adapter instance may route to |
 | `ShowTypingIndicator` | `boolean` | `true` | Show typing/thinking indicator while processing |
 | `DisableDelegation` | `boolean` | `false` | Turn off delegation detection. Set it on a bot pinned to ONE agent: delegation is detected from the reply text, so an agent describing its own routing role ("I can route you to ... Betty") otherwise triggers a real handoff |
 | `StreamingUpdateIntervalMs` | `number` | `1000` | Min interval between streaming message updates (ms) |
@@ -466,7 +468,8 @@ module.exports = {
 | `SlashCommands` | `Record<string, string>` | — | Slash command → agent name mapping (Slack only) |
 | `MicrosoftAppId` | `string` | — | Azure Bot Service App ID (Teams only) |
 | `MicrosoftAppPassword` | `string` | — | Azure Bot Service client secret (Teams only) |
-| `MicrosoftAppTenantId` | `string` | — | Azure AD Tenant ID for Single Tenant (Teams only) |
+| `MicrosoftAppTenantId` | `string` | — | Trusted Entra ID Tenant ID (Teams only; required unless `AllowedTenantIDs` is set — Teams messages are refused without a configured tenant) |
+| `AllowedTenantIDs` | `string[]` | — | Allow-list of trusted Entra ID Tenant IDs for Multi-Tenant Teams bots (merged with `MicrosoftAppTenantId`) |
 | `MicrosoftAppType` | `string` | auto | `'SingleTenant'`, `'MultiTenant'`, or `'UserAssignedMsi'` |
 
 ---
@@ -509,15 +512,21 @@ The adapter uses a 4-pass matching strategy:
 
 In thread replies, the adapter remembers which agent was originally invoked (thread affinity) — no need to @mention again for follow-ups.
 
-### User Identity Mapping
+### User Identity Mapping & Agent Permissions
 
-Platform users are mapped to MJ users by email:
-1. Extract email from platform message (Teams provides it directly)
-2. For Slack: call `users.info` API to get email (`users:read.email` scope)
-3. Look up email in MJ `UserCache` (case-insensitive)
-4. Fall back to `ContextUserEmail` service account if no match
+Platform users are mapped to active MJ users by email:
+1. **Teams tenant verification:** On `msteams` channels, the adapter checks the activity's Entra ID tenant (`activity.conversation.tenantId` / `channelData.tenant.id`) — and `member.tenantId` returned by `TeamsInfo.getMember` — against `MicrosoftAppTenantId` (or `MICROSOFT_APP_TENANT_ID`) and optional `AllowedTenantIDs`. Activities from other tenants, or any Teams activity when no tenant is configured, are refused before email mapping.
+2. Extract email from the incoming platform message (`activity.from.email` on tenant-verified Teams activities when present)
+3. Look up email via the platform API if omitted:
+   - **Slack:** `users.info` (`users:read.email` scope)
+   - **Teams:** `TeamsInfo.getMember(turnContext, userId)` using the Bot Framework token (no Microsoft Graph permission required)
+4. Match the email against active users in MJ `UserCache.Instance` (case-insensitive)
+5. If no active MJ user matches, the message is refused with a short explanation. Set `AllowFallbackUser: true` in `Settings` only for intentionally open dev/demo or public bots; those senders then run as `ContextUserEmail`.
 
-This gives proper per-user permission scoping without a separate auth flow.
+Agent routing applies MJ's agent permission model on every `@mention`, thread follow-up, slash command, form submission, and handoff:
+- **Discoverability:** Sub-agents and child agents (`ParentID`) cannot be invoked directly.
+- **Per-user permissions:** Every target agent (including thread affinity and `DefaultAgentName`) is checked against `MJ: AI Agent Permissions` (`CanView` and `CanRun`). Help notes and refusals name only agents the user can view.
+- **Per-app allow-list (`AllowedAgentIDs`):** Optionally set `AllowedAgentIDs: ['<agent-uuid>', ...]` in `Settings` to restrict a bot instance to a fixed set of agents.
 
 ### Agent Delegation
 
@@ -552,7 +561,7 @@ When `ExplorerBaseURL` is configured, responses include a "View in MJ Explorer" 
 ### Teams: "Sorry, an error occurred"
 
 - Verify `MICROSOFT_APP_ID` and `MICROSOFT_APP_PASSWORD` are correct
-- Check Azure Bot Service → **Test in Web Chat** to test without Teams
+- Check Azure Bot Service → **Test in Web Chat** to test without Teams (Web Chat does not provide a verified Entra email, so Web Chat senders are refused unless `AllowFallbackUser: true` is enabled for dev/test)
 - Verify messaging endpoint URL matches your `RootPath`
 
 ### Agent not found

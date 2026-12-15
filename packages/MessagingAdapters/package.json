@@ -20,6 +20,7 @@
     "@memberjunction/ai": "6.1.12",
     "@memberjunction/ai-agents": "6.1.12",
     "@memberjunction/ai-core-plus": "6.1.12",
+    "@memberjunction/ai-engine-base": "6.1.12",
     "@memberjunction/core": "6.1.12",
     "@memberjunction/core-entities": "6.1.12",
     "@memberjunction/global": "6.1.12",
