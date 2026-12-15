@@ -2427,20 +2427,39 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     });
 
     // Emulate the real provider: Delete() returns false when a concurrent merge already removed the row or delete is denied.
+    const patchVisitorDeleteFail = (row: MJSplitTestAssignmentEntity): void => {
+      if (typeof row?.SubjectKey === 'string' && row.SubjectKey.startsWith('v:') && typeof row.Delete === 'function') {
+        row.Delete = async () => false;
+      }
+    };
     const failVisitorDelete = <R extends { Results: unknown[] }>(res: R): R => {
       for (const row of res.Results as MJSplitTestAssignmentEntity[]) {
-        if (typeof row?.SubjectKey === 'string' && row.SubjectKey.startsWith('v:') && typeof row.Delete === 'function') {
-          row.Delete = async () => false;
-        }
+        patchVisitorDeleteFail(row);
       }
       return res;
     };
     const origRunView = provider.RunView.bind(provider);
     const origRunViews = provider.RunViews.bind(provider);
+    const origGetEntity = provider.GetEntityObject.bind(provider);
     provider.RunView = (async (...args: Parameters<typeof origRunView>) =>
       failVisitorDelete(await origRunView(...args))) as typeof provider.RunView;
     provider.RunViews = (async (...args: Parameters<typeof origRunViews>) =>
       (await origRunViews(...args)).map(failVisitorDelete)) as typeof provider.RunViews;
+    provider.GetEntityObject = (async (...args: Parameters<typeof origGetEntity>) => {
+      const entity = await origGetEntity(...args);
+      if (args[0] === 'MJ: Split Test Assignments') {
+        const assignmentEntity = entity as MJSplitTestAssignmentEntity;
+        const origLoad = assignmentEntity.Load.bind(assignmentEntity);
+        assignmentEntity.Load = async (...loadArgs: Parameters<typeof origLoad>) => {
+          const loaded = await origLoad(...loadArgs);
+          if (loaded) {
+            patchVisitorDeleteFail(assignmentEntity);
+          }
+          return loaded;
+        };
+      }
+      return entity;
+    }) as typeof provider.GetEntityObject;
 
     const input = {
       SplitTestID: created.SplitTestID,
@@ -3086,5 +3105,141 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     expect(v4Returning.WasExisting).toBe(true);
     expect(v4Returning.VariantID).toBe(variantBId);
     expect(provider.GetTableRows('MJ: Split Test Assignments')).toHaveLength(countBeforeV4Return);
+  });
+
+  it('transfers same-variant visitor exposures when Delete() resets the entity like real BaseEntity', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const now = new Date('2026-12-14T10:00:00.000Z');
+    const earlier = new Date('2026-12-14T09:00:00.000Z');
+    const later = new Date('2026-12-14T11:00:00.000Z');
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: now };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Merge Reset',
+        Slug: 'merge-reset',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+    const controlId = created.VariantIDsByKey['control'];
+    const visitorId = '88000009-0000-0000-0000-000000000001';
+    const principalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:c1`;
+    const base = {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      PromotedFromVisitorID: null,
+      AssignedAt: now,
+    };
+    provider.InsertRow('MJ: Split Test Assignments', {
+      ...base,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: 'c1',
+      VisitorID: null,
+      SubjectKey: principalKey,
+      AssignmentSource: 'Audience Partition',
+      FirstExposedAt: now,
+      LastExposedAt: now,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      ...base,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: visitorId,
+      SubjectKey: `v:${visitorId}`,
+      AssignmentSource: 'Hash',
+      FirstExposedAt: earlier,
+      LastExposedAt: later,
+      ExposureCount: 2,
+    });
+
+    // Emulate real BaseEntity.Delete(): a successful delete calls NewRecord(), wiping field state
+    // on entities returned by RunView/RunViews AND GetEntityObject+Load.
+    const patchDeleteReset = (row: MJSplitTestAssignmentEntity): void => {
+      if (typeof row?.SubjectKey === 'string' && row.SubjectKey.startsWith('v:') && typeof row.Delete === 'function') {
+        const orig = row.Delete.bind(row);
+        row.Delete = async () => {
+          const ok = await orig();
+          if (ok) {
+            Object.assign(row, {
+              ID: '',
+              SplitTestVariantID: null,
+              ExposureCount: 0,
+              FirstExposedAt: null,
+              LastExposedAt: null,
+            });
+          }
+          return ok;
+        };
+      }
+    };
+    const emulateReset = <R extends { Results: unknown[] }>(res: R): R => {
+      for (const row of res.Results as MJSplitTestAssignmentEntity[]) {
+        patchDeleteReset(row);
+      }
+      return res;
+    };
+    const origRunView = provider.RunView.bind(provider);
+    const origRunViews = provider.RunViews.bind(provider);
+    const origGetEntity = provider.GetEntityObject.bind(provider);
+    provider.RunView = (async (...a: Parameters<typeof origRunView>) =>
+      emulateReset(await origRunView(...a))) as typeof provider.RunView;
+    provider.RunViews = (async (...a: Parameters<typeof origRunViews>) =>
+      (await origRunViews(...a)).map(emulateReset)) as typeof provider.RunViews;
+    provider.GetEntityObject = (async (...a: Parameters<typeof origGetEntity>) => {
+      const entity = await origGetEntity(...a);
+      if (a[0] === 'MJ: Split Test Assignments') {
+        const assignmentEntity = entity as MJSplitTestAssignmentEntity;
+        const origLoad = assignmentEntity.Load.bind(assignmentEntity);
+        assignmentEntity.Load = async (...loadArgs: Parameters<typeof origLoad>) => {
+          const loaded = await origLoad(...loadArgs);
+          if (loaded) {
+            patchDeleteReset(assignmentEntity);
+          }
+          return loaded;
+        };
+      }
+      return entity;
+    }) as typeof provider.GetEntityObject;
+
+    // Also verify fresh in-transaction reload picks up a concurrent visitor exposure recorded right before the tx starts.
+    const origBeginTx = provider.BeginEntityTransaction.bind(provider);
+    let bumpVisitorOnce = true;
+    provider.BeginEntityTransaction = async () => {
+      if (bumpVisitorOnce) {
+        bumpVisitorOnce = false;
+        const vRow = provider
+          .GetTableRows('MJ: Split Test Assignments')
+          .find((r) => r['SubjectKey'] === `v:${visitorId}`);
+        if (vRow) {
+          vRow['ExposureCount'] = Number(vRow['ExposureCount'] ?? 0) + 1;
+        }
+      }
+      return origBeginTx();
+    };
+
+    const res = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Principal', EntityID: TEST_ENTITY_IDS.Contacts, RecordID: 'c1' },
+        AnonymousVisitorID: visitorId,
+      },
+      opts,
+    );
+    expect(res.WasPromoted).toBe(true);
+    const rows = provider.GetTableRows('MJ: Split Test Assignments');
+    expect(rows.filter((r) => r['SubjectKey'] === `v:${visitorId}`)).toHaveLength(0);
+    const principalRow = rows.find((r) => r['SubjectKey'] === principalKey);
+    // Principal started at 1, visitor started at 2 + 1 concurrent exposure before tx = 4 total exposures preserved.
+    expect(Number(principalRow?.['ExposureCount'])).toBe(4);
+    expect(principalRow?.['FirstExposedAt']).toEqual(earlier);
+    expect(principalRow?.['LastExposedAt']).toEqual(later);
+    expect(principalRow?.['PromotedFromVisitorID']).toBe(visitorId);
   });
 });
