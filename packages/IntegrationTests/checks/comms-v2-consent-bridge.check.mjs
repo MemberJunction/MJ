@@ -600,9 +600,16 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
     const assertions = [];
     const record = (name) => assertions.push(name);
     const createdRecords = [];
+    const trackedKeys = new Set();
     const track = (entityName, id) => {
-        if (id) createdRecords.push({ entityName, id });
+        if (!id) return;
+        const key = `${entityName}::${String(id).toLowerCase()}`;
+        if (trackedKeys.has(key)) return;
+        trackedKeys.add(key);
+        createdRecords.push({ entityName, id: String(id) });
     };
+    let createdPrefId = null;
+    let createdManagedSuppListId = null;
 
     try {
         SetProvider(provider);
@@ -760,6 +767,7 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
         pref.Status = 'Active';
         pref.CommunicationSenderID = null;
         assert.equal(await pref.Save(), true, pref.LatestResult?.CompleteMessage);
+        createdPrefId = pref.ID;
         track('MJ: Communication Preferences', pref.ID);
 
         const doiPrincipalId = randomUUID();
@@ -887,6 +895,7 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
         managedSuppList.AutoSync = true;
         managedSuppList.Status = 'Active';
         assert.equal(await managedSuppList.Save(), true, managedSuppList.LatestResult?.CompleteMessage);
+        createdManagedSuppListId = managedSuppList.ID;
         track('MJ: Communication Suppression Lists', managedSuppList.ID);
 
         const manualBlock = await provider.GetEntityObject('MJ: Communication Suppressions', systemUser);
@@ -1095,19 +1104,132 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
                 UserCache.Instance?.Users?.find((u) => u.IsActive && u.Type?.trim().toLowerCase() === 'owner') ??
                 UserCache.Instance?.Users?.find((u) => u.IsActive) ??
                 provider.CurrentUser;
-            // Delete Communication Logs before Runs/Endpoints so FKs release cleanly.
-            const logsFirst = [
-                ...createdRecords.filter((r) => r.entityName === 'MJ: Communication Logs').reverse(),
-                ...createdRecords.filter((r) => r.entityName !== 'MJ: Communication Logs').reverse(),
+            const cleanupRv = RunView.FromMetadataProvider(provider);
+
+            // Discover any child PrincipalPreferences and list-owned Suppressions created by service calls
+            const principalPrefIds = new Set(
+                createdRecords
+                    .filter((r) => r.entityName === 'MJ: Communication Principal Preferences')
+                    .map((r) => r.id),
+            );
+            if (createdPrefId) {
+                const prefRows = await cleanupRv.RunView(
+                    {
+                        EntityName: 'MJ: Communication Principal Preferences',
+                        ExtraFilter: `CommunicationPreferenceID='${EscapeSQLString(createdPrefId)}'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    cleanupUser,
+                );
+                for (const row of prefRows.Results ?? []) {
+                    if (row.ID) {
+                        principalPrefIds.add(String(row.ID));
+                        track('MJ: Communication Principal Preferences', row.ID);
+                    }
+                }
+            }
+
+            const suppressionIds = new Set(
+                createdRecords
+                    .filter((r) => r.entityName === 'MJ: Communication Suppressions')
+                    .map((r) => r.id),
+            );
+            if (createdManagedSuppListId) {
+                const suppRows = await cleanupRv.RunView(
+                    {
+                        EntityName: 'MJ: Communication Suppressions',
+                        ExtraFilter: `CommunicationSuppressionListID='${EscapeSQLString(createdManagedSuppListId)}'`,
+                        Fields: ['ID'],
+                        ResultType: 'simple',
+                        BypassCache: true,
+                    },
+                    cleanupUser,
+                );
+                for (const row of suppRows.Results ?? []) {
+                    if (row.ID) {
+                        suppressionIds.add(String(row.ID));
+                        track('MJ: Communication Suppressions', row.ID);
+                    }
+                }
+            }
+
+            // Erase append-only CommunicationConsentAuditLog rows via the sanctioned erase session key
+            if (!providerOverride && typeof provider.ExecuteSQL === 'function' && (principalPrefIds.size > 0 || suppressionIds.size > 0)) {
+                const schema = (process.env.MJ_CORE_SCHEMA ?? '__mj').trim() || '__mj';
+                const predicates = [];
+                if (principalPrefIds.size > 0) {
+                    const list = Array.from(principalPrefIds).map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                    predicates.push(platform === 'postgresql'
+                        ? `"CommunicationPrincipalPreferenceID" IN (${list})`
+                        : `CommunicationPrincipalPreferenceID IN (${list})`);
+                }
+                if (suppressionIds.size > 0) {
+                    const list = Array.from(suppressionIds).map((id) => `'${EscapeSQLString(id)}'`).join(',');
+                    predicates.push(platform === 'postgresql'
+                        ? `"CommunicationSuppressionID" IN (${list})`
+                        : `CommunicationSuppressionID IN (${list})`);
+                }
+                const whereSql = predicates.join(' OR ');
+                try {
+                    if (platform === 'postgresql') {
+                        await provider.ExecuteSQL(
+                            `DO $$
+                             BEGIN
+                               PERFORM set_config('mj.comms_audit_erase', '1', true);
+                               DELETE FROM "${schema}"."CommunicationConsentAuditLog" WHERE ${whereSql};
+                             END $$;`,
+                            undefined,
+                            { isMutation: true, description: 'comms-v2-consent-bridge: erase consent audit log fixtures on PG' },
+                            cleanupUser,
+                        );
+                    } else {
+                        await provider.ExecuteSQL(
+                            `EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1;
+                             BEGIN TRY
+                               DELETE FROM [${schema}].[CommunicationConsentAuditLog] WHERE ${whereSql};
+                             END TRY
+                             BEGIN CATCH
+                               EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;
+                               THROW;
+                             END CATCH;
+                             EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL;`,
+                            undefined,
+                            { isMutation: true, description: 'comms-v2-consent-bridge: erase consent audit log fixtures on SQL Server' },
+                            cleanupUser,
+                        );
+                    }
+                } catch {
+                    // best-effort audit cleanup
+                }
+            }
+
+            // Delete in strict FK-safe child-before-parent order
+            const deleteOrder = [
+                'MJ: Communication Logs',
+                'MJ: Communication Runs',
+                'MJ: Communication Suppressions',
+                'MJ: Communication Suppression Lists',
+                'MJ: Communication Principal Preferences',
+                'MJ: Communication Preferences',
+                'MJ: Communication Endpoints',
+                'MJ: List Details',
+                'MJ: Lists',
             ];
-            for (const rec of logsFirst) {
+            const orderRank = (name) => {
+                const idx = deleteOrder.indexOf(name);
+                return idx === -1 ? deleteOrder.length : idx;
+            };
+            const orderedRecords = [...createdRecords].sort((a, b) => orderRank(a.entityName) - orderRank(b.entityName));
+            for (const rec of orderedRecords) {
                 try {
                     const ent = await provider.GetEntityObject(rec.entityName, cleanupUser);
                     if (await ent.Load(rec.id)) {
                         await ent.Delete();
                     }
                 } catch {
-                    // best-effort cleanup (append-only audit rows keep referenced parents protected)
+                    // best-effort cleanup
                 }
             }
         } catch {
