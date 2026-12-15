@@ -3697,16 +3697,41 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     let recommendedWinnerId: string | null = splitTest.WinnerVariantID ?? null;
     if (!recommendedWinnerId && hasReachedMinSample && splitTest.Status !== 'Killed') {
       const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-      const winner = activePrimaryVariants.find(
-        (v) => v.BayesianProbBeatBest != null && v.BayesianProbBeatBest >= threshold,
-      );
-      recommendedWinnerId = winner?.VariantID ?? null;
+      recommendedWinnerId = this.selectBestWinningVariantId(activePrimaryVariants, threshold);
     }
 
     return {
       HasReachedMinSampleSize: hasReachedMinSample,
       RecommendedWinnerVariantID: recommendedWinnerId,
     };
+  }
+
+  private selectBestWinningVariantId(
+    candidates: ReadonlyArray<{ VariantID: string; BayesianProbBeatBest: number | null }>,
+    threshold: number,
+  ): string | null {
+    let bestVariantId: string | null = null;
+    let bestProb = Number.NEGATIVE_INFINITY;
+    let isExactTie = false;
+
+    for (const candidate of candidates) {
+      const prob = candidate.BayesianProbBeatBest;
+      if (prob == null || !Number.isFinite(prob)) {
+        continue;
+      }
+      if (prob > bestProb) {
+        bestProb = prob;
+        bestVariantId = candidate.VariantID;
+        isExactTie = false;
+      } else if (prob === bestProb) {
+        isExactTie = true;
+      }
+    }
+
+    if (bestVariantId === null || isExactTie || bestProb < threshold) {
+      return null;
+    }
+    return bestVariantId;
   }
 
   private async loadHumanCommsActivities(
@@ -4734,22 +4759,27 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestEntity> {
     const threshold = splitTest.ConfidenceThreshold ?? DEFAULT_CONFIDENCE_THRESHOLD;
-    for (const variant of activeVariants) {
-      const snap = primaryGoalStats.get(variant.ID.toLowerCase());
-      if (snap && snap.BayesianProbBeatBest != null && snap.BayesianProbBeatBest >= threshold) {
-        // Reload immediately before promotion so concurrent status changes are never overwritten.
-        const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
-        if (freshTest.Status !== 'Running') {
-          return freshTest;
-        }
-        freshTest.WinnerVariantID = variant.ID;
-        freshTest.Status = 'Promoted';
-        freshTest.EndedAt = now;
-        await this.saveEntityOrThrow(freshTest, 'MJ: Split Tests');
-        return freshTest;
-      }
+    const winnerVariantId = this.selectBestWinningVariantId(
+      activeVariants.map((variant) => ({
+        VariantID: variant.ID,
+        BayesianProbBeatBest: primaryGoalStats.get(variant.ID.toLowerCase())?.BayesianProbBeatBest ?? null,
+      })),
+      threshold,
+    );
+    if (!winnerVariantId) {
+      return splitTest;
     }
-    return splitTest;
+
+    // Reload immediately before promotion so concurrent status changes are never overwritten.
+    const freshTest = await this.loadSplitTest(rv, splitTest.ID, undefined, options, true);
+    if (freshTest.Status !== 'Running') {
+      return freshTest;
+    }
+    freshTest.WinnerVariantID = winnerVariantId;
+    freshTest.Status = 'Promoted';
+    freshTest.EndedAt = now;
+    await this.saveEntityOrThrow(freshTest, 'MJ: Split Tests');
+    return freshTest;
   }
 
   // -------------------------------------------------------------------------

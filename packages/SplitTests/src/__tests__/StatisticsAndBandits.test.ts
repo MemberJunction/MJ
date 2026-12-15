@@ -2712,3 +2712,170 @@ describe('Comms Activity multi-goal SQL pushdown isolation', () => {
     expect(snap.Snapshots.find((s) => s.VariantKey === 'variant-b')?.ConversionsCount).toBe(1);
   });
 });
+
+describe('Winner promotion and recommendation select highest BayesianProbBeatBest', () => {
+  it('promotes and recommends the arm with the highest BayesianProbBeatBest rather than the first alphabetical VariantKey above ConfidenceThreshold', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Multi-Arm Winner Argmax Test',
+        Slug: 'multi-arm-winner-argmax-test',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 10,
+        ConfidenceThreshold: 0.35,
+        Configuration: { AutoPromoteWinner: true },
+        Variants: [
+          { VariantKey: 'a-mediocre', Name: 'Mediocre A', TrafficWeight: 33 },
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 34 },
+          { VariantKey: 'z-best', Name: 'Best Z', TrafficWeight: 33 },
+        ],
+        Goals: [{ Name: 'Conv', GoalRole: 'Primary', GoalKind: 'Manual', Direction: 'Maximize' }],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    for (const vKey of ['a-mediocre', 'control', 'z-best'] as const) {
+      for (let i = 0; i < 20; i++) {
+        const prefix = vKey === 'control' ? '0001' : vKey === 'a-mediocre' ? '0002' : '0003';
+        const visitorId = `81000000-0000-0000-${prefix}-${String(i).padStart(12, '0')}`;
+        provider.InsertRow('MJ: Split Test Assignments', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: created.VariantIDsByKey[vKey],
+          SubjectKind: 'Visitor',
+          VisitorID: visitorId,
+          SubjectKey: `v:${visitorId}`,
+          AssignmentSource: 'Hash',
+          AssignedAt: t0,
+          FirstExposedAt: t0,
+          LastExposedAt: t0,
+          ExposureCount: 1,
+        });
+      }
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      {
+        SplitTestID: created.SplitTestID,
+        ManualGoalMetrics: {
+          'control:Conv': { ConversionsCount: 1 },
+          'a-mediocre:Conv': { ConversionsCount: 10 },
+          'z-best:Conv': { ConversionsCount: 11 },
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0, Seed: 42 },
+    );
+
+    expect(snap.Status).toBe('Promoted');
+    expect(snap.WinnerVariantID).toBe(created.VariantIDsByKey['z-best']);
+  });
+
+  it('recommends the unique argmax arm in GetResults and returns null on an exact top tie', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Recommend Argmax And Tie Test',
+        Slug: 'recommend-argmax-and-tie-test',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 10,
+        ConfidenceThreshold: 0.35,
+        Configuration: { AutoPromoteWinner: false },
+        Variants: [
+          { VariantKey: 'a-mediocre', Name: 'Mediocre A', TrafficWeight: 33 },
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 34 },
+          { VariantKey: 'z-best', Name: 'Best Z', TrafficWeight: 33 },
+        ],
+        Goals: [{ Name: 'Conv', GoalRole: 'Primary', GoalKind: 'Manual', Direction: 'Maximize' }],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    for (const vKey of ['a-mediocre', 'control', 'z-best'] as const) {
+      for (let i = 0; i < 20; i++) {
+        const prefix = vKey === 'control' ? '0011' : vKey === 'a-mediocre' ? '0012' : '0013';
+        const visitorId = `81000001-0000-0000-${prefix}-${String(i).padStart(12, '0')}`;
+        provider.InsertRow('MJ: Split Test Assignments', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: created.VariantIDsByKey[vKey],
+          SubjectKind: 'Visitor',
+          VisitorID: visitorId,
+          SubjectKey: `v:${visitorId}`,
+          AssignmentSource: 'Hash',
+          AssignedAt: t0,
+          FirstExposedAt: t0,
+          LastExposedAt: t0,
+          ExposureCount: 1,
+        });
+      }
+    }
+
+    await SplitTestEngine.Instance.ComputeSnapshots(
+      {
+        SplitTestID: created.SplitTestID,
+        ManualGoalMetrics: {
+          'control:Conv': { ConversionsCount: 1 },
+          'a-mediocre:Conv': { ConversionsCount: 10 },
+          'z-best:Conv': { ConversionsCount: 11 },
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0, Seed: 42 },
+    );
+
+    const results = await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    expect(results.RecommendedWinnerVariantID).toBe(created.VariantIDsByKey['z-best']);
+
+    // Force an exact top tie between a-mediocre and z-best (both 0.50 >= 0.35): must recommend null
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const goalId = created.GoalIDsByName['Conv'];
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['a-mediocre'],
+      SplitTestGoalID: goalId,
+      AssignedCount: 20,
+      ExposedCount: 20,
+      ConversionsCount: 10,
+      ValueSum: 0,
+      ConversionRate: 0.5,
+      BayesianProbBeatBest: 0.5,
+      SnapshotAt: t1,
+    });
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['z-best'],
+      SplitTestGoalID: goalId,
+      AssignedCount: 20,
+      ExposedCount: 20,
+      ConversionsCount: 10,
+      ValueSum: 0,
+      ConversionRate: 0.5,
+      BayesianProbBeatBest: 0.5,
+      SnapshotAt: t1,
+    });
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['control'],
+      SplitTestGoalID: goalId,
+      AssignedCount: 20,
+      ExposedCount: 20,
+      ConversionsCount: 0,
+      ValueSum: 0,
+      ConversionRate: 0,
+      BayesianProbBeatBest: 0,
+      SnapshotAt: t1,
+    });
+
+    const tiedResults = await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    expect(tiedResults.RecommendedWinnerVariantID).toBeNull();
+  });
+});
