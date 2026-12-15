@@ -482,24 +482,49 @@ export class CommunicationSendService {
 
     const endpointIds = this.collectEndpointIds(resolvedMap, params.Recipients);
     const endpointIdSet = new UUIDSet(endpointIds);
-    const adHocEndpointMap = await this.batchLoadAdHocEndpoints(params.Recipients, params.Envelope.ChannelID, contextUser);
+    const loadedEndpointIdSet = new UUIDSet();
     const allEndpointEntities: MJCommunicationEndpointEntity[] = [];
     for (const list of resolvedMap.values()) {
       for (const ep of list) {
-        if (ep.EndpointEntity) allEndpointEntities.push(ep.EndpointEntity);
+        if (ep.EndpointEntity && !loadedEndpointIdSet.Has(ep.EndpointEntity.ID)) {
+          loadedEndpointIdSet.Add(ep.EndpointEntity.ID);
+          allEndpointEntities.push(ep.EndpointEntity);
+        }
       }
     }
+    const missingResolvedEndpointIds = endpointIds.filter((id) => !loadedEndpointIdSet.Has(id));
+    const adHocEndpointMap = await this.batchLoadAdHocEndpoints(
+      params.Recipients,
+      params.Envelope.ChannelID,
+      contextUser,
+      missingResolvedEndpointIds,
+    );
     for (const ep of adHocEndpointMap.values()) {
-      allEndpointEntities.push(ep);
+      if (!loadedEndpointIdSet.Has(ep.ID)) {
+        loadedEndpointIdSet.Add(ep.ID);
+        allEndpointEntities.push(ep);
+      }
       if (!endpointIdSet.Has(ep.ID)) {
         endpointIdSet.Add(ep.ID);
         endpointIds.push(ep.ID);
       }
     }
+    for (const list of resolvedMap.values()) {
+      for (const ep of list) {
+        if (!ep.EndpointEntity) {
+          const loaded = adHocEndpointMap.get(ep.CommunicationEndpointID.toLowerCase());
+          if (loaded) {
+            ep.EndpointEntity = loaded;
+          }
+        }
+      }
+    }
 
     // Collect owning principals of Agent endpoints so owner opt-outs and suppressions are inherited.
     const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities);
+    const preloadedPrincipalKeys = new Set<string>(compliancePrincipals.map((p) => PrincipalRecordKey(p)));
     const suppressions = await this.loadSuppressions(endpointIds, compliancePrincipals, contextUser);
+    const loadedSuppressionIds = new UUIDSet(suppressions.map((s) => s.ID));
     const prefMap = preference
       ? await this.loadPrincipalPreferences(compliancePrincipals, preference.ID, senderChain, contextUser)
       : new Map<string, MJCommunicationPrincipalPreferenceEntity>();
@@ -561,6 +586,10 @@ export class CommunicationSendService {
         continue;
       }
 
+      const resolvedEndpoint: ResolvedEndpoint = endpoint.EndpointEntity
+        ? endpoint
+        : { ...endpoint, EndpointEntity: endpointEntity };
+
       const ownerPrincipal: PrincipalRecordRef | undefined =
         endpointEntity.EndpointKind === 'Agent' &&
         endpointEntity.OwnerPrincipalEntityID &&
@@ -570,6 +599,25 @@ export class CommunicationSendService {
               RecordID: endpointEntity.OwnerPrincipalRecordID,
             }
           : undefined;
+      if (ownerPrincipal) {
+        const ownerKey = PrincipalRecordKey(ownerPrincipal);
+        if (!preloadedPrincipalKeys.has(ownerKey)) {
+          preloadedPrincipalKeys.add(ownerKey);
+          const ownerSuppressions = await this.loadSuppressions([], [ownerPrincipal], contextUser);
+          for (const sup of ownerSuppressions) {
+            if (!loadedSuppressionIds.Has(sup.ID)) {
+              loadedSuppressionIds.Add(sup.ID);
+              suppressions.push(sup);
+            }
+          }
+          if (preference) {
+            const ownerPrefs = await this.loadPrincipalPreferences([ownerPrincipal], preference.ID, senderChain, contextUser);
+            for (const [k, v] of ownerPrefs) {
+              prefMap.set(k, v);
+            }
+          }
+        }
+      }
       const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal)) : undefined;
 
       const bridgeDecisions = await this.evaluateBridgesForRecipient(
@@ -612,14 +660,14 @@ export class CommunicationSendService {
       if (gateResult.Decision === 'Blocked') {
         blocked.push({
           Principal: rec.Principal,
-          Endpoint: endpoint,
+          Endpoint: resolvedEndpoint,
           Reason: gateResult.Reason ?? 'Blocked',
           Detail: gateResult.Detail,
         });
       } else {
         sendable.push({
           Principal: rec.Principal,
-          Endpoint: endpoint,
+          Endpoint: resolvedEndpoint,
           Decision: gateResult.Decision,
           DeferUntil: gateResult.DeferUntil,
           Obligations: gateResult.Obligations,
@@ -2459,14 +2507,15 @@ export class CommunicationSendService {
     recipients: EvaluateEligibilityParams['Recipients'],
     channelID: string,
     contextUser: UserInfo,
+    additionalEndpointIds: ReadonlyArray<string> = [],
   ): Promise<Map<string, MJCommunicationEndpointEntity>> {
     const out = new Map<string, MJCommunicationEndpointEntity>();
-    const ids = new Set<string>();
+    const ids = new UUIDSet(additionalEndpointIds);
     const hashes = new Set<string>();
 
     for (const rec of recipients) {
       if (rec.Endpoint?.CommunicationEndpointID) {
-        ids.add(rec.Endpoint.CommunicationEndpointID);
+        ids.Add(rec.Endpoint.CommunicationEndpointID);
       }
       if (rec.Endpoint?.Address) {
         const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
@@ -2476,12 +2525,12 @@ export class CommunicationSendService {
       }
     }
 
-    if (ids.size === 0 && hashes.size === 0) {
+    if (ids.Size === 0 && hashes.size === 0) {
       return out;
     }
 
     const clauses: string[] = [];
-    if (ids.size > 0) {
+    if (ids.Size > 0) {
       const idList = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(',');
       clauses.push(`ID IN (${idList})`);
     }

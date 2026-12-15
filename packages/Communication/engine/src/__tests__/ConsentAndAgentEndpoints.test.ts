@@ -10,7 +10,9 @@ import {
   IDS,
   InstallCommsEngine,
   MarketingCompliance,
+  PrincipalDriverState,
   SeedEndpoint,
+  SeedPrincipal,
   SeedSender,
   SeedSuppression,
   type InstalledEngine,
@@ -1092,6 +1094,143 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(eligibility.Sendable).toHaveLength(1);
       expect(eligibility.Sendable[0].Endpoint.CommunicationEndpointID).toBe(String(seededEp.ID));
       expect(eligibility.Sendable[0].Endpoint.NormalizedValue).toBe('fallback-user@example.test');
+    });
+  });
+
+  describe('Agent Endpoint principal resolution without optional EndpointEntity', () => {
+    it('inherits OwnerPrincipal opt-out and dispatches dual-format Agent payload when ResolveEndpoints omits EndpointEntity', async () => {
+      PrincipalDriverState.Reset();
+      const localDb = new FakeCommsDb();
+      const localProvider = new FakeSendProvider();
+      const service = new CommunicationSendService();
+      const localUsers = InstallCommsEngine(localDb);
+      SeedSender(localDb);
+      localDb.Seed(ENTITY.Preferences, {
+        ID: IDS.Preference,
+        Name: 'Newsletter',
+        Status: 'Active',
+        MessageClass: 'Marketing',
+        DefaultState: 'Opted In',
+        CommunicationSenderID: null,
+      });
+
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-human-opted-out' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+        },
+        localUsers.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(localDb, 'agent-assistant@example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-human-opted-out',
+        AgentMetadataJSON: JSON.stringify({ PreferDualFormat: true }),
+      });
+      const { Ref: agentRef } = SeedPrincipal(localDb, 'agent-principal-1', 'agent-assistant@example.test', agentEp);
+
+      const blockedSend = await service.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Payload: {
+            Subject: 'Offer',
+            Body: 'Text',
+            HTMLBody: '<html><body><p>Offer</p></body></html>',
+            AgentPayload: { Action: 'eval-offer', Data: { Code: 'X1' } },
+          },
+          Recipients: [{ Principal: agentRef }],
+        },
+        localUsers.CallerUser,
+        () => localProvider.AsProvider(),
+      );
+      expect(blockedSend.QueuedCount).toBe(0);
+      expect(blockedSend.BlockedCount).toBe(1);
+
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-human-opted-out' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+        },
+        localUsers.CallerUser,
+      );
+      const allowedSend = await service.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Payload: {
+            Subject: 'Offer',
+            Body: 'Text',
+            HTMLBody: '<html><body><p>Offer</p></body></html>',
+            AgentPayload: { Action: 'eval-offer', Data: { Code: 'X1' } },
+          },
+          Recipients: [{ Principal: agentRef }],
+        },
+        localUsers.CallerUser,
+        () => localProvider.AsProvider(),
+      );
+      expect(allowedSend.QueuedCount).toBe(1);
+      expect(localProvider.Delivered[0].Headers?.['X-MJ-Endpoint-Kind']).toBe('Agent');
+      expect(localProvider.Delivered[0].ProcessedHTMLBody).toContain('application/ld+json');
+    });
+
+    it('inherits OwnerPrincipal suppression when ResolveEndpoints omits EndpointEntity', async () => {
+      PrincipalDriverState.Reset();
+      const localDb = new FakeCommsDb();
+      const localProvider = new FakeSendProvider();
+      const service = new CommunicationSendService();
+      const localUsers = InstallCommsEngine(localDb);
+      SeedSender(localDb);
+
+      SeedSuppression(localDb, {
+        EntityID: IDS.ContactsEntity,
+        RecordID: 'owner-human-suppressed',
+        Reason: 'Admin Block',
+        Source: 'Admin',
+      });
+
+      const agentEp = SeedEndpoint(localDb, 'agent-suppressed@example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-human-suppressed',
+      });
+      const { Ref: agentRef } = SeedPrincipal(localDb, 'agent-principal-suppressed', 'agent-suppressed@example.test', agentEp);
+
+      const res = await service.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Operational',
+          },
+          Payload: { Subject: 'Blocked', Body: 'Should not deliver' },
+          Recipients: [{ Principal: agentRef }],
+        },
+        localUsers.CallerUser,
+        () => localProvider.AsProvider(),
+      );
+      expect(res.QueuedCount).toBe(0);
+      expect(res.BlockedCount).toBe(1);
+      expect(res.Outcomes?.[0]?.Reason).toBe('Admin Block');
+      expect(localProvider.Delivered).toHaveLength(0);
     });
   });
 });
