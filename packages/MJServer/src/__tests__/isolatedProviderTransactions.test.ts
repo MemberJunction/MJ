@@ -19,9 +19,12 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { Users: [], FindUser: async (): Promise<undefined> => undefined } },
-}));
+vi.mock('@memberjunction/generic-database-provider', () => {
+  const users: object[] = [];
+  return {
+    UserCache: { Instance: { Users: users, FindUser: async (): Promise<undefined> => undefined, AddOrUpdateUser: (user: object) => users.push(user) } },
+  };
+});
 vi.mock('@memberjunction/communication-engine', () => ({
   CommunicationEngine: { Instance: {} },
 }));

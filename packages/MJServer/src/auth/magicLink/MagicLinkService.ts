@@ -1096,7 +1096,13 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
    * (carrying the minted JWT) resolves it without a full cache refresh, and logs the provisioning.
    */
   private announceCreatedUser(user: MJUserEntity, role: RoleInfo): void {
-    this.pushUserToCache(user, role);
+    try {
+      this.pushUserToCache(user, role);
+    } catch (e) {
+      // The redemption has committed: its use is spent and the user exists, so the redeemer must
+      // still get the session. Without the seed, the first request finds the user through FindUser.
+      LogError(`[MagicLink] Could not add provisioned user ${user.Email} to the UserCache: ${e instanceof Error ? e.message : String(e)}`);
+    }
     // Deliberately NOT verbose-gated, unlike the MagicLink startup notices (2ddb865e40):
     // provisioning a new external account via magic-link redemption is a security-relevant
     // event that belongs in the default server log. At-scale deployments can revisit
@@ -1104,12 +1110,17 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     LogStatus(`[MagicLink] Provisioned external user ${user.Email} with role '${role.Name}'.`);
   }
 
-  /** Pushes a freshly created user into the UserCache with its single role. */
+  /**
+   * Puts a freshly created user into the UserCache with its single role. Keyed by ID
+   * (`AddOrUpdateUser`), not appended: the commit also delivers the `MJ: Users` save to UserCache,
+   * whose per-user reload may already have loaded this user, and an append would then leave two
+   * entries for one ID.
+   */
   private pushUserToCache(user: MJUserEntity, role: RoleInfo): void {
     const initData: MJUserEntityType & { UserRoles: { UserID: string; RoleName: string; RoleID: string }[] } = user.GetAll();
     initData.UserRoles = [{ UserID: user.ID, RoleName: role.Name, RoleID: role.ID }];
     const ui = new UserInfo(Metadata.Provider, initData); // global-provider-ok: redemption runs pre-auth, seeding the shared cache
-    UserCache.Instance.Users.push(ui);
+    UserCache.Instance.AddOrUpdateUser(ui);
   }
 
   /**
