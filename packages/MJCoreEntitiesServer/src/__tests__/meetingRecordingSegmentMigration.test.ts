@@ -8,8 +8,8 @@ import { SENSITIVE_RLS_ENTITY_NAMES } from '@memberjunction/generic-database-pro
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../');
 
 describe('MeetingRecordingSegment dual-DB migration and Native RLS artifacts (P4-A)', () => {
-  const sqlPath = resolve(REPO_ROOT, 'migrations/v6/V202612150100__v6.3.x__MeetingRecordingSegment_And_RLS.sql');
-  const pgSqlPath = resolve(REPO_ROOT, 'migrations-pg/v6/V202612150100__v6.3.x__MeetingRecordingSegment_And_RLS.pg.sql');
+  const sqlPath = resolve(REPO_ROOT, 'migrations/v6/V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.sql');
+  const pgSqlPath = resolve(REPO_ROOT, 'migrations-pg/v6/V202612150625__v6.3.x__MeetingRecordingSegment_And_RLS.pg.sql');
 
   it('defines MeetingRecordingSegment DDL without system timestamps and with unique segment + egress constraints', () => {
     const sql = readFileSync(sqlPath, 'utf8');
@@ -51,7 +51,7 @@ describe('MeetingRecordingSegment dual-DB migration and Native RLS artifacts (P4
     const expectedSha = createHash('sha256').update(sql, 'utf8').digest('hex');
 
     const provenanceMatch = pgSql.match(
-      /^-- @mj-pg-provenance: split-bake v1 source=V202612150100__v6\.3\.x__MeetingRecordingSegment_And_RLS\.sql source-sha256=([a-f0-9]{64}) mode=(?:baked|needs-hand-rebaked)/m,
+      /^-- @mj-pg-provenance: split-bake v1 source=V202612150625__v6\.3\.x__MeetingRecordingSegment_And_RLS\.sql source-sha256=([a-f0-9]{64}) mode=(?:baked|needs-hand-rebaked)/m,
     );
     expect(provenanceMatch).not.toBeNull();
     expect(provenanceMatch?.[1]).toBe(expectedSha);

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
-import { type CompositeKey, type IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { type CompositeKey, EntityInfo, type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import {
   MJArtifactVersionEntity,
   SlideDeckEngine,
@@ -18,6 +18,10 @@ import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-pr
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -41,14 +45,14 @@ afterEach(() => {
   TestBed.resetTestingModule();
 });
 
-function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-dom-1'): MJArtifactVersionEntity {
+function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-dom-1', versionNumber = 1): MJArtifactVersionEntity {
   const deck = customDeck ?? SlideDeckEngine.Instance.CreateDefaultDeck('Board Deck', 'deck-dom-1');
   const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
   Object.defineProperties(ver, {
-    ID: { value: 'sv-dom-1', enumerable: true },
+    ID: { value: `sv-dom-${versionNumber}`, enumerable: true },
     ArtifactID: { value: artifactId, enumerable: true },
     Name: { value: 'Board Deck', enumerable: true },
-    VersionNumber: { value: 1, enumerable: true },
+    VersionNumber: { value: versionNumber, enumerable: true },
     ContentMode: { value: 'Text', enumerable: true },
     Configuration: { value: null, enumerable: true },
     Content: { value: SlideDeckEngine.Instance.SerializeDeckSpec(deck), enumerable: true },
@@ -56,12 +60,14 @@ function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-do
   return ver;
 }
 
-function makeDeckFixture(options: { readonly?: boolean; customDeck?: SlideDeckSpec } = {}) {
+function makeDeckFixture(options: { readonly?: boolean; version?: number; customDeck?: SlideDeckSpec; provider?: IMetadataProvider | null } = {}) {
   const isReadonly = options.readonly ?? false;
   const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
     imports: [
       FormsModule,
       SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
       ArtifactAgentPresenceBarComponent,
       ArtifactCommandPaletteComponent,
       ArtifactAgentRegionIndicatorComponent,
@@ -69,8 +75,9 @@ function makeDeckFixture(options: { readonly?: boolean; customDeck?: SlideDeckSp
     declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
     providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
     inputs: {
-      artifactVersion: makeSlideVersion(options.customDeck, isReadonly ? 'art-slide-dom-1' : ''),
+      artifactVersion: makeSlideVersion(options.customDeck, isReadonly ? 'art-slide-dom-1' : '', options.version),
       readonly: isReadonly,
+      ...(options.provider ? { Provider: options.provider } : {}),
     },
     setup: (inst) => {
       inst.ShowFilmstrip = true;
@@ -121,11 +128,52 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     expect(query(f, '.mj-slides-shell')).not.toBeNull();
   });
 
+  it('keeps saved slides outside the live session and rejoins on return to the latest version', async () => {
+    const createSession = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+      .mockImplementation(async (artifactId) => ({
+        ArtifactID: artifactId, CanRead: true, CanEdit: true, CanShare: true, CanDelete: true,
+        Source: 'Owner', Reason: 'Owner',
+      }));
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'viewer' }),
+      EntityByName: vi.fn(),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+    const f = makeDeckFixture({ readonly: true, provider, version: 2 });
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    const latest = viewer.artifactVersion;
+    const originalSession = viewer.CollaborationSession;
+    expect(originalSession).not.toBeNull();
+    permissions.mockClear();
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', makeSlideVersion(makeThreeSlideDeck()));
+    await f.whenStable();
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledWith(latest.ArtifactID, provider);
+    expect(viewer.CollaborationSession).toBeNull();
+    expect(viewer.HasUnsavedChanges).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(viewer.IsEditable).toBe(false);
+    expect((f.nativeElement as HTMLElement).textContent).toContain('Second Slide');
+
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.componentRef.setInput('artifactVersion', latest);
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.CollaborationSession).not.toBeNull();
+    expect(viewer.CollaborationSession).not.toBe(originalSession);
+    expect((f.nativeElement as HTMLElement).textContent).not.toContain('Second Slide');
+  });
+
   it('toggles filmstrip rail visibility via ToggleFilmstrip', () => {
     const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -738,6 +786,7 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
           DisplayMode: 'chart',
           ChartType: 'bar',
           FrozenSnapshot: {
+            EntityName: 'MJ: Artifacts',
             Columns: [
               { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
               { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
@@ -770,7 +819,27 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       },
     ];
 
-    const f = makeDeckFixture({ readonly: false, customDeck });
+    const chartUser = new UserInfo();
+    chartUser.ID = 'u-1';
+    chartUser.Name = 'Alice';
+    const artifactsEntity = new EntityInfo({
+      ID: 'e-art-1',
+      Name: 'MJ: Artifacts',
+      DisplayName: 'Artifacts',
+      SchemaName: '__mj',
+      BaseTable: 'Artifact',
+      Fields: [
+        { Name: 'Quarter', DisplayName: 'Quarter', Type: 'nvarchar' },
+        { Name: 'ARR', DisplayName: 'ARR', Type: 'decimal' },
+      ],
+    });
+    const chartProvider = {
+      CurrentUser: chartUser,
+      Entities: [artifactsEntity],
+      EntityByName: (n: string) => (n === 'MJ: Artifacts' ? artifactsEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const f = makeDeckFixture({ readonly: false, customDeck, provider: chartProvider });
     const stage = query(f, '.mj-slide-canvas-stage') as HTMLElement | null;
     expect(stage?.getAttribute('data-aspect-ratio')).toBe('4:3');
     expect(stage?.style.aspectRatio).toBe('4 / 3');
@@ -892,6 +961,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -928,6 +999,8 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SlidePluginViewerStubComponent,
+      StubArtifactEmbedFrameComponent,
+      StubUniversalEmbedPickerComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
         ArtifactAgentRegionIndicatorComponent,
@@ -995,5 +1068,88 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     (query(f, '[data-testid="slides-cmdk-btn"]') as HTMLButtonElement).click();
     f.detectChanges();
     expect(query(f, '[data-testid="artifact-cmdk-dialog"]')).not.toBeNull();
+  });
+
+  it('P0 #1: projects frozen slide snapshots through viewer FLS in GetFrozenSnapshotForSlideBlock, GetDisplayRowsForBlock, and ExecuteSlideRegionBlock, failing closed when unresolved', async () => {
+    const restrictedUser = new UserInfo();
+    restrictedUser.ID = 'u-restricted-slide';
+    restrictedUser.Name = 'Restricted Bob';
+
+    const ordersEntity = {
+      ID: 'e-orders-slide',
+      Name: 'Orders',
+      DisplayNameOrName: 'Orders',
+      Fields: [
+        { Name: 'OrderName', DisplayNameOrName: 'Order Name' },
+        { Name: 'TotalAmount', DisplayNameOrName: 'Total Amount' },
+        { Name: 'InternalMargin', DisplayNameOrName: 'Internal Margin' },
+      ],
+      FieldLevelSecurityApplies: true,
+      GetDeniedReadFields: () => new Set(['internalmargin']),
+    } as unknown as EntityInfo;
+
+    const flsProvider = {
+      CurrentUser: restrictedUser,
+      Entities: [ordersEntity],
+      EntityByName: (name: string) => (name === 'Orders' ? ordersEntity : undefined),
+    } as unknown as IMetadataProvider;
+
+    const frozenBlock: DocumentBlockSpec = {
+      BlockID: 'blk-slide-fls-1',
+      Kind: 'EntityView',
+      Mode: 'Frozen',
+      EntityName: 'Orders',
+      FrozenSnapshot: {
+        EntityName: 'Orders',
+        FrozenAt: '2026-12-12T10:00:00.000Z',
+        FrozenByUserID: 'u-admin',
+        FrozenByUserName: 'Admin Alice',
+        Columns: [
+          { Name: 'OrderName', DisplayName: 'Order Name', Type: 'string' },
+          { Name: 'TotalAmount', DisplayName: 'Total Amount', Type: 'number' },
+          { Name: 'InternalMargin', DisplayName: 'Internal Margin', Type: 'number' },
+        ],
+        Rows: [{ OrderName: 'Acme Q4', TotalAmount: 95000, InternalMargin: 0.48 }],
+        TotalRowCount: 1,
+        SecurityWarningAcknowledged: true,
+      },
+    };
+
+    const customDeck = SlideDeckEngine.Instance.CreateDefaultDeck('FLS Slide Deck', 'deck-fls-1');
+    customDeck.Slides[0].Regions = [
+      {
+        RegionID: 'reg-fls-1',
+        Label: 'Frozen Orders',
+        Kind: 'mj-block',
+        MarkdownContent: '',
+        BlockSpec: frozenBlock,
+      },
+    ];
+
+    const f = makeDeckFixture({ readonly: false, customDeck, provider: flsProvider });
+    const comp = f.componentInstance;
+
+    const projectedSnap = comp.GetFrozenSnapshotForSlideBlock(frozenBlock);
+    expect(projectedSnap?.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(projectedSnap?.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    const displayRows = comp.GetDisplayRowsForBlock(frozenBlock);
+    expect(displayRows.Columns.map((c) => c.Name)).toEqual(['OrderName', 'TotalAmount']);
+    expect(Object.prototype.hasOwnProperty.call(displayRows.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    await comp.ExecuteSlideRegionBlock(customDeck.Slides[0].Regions[0], frozenBlock);
+    const execState = comp.GetDisplayRowsForBlock(frozenBlock);
+    expect(Object.prototype.hasOwnProperty.call(execState.Rows[0] ?? {}, 'InternalMargin')).toBe(false);
+
+    // Unresolved entity metadata MUST fail closed (empty rows & columns)
+    const unknownBlock: DocumentBlockSpec = {
+      ...frozenBlock,
+      BlockID: 'blk-slide-fls-unknown',
+      EntityName: 'UnknownEntity',
+      FrozenSnapshot: { ...frozenBlock.FrozenSnapshot!, EntityName: 'UnknownEntity' },
+    };
+    const blockedRows = comp.GetDisplayRowsForBlock(unknownBlock);
+    expect(blockedRows.Columns).toEqual([]);
+    expect(blockedRows.Rows).toEqual([]);
   });
 });

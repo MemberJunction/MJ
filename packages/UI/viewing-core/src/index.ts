@@ -1,5 +1,6 @@
-// Types & Contracts
+// Types, Schemas & Contracts
 export * from './types/view-metadata.types.js';
+export * from './types/view-config-schemas.js';
 
 // View-Type Registry Core
 export * from './registry/view-type-registry.core.js';
@@ -27,9 +28,16 @@ export * from './utils/field-formatter.core.js';
 export * from './utils/column-layout.core.js';
 export * from './utils/card-template.engine.js';
 export * from './utils/smart-view-defaults.js';
+export * from './utils/view-type-preview-motif.util.js';
 
-// Projection Engines (Calendar, Kanban, Pivot, Chart)
+// Projection Engines (Calendar, Kanban, Pivot, Chart, Timeline Gantt, Grid Formatting, TagCloud, Cluster, Spatial)
 export * from './projections/calendar-placement.js';
 export * from './projections/kanban-grouping.engine.js';
+export * from './projections/kanban-board-state.js';
 export * from './projections/pivot-aggregator.engine.js';
 export * from './projections/chart-series.engine.js';
+export * from './projections/timeline-gantt.engine.js';
+export * from './projections/grid-formatting.engine.js';
+export * from './projections/tag-cloud.engine.js';
+export * from './projections/cluster-geometry.util.js';
+export * from './projections/spatial-filter.util.js';

@@ -242,7 +242,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['server-cache', ServerCacheChecks, 35],
         ['cache-immutability', CacheImmutabilityChecks, 15], // F1-F15 freeze-on-write runtime contract (IT81); F13/F14 cover review findings C1/C2, F15 covers M3 (dataset key collision)
         ['client-cache', ClientCacheChecks, 26],
-        ['runquery-cache', RunQueryCacheChecks, 22], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation)
+        ['runquery-cache', RunQueryCacheChecks, 23], // Q11 (B46 category collision) + Q12 (B45 hit-vs-miss permission parity) added 2026-07-20; Q13–Q21 (query definition changes) added 2026-10-14; Q22 (#7528 cross-user RunQuery cache isolation); Q23 (#7528 ambient-user permission parity, split out of Q22)
         // RLS1–RLS14 (rls-isolation.checks.ts) + KF1–KF6 (keyrowfilter.checks.ts, API-key row filters)
         // + RF1–RF3 (rolerowfilter.checks.ts, role filter edits) share one bundle
         ['rls-isolation', [...RlsIsolationChecks, ...KeyRowFilterChecks, ...RoleRowFilterChecks], 22],
@@ -405,7 +405,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['canon-wave4-proposal-ledger', CanonWave4ProposalLedgerChecks, 3], // W4L1-W4L3 Wave 4 Slice 4.2 proposal ledger, Frozen Test #8, non-waking settlement & D43 source retraction (IT213)
         ['canon-wave4-context-resolver', CanonWave4ContextResolverChecks, 4], // W4C1-W4C4 Wave 4 Slice 4.3 CanonContextResolver, Frozen Test #7, D11/D13/D37/D44/D47/D63/D64 & real BaseAgent route (IT214)
         ['canon-wave4-instance-precedence', CanonWave4InstancePrecedenceChecks, 3], // W4I1-W4I3 Wave 4 Slice 4.5 D62 agent instance instructions, persona precedence & owner-first conflict routing (IT215)
-        ['conversation-read-hardening', ConversationReadHardeningChecks, 12], // CRH1-CRH12 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
+        ['conversation-read-hardening', ConversationReadHardeningChecks, 13], // CRH1-CRH13 conversation read authorization, child entities, feedback queries, single-record reads, counts, role grants & support audit, mentions, anchored writes, PG caller SQL, positive controls, pagination & batched audit, anchored overflow & request-scoped cache (IT216)
         ['native-rls-proof-slice', NativeRLSProofSliceChecks, 11], // NRP1-NRP11 Wave 2a+2b native RLS proof slice & live dual-DB driver enforcement parity (IT217)
         ['phase1b-sensitive-rls', Phase1bSensitiveRLSChecks, 7], // PS1-PS7 Wave 3 Phase 1b sensitive RLS enforcement, §9 frozen tests, dual-DB parity & Transcript/Notetaker security (IT218)
         ['rls-performance', RLSPerformanceChecks, 6], // RP1-RP6 Permanent RLS performance regression gate (I/O, plan, latency, predicate size, UEP parity) on SQL Server & PostgreSQL (IT219)
@@ -442,6 +442,14 @@ describe('migrated bundles (coverage-loss guard)', () => {
             });
         });
     }
+
+    it('runs the message permission binding guard on the deterministic CI lane', () => {
+        const guard = IntegrationCheckRegistry.Instance.GetBundle('conversation-read-hardening')
+            .find(c => c.Id === 'conversation-read-hardening.CRH13');
+        expect(guard).toBeDefined();
+        expect(guard?.RequiresMutation).toBe(false);
+        expect(guard?.RequiresLiveModel).toBeFalsy();
+    });
 
     it('server-cache marks exactly S17/S23/S24/S29/S30/S31b/S34 as RequiresMutation', () => {
         const mutating = ServerCacheChecks.filter(c => c.RequiresMutation).map(c => c.Id);
@@ -560,7 +568,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-authorship-client': 13,
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
-        'conversation-read-hardening': 12,
+        'conversation-read-hardening': 13,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 10,
@@ -759,9 +767,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'rls-performance': 6,
         'rls-security-pentest': 6,
         'rls-transaction-perf-guards': 6,
-        'role-elevation': 6,
+        'role-elevation': 8,
         'rubrics': 15,
-        'runquery-cache': 22,
+        'runquery-cache': 23,
         'runquery-catalog': 6,
         'runquery-features': 17,
         'runquery-params': 10,
@@ -800,7 +808,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'transaction-group-concurrency-client': 4,
         'transaction-groups': 6,
         'transaction-groups-batched': 5,
-        'user-elevation': 5,
+        'user-elevation': 6,
         'user-impersonation': 5,
         'user-routines': 18,
         'user-views-platform': 6,

@@ -7,6 +7,7 @@
  *   node test-harnesses/integration.mjs
  */
 
+import 'dotenv/config';
 import { runRecordArtifactPermissionsCheck } from '../packages/IntegrationTests/checks/record-artifact-permissions.check.mjs';
 import { runPromoteAndRecordDocsCheck } from '../packages/IntegrationTests/checks/promote-and-record-docs.check.mjs';
 import { runDelegatedSearchAndCitationsCheck } from '../packages/IntegrationTests/checks/delegated-search-and-citations.check.mjs';
@@ -15,6 +16,8 @@ import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/chec
 import { runLiveKitRoomRegistryCheck } from '../packages/IntegrationTests/checks/livekit-room-registry.check.mjs';
 import { runMeetingChatRlsAndCaptionsCheck } from '../packages/IntegrationTests/checks/meeting-chat-rls-and-captions.check.mjs';
 import { runGuestWaitingRoomAndRlsCheck } from '../packages/IntegrationTests/checks/guest-waiting-room-and-rls.check.mjs';
+import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
+import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -25,6 +28,8 @@ const CHECKS = {
     'livekit-room-registry': runLiveKitRoomRegistryCheck,
     'meeting-chat-rls-and-captions': runMeetingChatRlsAndCaptionsCheck,
     'guest-waiting-room-and-rls': runGuestWaitingRoomAndRlsCheck,
+    'brand-core-slice1': runBrandCoreSlice1DbCheck,
+    'public-edge-security': runPublicEdgeSecurityDbCheck,
 };
 
 function parseArgs(argv) {

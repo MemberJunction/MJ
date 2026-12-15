@@ -1,0 +1,97 @@
+<mj-page-layout>
+  <mj-page-header
+    Title="Connector analytics"
+    Icon="fa-solid fa-chart-column"
+    Subtitle="What each connector did in its sync runs">
+    <!-- [meta]: derived metrics only. The success rate counts only failures
+         caused by the connector; the run count is visible in the table. -->
+    @if (HasAccess && !IsLoading && Summary.AnalyzedRunCount > 0) {
+      <div meta>
+        <mj-stat-badge [Count]="SuccessRateLabel" Label="connector success"></mj-stat-badge>
+        @if (Summary.ConnectorFailureCount > 0) {
+          <mj-stat-badge [Count]="Summary.ConnectorFailureCount" [Label]="Summary.ConnectorFailureCount === 1 ? 'connector failure' : 'connector failures'" Variant="error"></mj-stat-badge>
+        }
+        <mj-stat-badge [Count]="Summary.HTTPCallCount | number" Label="HTTP calls"></mj-stat-badge>
+      </div>
+    }
+    <!-- Each @if has one root element: a block with more than one root is not projected into a named slot. -->
+    @if (HasAccess) {
+      <div actions>
+        <button mjButton Variant="secondary" data-action="share-preview" (click)="OpenSharePreview()">Preview what sharing sends</button>
+        <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
+      </div>
+    }
+    @if (HasAccess) {
+      <div toolbar>
+        <mj-filter-popover
+          [ActiveCount]="ActiveFilterCount"
+          [ShowClearAll]="ActiveFilterCount > 0"
+          (ClearAllRequested)="ResetFilters()">
+          <mj-filter-panel
+            [Fields]="FilterFields"
+            [Values]="FilterValues"
+            (ValuesChange)="OnFilterValuesChange($event)"
+            (Reset)="ResetFilters()">
+          </mj-filter-panel>
+        </mj-filter-popover>
+      </div>
+    }
+  </mj-page-header>
+
+  <mj-page-body [Flex]="true">
+    @if (!HasAccess) {
+      <mj-empty-state Variant="warning" Icon="fa-solid fa-lock"
+        Title="You do not have access to connector analytics."
+        Message="Ask an administrator for the Diagnostics: Run Sessions authorization." />
+    } @else if (IsLoading) {
+      <div class="loading-area">
+        <mj-loading text="Loading connector runs..." size="medium"></mj-loading>
+      </div>
+    } @else if (FilteredRows.length === 0 && !IsSharePreviewOpen) {
+      <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
+        Title="No connector runs for the selected filters." />
+    } @else {
+      <div class="split-view">
+        @if (FilteredRows.length > 0) {
+          <mj-connector-run-table
+            class="run-list"
+            [Rows]="FilteredRows"
+            [SelectedRunID]="SelectedRunID"
+            (RunSelected)="OnRunSelected($event)">
+          </mj-connector-run-table>
+        } @else {
+          <mj-empty-state class="run-list" Variant="no-results" Icon="fa-solid fa-chart-column"
+            Title="No connector runs for the selected filters." />
+        }
+        @if (IsSharePreviewOpen) {
+          <div class="run-detail share-preview-area">
+            @if (SharePreviewError) {
+              <div class="share-preview-error">
+                <span class="share-preview-error-text">
+                  <i class="fa-solid fa-circle-exclamation"></i>
+                  The preview could not be built: {{ SharePreviewError }}
+                </span>
+                <button mjButton Variant="icon" type="button" data-action="close-share-preview"
+                  AriaLabel="Close" title="Close" (click)="CloseSharePreview()">
+                  <i class="fa-solid fa-xmark"></i>
+                </button>
+              </div>
+            } @else {
+              <mj-connector-share-preview
+                [PayloadJson]="SharePreviewJson"
+                [IsLoading]="IsSharePreviewLoading"
+                (CloseRequested)="CloseSharePreview()">
+              </mj-connector-share-preview>
+            }
+          </div>
+        } @else if (SelectedRow; as row) {
+          <mj-connector-run-detail
+            class="run-detail"
+            [Row]="row"
+            (CloseRequested)="CloseDetail()">
+          </mj-connector-run-detail>
+        }
+      </div>
+    }
+  </mj-page-body>
+</mj-page-layout>

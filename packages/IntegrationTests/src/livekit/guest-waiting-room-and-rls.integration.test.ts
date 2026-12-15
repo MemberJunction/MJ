@@ -45,7 +45,7 @@ describe('External Guest Meeting Access, Pre-JWT Waiting Room & Dual-DB Kernel R
   const postgresConfigured = hasRealPostgresConfig();
 
   it.skipIf(!sqlServerConfigured)(
-    'exercises real SQLServerDataProvider, installed V202612130500 security policies, kernel RLS, and guest admission workflows',
+    'exercises real SQLServerDataProvider, installed V202612150615 security policies, kernel RLS, and guest admission workflows',
     async () => {
       const result = await runGuestWaitingRoomAndRlsCheck({ platform: 'sqlserver' });
       expect(result.passed).toBe(true);
@@ -56,7 +56,7 @@ describe('External Guest Meeting Access, Pre-JWT Waiting Room & Dual-DB Kernel R
   );
 
   it.skipIf(!postgresConfigured)(
-    'exercises real PostgreSQLDataProvider, installed V202612130500 pg_policies, kernel RLS, and guest admission workflows',
+    'exercises real PostgreSQLDataProvider, installed V202612150615 pg_policies, kernel RLS, and guest admission workflows',
     async () => {
       const result = await runGuestWaitingRoomAndRlsCheck({ platform: 'postgresql' });
       expect(result.passed).toBe(true);

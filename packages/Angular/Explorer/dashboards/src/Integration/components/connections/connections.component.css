@@ -143,6 +143,36 @@ mj-empty-state {
   font-weight: 700;
   color: var(--mj-text-primary);
   margin-bottom: 2px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.instance-code-badge {
+  font-size: 11px;
+  font-weight: 600;
+  font-family: monospace;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--mj-bg-surface-hover);
+  color: var(--mj-text-secondary);
+  border: 1px solid var(--mj-border-default);
+}
+
+.storage-mode-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: var(--mj-status-info-bg);
+  color: var(--mj-brand-primary);
+}
+
+.form-error {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--mj-status-error);
 }
 
 .card-company {

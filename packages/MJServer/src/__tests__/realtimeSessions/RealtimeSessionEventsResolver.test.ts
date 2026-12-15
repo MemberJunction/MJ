@@ -205,7 +205,12 @@ describe('RealtimeSessionEvents subscription, end to end over a real PubSub', ()
         const pending = stream.next();
         const raced = await Promise.race([pending.then(() => 'delivered'), new Promise((resolve) => setTimeout(() => resolve('quiet'), 30))]);
         expect(raced).toBe('quiet');
+        // Native async generators queue return() behind a pending next(). A custom
+        // subscription must release the listener without waiting for another event.
+        expect(Object.prototype.toString.call(stream)).not.toBe('[object AsyncGenerator]');
+        expect(stream.return).toBeTypeOf('function');
         await stream.return?.();
+        expect((await pending).done).toBe(true);
     });
 
     it('does not deliver a guest\'s event to a different guest sharing the Anonymous user', async () => {

@@ -35,4 +35,26 @@ describe('ChartViewPropSheetComponent (DOM)', () => {
 
     expect(emitted[0]).toMatchObject({ chartType: 'donut', op: 'sum', valueField: 'Amount' });
   });
+
+  it('renders 9-tile visual Chart Type Gallery and switches to Stacked, H-Bar, Combo, and Scatter cleanly', () => {
+    const fixture = renderComponentFixture(ChartViewPropSheetComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makeSalesEntity();
+        c.config = { chartType: 'bar', categoryField: 'Stage', valueField: 'Amount', op: 'sum' };
+      },
+    });
+    const comp = fixture.componentInstance;
+    const emitted = capture(comp.configChange);
+
+    expect(comp.ChartGalleryTiles).toHaveLength(9);
+    (query(fixture, '[data-testid="chart-gallery-tile-hbar"]') as HTMLElement).click();
+    expect(emitted[emitted.length - 1]).toMatchObject({ chartType: 'bar', orientation: 'horizontal', stacked: false });
+
+    (query(fixture, '[data-testid="chart-gallery-tile-combo"]') as HTMLElement).click();
+    expect(emitted[emitted.length - 1]).toMatchObject({ chartType: 'combo', secondaryOp: 'avg' });
+
+    (query(fixture, '[data-testid="chart-gallery-tile-scatter"]') as HTMLElement).click();
+    expect(emitted[emitted.length - 1]).toMatchObject({ chartType: 'scatter', showTrendline: true });
+  });
 });

@@ -2096,5 +2096,240 @@
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Meetings"
     }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Brands: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Brands"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Brands&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Brands"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Graphs: ScopeRecordID pairs with ScopeEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Graphs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "ScopeEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Graphs&Name=ScopeRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Graphs"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Public Endpoints: ResourceRecordID pairs with ResourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Public Endpoints"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "ResourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Public Endpoints&Name=ResourceRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Public Endpoints"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Visitors: PrincipalRecordID pairs with PrincipalEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Visitors"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "PrincipalEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Visitors&Name=PrincipalRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Visitors"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declarations on MJ: Engagement Events: PrincipalRecordID pairs with PrincipalEntityID and SourceRecordID pairs with SourceEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Engagement Events"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "PrincipalEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Engagement Events&Name=PrincipalRecordID"
+          }
+        },
+        {
+          "fields": {
+            "EntityIDFieldName": "SourceEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Engagement Events&Name=SourceRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Engagement Events"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Split Tests: OwnerRecordID pairs with OwnerEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Split Tests"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "OwnerEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Tests&Name=OwnerRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Split Tests"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Split Test Assignments: RecordID pairs with EntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Split Test Assignments"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "EntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Assignments&Name=RecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Split Test Assignments"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Communication Endpoints: OwnerPrincipalRecordID pairs with OwnerPrincipalEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Communication Endpoints"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "OwnerPrincipalEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Communication Endpoints&Name=OwnerPrincipalRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Communication Endpoints"
+    }
+  },
+  {
+    "_comments": [
+      "Polymorphic foreign key declaration on MJ: Workflow Enrollments: SubjectRecordID pairs with SubjectEntityID."
+    ],
+    "fields": {
+      "Name": "MJ: Workflow Enrollments"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "EntityIDFieldName": "SubjectEntityID",
+            "IsNameField": false,
+            "AutoUpdateIsNameField": false
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Workflow Enrollments&Name=SubjectRecordID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Workflow Enrollments"
+    }
   }
 ]

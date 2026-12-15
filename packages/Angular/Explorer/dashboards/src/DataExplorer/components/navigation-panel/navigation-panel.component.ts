@@ -247,6 +247,12 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
   /** Enables Command Studio workspace shortcuts (Overview, Favorites, Shared Views) and mode switcher. */
   @Input() ShowWorkspaceNav = false;
 
+  /**
+   * Active Command Studio Overview saved-views scope when at the home level (`'all' | 'mine' | 'shared' | 'favorites'`),
+   * or `null` when inspecting an entity. Controls which left-rail workspace shortcut is highlighted.
+   */
+  @Input() ActiveOverviewScope: SavedViewScope | null = null;
+
   /** Pinned saved views displayed in the left rail for one-click resume. */
   @Input() PinnedViews: SavedViewCardModel[] = [];
 
@@ -280,8 +286,8 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
   /** Emitted when the user switches rail organization mode (`apps` | `favs` | `flat`). */
   @Output() RailModeChanged = new EventEmitter<ExplorerRailMode>();
 
-  /** Local expanded-group tracking when parent does not manage per-group collapse in the rail. */
-  private expandedRailGroupIds = new Set<string>();
+  /** Local expanded-group overrides used only when no parent listens to AppGroupToggled. */
+  private localRailGroupOverrides = new UUIDMap<boolean>();
 
   private get metadata() { return this.ProviderToUse; }
 
@@ -823,36 +829,42 @@ export class NavigationPanelComponent extends BaseAngularComponent implements On
       .filter((g) => g.entities.length > 0);
   }
 
+  /** True when at least one application group in the rail is currently expanded. */
+  public get AnyRailAppGroupExpanded(): boolean {
+    return this.AppEntityGroups.some((g) => this.IsRailAppGroupExpanded(g));
+  }
+
   public IsRailAppGroupExpanded(group: AppEntityGroup): boolean {
-    return group.isExpanded || this.expandedRailGroupIds.has(group.applicationId);
+    if (this.AppGroupToggled.observed) {
+      return group.isExpanded;
+    }
+    return this.localRailGroupOverrides.Get(group.applicationId) ?? group.isExpanded;
   }
 
   public ToggleRailAppGroup(groupId: string): void {
-    if (this.expandedRailGroupIds.has(groupId)) {
-      this.expandedRailGroupIds.delete(groupId);
-    } else {
-      this.expandedRailGroupIds.add(groupId);
+    if (!this.AppGroupToggled.observed) {
+      const group = this.AppEntityGroups.find((g) => UUIDsEqual(g.applicationId, groupId));
+      const currentlyExpanded = group
+        ? this.IsRailAppGroupExpanded(group)
+        : (this.localRailGroupOverrides.Get(groupId) ?? false);
+      this.localRailGroupOverrides.Set(groupId, !currentlyExpanded);
     }
     this.AppGroupToggled.emit(groupId);
     this.cdr.markForCheck();
   }
 
   public ToggleAllRailAppGroups(): void {
-    const allExpanded = this.AppEntityGroups.length > 0 &&
-      this.AppEntityGroups.every((g) => this.IsRailAppGroupExpanded(g));
-    if (allExpanded) {
-      this.expandedRailGroupIds.clear();
-      for (const g of this.AppEntityGroups) {
-        if (g.isExpanded) {
-          this.AppGroupToggled.emit(g.applicationId);
-        }
-      }
-    } else {
-      for (const g of this.AppEntityGroups) {
-        this.expandedRailGroupIds.add(g.applicationId);
-        if (!g.isExpanded) {
-          this.AppGroupToggled.emit(g.applicationId);
-        }
+    const targetExpanded = !this.AnyRailAppGroupExpanded;
+    const isParentControlled = this.AppGroupToggled.observed;
+    const idsToToggle = this.AppEntityGroups
+      .filter((g) => this.IsRailAppGroupExpanded(g) !== targetExpanded)
+      .map((g) => g.applicationId);
+
+    for (const id of idsToToggle) {
+      if (!isParentControlled) {
+        this.localRailGroupOverrides.Set(id, targetExpanded);
+      } else {
+        this.AppGroupToggled.emit(id);
       }
     }
     this.cdr.markForCheck();

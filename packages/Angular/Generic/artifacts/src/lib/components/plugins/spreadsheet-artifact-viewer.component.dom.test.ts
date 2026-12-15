@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
-import type { IMetadataProvider, IRunViewProvider } from '@memberjunction/core';
+import { UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
 import {
   MJArtifactVersionEntity,
   SpreadsheetEngine,
@@ -22,6 +22,10 @@ import {
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { MjContextMenuComponent } from '../context-menu/mj-context-menu.component';
+import {
+  StubArtifactEmbedFrameComponent,
+  StubUniversalEmbedPickerComponent,
+} from '../artifact-embed-frame/embed-test-stubs';
 
 @Component({
   standalone: true,
@@ -64,15 +68,15 @@ function makeMockCollaborationSession(): DocumentCollaborationSession {
   return session;
 }
 
-function makeSheetVersion(): MJArtifactVersionEntity {
+function makeSheetVersion(versionNumber = 1, cellValue = 500): MJArtifactVersionEntity {
   const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('Revenue Forecast');
-  SpreadsheetEngine.Instance.SetCell(wb, wb.Worksheets[0].SheetID, 'A1', { Value: 500 });
+  SpreadsheetEngine.Instance.SetCell(wb, wb.Worksheets[0].SheetID, 'A1', { Value: cellValue });
   const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
   Object.defineProperties(ver, {
-    ID: { value: 'shv-dom-1', enumerable: true },
+    ID: { value: `shv-dom-${versionNumber}`, enumerable: true },
     ArtifactID: { value: 'art-sheet-dom-1', enumerable: true },
     Name: { value: 'Revenue Forecast', enumerable: true },
-    VersionNumber: { value: 1, enumerable: true },
+    VersionNumber: { value: versionNumber, enumerable: true },
     ContentMode: { value: 'Text', enumerable: true },
     Configuration: { value: null, enumerable: true },
     Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
@@ -81,11 +85,13 @@ function makeSheetVersion(): MJArtifactVersionEntity {
 }
 
 describe('SpreadsheetArtifactViewerComponent DOM', () => {
-  it('mounts read-only by default (B3) and renders the spreadsheet shell', () => {
-    const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+  function makeReadonlySheetFixture(provider?: IMetadataProvider) {
+    return renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -93,10 +99,54 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
       inputs: {
-        artifactVersion: makeSheetVersion(),
+        artifactVersion: makeSheetVersion(2),
         readonly: true,
+        ...(provider ? { Provider: provider } : {}),
       },
     });
+  }
+
+  it('keeps saved cells outside the live session and rejoins on return to the latest version', async () => {
+    const createSession = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+      .mockImplementation(async (artifactId) => ({
+        ArtifactID: artifactId, CanRead: true, CanEdit: true, CanShare: true, CanDelete: true,
+        Source: 'Owner', Reason: 'Owner',
+      }));
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'viewer' }),
+      EntityByName: vi.fn(),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+    const f = makeReadonlySheetFixture(provider);
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    const latest = viewer.artifactVersion;
+    const originalSession = viewer.CollaborationSession;
+    expect(originalSession).not.toBeNull();
+    permissions.mockClear();
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', makeSheetVersion(1, 123));
+    await f.whenStable();
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledWith(latest.ArtifactID, provider);
+    expect(viewer.CollaborationSession).toBeNull();
+    expect(viewer.HasUnsavedChanges).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(viewer.CanEdit).toBe(false);
+    expect(query(f, '[data-address="A1"]')?.textContent).toContain('123');
+
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.componentRef.setInput('artifactVersion', latest);
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.CollaborationSession).not.toBeNull();
+    expect(viewer.CollaborationSession).not.toBe(originalSession);
+    expect(query(f, '[data-address="A1"]')?.textContent).toContain('500');
+  });
+
+  it('mounts read-only by default (B3) and renders the spreadsheet shell', () => {
+    const f = makeReadonlySheetFixture();
     f.detectChanges();
     expect(f.componentInstance.CanEdit).toBe(false);
     expect(query(f, '.mj-sheets-shell')).not.toBeNull();
@@ -107,6 +157,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -131,6 +183,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -184,6 +238,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -283,6 +339,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -327,6 +385,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -1163,6 +1223,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
@@ -1209,6 +1271,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       imports: [
         FormsModule,
         SheetPluginViewerStubComponent,
+        StubArtifactEmbedFrameComponent,
+        StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,

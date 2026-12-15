@@ -249,12 +249,19 @@ export class ConversationDetailWindowStore {
             // protect here (an empty window cannot page), so the flag IS the whole remedy.
             this.loadFailed = result.Failed;
             this.cursor = {
-                OldestSequence: page.OldestIncluded?.Sequence ?? result.OldestSequence,
-                NewestSequence: result.NewestSequence,
+                // A local send may have beaten the first read. Use the merged bounds so
+                // the next refresh bridges back to that send even if the read was empty.
+                OldestSequence: oldestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
+                NewestSequence: newestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
                 // Rows the slice discarded are older content that IS available — the engine's
                 // probe only knows about rows below what it fetched, not below what we kept.
                 HasMoreAbove: result.HasMoreAbove || droppedOlderRows
             };
+        } catch (error) {
+            if (generation === this.generation) {
+                this.loadFailed = true;
+            }
+            throw error;
         } finally {
             // Guarded: a stale load must not clear a newer load's flag.
             if (generation === this.generation) {

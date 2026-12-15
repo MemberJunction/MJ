@@ -41,6 +41,8 @@ flowchart TB
 
 > **Field-Level Security is off by default and opt-in per entity** (`Entity.EnableFieldLevelSecurity`), so it costs one boolean test on entities that have not enabled it. **IS-A children inherit it:** `EntityInfo.FieldLevelSecurityApplies` is true when the entity's own flag *or any ancestor's* is on, and every runtime gate tests that rather than the entity's own flag. A child's mirror of a parent field is denied wherever the parent denies that field, whether or not the child has the flag on itself; the child's own rules can add denials but never re-open one the parent made. Fields the child defines itself follow only the child's rules. It is the **column** axis to Entity RLS's **row** axis, and unlike the other three it has **no exempt user** — not even the MJ system user. If you are building on an entity that has it enabled, read [its guide](FIELD_LEVEL_SECURITY_GUIDE.md) first: `BaseEntity.Get()` throws for a denied field, so display code must ask before it reads.
 
+> **Who may change the people and roles these concerns are keyed on** is a separate set of server-enforced rules, and entity permissions alone do not tell you the answer. Holding `CanUpdate` on `MJ: Users`, `MJ: User Roles` or `MJ: Roles` is necessary but not sufficient: only an Owner (`User.Type = 'Owner'`) may create, delete or edit another user, change `Type`, or create, edit or delete a role, and a non-Owner may only grant, move or revoke a role they hold themselves. The MJ system user's role set is protected further, for every caller. The rules, the reason for each, the exact refusal messages and how to build admin UI around them are in the [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md).
+
 ---
 
 ## 2. The unified core: `PermissionProviderBase` + `PermissionEngine`
@@ -211,6 +213,30 @@ Granting a parent implicitly grants descendants. Use this to gate **whether a us
 `MJ: Entity Permissions` drives **`getRowLevelSecurityWhereClause(provider, entityName, userPayload, EntityPermissionType.Read|Create|Update|Delete, prefix)`** (`packages/MJServer/src/generic/ResolverBase.ts`), which injects a SQL `WHERE` clause into generated entity queries so users only see rows they're allowed to. This is **query-time, set-level** gating — orthogonal to "can I use this one record." (It's *also* surfaced through the unified model via `MJEntityPermissionProvider`, so entity-level grants show up in the Sharing Center too.)
 
 Each verb's filter belongs to its `Can<Op>` flag: saving a row with a flag cleared also clears that verb's filter (`ReadRLSFilterID` with `CanRead`, and so on). Ticking the flag again later grants that verb **unfiltered** until a filter is set again, so re-add the filter in the same save if the role should stay limited.
+
+### 5.3 Who may change access records — Owners only
+
+The records that define access are written only by an **Owner** (a user whose `MJ: Users.Type` is `'Owner'`; the system user is one):
+
+| Entity | What it decides |
+|---|---|
+| `MJ: Entity Permissions` | Which records each role can read, create, update or delete |
+| `MJ: Entity Field Permissions` | Which columns each role can read, update or create |
+| `MJ: Row Level Security Filters` | Which rows a filtered permission lets a role see or change |
+| `MJ: Authorizations` | What each feature capability is, and which authorizations sit under it |
+| `MJ: Authorization Roles` | Which features a role gets, including every child authorization |
+| `MJ: Action Authorizations` | Which authorization lets a caller run each action |
+| `MJ: Application Roles` | Who may open or administer each application |
+
+Turning `EnableFieldLevelSecurity` on or off for an entity is Owner-only too: switching it on writes per-field rules, and switching it off stops every rule applying.
+
+**Why.** Entity permissions alone cannot express this. On a stock install the Developer role (and for most of these, Integration) holds unfiltered create, update and delete on these entities, so a non-Owner holding Developer could grant a role they hold access they were never given — full rights on any entity, a `1=1` row filter, any authorization or action, any app. It is the same rule as `MJ: Roles`: roles are the containers authority is expressed in, and these records are what fills them. The Owner rule narrows the entity permissions; an Owner still needs `CanCreate`/`CanUpdate`/`CanDelete` through one of their roles.
+
+**Where it is enforced.** In the server entity classes, so it holds on every write path that goes through entity objects — GraphQL, REST, actions, remote operations, metadata sync, server code — and a `ReplayOnly` save cannot skip it. Raw SQL (migrations, CodeGen) is unaffected. Metadata sync, CodeGen reconciliation, runtime schema updates, Open App installs and magic-link provisioning all run as the system user, which is an Owner. Cloning an Application copies its Application Roles, and cloning an Action copies its Action Authorizations, so both clone configurations require an Owner, as the Roles one already does.
+
+**Two related rules on `MJ: Users`.** No save or delete may leave the platform without an active Owner other than the system user (it applies to Owners as well — the usual way there is an Owner demoting or deactivating themselves). And a non-Owner may not change the columns linking their account to a business record (`EmployeeID`, `LinkedRecordType`, `LinkedEntityID`, `LinkedEntityRecordID`), because row-level security filters can scope rows through `{{UserEmployeeID}}` and `{{UserLinkedEntityRecordID}}`.
+
+Admin UI that writes these records should offer the edit only to Owners and show the server's refusal message when it comes back.
 
 ---
 

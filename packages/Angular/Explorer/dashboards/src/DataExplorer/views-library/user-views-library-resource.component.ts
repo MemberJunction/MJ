@@ -42,6 +42,7 @@ import {
   SavedViewScope,
   SavedViewScopeCounts,
   SavedViewSortMode,
+  SavedViewTypeDescriptor,
   SavePinnedViewIdsToUserSettings,
   USER_VIEWS_LIBRARY_PREFS_KEY,
   UserViewsLibraryPrefs,
@@ -283,13 +284,15 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
 
   private rebuildModelsAndOptions(): void {
     const currentUserId = this.ProviderToUse.CurrentUser?.ID ?? null;
+    const viewTypes = this.readViewTypesSafely();
     this.AllViews = BuildSavedViewCardModels({
       Views: UserViewEngine.Instance.AllViews ?? [],
       Entities: this.AccessibleEntities,
       Categories: this.Categories,
       CurrentUserId: currentUserId,
       PinnedViewIds: this.pinnedViewIds,
-      ViewTypeNamesById: BuildViewTypeNameLookup(this.readViewTypesSafely()),
+      ViewTypeNamesById: BuildViewTypeNameLookup(viewTypes),
+      ViewTypes: viewTypes,
     });
 
     this.ScopeCounts = ComputeSavedViewScopeCounts(this.AllViews);
@@ -297,7 +300,7 @@ export class UserViewsLibraryResourceComponent extends BaseResourceComponent imp
     this.recomputeFilteredViews();
   }
 
-  private readViewTypesSafely(): ReadonlyArray<{ ID: string; Name: string }> {
+  private readViewTypesSafely(): ReadonlyArray<SavedViewTypeDescriptor> {
     try {
       return ViewTypeEngine.Instance.ViewTypes ?? [];
     } catch {

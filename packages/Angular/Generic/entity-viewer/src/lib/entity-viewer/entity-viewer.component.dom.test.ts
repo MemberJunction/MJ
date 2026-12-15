@@ -1,8 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import type { EntityInfo } from '@memberjunction/core';
+import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { EntityViewerComponent } from './entity-viewer.component';
+import { ViewTypeEngine } from '../view-types/view-type.engine';
+import { BaseViewTypeDescriptor, type IViewTypeDescriptor, type ViewRelatedRecordNavigation,
+  type ViewDataRequest, type ViewDrilldownFilterRequest } from '../view-types/view-type.contracts';
 
 /**
  * DOM coverage for <mj-entity-viewer> — the container that renders an entity's records through a
@@ -51,6 +55,86 @@ function render(state: State = {}) {
 type Fx = ReturnType<typeof render>;
 
 afterEach(() => vi.restoreAllMocks());
+
+@Component({ standalone: true, template: '' })
+class LifecycleRenderer {
+  readonly recordSelected = new EventEmitter<object>();
+  readonly recordOpened = new EventEmitter<object>();
+  readonly configChanged = new EventEmitter<object>();
+  readonly openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  readonly DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  readonly createRecordRequested = new EventEmitter<void>();
+  readonly dataRequest = new EventEmitter<ViewDataRequest>();
+  readonly configureRequested = new EventEmitter<void>();
+
+  get ObservedOutputs(): number {
+    return [this.recordSelected, this.recordOpened, this.configChanged, this.openRelatedRecordRequested,
+      this.DrilldownToGridRequested, this.createRecordRequested, this.dataRequest, this.configureRequested]
+      .filter(output => output.observed).length;
+  }
+}
+
+class LifecycleDescriptor extends BaseViewTypeDescriptor {
+  readonly Name = 'LifecycleRenderer';
+  readonly DisplayName = 'Lifecycle';
+  readonly Icon = 'fa-table';
+  readonly RendererComponent = LifecycleRenderer;
+}
+
+describe('Entity viewer renderer lifetime', () => {
+  const grid = '11111111-1111-4111-8111-111111111111';
+  const cards = '22222222-2222-4222-8222-222222222222';
+  function show(viewer: EntityViewerComponent, viewTypeId: string): LifecycleRenderer {
+    const descriptor = new LifecycleDescriptor();
+    viewer['selectDynamicRenderer']({
+      viewTypeId, descriptor, key: descriptor.Name, label: descriptor.DisplayName,
+      icon: descriptor.Icon, mode: null, isDynamic: true,
+    });
+    const instance = viewer['dynamicRendererRef']?.instance;
+    if (!(instance instanceof LifecycleRenderer)) throw new Error('Renderer was not mounted');
+    return instance;
+  }
+
+  it('keeps cached renderers wired once and detaches all outputs on a context change', () => {
+    const viewer = render({ entity: ENTITY }).componentInstance;
+    const onCreate = vi.fn();
+    viewer.CreateRecordRequested.subscribe(onCreate);
+    const first = show(viewer, grid);
+    const second = show(viewer, cards);
+    expect(first.ObservedOutputs).toBe(8);
+    expect(show(viewer, grid)).toBe(first);
+    first.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(1);
+
+    viewer['clearDynamicRendererCache']();
+    expect(first.ObservedOutputs).toBe(0);
+    expect(second.ObservedOutputs).toBe(0);
+    first.createRecordRequested.emit();
+    second.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(1);
+    const next = show(viewer, grid);
+    expect(next).not.toBe(first);
+    next.createRecordRequested.emit();
+    expect(onCreate).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases only the destroyed component and releases the rest on viewer teardown', () => {
+    const fixture = render({ entity: ENTITY });
+    const viewer = fixture.componentInstance;
+    const first = show(viewer, grid);
+    const second = show(viewer, cards);
+    viewer['dynamicRendererRef']!.destroy();
+    expect(second.ObservedOutputs).toBe(0);
+    expect(first.ObservedOutputs).toBe(8);
+    expect(viewer['dynamicRendererRef']).toBeNull();
+    const replacement = show(viewer, cards);
+    expect(replacement).not.toBe(second);
+    expect(show(viewer, grid)).toBe(first);
+    fixture.destroy();
+    expect(first.ObservedOutputs).toBe(0);
+    expect(replacement.ObservedOutputs).toBe(0);
+  });
+});
 
 describe('EntityViewerComponent (DOM)', () => {
   it('shows the "select an entity" empty state when no entity is set', () => {
@@ -216,6 +300,212 @@ describe('EntityViewerComponent (DOM) — view-type resolution anti-flash', () =
     f.detectChanges();
     expect(loadingEl.hidden).toBe(true);
     expect(hostEl.hidden).toBe(false);
+  });
+});
+
+describe('EntityViewerComponent — P1 #10 viewTypeConfigs array & keyed-object restoration', () => {
+  type ConfigRestoreAccessor = {
+    _viewEntity: {
+      ID?: string;
+      UserCanEdit?: boolean;
+      DisplayStateObject?: { defaultMode?: string; viewTypeConfigs?: unknown };
+      Save?: () => Promise<boolean>;
+    } | null;
+    seedViewTypeConfigsIfEmpty(): void;
+    persistViewTypeConfig(viewTypeId: string): Promise<void>;
+    GetActiveViewTypeConfigs(): Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+  };
+
+  it('restores keyed-object DisplayState.viewTypeConfigs without dropping entries', () => {
+    const pivotId = '11111111-1111-4111-8111-111111111111';
+    const kanbanId = '22222222-2222-4222-8222-222222222222';
+    const f = render({ entity: ENTITY });
+    const comp = f.componentInstance as unknown as ConfigRestoreAccessor;
+    comp._viewEntity = {
+      ID: 'V-KEYED',
+      UserCanEdit: true,
+      DisplayStateObject: {
+        defaultMode: 'grid',
+        viewTypeConfigs: {
+          [pivotId]: { rowFields: ['Region'], cellVisualization: 'heatmap' },
+          [kanbanId]: { groupByField: 'Status' },
+        },
+      },
+    };
+
+    comp.seedViewTypeConfigsIfEmpty();
+    const restored = comp.GetActiveViewTypeConfigs();
+    expect(restored).toHaveLength(2);
+    expect(restored.find((c) => c.viewTypeId === pivotId)?.config).toEqual({
+      rowFields: ['Region'],
+      cellVisualization: 'heatmap',
+    });
+    expect(restored.find((c) => c.viewTypeId === kanbanId)?.config).toEqual({
+      groupByField: 'Status',
+    });
+  });
+
+  it('restores canonical array DisplayState.viewTypeConfigs and preserves sibling keyed-object entries when persisting', async () => {
+    const pivotId = '11111111-1111-4111-8111-111111111111';
+    const kanbanId = '22222222-2222-4222-8222-222222222222';
+    const f = render({ entity: ENTITY });
+    const comp = f.componentInstance as unknown as ConfigRestoreAccessor;
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const displayState: { defaultMode?: string; viewTypeConfigs?: unknown } = {
+      defaultMode: 'grid',
+      viewTypeConfigs: {
+        [kanbanId]: { groupByField: 'Stage' },
+      },
+    };
+    comp._viewEntity = {
+      ID: 'V-MERGE',
+      UserCanEdit: true,
+      DisplayStateObject: displayState,
+      Save: saveSpy,
+    };
+
+    f.componentInstance.ViewTypeConfigs = [
+      { viewTypeId: pivotId, config: { rowFields: ['Category'] } },
+    ];
+    await comp.persistViewTypeConfig(pivotId);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    const savedConfigs = displayState.viewTypeConfigs as Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    expect(Array.isArray(savedConfigs)).toBe(true);
+    expect(savedConfigs).toHaveLength(2);
+    expect(savedConfigs.find((c) => c.viewTypeId === kanbanId)?.config).toEqual({ groupByField: 'Stage' });
+    expect(savedConfigs.find((c) => c.viewTypeId === pivotId)?.config).toEqual({ rowFields: ['Category'] });
+  });
+
+  it('P1-H: collapses name-alias entry ("Chart") into canonical UUID entry on persist so later updates reload cleanly', async () => {
+    const chartId = '33333333-3333-4333-8333-333333333333';
+    const f = render({ entity: ENTITY });
+    type AliasPersistAccessor = ConfigRestoreAccessor & {
+      AvailableViewTypes: Array<{
+        key: string;
+        mode: null;
+        label: string;
+        icon: string;
+        isDynamic: boolean;
+        descriptor: { Name: string; DisplayName: string };
+        viewTypeId: string;
+      }>;
+      viewTypeConfigById: { Clear(): void; Set(k: string, v: { viewTypeId: string; config: Record<string, unknown> }): void };
+      resolveStoredConfigForOption(option: AliasPersistAccessor['AvailableViewTypes'][number]): Record<string, unknown>;
+    };
+    const comp = f.componentInstance as unknown as AliasPersistAccessor;
+    const chartOption = {
+      key: 'ChartViewType',
+      mode: null,
+      label: 'Chart',
+      icon: 'fa-chart-column',
+      isDynamic: true,
+      descriptor: { Name: 'ChartViewType', DisplayName: 'Chart' },
+      viewTypeId: chartId,
+    };
+    comp.AvailableViewTypes = [chartOption];
+
+    const saveSpy = vi.fn().mockResolvedValue(true);
+    const displayState: { defaultMode?: string; viewTypeConfigs?: unknown } = {
+      defaultMode: 'grid',
+      viewTypeConfigs: { Chart: { topN: 2 } },
+    };
+    comp._viewEntity = {
+      ID: 'V-ALIAS',
+      UserCanEdit: true,
+      DisplayStateObject: displayState,
+      Save: saveSpy,
+    };
+
+    // 1. Seed initial legacy alias { Chart: { topN: 2 } }
+    comp.seedViewTypeConfigsIfEmpty();
+    expect(comp.resolveStoredConfigForOption(chartOption)).toEqual({ topN: 2 });
+
+    // 2. Viewer saves topN: 7 under Chart's canonical UUID -> MUST drop the 'Chart' alias!
+    comp.viewTypeConfigById.Set(chartId, { viewTypeId: chartId, config: { topN: 7 } });
+    await comp.persistViewTypeConfig(chartId);
+
+    const savedConfigs = displayState.viewTypeConfigs as Array<{ viewTypeId: string; config: Record<string, unknown> }>;
+    expect(savedConfigs).toHaveLength(1);
+    expect(savedConfigs[0]).toEqual({ viewTypeId: chartId, config: { topN: 7 } });
+
+    // 3. Subsequent Action update sets topN: 3 under Chart's UUID -> reloads as 3 (never shadowed by stale 'Chart' alias!)
+    displayState.viewTypeConfigs = [{ viewTypeId: chartId, config: { topN: 3 } }];
+    comp.viewTypeConfigById.Clear();
+    comp.seedViewTypeConfigsIfEmpty();
+    expect(comp.resolveStoredConfigForOption(chartOption)).toEqual({ topN: 3 });
+  });
+});
+
+describe('EntityViewerComponent — Bug #1 cross-entity ViewTypeID resolution', () => {
+  it('resolves Map ViewType (not Grid) when initialized Entity A in Grid switches to Entity B + Map ViewEntity with uppercase ViewTypeID even when ViewEntity is set before Entity', () => {
+    const gridId = '11111111-1111-4111-8111-111111111111';
+    const mapIdLower = '44444444-4444-4444-8444-444444444444';
+    const mapIdUpper = mapIdLower.toUpperCase();
+
+    const entityA = { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: 'Orders', Fields: [], PrimaryKeys: [] } as unknown as EntityInfo;
+    const entityB = { ID: 'bbbb2222-2222-4222-8222-222222222222', Name: 'People', Fields: [], PrimaryKeys: [] } as unknown as EntityInfo;
+
+    const gridDescriptor = {
+      Name: 'GridViewType',
+      DisplayName: 'Grid',
+      Icon: 'fa-table',
+      RendererComponent: null,
+      RequiresAllRecords: false,
+    } as unknown as IViewTypeDescriptor;
+    const mapDescriptor = {
+      Name: 'MapViewType',
+      DisplayName: 'Map',
+      Icon: 'fa-map',
+      RendererComponent: null,
+      RequiresAllRecords: false,
+    } as unknown as IViewTypeDescriptor;
+
+    const makeViewTypeStub = (id: string): MJViewTypeEntity =>
+      ({ ID: id } satisfies Pick<MJViewTypeEntity, 'ID'> as unknown as MJViewTypeEntity);
+
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockImplementation((ent: EntityInfo) => {
+      if (ent.ID === entityB.ID) {
+        return [
+          { ViewType: makeViewTypeStub(gridId), Descriptor: gridDescriptor },
+          { ViewType: makeViewTypeStub(mapIdLower), Descriptor: mapDescriptor },
+        ];
+      }
+      return [{ ViewType: makeViewTypeStub(gridId), Descriptor: gridDescriptor }];
+    });
+
+    const f = render({ entity: entityA, records: [] });
+    const comp = f.componentInstance;
+    const priv = comp as unknown as {
+      _initialized: boolean;
+      refreshAvailableViewTypes(forceReselect?: boolean): void;
+      deferReload(): void;
+    };
+    vi.spyOn(priv, 'deferReload').mockImplementation(() => undefined);
+    priv._initialized = true;
+    priv.refreshAvailableViewTypes(true);
+
+    // Starts initialized on Entity A in Grid
+    expect(comp.ActiveViewTypeId).toBe(gridId);
+    expect(comp.ActiveViewTypeKey).toBe('GridViewType');
+
+    // Switch to Entity B + Map ViewEntity (uppercase ViewTypeID matching lowercase option ID),
+    // setting ViewEntity BEFORE Entity!
+    const mapView = {
+      ID: 'cccc3333-3333-4333-8333-333333333333',
+      EntityID: entityB.ID,
+      ViewTypeID: mapIdUpper,
+      DisplayStateObject: { defaultMode: 'map' },
+      GridStateObject: null,
+      PropertiesObject: null,
+      WhereClause: '',
+    } as unknown as MJUserViewEntityExtended;
+
+    comp.ViewEntity = mapView;
+    comp.Entity = entityB;
+
+    expect(comp.ActiveViewTypeId).toBe(mapIdLower);
+    expect(comp.ActiveViewTypeKey).toBe('MapViewType');
   });
 });
 

@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../');
 
 describe('Meeting external access, waiting room & moderation RLS migration artifacts', () => {
-    const sqlPath = resolve(REPO_ROOT, 'migrations/v6/V202612130500__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql');
-    const pgSqlPath = resolve(REPO_ROOT, 'migrations-pg/v6/V202612130500__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.pg.sql');
+    const sqlPath = resolve(REPO_ROOT, 'migrations/v6/V202612150615__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.sql');
+    const pgSqlPath = resolve(REPO_ROOT, 'migrations-pg/v6/V202612150615__v6.3.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS.pg.sql');
 
     it('ships meeting filters classified for native enforcement', () => {
         const sql = readFileSync(sqlPath, 'utf8');
@@ -58,7 +58,7 @@ describe('Meeting external access, waiting room & moderation RLS migration artif
         const expectedSha = createHash('sha256').update(sql, 'utf8').digest('hex');
 
         const provenanceMatch = pgSql.match(
-            /^-- @mj-pg-provenance: split-bake v1 source=V202612130500__v6\.3\.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS\.sql source-sha256=([a-f0-9]{64}) mode=(?:baked|needs-hand-rebaked)/m
+            /^-- @mj-pg-provenance: split-bake v1 source=V202612150615__v6\.3\.x__Meeting_ExternalAccess_WaitingRoom_Moderation_RLS\.sql source-sha256=([a-f0-9]{64}) mode=(?:baked|needs-hand-rebaked)/m
         );
         expect(provenanceMatch).not.toBeNull();
         expect(provenanceMatch?.[1]).toBe(expectedSha);

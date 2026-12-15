@@ -3,7 +3,8 @@
 #
 #   UUIDCompliance + MultiProviderCompliance
 #     + FieldSecurityEgressCompliance
-#     + PlatformStringCompliance              (packages/MJGlobal; the "Source guards" job)
+#     + PlatformStringCompliance
+#     + PromptRunWriterCompliance             (packages/MJGlobal; the "Source guards" job)
 #   PrimaryKeyCompliance                      (packages/MJCore; the "Source guards" job)
 #   check:manifest-registrations              (an entity subclass missing from the committed manifests)
 #   check-migration-validator-seeds           (two migrations seeding one validator with different text)
@@ -31,7 +32,8 @@ pnpm --filter @memberjunction/global exec vitest run \
   src/__tests__/FieldSecurityEgressCompliance.test.ts \
   src/__tests__/PlatformStringCompliance.test.ts \
   src/__tests__/StaticNumericLiteralCompliance.test.ts \
-  src/__tests__/RawSqlPoolCompliance.test.ts || status=1
+  src/__tests__/RawSqlPoolCompliance.test.ts \
+  src/__tests__/PromptRunWriterCompliance.test.ts || status=1
 
 # MJCore's own config: the shared one finds no project from inside MJCore, and MJCore's config
 # does not exclude this scanner.
@@ -77,6 +79,7 @@ if [ "$status" -ne 0 ]; then
   echo "  global Metadata provider        -> .claude/rules/data-access.md (Don't Reach for the Global Metadata Provider)"
   echo "  primary-key assumptions         -> .claude/rules/data-access.md (Primary keys: never assume a column named ID)"
   echo "  entity serialization at egress  -> guides/FIELD_LEVEL_SECURITY_GUIDE.md (Building on field-level security)"
+  echo "  AI Prompt Run written as a user -> build it with GetPromptRunLogEntityObject (@memberjunction/ai-core-plus), MJ#7634"
   echo "  raw SQL Server pool.request()   -> route SQL through SQLServerDataProvider.ExecuteSQL / ExecuteSQLWithPool (never bypass executeSQLCore)"
   echo "  platform-name branch (SQL path) -> read the fact from the dialect's facets (@memberjunction/sql-dialect)"
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"

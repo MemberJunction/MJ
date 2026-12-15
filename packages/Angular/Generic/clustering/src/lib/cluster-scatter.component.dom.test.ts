@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
@@ -104,6 +104,80 @@ describe('ClusterScatterComponent (DOM)', () => {
     expect(names).toContain('Contacts');
   });
 
+  it('applies 3D projection on the next check after points change in place and keeps ties stable', () => {
+    const points: ClusterPoint[] = POINTS.map(point => ({ ...point }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const plot = fixture.componentInstance;
+    const circles = () => queryAll(fixture, 'circle.data-point');
+    const compare = (ordered: ClusterPoint[]) => {
+      const dots = circles();
+      expect(dots).toHaveLength(ordered.length);
+      ordered.forEach((point, i) => {
+        expect(Number(dots[i].getAttribute('cx'))).toBeCloseTo(plot.PX(point));
+        expect(Number(dots[i].getAttribute('cy'))).toBeCloseTo(plot.PY(point));
+        expect(Number(dots[i].getAttribute('r'))).toBeCloseTo(plot.GetPointRadius(point));
+        expect(Number(dots[i].getAttribute('opacity'))).toBeCloseTo(plot.GetPointOpacity(point));
+      });
+    };
+
+    compare(points);
+    plot.Yaw = plot.Pitch = 0;
+    points[2].Z = 0;
+    points[1].Z = 0;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare([points[1], points[2], points[0]]);
+    expect(plot.RenderPoints[0]).toBe(points[1]);
+    expect(points.map(point => point.VectorKey)).toEqual(['k1', 'k2', 'k3']);
+
+    plot.Yaw = Math.PI / 2;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare([points[2], points[1], points[0]]);
+    delete points[2].Z;
+    delete points[1].Z;
+    points[1].X = 375;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    compare(points);
+  });
+
+  it('does not rescan the full array for each dot or sort comparison', () => {
+    const points: ClusterPoint[] = Array.from({ length: 64 }, (_, i) => ({
+      ...POINTS[i % POINTS.length], VectorKey: 'p' + i, X: i,
+    }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const dimension = vi.spyOn(fixture.componentInstance, 'Is3D', 'get');
+    try {
+      for (const z of [undefined, 0]) {
+        points[points.length - 1].Z = z;
+        dimension.mockClear();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+        expect(dimension).toHaveBeenCalled();
+        expect(dimension.mock.calls.length).toBeLessThan(points.length);
+        expect(queryAll(fixture, 'circle.data-point')).toHaveLength(points.length);
+      }
+    } finally {
+      dimension.mockRestore();
+    }
+  });
+
+  it('keeps unary point callbacks and custom radius calculations on the render path', () => {
+    const points: ClusterPoint[] = POINTS.map((point, i) => ({ ...point, Z: i * 100 }));
+    const fixture = renderScatter({ Points: points, Clusters: CLUSTERS });
+    const plot = fixture.componentInstance;
+    expect(points.map(plot.PX.bind(plot))).toEqual(points.map(p => plot.PX(p)));
+    expect(points.map(plot.PY.bind(plot))).toEqual(points.map(p => plot.PY(p)));
+    expect(points.map(plot.GetPointRadius.bind(plot))).toEqual(points.map(p => plot.GetPointRadius(p)));
+    expect(points.map(plot.GetPointOpacity.bind(plot))).toEqual(points.map(p => plot.GetPointOpacity(p)));
+    plot.GetPointRadius = point => point.VectorKey === 'k1' ? 17 : 13;
+    fixture.changeDetectorRef.markForCheck();
+    fixture.detectChanges();
+    const radii = queryAll(fixture, 'circle.data-point').map(dot => dot.getAttribute('r'));
+    expect(radii.sort()).toEqual(['13', '13', '17']);
+  });
+
   it('renders selection rings for externally-selected points', () => {
     const fixture = renderScatter({
       Points: POINTS,
@@ -111,5 +185,85 @@ describe('ClusterScatterComponent (DOM)', () => {
       SelectedPointIds: new Set<string>(['k1']),
     });
     expect(queryAll(fixture, 'circle.selection-ring').length).toBe(1);
+  });
+
+  it('renders SVG convex hull polygons, floating semantic badges, 2-sigma outlier rings, and hover k-NN lines', () => {
+    const densePoints: ClusterPoint[] = [
+      { X: 100, Y: 100, ClusterId: 0, Label: 'C1', VectorKey: 'c1', Metadata: { Name: 'C1' } },
+      { X: 110, Y: 105, ClusterId: 0, Label: 'C2', VectorKey: 'c2', Metadata: { Name: 'C2' } },
+      { X: 105, Y: 115, ClusterId: 0, Label: 'C3', VectorKey: 'c3', Metadata: { Name: 'C3' } },
+      { X: 98, Y: 108, ClusterId: 0, Label: 'C4', VectorKey: 'c4', Metadata: { Name: 'C4' } },
+      { X: 102, Y: 102, ClusterId: 0, Label: 'C5', VectorKey: 'c5', Metadata: { Name: 'C5' } },
+      { X: 108, Y: 110, ClusterId: 0, Label: 'C6', VectorKey: 'c6', Metadata: { Name: 'C6' } },
+      { X: 450, Y: 450, ClusterId: 0, Label: 'Outlier', VectorKey: 'out1', Metadata: { Name: 'Outlier' } },
+    ];
+    const fixture = renderScatter({
+      Points: densePoints,
+      Clusters: [{ Id: 0, Label: 'Core Cluster', Color: '#5b8def', MemberCount: 7 }],
+      ShowConvexHulls: true,
+      ShowOutlierCallouts: true,
+      ShowSemanticLabels: true,
+      NeighborHighlightCount: 3,
+    });
+
+    expect(queryAll(fixture, '[data-testid="cluster-hull-polygon"]').length).toBe(1);
+    expect(queryAll(fixture, '[data-testid="cluster-semantic-badge"]').length).toBe(1);
+    expect(queryAll(fixture, '[data-testid="cluster-outlier-ring"]').length).toBe(1);
+
+    // Hovering a point highlights k=3 nearest neighbors with connector lines
+    fixture.componentInstance.OnPointMouseEnter(densePoints[0], new MouseEvent('mouseenter'));
+    expect(queryAll(fixture, '[data-testid="cluster-knn-line"]').length).toBe(3);
+
+    // Clicking the hull emits ClusterSelected
+    const selected = capture<ClusterSelectedEvent>(fixture.componentInstance.ClusterSelected);
+    fixture.componentInstance.OnHullClick(0, new MouseEvent('click'));
+    expect(selected.length).toBe(1);
+    expect(selected[0].Label).toBe('Core Cluster');
+  });
+
+  it('updates SVG hull badge text, truncates long labels cleanly within max pill width, and refreshes hulls on CommitLabelEdit', () => {
+    const densePoints: ClusterPoint[] = [
+      { X: 200, Y: 200, ClusterId: 0, Label: 'C1', VectorKey: 'c1', Metadata: { Name: 'C1' } },
+      { X: 220, Y: 210, ClusterId: 0, Label: 'C2', VectorKey: 'c2', Metadata: { Name: 'C2' } },
+      { X: 210, Y: 230, ClusterId: 0, Label: 'C3', VectorKey: 'c3', Metadata: { Name: 'C3' } },
+    ];
+    const fixture = renderScatter({
+      Points: densePoints,
+      Clusters: [{ Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 }],
+      ShowConvexHulls: true,
+      ShowSemanticLabels: true,
+    });
+
+    expect(text(fixture, '[data-testid="cluster-semantic-badge"] text')).toBe('Cluster 1 (3)');
+
+    // Updating Clusters with a fresh immutable array reference refreshes SVG hull badges + truncates long labels
+    const longLabel = 'Sales and Financial Performance Analytics Reporting Queries';
+    fixture.componentRef.setInput('Clusters', [
+      { Id: 0, Label: longLabel, Color: '#5b8def', MemberCount: 3 },
+    ]);
+    fixture.detectChanges();
+
+    const badgeText = text(fixture, '[data-testid="cluster-semantic-badge"] text');
+    const badgeTitle = query(fixture, '[data-testid="cluster-semantic-badge"] title')?.textContent?.trim();
+    const badgeRectWidth = Number(
+      query(fixture, '[data-testid="cluster-semantic-badge"] rect')?.getAttribute('width')
+    );
+
+    expect(badgeText).toContain('… (3)');
+    expect(badgeTitle).toBe(`${longLabel} (3)`);
+    expect(badgeRectWidth).toBeLessThanOrEqual(260);
+    expect(badgeRectWidth).toBeGreaterThanOrEqual(80);
+
+    // Inline CommitLabelEdit immediately refreshes the SVG hull badge and emits LabelEdited
+    const edited = capture<{ ClusterId: number; OldLabel: string; NewLabel: string }>(
+      fixture.componentInstance.LabelEdited
+    );
+    fixture.componentInstance.EditingClusterId = 0;
+    fixture.componentInstance.EditingLabelDraft = 'Revenue Insights';
+    fixture.componentInstance.CommitLabelEdit(fixture.componentInstance.Clusters[0]);
+    fixture.detectChanges();
+
+    expect(edited).toEqual([{ ClusterId: 0, OldLabel: longLabel, NewLabel: 'Revenue Insights' }]);
+    expect(text(fixture, '[data-testid="cluster-semantic-badge"] text')).toBe('Revenue Insights (3)');
   });
 });

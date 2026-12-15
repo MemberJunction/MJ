@@ -1,5 +1,6 @@
 import { Type, EventEmitter } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import type { MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { RegisterClass } from '@memberjunction/global';
 import type { IViewTypeMetadataDescriptor } from '@memberjunction/viewing-core';
@@ -219,11 +220,33 @@ export interface ViewDataRequest {
 }
 
 /**
+ * Half-open ISO `YYYY-MM-DD` date range (`[StartDate, EndExclusiveDate)`) emitted when
+ * drilling down from a date-bucketed Chart or Pivot slice.
+ */
+export interface ViewDrilldownDateRange {
+  Field: string;
+  StartDate: string;
+  EndExclusiveDate: string;
+  Negate?: boolean;
+}
+
+/**
  * Payload emitted when a Chart or Pivot drill-down requests switching to a filtered Grid view.
  */
 export interface ViewDrilldownFilterRequest {
   /** Field/value pairs describing the drilled-down slice (`ExcludeValues` represents a rolled-up "Other" bucket). */
-  Filters: Array<{ Field: string; Value: string | null; IsBlank?: boolean; ExcludeValues?: string[] }>;
+  Filters: Array<{
+    Field: string;
+    Value: string | null;
+    IsBlank?: boolean;
+    ExcludeValues?: string[];
+    StartDate?: string;
+    EndExclusiveDate?: string;
+  }>;
+  /** Optional half-open date ranges (`[StartDate, EndExclusiveDate)`) for date-bucketed Chart/Pivot slices. */
+  DateRanges?: ViewDrilldownDateRange[];
+  /** Optional prebuilt SQL filter predicate for date-bucketed or composite drill-down slices. */
+  SqlFilter?: string;
   /** Human-readable breadcrumb label for the slice. */
   Label: string;
 }
@@ -254,6 +277,56 @@ export interface IViewPropSheet<TConfig = unknown> {
 
   /** Emitted when the user changes the configuration. */
   configChange: EventEmitter<TConfig>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+}
+
+/**
+ * Abstract ClassFactory base class for Mode C per-tab pluggable components declared inside
+ * `MJ: View Types.Configuration.PropSheetTabs` (`{ Key, Label, Icon, DriverClass }`).
+ *
+ * Plugins may either:
+ * 1. Decorate an Angular component class directly with `@RegisterClass(BaseViewConfigTabPlugin, '<DriverClass>')`, or
+ * 2. Register a lightweight descriptor subclass exposing {@link Component} (or {@link PropSheetComponent}).
+ */
+export abstract class BaseViewConfigTabPlugin<TConfig = Record<string, unknown>> {
+  /** Metadata provider for provider-scoped data access. */
+  public Provider: IMetadataProvider | null = null;
+
+  /** Entity metadata for the view being configured. */
+  public Entity: EntityInfo | null = null;
+
+  /** The saved view being edited, or null when configuring a default / unsaved view. */
+  public ViewEntity: MJUserViewEntityExtended | null = null;
+
+  /** Current per-ViewType configuration object being edited. */
+  public Config: TConfig = {} as TConfig;
+
+  /** Whether the current user has edit permission on the view. */
+  public CanEdit = true;
+
+  /** Emitted when the tab plugin mutates the ViewType configuration. */
+  public readonly ConfigChange = new EventEmitter<TConfig>();
+
+  /** Optional Angular component class when registered as a descriptor instead of directly on a component. */
+  readonly Component?: Type<unknown>;
+
+  /** Optional alias for {@link Component} when registered as a descriptor. */
+  readonly PropSheetComponent?: Type<unknown>;
+}
+
+/**
+ * Abstract ClassFactory base class for Mode A full-dialog custom property sheet takeover
+ * components (`MJ: View Types.Configuration.PropertySheetMode === 'custom'`).
+ *
+ * Plugins may either attach their Angular component to `BaseViewTypeDescriptor.PropSheetComponent`
+ * OR register it under `BaseViewCustomPropSheet` (or `BaseViewConfigTabPlugin`) using
+ * `MJViewTypeEntity.PropertySheetDriverClass`.
+ */
+export abstract class BaseViewCustomPropSheet<TConfig = Record<string, unknown>> extends BaseViewConfigTabPlugin<TConfig> {
+  /** Emitted when the custom takeover property sheet requests saving the view. */
+  public readonly SaveRequested = new EventEmitter<void>();
+
+  /** Emitted when the custom takeover property sheet requests closing the studio panel. */
+  public readonly CloseRequested = new EventEmitter<void>();
 }
 
 /**

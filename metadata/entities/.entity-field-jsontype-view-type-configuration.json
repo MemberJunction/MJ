@@ -1,0 +1,38 @@
+[
+  {
+    "_comments": [
+      "Sets JSONType metadata on MJ: View Types.Configuration so CodeGen emits a typed",
+      "ConfigurationObject accessor returning MJViewTypeEntity_ViewTypeConfiguration.",
+      "The EntityField row must exist (created by the CodeGen pass over the new column) before",
+      "this @lookup resolves on push.",
+      "Source: metadata/entities/JSONType-interfaces/ViewTypeConfiguration.ts"
+    ],
+    "fields": {
+      "Name": "MJ: View Types"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ViewTypeConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/ViewTypeConfiguration.ts"
+          },
+          "_comments": [
+            "ViewType.Configuration — metadata-driven View Properties studio policy (PropertySheetMode, PropSheetTabs, DefaultPropSheetTab, TypeSettingsTabLabel/Icon, RequiresVisibleColumns, capability flags)"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: View Types&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-14T19:03:42.389Z",
+            "checksum": "ccb6bbd60af2e2df0b616c05899777c8dd085581d8777834169c8557737d685e"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: View Types"
+    }
+  }
+]

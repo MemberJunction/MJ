@@ -3,6 +3,7 @@ import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/co
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MJUserViewCategoryEntity, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet } from '@memberjunction/global';
+import type { ViewTypeConfiguration } from '@memberjunction/viewing-core';
 import {
   BuildSavedViewCardModels,
   ComputeSavedViewScopeCounts,
@@ -18,6 +19,7 @@ import {
   ResolveSavedViewTypeMeta,
   SavePinnedViewIdsToUserSettings,
   SelectHomeSpotlightViews,
+  type SavedViewTypeDescriptor,
 } from './user-views-library.helper';
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
@@ -249,6 +251,52 @@ describe('user-views-library.helper', () => {
 
     const spotlight = SelectHomeSpotlightViews(models, 'all', 4);
     expect(spotlight[0].Name).toBe('Alpha Kanban'); // pinned + newer
+
+    // SearchText matches by ViewTypeLabel and returns all matches without cap
+    const byType = SelectHomeSpotlightViews(models, 'all', { SearchText: 'kanban', Limit: 1 });
+    expect(byType.map((v) => v.Name)).toEqual(['Alpha Kanban']);
+
+    // Limit: null returns all views in scope without truncation
+    const expanded = SelectHomeSpotlightViews(models, 'all', { Limit: null });
+    expect(expanded.length).toBe(2);
+  });
+
+  it('maps all 10 built-in ViewTypes to distinct ResolvedViewTypeKind descriptors', () => {
+    const entities = [makeEntity(ENTITY_MODELS_ID, 'MJ: AI Models', 'AI Models')];
+    const types = [
+      ['vt-1', 'Grid', 'grid'],
+      ['vt-2', 'Cards', 'cards'],
+      ['vt-3', 'Kanban', 'kanban'],
+      ['vt-4', 'Chart', 'chart'],
+      ['vt-5', 'Pivot', 'pivot'],
+      ['vt-6', 'Map', 'map'],
+      ['vt-7', 'Timeline', 'timeline'],
+      ['vt-8', 'Calendar', 'calendar'],
+      ['vt-9', 'Cluster', 'cluster'],
+      ['vt-10', 'TagCloud', 'tagcloud'],
+    ] as const;
+    const vtLookup = new UUIDMap<string>();
+    for (const [id, name] of types) {
+      vtLookup.Set(id, name);
+    }
+    const views = types.map(([id, name], idx) =>
+      makeView({
+        ID: `11111111-1111-4111-8111-${String(idx + 1).padStart(12, '0')}`,
+        Name: `View ${name}`,
+        EntityID: ENTITY_MODELS_ID,
+        UserID: USER_A,
+        ViewTypeID: id,
+      })
+    );
+    const models = BuildSavedViewCardModels({
+      Views: views,
+      Entities: entities,
+      Categories: [],
+      CurrentUserId: USER_A,
+      PinnedViewIds: new UUIDSet(),
+      ViewTypeNamesById: vtLookup,
+    });
+    expect(models.map((m) => m.ViewTypeKind)).toEqual(types.map(([, , kind]) => kind));
   });
 
   it('persists and reads pinned views via UserInfoEngine and normalizes prefs cleanly', async () => {
@@ -328,5 +376,202 @@ describe('user-views-library.helper', () => {
     expect(ResolveSavedViewByIdOrName('ai models by vendor', models)?.Name).toBe('AI Models by Vendor');
     expect(ResolveSavedViewByIdOrName('vendor', models)?.Name).toBe('AI Models by Vendor');
     expect(ResolveSavedViewByIdOrName('missing', models)).toBeNull();
+  });
+
+  it('resolves metadata-driven subtype preview motifs, fallback SVGs, custom third-party ViewTypes, XSS stripping, and subtype search', () => {
+    const VT_MAP_ID = 'ECC439A3-2042-4B01-80B0-C64D267684BA';
+    const VT_PIVOT_ID = '0AA349EF-CFA3-4525-AB22-65C99DB3D674';
+    const VT_TIMELINE_ID = 'BCD1C1B8-158A-45A4-9525-D4A2BC096AAF';
+    const VT_SANKEY_ID = '77777777-7777-4777-8777-777777777777';
+    const VT_XSS_ID = '88888888-8888-4888-8888-888888888888';
+
+    const chartDefaultSvg = '<svg viewBox="0 0 160 56"><rect x="24" y="12" width="20" height="36" fill="var(--mj-brand-primary)"/></svg>';
+    const donutSvg = '<svg viewBox="0 0 160 56"><circle cx="62" cy="28" r="18" stroke="var(--mj-brand-primary)" stroke-width="8"/></svg>';
+    const comboSvg = '<svg viewBox="0 0 160 56"><rect x="24" y="26" width="18" height="22" fill="var(--mj-brand-primary)"/><polyline points="33,22 123,9" stroke="var(--mj-status-warning)"/></svg>';
+    const scatterSvg = '<svg viewBox="0 0 160 56"><line x1="24" y1="42" x2="138" y2="12" stroke="var(--mj-status-warning)"/><circle cx="82" cy="24" r="3.5" fill="var(--mj-brand-primary)"/></svg>';
+    const mapClusterSvg = '<svg viewBox="0 0 160 56"><circle cx="46" cy="28" r="14" fill="var(--mj-brand-primary)" fill-opacity="0.2"/></svg>';
+    const pivotHeatmapSvg = '<svg viewBox="0 0 160 56"><rect x="58" y="22" width="44" height="12" fill="var(--mj-brand-primary)" fill-opacity="0.78"/></svg>';
+    const ganttSvg = '<svg viewBox="0 0 160 56"><rect x="18" y="13" width="54" height="5" fill="var(--mj-brand-primary)"/><line x1="98" y1="7" x2="98" y2="49" stroke="var(--mj-status-error)"/></svg>';
+    const sankeySvg = '<svg viewBox="0 0 160 56"><path d="M10 10 C60 10 100 46 150 46" stroke="var(--mj-brand-primary)" stroke-width="6"/></svg>';
+
+    const chartConfig: ViewTypeConfiguration = {
+      DefaultPreviewSvg: chartDefaultSvg,
+      PreviewMotifs: [
+        { MatchField: 'chartType', MatchValue: 'donut', SubtypeLabel: 'Donut', PreviewSvg: donutSvg },
+        { MatchField: 'chartType', MatchValue: 'combo', SubtypeLabel: 'Combo', PreviewSvg: comboSvg },
+        { MatchField: 'chartType', MatchValue: 'scatter', SubtypeLabel: 'Scatter', PreviewSvg: scatterSvg },
+      ],
+    };
+
+    const viewTypes: SavedViewTypeDescriptor[] = [
+      { ID: VT_CHART_ID, Name: 'Chart', DisplayName: 'Chart', Icon: 'fa-solid fa-chart-column', ConfigurationObject: chartConfig },
+      {
+        ID: VT_MAP_ID,
+        Name: 'Map',
+        DisplayName: 'Map',
+        Icon: 'fa-solid fa-map-location-dot',
+        Configuration: JSON.stringify({
+          DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><circle cx="40" cy="22" r="4" fill="var(--mj-brand-primary)"/></svg>',
+          PreviewMotifs: [
+            { MatchField: 'renderMode', MatchValue: 'cluster', SubtypeLabel: 'Cluster', PreviewSvg: mapClusterSvg },
+          ],
+        }),
+      },
+      {
+        ID: VT_PIVOT_ID,
+        Name: 'Pivot',
+        DisplayName: 'Pivot',
+        Icon: 'fa-solid fa-table-cells',
+        Configuration: JSON.stringify({
+          DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><rect x="8" y="5" width="44" height="12" fill="var(--mj-brand-primary)"/></svg>',
+          PreviewMotifs: [
+            { MatchField: 'cellVisualization', MatchValue: 'heatmap', SubtypeLabel: 'Heatmap', PreviewSvg: pivotHeatmapSvg },
+          ],
+        }),
+      },
+      {
+        ID: VT_TIMELINE_ID,
+        Name: 'Timeline',
+        DisplayName: 'Timeline',
+        Icon: 'fa-solid fa-timeline',
+        Configuration: JSON.stringify({
+          DefaultPreviewSvg: '<svg viewBox="0 0 160 56"><line x1="34" y1="6" x2="34" y2="50" stroke="var(--mj-border-strong)"/></svg>',
+          PreviewMotifs: [
+            { MatchField: 'mode', MatchValue: 'gantt', SubtypeLabel: 'Gantt', PreviewSvg: ganttSvg },
+          ],
+        }),
+      },
+      {
+        ID: VT_SANKEY_ID,
+        Name: 'SankeyFlow',
+        DisplayName: 'Sankey Flow',
+        Icon: 'fa-solid fa-diagram-next',
+        Configuration: JSON.stringify({ DefaultPreviewSvg: sankeySvg }),
+      },
+      {
+        ID: VT_XSS_ID,
+        Name: 'MaliciousType',
+        DisplayName: 'Malicious Type',
+        Configuration: JSON.stringify({
+          DefaultPreviewSvg:
+            '<svg viewBox="0 0 160 56" onload="alert(1)"><script>alert(2)</script><foreignObject><div>xss</div></foreignObject><rect x="6" y="4" width="20" height="10" fill="var(--mj-brand-primary)"/></svg>',
+        }),
+      },
+    ];
+
+    const entities = [makeEntity(ENTITY_MODELS_ID, 'MJ: AI Models', 'AI Models')];
+    const views: MJUserViewEntityExtended[] = [
+      // Canonical array viewTypeConfigs (case-insensitive UUID)
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000001',
+        Name: 'Models Breakdown',
+        ViewTypeID: VT_CHART_ID,
+        DisplayStateObject: { viewTypeConfigs: [{ viewTypeId: VT_CHART_ID.toUpperCase(), config: { chartType: 'donut' } }] },
+      }),
+      // Legacy keyed-object viewTypeConfigs keyed by ViewType name
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000002',
+        Name: 'Cost vs Latency',
+        ViewTypeID: VT_CHART_ID,
+        DisplayStateObject: { viewTypeConfigs: { Chart: { chartType: 'combo' } } },
+      }),
+      // Legacy keyed-object viewTypeConfigs keyed by lowercase UUID in DisplayState JSON string
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000003',
+        Name: 'Token Scatter',
+        ViewTypeID: VT_CHART_ID,
+        DisplayState: JSON.stringify({ viewTypeConfigs: { [VT_CHART_ID.toLowerCase()]: { chartType: 'scatter' } } }),
+      }),
+      // Unmatched subtype -> falls back to DefaultPreviewSvg
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000004',
+        Name: 'Standard Bar Chart',
+        ViewTypeID: VT_CHART_ID,
+        DisplayStateObject: { viewTypeConfigs: [{ viewTypeId: VT_CHART_ID, config: { chartType: 'bar' } }] },
+      }),
+      // Map -> Cluster
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000005',
+        Name: 'Global Offices',
+        ViewTypeID: VT_MAP_ID,
+        DisplayStateObject: { viewTypeConfigs: [{ viewTypeId: VT_MAP_ID, config: { renderMode: 'cluster' } }] },
+      }),
+      // Pivot -> Heatmap
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000006',
+        Name: 'Vendor Matrix',
+        ViewTypeID: VT_PIVOT_ID,
+        DisplayStateObject: { viewTypeConfigs: { Pivot: { cellVisualization: 'heatmap' } } },
+      }),
+      // Timeline -> Gantt
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000007',
+        Name: 'Release Roadmap',
+        ViewTypeID: VT_TIMELINE_ID,
+        DisplayStateObject: { viewTypeConfigs: [{ viewTypeId: VT_TIMELINE_ID, config: { mode: 'gantt' } }] },
+      }),
+      // Custom third-party ViewType (SankeyFlow)
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000008',
+        Name: 'Budget Flows',
+        ViewTypeID: VT_SANKEY_ID,
+      }),
+      // Malicious SVG metadata
+      makeView({
+        ID: '10000000-0000-4000-8000-000000000009',
+        Name: 'Untrusted View',
+        ViewTypeID: VT_XSS_ID,
+      }),
+    ];
+
+    const models = BuildSavedViewCardModels({
+      Views: views,
+      Entities: entities,
+      Categories: [],
+      CurrentUserId: USER_A,
+      PinnedViewIds: new UUIDSet(),
+      ViewTypes: viewTypes,
+    });
+
+    const byName = new Map(models.map((m) => [m.Name, m]));
+    expect(byName.get('Models Breakdown')?.PreviewBadgeLabel).toBe('Chart · Donut');
+    expect(byName.get('Models Breakdown')?.PreviewSubtypeLabel).toBe('Donut');
+    expect(byName.get('Models Breakdown')?.PreviewSvg).toContain('<circle');
+
+    expect(byName.get('Cost vs Latency')?.PreviewBadgeLabel).toBe('Chart · Combo');
+    expect(byName.get('Cost vs Latency')?.PreviewSvg).toContain('<polyline');
+
+    expect(byName.get('Token Scatter')?.PreviewBadgeLabel).toBe('Chart · Scatter');
+    expect(byName.get('Token Scatter')?.PreviewSvg).toContain('<line');
+
+    expect(byName.get('Standard Bar Chart')?.PreviewBadgeLabel).toBe('Chart');
+    expect(byName.get('Standard Bar Chart')?.PreviewSubtypeLabel).toBeUndefined();
+    expect(byName.get('Standard Bar Chart')?.PreviewSvg).toContain('height="36"');
+
+    expect(byName.get('Global Offices')?.PreviewBadgeLabel).toBe('Map · Cluster');
+    expect(byName.get('Global Offices')?.PreviewSvg).toContain('r="14"');
+
+    expect(byName.get('Vendor Matrix')?.PreviewBadgeLabel).toBe('Pivot · Heatmap');
+    expect(byName.get('Vendor Matrix')?.PreviewSvg).toContain('fill-opacity="0.78"');
+
+    expect(byName.get('Release Roadmap')?.PreviewBadgeLabel).toBe('Timeline · Gantt');
+    expect(byName.get('Release Roadmap')?.PreviewSvg).toContain('stroke="var(--mj-status-error)"');
+
+    expect(byName.get('Budget Flows')?.PreviewBadgeLabel).toBe('Sankey Flow');
+    expect(byName.get('Budget Flows')?.ViewTypeIcon).toBe('fa-solid fa-diagram-next');
+    expect(byName.get('Budget Flows')?.PreviewSvg).toContain('<path d="M10 10 C60 10 100 46 150 46"');
+
+    const untrustedSvg = byName.get('Untrusted View')?.PreviewSvg ?? '';
+    expect(untrustedSvg).not.toContain('<script');
+    expect(untrustedSvg).not.toContain('onload');
+    expect(untrustedSvg).not.toContain('foreignObject');
+    expect(untrustedSvg).toContain('<rect');
+
+    // Overview search matches PreviewSubtypeLabel / PreviewBadgeLabel
+    expect(SelectHomeSpotlightViews(models, 'all', { SearchText: 'Donut' }).map((m) => m.Name)).toEqual(['Models Breakdown']);
+    expect(SelectHomeSpotlightViews(models, 'all', { SearchText: 'Combo' }).map((m) => m.Name)).toEqual(['Cost vs Latency']);
+    expect(SelectHomeSpotlightViews(models, 'all', { SearchText: 'Gantt' }).map((m) => m.Name)).toEqual(['Release Roadmap']);
+    expect(SelectHomeSpotlightViews(models, 'all', { SearchText: 'Heatmap' }).map((m) => m.Name)).toEqual(['Vendor Matrix']);
+    expect(SelectHomeSpotlightViews(models, 'all', { SearchText: 'Sankey Flow' }).map((m) => m.Name)).toEqual(['Budget Flows']);
   });
 });

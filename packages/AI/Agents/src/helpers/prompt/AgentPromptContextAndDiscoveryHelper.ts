@@ -521,6 +521,11 @@ export class AgentPromptContextAndDiscoveryHelper {
     ): Promise<DecisionDiscoveryOutcome> {
         try {
             const runnableAgents = await DecisionDiscoveryRunnableAgents(AIEngine.Instance.Agents, contextUser);
+            // A timeout or cancellation can arrive while permissions are being resolved. Don't
+            // start a hybrid search (including its embedding and index read) after that point.
+            if (signal.aborted) {
+                return FailedDecisionDiscovery(String(signal.reason));
+            }
             const catalog = KeepHostAllowedAgents(DecisionDiscoveryCatalog(runnableAgents, agent.ID), hostAllowedIDs);
             const fullOptions = DecisionDiscoveryOptions(catalog);
             const declaredCap = DecisionPromptOptionCap(AIEngine.Instance, promptName);

@@ -143,7 +143,17 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
             { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
             { sectionKey: 'mJMetadataOverrides', sectionName: 'Metadata Overrides', isExpanded: false },
-            { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false }
+            { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false },
+            { sectionKey: 'mJCommunicationEndpoints', sectionName: 'Communication Endpoints', isExpanded: false },
+            { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false },
+            { sectionKey: 'mJPublicEndpoints', sectionName: 'Public Endpoints', isExpanded: false },
+            { sectionKey: 'mJVisitors', sectionName: 'Visitors', isExpanded: false },
+            { sectionKey: 'mJSplitTestAssignments', sectionName: 'Split Test Assignments', isExpanded: false },
+            { sectionKey: 'mJGraphs', sectionName: 'Graphs', isExpanded: false },
+            { sectionKey: 'mJSplitTests', sectionName: 'Split Tests', isExpanded: false },
+            { sectionKey: 'mJBrands', sectionName: 'Brands', isExpanded: false },
+            { sectionKey: 'mJEngagementEventsPrincipalEntityID', sectionName: 'Engagement Events (Principal Entity ID)', isExpanded: false },
+            { sectionKey: 'mJEngagementEventsSourceEntityID', sectionName: 'Engagement Events (Source Entity ID)', isExpanded: false }
         ]);
     }
 }

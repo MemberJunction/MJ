@@ -64,8 +64,8 @@
                 type="button"
                 variant="flat"
                 size="sm"
-                title="Expand or collapse all applications"
-                aria-label="Expand or collapse all applications"
+                [title]="AnyRailAppGroupExpanded ? 'Collapse all applications' : 'Expand all applications'"
+                [attr.aria-label]="AnyRailAppGroupExpanded ? 'Collapse all applications' : 'Expand all applications'"
                 (click)="ToggleAllRailAppGroups()">
                 <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
               </button>
@@ -81,7 +81,7 @@
             role="button"
             tabindex="0"
             data-testid="rail-overview-btn"
-            [class.active]="!SelectedEntityName"
+            [class.active]="!SelectedEntityName && (!ActiveOverviewScope || ActiveOverviewScope === 'all' || ActiveOverviewScope === 'mine')"
             (click)="OnRailOverviewClick()"
             (keydown.enter)="OnRailOverviewClick()"
             (keydown.space)="OnRailOverviewClick(); $event.preventDefault()">
@@ -93,6 +93,7 @@
             role="button"
             tabindex="0"
             data-testid="rail-favorites-views-btn"
+            [class.active]="!SelectedEntityName && ActiveOverviewScope === 'favorites'"
             (click)="OnRailViewsShortcutClick('favorites')"
             (keydown.enter)="OnRailViewsShortcutClick('favorites')"
             (keydown.space)="OnRailViewsShortcutClick('favorites'); $event.preventDefault()">
@@ -107,6 +108,7 @@
             role="button"
             tabindex="0"
             data-testid="rail-shared-views-btn"
+            [class.active]="!SelectedEntityName && ActiveOverviewScope === 'shared'"
             (click)="OnRailViewsShortcutClick('shared')"
             (keydown.enter)="OnRailViewsShortcutClick('shared')"
             (keydown.space)="OnRailViewsShortcutClick('shared'); $event.preventDefault()">
