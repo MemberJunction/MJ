@@ -26,9 +26,10 @@ import { createRequire } from 'node:module';
 import express from 'express';
 import BodyParser from 'body-parser';
 import { IEntityDataProvider, IMetadataProvider, LogError, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import { CommunicationEngineBase, type ConsentChangeEvent } from '@memberjunction/communication-types';
 import {
     ComputeTrackingSignature,
+    NotifyConsentBridges,
     VerifyOpenPixelSignature,
     VerifyTrackingSignature,
 } from '@memberjunction/communication-engine';
@@ -1644,7 +1645,39 @@ async function confirmPendingPreference(
         // the caller sees of it.
         return { Found: true, Confirmed: false, ErrorMessage: ex instanceof Error ? ex.message : String(ex) };
     }
+    await safeNotifyConsentBridges(
+        {
+            Principal: { EntityID: pref.EntityID, RecordID: pref.RecordID },
+            PreferenceID: pref.CommunicationPreferenceID,
+            SenderID: pref.CommunicationSenderID ?? null,
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentAt: now,
+            Source: 'Preference Center',
+            CommunicationLogID: pref.CommunicationLogID ?? null,
+            IPAddress: input.IPAddress ?? null,
+            UserAgent: input.UserAgent ?? null,
+        },
+        systemUser,
+        md,
+    );
     return { Found: true, Confirmed: true, State: 'Opted In', ConfirmedAt: now.toISOString() };
+}
+
+/**
+ * Notifies ClassFactory-registered consent bridges after a committed preference or confirmation write.
+ * Bridge notification errors are logged and never fail an already-committed HTTP consent response.
+ */
+async function safeNotifyConsentBridges(
+    event: ConsentChangeEvent,
+    systemUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<void> {
+    try {
+        await NotifyConsentBridges(event, systemUser, provider);
+    } catch (ex) {
+        LogError(`[CommsWebhook] NotifyConsentBridges failed: ${ex instanceof Error ? ex.message : String(ex)}`);
+    }
 }
 
 let cachedElementBundlePath: string | null | undefined;

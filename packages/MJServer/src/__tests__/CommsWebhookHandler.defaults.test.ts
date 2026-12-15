@@ -15,7 +15,14 @@ import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunViewParams, UserInfo } from '@memberjunction/core';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import {
+  BaseCommunicationConsentBridge,
+  CommunicationEngineBase,
+  type ConsentChangeEvent,
+  type ExternalConsentDecision,
+  type ExternalConsentEvalContext,
+} from '@memberjunction/communication-types';
+import { RegisterClass } from '@memberjunction/global';
 import type {
   MJCommunicationEndpointPrincipalEntity,
   MJCommunicationLogEntity,
@@ -50,7 +57,29 @@ const state = vi.hoisted(() => ({
   queueConfig: [] as Array<{ Args: RecordedArg[] }>,
   publishCalls: [] as Array<{ Topic: string; Requests: Array<{ Payload: object }> }>,
   publishImpl: undefined as ((requests: object[]) => Promise<object[]>) | undefined,
+  bridgeEnabled: false,
+  bridgeEvents: [] as ConsentChangeEvent[],
 }));
+
+@RegisterClass(BaseCommunicationConsentBridge, 'comms-webhook-defaults-test-bridge')
+class CommsWebhookDefaultsTestBridge extends BaseCommunicationConsentBridge {
+  public get BridgeKey(): string {
+    return 'comms-webhook-defaults-test-bridge';
+  }
+
+  public AppliesToEntity(entityID: string): boolean {
+    return state.bridgeEnabled && entityID.toLowerCase() === CONTACTS_ENTITY_ID.toLowerCase();
+  }
+
+  public async EvaluateExternalConsent(_ctx: ExternalConsentEvalContext, _contextUser: UserInfo): Promise<ExternalConsentDecision> {
+    return { State: 'Unknown' };
+  }
+
+  public async OnConsentChanged(event: ConsentChangeEvent, _contextUser: UserInfo): Promise<void> {
+    state.bridgeEvents.push(event);
+  }
+}
+void CommsWebhookDefaultsTestBridge;
 
 vi.mock('@memberjunction/core', async () => {
   const actual = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
@@ -437,6 +466,8 @@ beforeEach(() => {
   state.queueConfig = [];
   state.publishCalls = [];
   state.publishImpl = undefined;
+  state.bridgeEnabled = false;
+  state.bridgeEvents = [];
 });
 
 afterEach(() => {
@@ -1932,6 +1963,49 @@ describe('POST /confirm/:token with the default confirmation', () => {
       expect(pref.State).toBe('Pending');
       expect(db.AuditLogs).toHaveLength(0);
       expect(provider.Transactions.map((t) => t.Outcome)).toEqual(['RolledBack']);
+    });
+  });
+
+  it('notifies registered consent bridges with State=Opted In, OptInMethod=Double, and ConsentAt=ConfirmedAt after commit, and not on rollback', async () => {
+    state.bridgeEnabled = true;
+    const pref = pending();
+    pref.CommunicationSenderID = 'sender-1';
+
+    await withDefaults(async (baseUrl) => {
+      const { status, result } = await confirm(baseUrl);
+
+      expect(status).toBe(200);
+      expect(result.Confirmed).toBe(true);
+      expect(state.bridgeEvents).toHaveLength(1);
+      expect(state.bridgeEvents[0]).toMatchObject({
+        Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+        PreferenceID: 'pref-news',
+        SenderID: 'sender-1',
+        State: 'Opted In',
+        OptInMethod: 'Double',
+        Source: 'Preference Center',
+        CommunicationLogID: 'log-1',
+      });
+      expect(state.bridgeEvents[0].ConsentAt.toISOString()).toBe(result.ConfirmedAt);
+
+      // Re-confirming an already-confirmed preference must NOT emit duplicate bridge events
+      const second = await confirm(baseUrl);
+      expect(second.status).toBe(200);
+      expect(second.result.AlreadyConfirmed).toBe(true);
+      expect(state.bridgeEvents).toHaveLength(1);
+    });
+
+    // When the transaction rolls back (audit failure), bridges must NOT be notified
+    state.bridgeEvents = [];
+    db.PrincipalPreferences.length = 0;
+    db.AuditLogs.length = 0;
+    pending();
+    db.NewRowBehaviour.set('MJ: Communication Consent Audit Logs', { SaveSucceeds: false, SaveError: 'audit rollback' });
+
+    await withDefaults(async (baseUrl) => {
+      const { status } = await confirm(baseUrl);
+      expect(status).toBe(500);
+      expect(state.bridgeEvents).toHaveLength(0);
     });
   });
 

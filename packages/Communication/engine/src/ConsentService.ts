@@ -605,7 +605,8 @@ export async function RecordPublicConsent(
 
   // Public self-service opt-outs are ALWAYS applied so clock skew or earlier future-dated rows
   // can never silently drop a recipient's unsubscribe request.
-  const isStaleExisting = Boolean(existing && isStrictlyNewer(existing.ConsentAt, consentAt));
+  const existingEffectiveAt = effectivePreferenceTimestamp(existing);
+  const isStaleExisting = Boolean(existing && isStrictlyNewer(existingEffectiveAt, consentAt));
   if (params.State !== 'Opted Out' && isStaleExisting && !params.Force) {
     return {
       Success: true,
@@ -617,8 +618,8 @@ export async function RecordPublicConsent(
   }
 
   const effectiveConsentAt =
-    params.State === 'Opted Out' && isStaleExisting && existing?.ConsentAt
-      ? new Date(existing.ConsentAt.getTime())
+    params.State === 'Opted Out' && isStaleExisting && existingEffectiveAt
+      ? new Date(existingEffectiveAt.getTime())
       : consentAt;
   const clampedOptOut = effectiveConsentAt.getTime() !== consentAt.getTime();
 
@@ -857,7 +858,8 @@ export async function SyncExternalConsent(
     contextUser,
   );
 
-  if (existing && isStrictlyNewer(existing.ConsentAt, consentAt)) {
+  const existingEffectiveAt = effectivePreferenceTimestamp(existing);
+  if (existing && isStrictlyNewer(existingEffectiveAt, consentAt)) {
     return {
       Success: true,
       Applied: false,
@@ -871,8 +873,8 @@ export async function SyncExternalConsent(
   if (
     existing &&
     existing.State === event.State &&
-    existing.ConsentAt &&
-    existing.ConsentAt.getTime() === consentAt.getTime()
+    existingEffectiveAt &&
+    existingEffectiveAt.getTime() === consentAt.getTime()
   ) {
     return {
       Success: true,
@@ -1057,7 +1059,7 @@ async function applyBulkImportEntry(
     OriginBridgeKey: item.OriginBridgeKey,
   };
 
-  if (existing && isStrictlyNewer(existing.ConsentAt, consentAt)) {
+  if (existing && isStrictlyNewer(effectivePreferenceTimestamp(existing), consentAt)) {
     let auditCreated = false;
     if (recordAuditForOlder) {
       await appendPreferenceAuditLog(
@@ -1377,6 +1379,18 @@ function buildConfirmationUrl(baseUrl: string | undefined, token: string): strin
   const trimmed = baseUrl.trim().replace(/\/+$/, '');
   const prefix = trimmed.toLowerCase().endsWith('/comms') ? trimmed : `${trimmed}/comms`;
   return `${prefix}/confirm/${token}`;
+}
+
+function effectivePreferenceTimestamp(
+  pref: Pick<MJCommunicationPrincipalPreferenceEntity, 'ConsentAt' | 'ConfirmedAt'> | null | undefined,
+): Date | null {
+  if (!pref) return null;
+  const consentDate = pref.ConsentAt != null ? parseDateValue(pref.ConsentAt) : null;
+  const confirmedDate = pref.ConfirmedAt != null ? parseDateValue(pref.ConfirmedAt) : null;
+  if (consentDate && confirmedDate) {
+    return confirmedDate.getTime() >= consentDate.getTime() ? confirmedDate : consentDate;
+  }
+  return confirmedDate ?? consentDate;
 }
 
 function isStrictlyNewer(existingAt: Date | null | undefined, candidateAt: Date): boolean {

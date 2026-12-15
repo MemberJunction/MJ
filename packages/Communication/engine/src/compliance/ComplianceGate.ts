@@ -648,7 +648,7 @@ export class ComplianceGate {
     if (externalDecisions.length === 0) {
       return { ExternalOptInSatisfied: false };
     }
-    const localConsentMs = localPref?.ConsentAt ? localPref.ConsentAt.getTime() : null;
+    const localConsentMs = effectiveLocalConsentMs(localPref);
     const isNonTransactional = NON_TRANSACTIONAL_CLASSES.has(ctx.MessageClass);
     const enforceExternalOptOut = isNonTransactional || Boolean(ctx.Preference);
     let externalOptInSatisfied = false;
@@ -676,7 +676,14 @@ export class ComplianceGate {
       }
 
       if (Decision.State === 'Pending' && isNonTransactional) {
-        if (localPref?.State === 'Opted In' && localIsStrictlyNewer) {
+        const localConfirmedBeatsPending =
+          localPref?.State === 'Opted In' &&
+          (localIsStrictlyNewer ||
+            (Boolean(localPref.ConfirmedAt) &&
+              localConsentMs !== null &&
+              externalMs !== null &&
+              localConsentMs >= externalMs));
+        if (localConfirmedBeatsPending) {
           continue;
         }
         return {
@@ -766,6 +773,23 @@ export class ComplianceGate {
       return { Params: {}, Error: 'Malformed JSON in rule parameters' };
     }
   }
+}
+
+function effectiveLocalConsentMs(
+  localPref: ComplianceEvalContext['PrincipalPreference'],
+): number | null {
+  const consentMs =
+    localPref?.ConsentAt instanceof Date && Number.isFinite(localPref.ConsentAt.getTime())
+      ? localPref.ConsentAt.getTime()
+      : null;
+  const confirmedMs =
+    localPref?.ConfirmedAt instanceof Date && Number.isFinite(localPref.ConfirmedAt.getTime())
+      ? localPref.ConfirmedAt.getTime()
+      : null;
+  if (consentMs !== null && confirmedMs !== null) {
+    return Math.max(consentMs, confirmedMs);
+  }
+  return confirmedMs ?? consentMs;
 }
 
 function resolveAgentOwnerPrincipal(ctx: ComplianceEvalContext): PrincipalRecordRef | null {

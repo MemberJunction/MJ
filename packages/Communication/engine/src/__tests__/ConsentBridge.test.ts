@@ -27,6 +27,7 @@ import {
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
 import { ComplianceGate } from '../compliance/ComplianceGate';
+import { JurisdictionResolver } from '../compliance/JurisdictionResolver';
 import { CommsActivityWorker } from '../CommsActivityWorker';
 import {
   DiscoverConsentBridges,
@@ -638,5 +639,124 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     const prefs = db.Rows(ENTITY.PrincipalPreferences);
     expect(prefs).toHaveLength(1);
     expect(prefs[0].State).toBe('Opted In');
+  });
+});
+
+describe('DOI confirm vs mirrored bridge Pending', () => {
+  const emptyResolver = new JurisdictionResolver({
+    Jurisdictions: [],
+    JurisdictionMembers: [],
+    ComplianceRuleTypes: [],
+    ComplianceRegimes: [],
+    ComplianceRegimeJurisdictions: [],
+    ComplianceRegimeRules: [],
+  });
+
+  it('allows a confirmed double opt-in even though a mirroring bridge still reports Pending at the original ConsentAt', () => {
+    const t0 = new Date('2026-12-01T00:00:00Z');
+    const confirmedAt = new Date('2026-12-02T00:00:00Z');
+    const gate = new ComplianceGate(emptyResolver);
+    const res = gate.Evaluate(
+      {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+        SenderAncestors: [],
+        Endpoint: { ID: 'e1', Status: 'Active', EndpointKind: 'Human' } as never,
+        Principal: { EntityID: 'ent-1', RecordID: 'r1' },
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted Out',
+        } as never,
+        MessageClass: 'Marketing',
+        ChannelID: 'ch1',
+        PrincipalPreference: {
+          State: 'Opted In',
+          OptInMethod: 'Double',
+          ConsentAt: t0,
+          ConfirmedAt: confirmedAt,
+          ConsentSource: 'Signup Form',
+          CommunicationLogID: null,
+        } as never,
+        Now: new Date('2026-12-03T00:00:00Z'),
+      },
+      {
+        Suppressions: [],
+        ExternalBridgeDecisions: [{ BridgeKey: 'mirror', Decision: { State: 'Pending', ConsentAt: t0 } }],
+      },
+    );
+    expect(res.Decision).toBe('Allowed');
+  });
+
+  it('allows a confirmed double opt-in when ConfirmedAt equals the bridge Pending timestamp, while still blocking a strictly newer external Pending', () => {
+    const t0 = new Date('2026-12-01T00:00:00Z');
+    const tNewer = new Date('2026-12-05T00:00:00Z');
+    const gate = new ComplianceGate(emptyResolver);
+
+    const sameTimestampRes = gate.Evaluate(
+      {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+        SenderAncestors: [],
+        Endpoint: { ID: 'e1', Status: 'Active', EndpointKind: 'Human' } as never,
+        Principal: { EntityID: 'ent-1', RecordID: 'r1' },
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted Out',
+        } as never,
+        MessageClass: 'Marketing',
+        ChannelID: 'ch1',
+        PrincipalPreference: {
+          State: 'Opted In',
+          OptInMethod: 'Double',
+          ConsentAt: t0,
+          ConfirmedAt: t0,
+          ConsentSource: 'Signup Form',
+          CommunicationLogID: null,
+        } as never,
+        Now: new Date('2026-12-03T00:00:00Z'),
+      },
+      {
+        Suppressions: [],
+        ExternalBridgeDecisions: [{ BridgeKey: 'mirror', Decision: { State: 'Pending', ConsentAt: t0 } }],
+      },
+    );
+    expect(sameTimestampRes.Decision).toBe('Allowed');
+
+    const newerExternalPendingRes = gate.Evaluate(
+      {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as never,
+        SenderAncestors: [],
+        Endpoint: { ID: 'e1', Status: 'Active', EndpointKind: 'Human' } as never,
+        Principal: { EntityID: 'ent-1', RecordID: 'r1' },
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted Out',
+        } as never,
+        MessageClass: 'Marketing',
+        ChannelID: 'ch1',
+        PrincipalPreference: {
+          State: 'Opted In',
+          OptInMethod: 'Double',
+          ConsentAt: t0,
+          ConfirmedAt: new Date('2026-12-02T00:00:00Z'),
+          ConsentSource: 'Signup Form',
+          CommunicationLogID: null,
+        } as never,
+        Now: new Date('2026-12-06T00:00:00Z'),
+      },
+      {
+        Suppressions: [],
+        ExternalBridgeDecisions: [{ BridgeKey: 'mirror', Decision: { State: 'Pending', ConsentAt: tNewer } }],
+      },
+    );
+    expect(newerExternalPendingRes.Decision).toBe('Blocked');
+    expect(newerExternalPendingRes.Reason).toBe('DoubleOptInPending');
   });
 });
