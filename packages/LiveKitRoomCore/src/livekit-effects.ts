@@ -19,6 +19,9 @@
 import type { AudioProcessorOptions, LocalAudioTrack, LocalVideoTrack, Track, TrackProcessor } from 'livekit-client';
 import type { LiveKitBackgroundEffect, LiveKitNoiseFilterBackend } from './types';
 
+/** Default background blur radius (px) — matches `@livekit/track-processors`' own `DEFAULT_BLUR_RADIUS`. */
+const DEFAULT_BLUR_RADIUS = 10; // px; same default as @livekit/track-processors
+
 /** Registered AudioWorklet processor name for the OSS RNNoise fallback pipeline. */
 export const RNNOISE_WORKLET_PROCESSOR_NAME = 'mj-rnnoise-worklet-processor';
 
@@ -269,9 +272,16 @@ export async function applyNoiseFilter(track: LocalAudioTrack, enabled: boolean)
 /**
  * Applies a background effect (blur / virtual background) to a local camera track, or clears it.
  *
+ * When the track already carries a `@livekit/track-processors` `BackgroundProcessor` that supports
+ * in-place mode switching, the existing processor is switched (`switchTo`) instead of being torn down
+ * and re-initialized, so changing Blur ↔ Virtual BG never re-downloads the segmentation model or
+ * flashes a black frame. SVG data-URI backdrops are rasterized to PNG first (see
+ * {@link ResolveBackgroundImageForProcessing}) because `createImageBitmap()` rejects SVG sources in
+ * several browsers.
+ *
  * @param track The local video track to process.
  * @param effect The effect to apply (`'none'` clears any active processor).
- * @returns `true` if applied/cleared successfully; `false` if the SDK is unavailable.
+ * @returns `true` if applied/cleared successfully; `false` if the SDK is unavailable or unsupported.
  */
 export async function ApplyBackgroundEffect(track: LocalVideoTrack, effect: LiveKitBackgroundEffect): Promise<boolean> {
   try {
@@ -283,8 +293,120 @@ export async function ApplyBackgroundEffect(track: LocalVideoTrack, effect: Live
     if (typeof mod.supportsBackgroundProcessors === 'function' && !mod.supportsBackgroundProcessors()) {
       return false;
     }
-    const processor = createBackgroundProcessor(mod, effect);
+    const resolved = await resolveEffectForProcessing(effect);
+    if (await trySwitchExistingProcessor(track, resolved)) {
+      return true;
+    }
+    const processor = createBackgroundProcessor(mod, resolved);
     await track.setProcessor(processor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fallback raster size for SVG backdrops that declare only a `viewBox` (no intrinsic `width`/`height`):
+ * 1280×720 matches LiveKit's default 720p camera capture so the backdrop is never upscaled.
+ */
+const SVG_BACKDROP_FALLBACK_WIDTH = 1280; // 720p width — LiveKit default camera capture resolution
+const SVG_BACKDROP_FALLBACK_HEIGHT = 720; // 720p height — LiveKit default camera capture resolution
+
+const rasterizedBackdropCache = new Map<string, Promise<string>>();
+
+/**
+ * Returns an image URL that `@livekit/track-processors`' `VirtualBackground` can decode reliably.
+ *
+ * The processor loads the backdrop through `new Image()` + `createImageBitmap(img)`. Firefox and Safari
+ * reject SVG images in `createImageBitmap()`, and Chrome rejects SVGs without intrinsic dimensions, so
+ * any `data:image/svg+xml` URL is drawn onto a canvas once and handed over as a PNG data URL instead.
+ * Raster URLs (PNG/JPEG/https) pass through untouched. When rasterization is impossible (no DOM/canvas)
+ * or fails, the original URL is returned so the processor can still try.
+ */
+export async function ResolveBackgroundImageForProcessing(imageUrl: string): Promise<string> {
+  if (!IsSvgDataUrl(imageUrl)) {
+    return imageUrl;
+  }
+  const cached = rasterizedBackdropCache.get(imageUrl);
+  if (cached) {
+    return cached;
+  }
+  const pending = rasterizeSvgDataUrl(imageUrl).catch(() => {
+    rasterizedBackdropCache.delete(imageUrl);
+    return imageUrl;
+  });
+  rasterizedBackdropCache.set(imageUrl, pending);
+  return pending;
+}
+
+/** `true` when `url` is an inline SVG data URI (`data:image/svg+xml,...` / `;utf8,` / `;base64,`). */
+export function IsSvgDataUrl(url: string): boolean {
+  return url.trim().toLowerCase().startsWith('data:image/svg+xml');
+}
+
+async function rasterizeSvgDataUrl(svgUrl: string): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return svgUrl;
+  }
+  const img = await loadImageElement(svgUrl);
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth > 0 ? img.naturalWidth : SVG_BACKDROP_FALLBACK_WIDTH;
+  canvas.height = img.naturalHeight > 0 ? img.naturalHeight : SVG_BACKDROP_FALLBACK_HEIGHT;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return svgUrl;
+  }
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
+function loadImageElement(url: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Background image failed to load.'));
+    img.src = url;
+  });
+}
+
+async function resolveEffectForProcessing(
+  effect: Exclude<LiveKitBackgroundEffect, { Kind: 'none' }>,
+): Promise<Exclude<LiveKitBackgroundEffect, { Kind: 'none' }>> {
+  if (effect.Kind !== 'image') {
+    return effect;
+  }
+  return { Kind: 'image', ImageUrl: await ResolveBackgroundImageForProcessing(effect.ImageUrl) };
+}
+
+/** Shape of `@livekit/track-processors`' `BackgroundProcessorWrapper` mode-switching surface. */
+interface SwitchableBackgroundProcessor {
+  readonly mode: string;
+  switchTo(options: { mode: 'background-blur'; blurRadius?: number } | { mode: 'virtual-background'; imagePath: string }): Promise<void>;
+}
+
+function isSwitchableBackgroundProcessor(
+  processor: ReturnType<LocalVideoTrack['getProcessor']>,
+): processor is NonNullable<ReturnType<LocalVideoTrack['getProcessor']>> & SwitchableBackgroundProcessor {
+  if (!processor || !('switchTo' in processor) || !('mode' in processor)) {
+    return false;
+  }
+  return typeof processor.switchTo === 'function' && typeof processor.mode === 'string' && processor.mode !== 'legacy';
+}
+
+async function trySwitchExistingProcessor(
+  track: LocalVideoTrack,
+  effect: Exclude<LiveKitBackgroundEffect, { Kind: 'none' }>,
+): Promise<boolean> {
+  const existing = typeof track.getProcessor === 'function' ? track.getProcessor() : undefined;
+  if (!isSwitchableBackgroundProcessor(existing)) {
+    return false;
+  }
+  try {
+    if (effect.Kind === 'blur') {
+      await existing.switchTo({ mode: 'background-blur', blurRadius: effect.Radius ?? DEFAULT_BLUR_RADIUS });
+    } else {
+      await existing.switchTo({ mode: 'virtual-background', imagePath: effect.ImageUrl });
+    }
     return true;
   } catch {
     return false;
@@ -370,10 +492,10 @@ function createBackgroundProcessor(
 ): TrackProcessor<Track.Kind.Video> {
   if (effect.Kind === 'blur') {
     if (typeof mod.BackgroundProcessor === 'function') {
-      return mod.BackgroundProcessor({ mode: 'background-blur', blurRadius: effect.Radius ?? 10 });
+      return mod.BackgroundProcessor({ mode: 'background-blur', blurRadius: effect.Radius ?? DEFAULT_BLUR_RADIUS });
     }
     if (typeof mod.BackgroundBlur === 'function') {
-      return mod.BackgroundBlur(effect.Radius ?? 10);
+      return mod.BackgroundBlur(effect.Radius ?? DEFAULT_BLUR_RADIUS);
     }
   }
   if (effect.Kind === 'image') {

@@ -53,6 +53,8 @@ export {
   ApplyNoiseFilterWithFallback,
   ApplyBackgroundEffect,
   applyBackgroundEffect,
+  ResolveBackgroundImageForProcessing,
+  IsSvgDataUrl,
   CreateRnnoiseAudioWorkletProcessor,
   DetectKrispLicenseAvailable,
   IsLiveKitCloudServerUrl,
@@ -61,6 +63,14 @@ export {
   type LiveKitNoiseFilterApplyOptions,
   type LiveKitNoiseFilterResult,
 } from './livekit-effects';
+export {
+  LiveKitPreviewBackgroundEffects,
+  type ILiveKitPreviewBackgroundEffects,
+  type LiveKitPreviewBackgroundEffectsOptions,
+  type LiveKitPreviewEffectResult,
+  type LiveKitPreviewEffectStatus,
+  type LiveKitPreviewEffectTrack,
+} from './livekit-preview-effects';
 
 export {
   CreateEmptyConnectionStats,

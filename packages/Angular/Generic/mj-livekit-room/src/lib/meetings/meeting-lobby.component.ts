@@ -3,6 +3,7 @@ import {
   ChangeDetectorRef,
   Component,
   EventEmitter,
+  InjectionToken,
   Input,
   OnDestroy,
   OnInit,
@@ -15,7 +16,12 @@ import type { Subscription } from 'rxjs';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
-import type { LiveKitBackgroundEffect } from '@memberjunction/livekit-room-core';
+import {
+  LiveKitPreviewBackgroundEffects,
+  type ILiveKitPreviewBackgroundEffects,
+  type LiveKitBackgroundEffect,
+  type LiveKitPreviewEffectResult,
+} from '@memberjunction/livekit-room-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { CameraCheckComponent, LOCAL_MEDIA_CONTROLLER_FACTORY } from '@memberjunction/ng-realtime-media';
 import {
@@ -32,6 +38,7 @@ import {
   type MediaDevice,
   type MediaDeviceSelection,
   type MediaPreviewState,
+  type MediaVideoSource,
   type SpeakerTestHandle,
 } from '@memberjunction/ai-realtime-client/media';
 
@@ -72,21 +79,35 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
     Id: 'slate-studio',
     Label: 'Studio Slate',
     ImageUrl:
-      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'><defs><linearGradient id='g1' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%231e293b'/><stop offset='100%25' stop-color='%23334155'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g1)'/></svg>",
+      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720' viewBox='0 0 640 360'><defs><linearGradient id='g1' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%231e293b'/><stop offset='100%25' stop-color='%23334155'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g1)'/></svg>",
   },
   {
     Id: 'ocean-mist',
     Label: 'Ocean Mist',
     ImageUrl:
-      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'><defs><linearGradient id='g2' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%230f172a'/><stop offset='100%25' stop-color='%231e40af'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g2)'/></svg>",
+      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720' viewBox='0 0 640 360'><defs><linearGradient id='g2' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%230f172a'/><stop offset='100%25' stop-color='%231e40af'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g2)'/></svg>",
   },
   {
     Id: 'warm-library',
     Label: 'Warm Neutral',
     ImageUrl:
-      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'><defs><linearGradient id='g3' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%23292524'/><stop offset='100%25' stop-color='%2357534e'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g3)'/></svg>",
+      "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='720' viewBox='0 0 640 360'><defs><linearGradient id='g3' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%23292524'/><stop offset='100%25' stop-color='%2357534e'/></linearGradient></defs><rect width='640' height='360' fill='url(%23g3)'/></svg>",
   },
 ];
+
+/**
+ * Creates the pipeline that applies live background effects (blur / virtual background) to the Green Room
+ * camera preview. Defaults to {@link LiveKitPreviewBackgroundEffects.Create} (`livekit-client` +
+ * `@livekit/track-processors`); hosts and tests can provide their own factory.
+ */
+export const GREEN_ROOM_PREVIEW_EFFECTS_FACTORY = new InjectionToken<() => ILiveKitPreviewBackgroundEffects>(
+  'GREEN_ROOM_PREVIEW_EFFECTS_FACTORY',
+  { providedIn: 'root', factory: () => () => LiveKitPreviewBackgroundEffects.Create() },
+);
+
+/** Hint shown under the effect chips when the browser cannot run background processors. */
+export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
+  "Background effects aren't supported in this browser, so your preview shows your camera without them.";
 
 /**
  * Live Pre-Join Green Room component rendered before joining an MJ Meet session:
@@ -120,11 +141,7 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
         <div class="mj-mtg-lobby__content">
           <!-- Left: Live Green Room Preview & Hardware Controls -->
           <div class="mj-mtg-lobby__preview-col">
-            <div
-              class="mj-mtg-lobby__preview"
-              [class.mj-mtg-lobby__preview--blur]="BackgroundMode === 'blur'"
-              [class.mj-mtg-lobby__preview--virtual]="BackgroundMode === 'image'"
-            >
+            <div class="mj-mtg-lobby__preview" [attr.data-effect-status]="PreviewEffectStatus">
               <mj-camera-check
                 [Heading]="''"
                 [ShowDisplayName]="false"
@@ -133,7 +150,7 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
                 [ConfirmLabel]="'Ready'"
                 [MicrophoneOn]="StartWithAudio"
                 [CameraOn]="StartWithVideo"
-                [CameraSource]="PreviewState?.CameraSource ?? null"
+                [CameraSource]="EffectivePreviewCameraSource"
                 [Devices]="PreviewState?.Devices ?? []"
                 [MicrophoneLevel]="ReadMicrophoneLevel"
                 [SelectedMicrophoneID]="PreviewState?.Choices?.MicrophoneDeviceID ?? SelectedMicrophoneDeviceId"
@@ -274,6 +291,12 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
                         {{ preset.Label }}
                       </button>
                     }
+                  </div>
+                }
+                @if (EffectsHint) {
+                  <div class="mj-mtg-lobby__status-note" data-testid="greenroom-effects-hint" role="status">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span>{{ EffectsHint }}</span>
                   </div>
                 }
               </div>
@@ -429,12 +452,6 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-3);
-      }
-      .mj-mtg-lobby__preview--blur {
-        outline: 2px solid var(--mj-brand-primary);
-      }
-      .mj-mtg-lobby__preview--virtual {
-        outline: 2px solid var(--mj-status-info);
       }
       /* Hide inner mj-camera-check footer button when rendered inside Green Room so Join Now remains single primary CTA */
       .mj-mtg-lobby__preview ::ng-deep .check__actions {
@@ -609,11 +626,18 @@ const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] =
 export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef, { optional: true });
   private readonly mediaControllerFactory = inject(LOCAL_MEDIA_CONTROLLER_FACTORY, { optional: true });
+  private readonly previewEffectsFactory = inject(GREEN_ROOM_PREVIEW_EFFECTS_FACTORY, { optional: true });
 
   private preview: MediaPreview | null = null;
   private previewSub: Subscription | null = null;
   private wakeLockManager: GreenRoomWakeLockManager | null = null;
   private activeSpeakerTest: SpeakerTestHandle | null = null;
+  private previewEffects: ILiveKitPreviewBackgroundEffects | null = null;
+  private processedCameraSource: MediaVideoSource | null = null;
+  private lastEffectRawTrack: MediaStreamTrack | null = null;
+  private lastEffectKey: string | null = null;
+  private effectTicket = 0;
+  private destroyed = false;
   private readonly prefsStore = new GreenRoomMediaPrefs(() => this.resolveUserSettingsEngine());
 
   /** Meeting metadata rendered beside the Green Room hardware check. */
@@ -662,6 +686,18 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   public PreviewState: MediaPreviewState | null = null;
   /** Real-time microphone RMS reader passed to `<mj-camera-check>`. */
   public ReadMicrophoneLevel: (() => number) | null = null;
+  /** Non-blocking hint shown when the selected background effect cannot run in this browser. */
+  public EffectsHint: string | null = null;
+  /** Status of the live preview background effect (`none`, `applied`, `unsupported`, or `pending`). */
+  public PreviewEffectStatus: 'none' | 'pending' | 'applied' | 'unsupported' = 'none';
+
+  /**
+   * Camera source bound to `<mj-camera-check>`: the background-processed stream while an effect is live,
+   * otherwise the raw preview camera.
+   */
+  public get EffectivePreviewCameraSource(): MediaVideoSource | null {
+    return this.processedCameraSource ?? this.PreviewState?.CameraSource ?? null;
+  }
 
   /** Current combined Green Room join preferences snapshot. */
   public get CurrentJoinPrefs(): MJMeetingLobbyJoinPrefs {
@@ -688,6 +724,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   }
 
   public ngOnDestroy(): void {
+    this.destroyed = true;
     this.teardownResources();
   }
 
@@ -737,6 +774,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
       BackgroundEffect: this.BackgroundMode,
       BackgroundImageUrl: this.BackgroundImageUrl,
     });
+    this.syncPreviewEffect();
     this.cdr?.markForCheck();
   }
 
@@ -748,6 +786,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
       BackgroundEffect: 'image',
       BackgroundImageUrl: imageUrl,
     });
+    this.syncPreviewEffect();
     this.cdr?.markForCheck();
   }
 
@@ -882,6 +921,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
       this.PreviewState = state;
       this.StartWithAudio = state.Choices.MicrophoneOn;
       this.StartWithVideo = state.Choices.CameraOn;
+      this.syncPreviewEffect();
       this.cdr?.markForCheck();
     });
     void preview.Start();
@@ -895,7 +935,91 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.cdr?.markForCheck();
   }
 
+  /** Raw camera `MediaStreamTrack` of the current preview, or `null` when the camera is off. */
+  private currentPreviewVideoTrack(): MediaStreamTrack | null {
+    const source = this.PreviewState?.CameraSource;
+    if (!source || source.Kind !== 'stream') {
+      return null;
+    }
+    // Defensive: injected/fake controllers may report a started camera before a stream exists.
+    return source.Stream?.getVideoTracks()[0] ?? null;
+  }
+
+  /**
+   * Applies the selected background effect to the live preview camera whenever the camera track or the
+   * effect changes. Rendering falls back to the raw camera while processing starts, and when unsupported.
+   */
+  private syncPreviewEffect(): void {
+    if (this.destroyed) {
+      return;
+    }
+    const rawTrack = this.currentPreviewVideoTrack();
+    const effect = this.resolveBackgroundEffect();
+    const key = JSON.stringify(effect);
+    if (rawTrack === this.lastEffectRawTrack && key === this.lastEffectKey) {
+      return;
+    }
+    if (rawTrack !== this.lastEffectRawTrack || effect.Kind === 'none') {
+      // The processed stream belongs to the previous camera track (or no effect is wanted): show raw now.
+      this.processedCameraSource = null;
+    }
+    this.lastEffectRawTrack = rawTrack;
+    this.lastEffectKey = key;
+    const effects = this.ensurePreviewEffects();
+    if (!effects) {
+      this.PreviewEffectStatus = 'none';
+      return;
+    }
+    if (rawTrack && effect.Kind !== 'none') {
+      this.PreviewEffectStatus = 'pending';
+    }
+    const ticket = ++this.effectTicket;
+    void effects.Apply(rawTrack, effect).then((result) => this.onPreviewEffectResult(ticket, result, effect));
+  }
+
+  private ensurePreviewEffects(): ILiveKitPreviewBackgroundEffects | null {
+    if (!this.previewEffects && this.previewEffectsFactory) {
+      try {
+        this.previewEffects = this.previewEffectsFactory();
+      } catch {
+        this.previewEffects = null;
+      }
+    }
+    return this.previewEffects;
+  }
+
+  private onPreviewEffectResult(ticket: number, result: LiveKitPreviewEffectResult, effect: LiveKitBackgroundEffect): void {
+    if (this.destroyed || ticket !== this.effectTicket || result.Status === 'superseded') {
+      return;
+    }
+    if (result.Status === 'applied' && result.Stream) {
+      const current = this.processedCameraSource;
+      if (!current || current.Kind !== 'stream' || current.Stream !== result.Stream) {
+        this.processedCameraSource = { Kind: 'stream', Stream: result.Stream };
+      }
+    } else {
+      this.processedCameraSource = null;
+    }
+    this.PreviewEffectStatus = result.Status === 'applied' ? 'applied' : result.Status === 'unsupported' ? 'unsupported' : 'none';
+    this.EffectsHint = result.Status === 'unsupported' && effect.Kind !== 'none' ? GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT : null;
+    this.cdr?.markForCheck();
+  }
+
+  private releasePreviewEffects(): void {
+    this.effectTicket++;
+    this.processedCameraSource = null;
+    this.lastEffectRawTrack = null;
+    this.lastEffectKey = null;
+    this.PreviewEffectStatus = 'none';
+    const effects = this.previewEffects;
+    this.previewEffects = null;
+    if (effects) {
+      void effects.Dispose();
+    }
+  }
+
   private teardownResources(): void {
+    this.releasePreviewEffects();
     this.activeSpeakerTest?.Stop();
     this.activeSpeakerTest = null;
     this.previewSub?.unsubscribe();

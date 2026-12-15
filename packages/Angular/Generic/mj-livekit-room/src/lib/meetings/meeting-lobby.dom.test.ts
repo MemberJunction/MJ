@@ -16,7 +16,17 @@ import {
   type MediaDevice,
 } from '@memberjunction/ai-realtime-client/media';
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
-import { MJMeetingLobbyComponent, type MJMeetingLobbyJoinPrefs } from './meeting-lobby.component';
+import type {
+  ILiveKitPreviewBackgroundEffects,
+  LiveKitBackgroundEffect,
+  LiveKitPreviewEffectResult,
+} from '@memberjunction/livekit-room-core';
+import {
+  GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT,
+  GREEN_ROOM_PREVIEW_EFFECTS_FACTORY,
+  MJMeetingLobbyComponent,
+  type MJMeetingLobbyJoinPrefs,
+} from './meeting-lobby.component';
 
 const SAMPLE_MEETING: MeetingInfo = {
   ID: 'mtg-greenroom-1',
@@ -70,6 +80,93 @@ function makeFakeMediaController(): ILocalMediaController {
     }),
     Dispose: vi.fn(),
   };
+}
+
+/** A fake camera MediaStream whose video track can be swapped, like LocalMediaController's kept-across-switch stream. */
+function makeFakeCameraStream(trackId: string): { Stream: MediaStream; Swap(nextId: string): MediaStreamTrack; Track(): MediaStreamTrack } {
+  let track = { id: trackId, kind: 'video', readyState: 'live' } as Partial<MediaStreamTrack> as MediaStreamTrack;
+  const stream = {
+    id: `stream-${trackId}`,
+    getVideoTracks: () => [track],
+    getAudioTracks: () => [],
+    getTracks: () => [track],
+  } as Partial<MediaStream> as MediaStream;
+  return {
+    Stream: stream,
+    Swap(nextId: string) {
+      track = { id: nextId, kind: 'video', readyState: 'live' } as Partial<MediaStreamTrack> as MediaStreamTrack;
+      return track;
+    },
+    Track: () => track,
+  };
+}
+
+/** Controller whose camera Start/SwitchDevice yields a real-shaped stream, reporting model-accurate `'on'` status. */
+function makeCameraMediaController(camera: ReturnType<typeof makeFakeCameraStream>): ILocalMediaController {
+  const devices: MediaDevice[] = [
+    { DeviceID: 'mic-1', Kind: 'microphone', Label: 'Desk Mic', GroupID: 'g1' },
+    { DeviceID: 'cam-1', Kind: 'camera', Label: 'Built-in Camera', GroupID: 'g2' },
+    { DeviceID: 'cam-2', Kind: 'camera', Label: 'USB Camera', GroupID: 'g3' },
+  ];
+  const state = new BehaviorSubject<LocalMediaState>({ Devices: devices, Microphone: { Status: 'off' }, Camera: { Status: 'off' } });
+  const setKind = (kind: LocalMediaKind, next: LocalMediaState['Camera']): void => {
+    state.next(kind === 'camera' ? { ...state.value, Camera: next } : { ...state.value, Microphone: next });
+  };
+  return {
+    State$: state.asObservable(),
+    get State() {
+      return state.value;
+    },
+    GetStream: vi.fn(() => null),
+    RefreshDevices: vi.fn(async () => devices),
+    Start: vi.fn(async (kind: LocalMediaKind, deviceId?: string) => {
+      setKind(kind, { Status: 'on', DeviceID: deviceId ?? (kind === 'camera' ? 'cam-1' : 'mic-1') });
+      return { Status: 'started', Stream: camera.Stream } as LocalMediaResult;
+    }),
+    SwitchDevice: vi.fn(async (kind: LocalMediaKind, deviceId: string) => {
+      camera.Swap(`${deviceId}-track`);
+      setKind(kind, { Status: 'on', DeviceID: deviceId });
+      return { Status: 'started', Stream: camera.Stream } as LocalMediaResult;
+    }),
+    Stop: vi.fn((kind: LocalMediaKind) => setKind(kind, { Status: 'off' })),
+    Dispose: vi.fn(),
+  };
+}
+
+/** Fake preview effects pipeline: records Apply calls and returns a processed stream per raw track. */
+class FakePreviewEffects implements ILiveKitPreviewBackgroundEffects {
+  public readonly Calls: Array<{ Raw: MediaStreamTrack | null; Effect: LiveKitBackgroundEffect }> = [];
+  public readonly Dispose = vi.fn(async () => undefined);
+  public readonly Processed = new Map<MediaStreamTrack, MediaStream>();
+  public constructor(private readonly supported = true) {}
+  public async Apply(raw: MediaStreamTrack | null, effect: LiveKitBackgroundEffect): Promise<LiveKitPreviewEffectResult> {
+    this.Calls.push({ Raw: raw, Effect: effect });
+    if (!raw || effect.Kind === 'none') {
+      return { Stream: null, Status: 'none' };
+    }
+    if (!this.supported) {
+      return { Stream: null, Status: 'unsupported' };
+    }
+    let processed = this.Processed.get(raw);
+    if (!processed) {
+      processed = { id: `processed-${raw.id}`, getVideoTracks: () => [] } as Partial<MediaStream> as MediaStream;
+      this.Processed.set(raw, processed);
+    }
+    return { Stream: processed, Status: 'applied' };
+  }
+  public get LastCall(): { Raw: MediaStreamTrack | null; Effect: LiveKitBackgroundEffect } | undefined {
+    return this.Calls[this.Calls.length - 1];
+  }
+}
+
+async function flushAsync(): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
+function streamOf(source: { Kind: string; Stream?: MediaStream } | null): MediaStream | null {
+  return source && source.Kind === 'stream' ? (source.Stream ?? null) : null;
 }
 
 describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)', () => {
@@ -298,5 +395,181 @@ describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)'
     expect(source).not.toMatch(/\blocalStorage\b/);
     expect(source).not.toMatch(/\bsessionStorage\b/);
     expect(source).toContain('UserInfoEngine');
+  });
+
+  describe('live background effects on the Green Room preview camera', () => {
+    let playSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(async () => undefined);
+      settingsMap.set(
+        GREEN_ROOM_DEFAULTS_PREF_KEY,
+        JSON.stringify({ MicrophoneOn: false, CameraOn: true, BackgroundEffect: 'none', NoiseFilterEnabled: true })
+      );
+    });
+    afterEach(() => playSpy.mockRestore());
+
+    async function renderLobby(effects: FakePreviewEffects, camera = makeFakeCameraStream('cam-1-track')) {
+      const mediaCtrl = makeCameraMediaController(camera);
+      const fixture = renderComponentFixture(MJMeetingLobbyComponent, {
+        providers: [
+          { provide: LOCAL_MEDIA_CONTROLLER_FACTORY, useValue: () => mediaCtrl },
+          { provide: GREEN_ROOM_PREVIEW_EFFECTS_FACTORY, useValue: () => effects },
+        ],
+        inputs: { Meeting: SAMPLE_MEETING },
+      });
+      await flushAsync();
+      fixture.detectChanges();
+      return { fixture, camera, mediaCtrl };
+    }
+
+    it('applies Blur and Virtual BG to the live preview track, feeds the processed stream to mj-camera-check, and clears on Off', async () => {
+      const effects = new FakePreviewEffects();
+      const { fixture, camera } = await renderLobby(effects);
+      const lobby = fixture.componentInstance;
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(camera.Stream);
+
+      (query(fixture, '[data-testid="greenroom-bg-blur"]') as HTMLButtonElement).click();
+      await flushAsync();
+      fixture.detectChanges();
+      expect(effects.LastCall).toEqual({ Raw: camera.Track(), Effect: { Kind: 'blur' } });
+      const processed = effects.Processed.get(camera.Track());
+      expect(processed).toBeDefined();
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(processed);
+      expect(lobby.PreviewEffectStatus).toBe('applied');
+
+      (query(fixture, '[data-testid="greenroom-bg-virtual"]') as HTMLButtonElement).click();
+      await flushAsync();
+      fixture.detectChanges();
+      const imageEffect = effects.LastCall?.Effect;
+      expect(imageEffect?.Kind).toBe('image');
+      expect(imageEffect && imageEffect.Kind === 'image' ? imageEffect.ImageUrl : '').toContain('data:image/svg+xml');
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(processed);
+
+      // Choosing a different preset re-applies with that backdrop.
+      const presetButtons = queryAll(fixture, '[data-testid="greenroom-bg-presets"] button') as HTMLButtonElement[];
+      presetButtons[1].click();
+      await flushAsync();
+      expect(effects.LastCall?.Effect).toEqual({ Kind: 'image', ImageUrl: lobby.VirtualBackgroundPresets[1].ImageUrl });
+
+      (query(fixture, '[data-testid="greenroom-bg-none"]') as HTMLButtonElement).click();
+      await flushAsync();
+      fixture.detectChanges();
+      expect(effects.LastCall?.Effect).toEqual({ Kind: 'none' });
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(camera.Stream);
+      expect(lobby.PreviewEffectStatus).toBe('none');
+      expect(query(fixture, '[data-testid="greenroom-effects-hint"]')).toBeNull();
+
+      fixture.destroy();
+      expect(effects.Dispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies a saved Blur preference as soon as the preview camera starts', async () => {
+      settingsMap.set(
+        GREEN_ROOM_DEFAULTS_PREF_KEY,
+        JSON.stringify({ MicrophoneOn: false, CameraOn: true, BackgroundEffect: 'blur', NoiseFilterEnabled: true })
+      );
+      const effects = new FakePreviewEffects();
+      const { fixture, camera } = await renderLobby(effects);
+      expect(effects.Calls.some((c) => c.Raw === camera.Track() && c.Effect.Kind === 'blur')).toBe(true);
+      expect(streamOf(fixture.componentInstance.EffectivePreviewCameraSource)).toBe(effects.Processed.get(camera.Track()));
+      fixture.destroy();
+    });
+
+    it('re-applies to the new track on camera switch and releases on camera off', async () => {
+      const effects = new FakePreviewEffects();
+      const { fixture, camera } = await renderLobby(effects);
+      const lobby = fixture.componentInstance;
+      lobby.OnBackgroundModeChange('blur');
+      await flushAsync();
+      const firstTrack = camera.Track();
+
+      lobby.OnCameraCheckDeviceSelected({ Kind: 'camera', DeviceID: 'cam-2' });
+      await flushAsync();
+      const secondTrack = camera.Track();
+      expect(secondTrack).not.toBe(firstTrack);
+      expect(effects.LastCall).toEqual({ Raw: secondTrack, Effect: { Kind: 'blur' } });
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(effects.Processed.get(secondTrack));
+
+      lobby.ToggleVideo();
+      await flushAsync();
+      expect(effects.LastCall).toEqual({ Raw: null, Effect: { Kind: 'blur' } });
+      expect(lobby.EffectivePreviewCameraSource).toBeNull();
+      fixture.destroy();
+    });
+
+    it('releases the effects pipeline on Join', async () => {
+      const joinEffects = new FakePreviewEffects();
+      const joined = await renderLobby(joinEffects);
+      joined.fixture.componentInstance.OnBackgroundModeChange('blur');
+      await flushAsync();
+      joined.fixture.componentInstance.OnJoin();
+      expect(joinEffects.Dispose).toHaveBeenCalledTimes(1);
+      // The processed stream is dropped: nothing keeps rendering the (now released) effect output.
+      expect(streamOf(joined.fixture.componentInstance.EffectivePreviewCameraSource)).toBe(joined.camera.Stream);
+      expect(joined.fixture.componentInstance.PreviewEffectStatus).toBe('none');
+      joined.fixture.destroy();
+    });
+
+    it('releases the effects pipeline on Back', async () => {
+      const backEffects = new FakePreviewEffects();
+      const back = await renderLobby(backEffects);
+      back.fixture.componentInstance.OnBackgroundModeChange('image');
+      await flushAsync();
+      back.fixture.componentInstance.OnBack();
+      expect(backEffects.Dispose).toHaveBeenCalledTimes(1);
+      back.fixture.destroy();
+    });
+
+    it('degrades gracefully when background processors are unsupported: raw camera stays visible with a hint', async () => {
+      const effects = new FakePreviewEffects(false);
+      const { fixture, camera } = await renderLobby(effects);
+      (query(fixture, '[data-testid="greenroom-bg-blur"]') as HTMLButtonElement).click();
+      await flushAsync();
+      fixture.detectChanges();
+
+      const lobby = fixture.componentInstance;
+      expect(lobby.BackgroundMode).toBe('blur');
+      expect(lobby.PreviewEffectStatus).toBe('unsupported');
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(camera.Stream);
+      expect(query(fixture, '[data-testid="greenroom-effects-hint"]')?.textContent).toContain(GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT);
+
+      (query(fixture, '[data-testid="greenroom-bg-none"]') as HTMLButtonElement).click();
+      await flushAsync();
+      fixture.detectChanges();
+      expect(query(fixture, '[data-testid="greenroom-effects-hint"]')).toBeNull();
+      fixture.destroy();
+    });
+
+    it('ignores a stale effect result that resolves after a newer selection', async () => {
+      const camera = makeFakeCameraStream('cam-1-track');
+      const resolvers: Array<(r: LiveKitPreviewEffectResult) => void> = [];
+      const slow: ILiveKitPreviewBackgroundEffects = {
+        Apply: vi.fn(
+          (_raw: MediaStreamTrack | null, _effect: LiveKitBackgroundEffect) =>
+            new Promise<LiveKitPreviewEffectResult>((resolve) => resolvers.push(resolve))
+        ),
+        Dispose: vi.fn(async () => undefined),
+      };
+      const mediaCtrl = makeCameraMediaController(camera);
+      const fixture = renderComponentFixture(MJMeetingLobbyComponent, {
+        providers: [
+          { provide: LOCAL_MEDIA_CONTROLLER_FACTORY, useValue: () => mediaCtrl },
+          { provide: GREEN_ROOM_PREVIEW_EFFECTS_FACTORY, useValue: () => slow },
+        ],
+        inputs: { Meeting: SAMPLE_MEETING },
+      });
+      await flushAsync();
+      const lobby = fixture.componentInstance;
+      lobby.OnBackgroundModeChange('blur');
+      lobby.OnBackgroundModeChange('none');
+      const staleBlur = { id: 'stale' } as Partial<MediaStream> as MediaStream;
+      // Resolve every pending request out of order: the blur result arrives last.
+      const pending = [...resolvers];
+      pending[pending.length - 1]({ Stream: null, Status: 'none' });
+      pending[pending.length - 2]({ Stream: staleBlur, Status: 'applied' });
+      await flushAsync();
+      expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(camera.Stream);
+      fixture.destroy();
+    });
   });
 });
