@@ -601,6 +601,17 @@ describe('dependency security in this repository', () => {
         expect(npm, 'constraints.npm must be an exact version such as 11.21.3').not.toBeNull();
         const [major, minor] = [Number(npm[1]), Number(npm[2])];
         expect(major > 11 || (major === 11 && minor >= 10), 'constraints.npm must be 11.10.0 or later').toBe(true);
+        // Renovate's renovate-config manager reads every tool constraint in renovate.json as a
+        // dependency and looks it up in the tool's registry. For npm that is a 26 MB document whose
+        // download timed out on the runner and ended every run, exact version or not. The lookup
+        // has to stay off.
+        const lookupOff = (config.packageRules ?? []).find(
+            (rule) => rule.enabled === false && rule.matchManagers?.includes('renovate-config'),
+        );
+        expect(lookupOff, 'renovate.json must turn off the renovate-config lookup of tool constraints').toBeDefined();
+        expect(lookupOff.matchManagers).toEqual(['renovate-config']);
+        expect(lookupOff.matchDepTypes).toEqual(['tool-constraint']);
+        expect(Object.keys(lookupOff).filter((key) => key.startsWith('match')).sort()).toEqual(['matchDepTypes', 'matchManagers']);
         // Nothing raises an exact version on its own, so a custom manager reads this line and
         // takes new versions from npm/cli's GitHub releases. Its pattern has to keep matching the
         // file as it is written, or the version silently stops being tracked.
