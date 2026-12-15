@@ -13,10 +13,12 @@ import {
     DefaultGraphNodeKey,
     DescribePathWithAnnotations,
     DescribePathsWithAnnotations,
+    EstimateJoinStepWork,
     ExtractReferenceAccess,
     FindWeightedPaths,
     FindWeightedPathsDetailed,
     FormatReferenceAccessBadge,
+    FormatReferenceFanoutBadge,
     IsActiveEntityForPathSearch,
     IsActiveNodeEntityForPathSearch,
     IsEndorsedSemanticEdge,
@@ -1307,5 +1309,217 @@ describe('WeightedPathFinder (exact search, lexicographic ranking, budget, direc
         expect(ClampWeightedPathMaxNodes(5000)).toBe(500);
         expect(ClampWeightedPathMaxNodes(350)).toBe(350);
         expect(ClampWeightedPathMaxNodes(0)).toBe(1);
+    });
+});
+
+describe('Analytical relational join-cost model & running cardinality fan-out (Step 5A / MJ #6956)', () => {
+    it('models selective index seek, covering bonus, unselective HashJoin crossover, non-equi nested loop, and zero-penalty Unknown', () => {
+        const idxEdge = makeRefEdge({
+            id: 'e-sel-idx',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'IndexSeek',
+            sourceRows: 10_000,
+            targetRows: 10_000_000,
+        });
+        const scanEdge = makeRefEdge({
+            id: 'e-sel-scan',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'TableScan',
+            sourceRows: 10_000,
+            targetRows: 10_000_000,
+        });
+        const unknownEdge = makeRefEdge({
+            id: 'e-sel-unk',
+            fromId: NODE_A,
+            toId: NODE_B,
+            forwardPath: 'Unknown',
+            sourceRows: 10_000,
+            targetRows: 10_000_000,
+        });
+
+        const idxAccess = ExtractReferenceAccess(idxEdge, true);
+        const scanAccess = ExtractReferenceAccess(scanEdge, true);
+        const unkAccess = ExtractReferenceAccess(unknownEdge, true);
+
+        expect(idxAccess.SourceRows).toBe(10_000);
+        expect(idxAccess.TargetRows).toBe(10_000_000);
+        expect(idxAccess.DirectedCardinality).toBe('ManyToOne');
+        expect(ExtractReferenceAccess(idxEdge, false).DirectedCardinality).toBe('OneToMany');
+
+        // Selective probe (a=500 << b=10M): IndexSeek crushes 10M TableScan HashJoin (>500x)
+        const selNonCov = EstimateJoinStepWork(500, idxAccess, { IsCovering: false });
+        const selCov = EstimateJoinStepWork(500, idxAccess, { IsCovering: true });
+        const selScan = EstimateJoinStepWork(500, scanAccess);
+        const selNonEqui = EstimateJoinStepWork(500, scanAccess, { IsEquiJoin: false });
+        expect(selNonCov.Operator).toBe('IndexSeek');
+        expect(selCov.StepWork).toBeLessThan(selNonCov.StepWork);
+        expect(selNonCov.StepWork * 500).toBeLessThan(selScan.StepWork);
+        expect(selScan.Operator).toBe('TableScan+HashJoin');
+        expect(selNonEqui.Operator).toBe('NestedLoop(NonEqui)');
+        expect(selScan.StepWork * 100).toBeLessThan(selNonEqui.StepWork);
+
+        // Unselective full-table join (a=1M, b=1M): optimizer crossover selects HashJoin(FullScan)
+        const fullIdx = EstimateJoinStepWork(1_000_000, {
+            ...idxAccess,
+            DrivingSideRows: 1_000_000,
+            ScannedRows: 1_000_000,
+        });
+        expect(fullIdx.Operator).toBe('HashJoin(FullScan)');
+
+        // Unknown access path never fabricates physical penalty
+        const unkEst = EstimateJoinStepWork(10_000, unkAccess);
+        expect(unkEst.StepWork).toBe(0);
+        expect(unkEst.Operator).toBe('Unknown');
+    });
+
+    it('penalizes 1:N -> 1:N chasm-trap fan-out over an equal-meaning low-fanout indexed path and annotates fan-out', async () => {
+        // Two equal-meaning 2-hop indexed paths from Members (50k) -> Campaigns (500):
+        //   Chasm path: Members (50k) <--[1:N 50x]-- Invoices (2.5M) -->[N:1 PK]-- Campaigns (500)
+        //   Clean path: Members (50k) <--[1:N 2x]-- MemberCampaigns (100k) -->[N:1 PK]-- Campaigns (500)
+        // Both paths are 100% indexed (IndexSeek + PK) with identical semantic weights (0.6 + 0.6).
+        const nodes = makeNodeMap([
+            [NODE_A, 'Members'],
+            [NODE_B, 'Invoices'],
+            [NODE_C, 'MemberCampaigns'],
+            [NODE_T, 'Campaigns'],
+        ]);
+        const edges: GraphEdgeView[] = [
+            // Invoices.MemberID -> Members.ID (traversed in reverse: Members <-- Invoices is 1:N 50x!)
+            makeRefEdge({
+                id: 'e-chasm-1',
+                fromId: NODE_B,
+                toId: NODE_A,
+                forwardPath: 'PrimaryKey',
+                reversePath: 'IndexSeek',
+                indexName: 'IX_Invoices_MemberID',
+                sourceRows: 2_500_000,
+                targetRows: 50_000,
+                weight: 0.6,
+            }),
+            makeRefEdge({
+                id: 'e-chasm-2',
+                fromId: NODE_B,
+                toId: NODE_T,
+                forwardPath: 'PrimaryKey',
+                indexName: 'PK_Campaigns',
+                sourceRows: 2_500_000,
+                targetRows: 500,
+                weight: 0.6,
+            }),
+            // MemberCampaigns.MemberID -> Members.ID (reverse: 1:N 2x)
+            makeRefEdge({
+                id: 'e-clean-1',
+                fromId: NODE_C,
+                toId: NODE_A,
+                forwardPath: 'PrimaryKey',
+                reversePath: 'IndexSeek',
+                indexName: 'IX_MemberCampaigns_MemberID',
+                sourceRows: 100_000,
+                targetRows: 50_000,
+                weight: 0.6,
+            }),
+            makeRefEdge({
+                id: 'e-clean-2',
+                fromId: NODE_C,
+                toId: NODE_T,
+                forwardPath: 'PrimaryKey',
+                indexName: 'PK_Campaigns',
+                sourceRows: 100_000,
+                targetRows: 500,
+                weight: 0.6,
+            }),
+        ];
+
+        const paths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 3,
+            MaxNodes: 20,
+            MaxPaths: 2,
+            MinWeight: 0,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(paths).toHaveLength(2);
+        // Clean low-fanout route MUST rank ahead of 50x chasm-trap route on equal meaning
+        expect(paths[0].Edges.map((e) => e.ID)).toEqual(['e-clean-1', 'e-clean-2']);
+        expect(paths[1].Edges.map((e) => e.ID)).toEqual(['e-chasm-1', 'e-chasm-2']);
+        expect(paths[0].TotalCost!).toBeCloseTo(paths[1].TotalCost!, 9);
+        expect(paths[0].PhysicalCost! * 2).toBeLessThan(paths[1].PhysicalCost!);
+
+        // Fan-out warning badge surfaces for 50x hop but stays quiet for 2x hop
+        expect(FormatReferenceFanoutBadge(edges[0], false)).toBe('[1:N ~50x fan-out]');
+        expect(FormatReferenceFanoutBadge(edges[2], false)).toBeNull();
+        const chasmMd = DescribePathWithAnnotations(paths[1], DefaultGraphNodeKey);
+        expect(chasmMd).toContain('[1:N ~50x fan-out]');
+    });
+
+    it('supports explicit DrivingRows=1 for point-lookup benchmarks (AQHA LIVE-AQ2 separation >1,000x)', async () => {
+        const nodes = makeNodeMap([
+            [NODE_A, 'BreedingPermitDetail'],
+            [NODE_B, 'HorseReg'],
+            [NODE_T, 'MareBreedingDetail'],
+        ]);
+        const edges: GraphEdgeView[] = [
+            // Unindexed route (same meaning cost: 2-hop weight=0.6 vs 2-hop weight=0.6)
+            makeRefEdge({
+                id: 'e-scan-1',
+                fromId: NODE_A,
+                toId: NODE_C,
+                forwardPath: 'PrimaryKey',
+                sourceRows: 500_000,
+                targetRows: 500_000,
+                weight: 0.6,
+            }),
+            makeRefEdge({
+                id: 'e-scan-2',
+                fromId: NODE_C,
+                toId: NODE_T,
+                forwardPath: 'TableScan',
+                sourceRows: 500_000,
+                targetRows: 7_080_000,
+                weight: 0.6,
+            }),
+            // Indexed route via HorseReg
+            makeRefEdge({
+                id: 'e-idx-1',
+                fromId: NODE_A,
+                toId: NODE_B,
+                forwardPath: 'PrimaryKey',
+                sourceRows: 500_000,
+                targetRows: 6_500_000,
+                weight: 0.6,
+            }),
+            makeRefEdge({
+                id: 'e-idx-2',
+                fromId: NODE_B,
+                toId: NODE_T,
+                forwardPath: 'IndexSeek',
+                sourceRows: 6_500_000,
+                targetRows: 7_080_000,
+                weight: 0.6,
+            }),
+        ];
+        nodes.set(DefaultGraphNodeKey(refNode(NODE_C)), viewNode(NODE_C, 'UnindexedBridge'));
+
+        const paths = await FindWeightedPaths({
+            From: refNode(NODE_A),
+            To: refNode(NODE_T),
+            MaxDepth: 3,
+            MaxNodes: 20,
+            MaxPaths: 2,
+            MinWeight: 0,
+            DrivingRows: 1,
+            NodeKey: DefaultGraphNodeKey,
+            ...makeGraphCallbacks(nodes, edges),
+        });
+
+        expect(paths).toHaveLength(2);
+        expect(paths[0].Edges.map((e) => e.ID)).toEqual(['e-idx-1', 'e-idx-2']);
+        expect(paths[1].Edges.map((e) => e.ID)).toEqual(['e-scan-1', 'e-scan-2']);
+        expect(paths[0].PhysicalCost! * 1000).toBeLessThan(paths[1].PhysicalCost!);
     });
 });

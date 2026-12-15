@@ -33,20 +33,12 @@ export const INVALID_HOPFIRST_MAXPATHS_MESSAGE =
  */
 export const UNAVAILABLE_ENDPOINT_MESSAGE = 'The start or end is not an active entity you can read.';
 
-const ACCESS_PATH_BASE_COST: Record<EntityReferenceAccessPath, number> = {
-    PrimaryKey: 0.05, // Clustered/PK lookup
-    UniqueIndex: 0.08, // Non-PK unique seek
-    IndexSeek: 0.2, // Non-unique leading-column seek
-    FilteredIndex: 0.45, // Partial/filtered index seek (may miss unfiltered rows)
-    NonLeadingIndexKey: 0.65, // Composite index where FK is non-leading (index scan, cheaper than full table scan)
-    TableScan: 1.0, // Full scan baseline before row-count scaling
-    Unknown: 0, // Missing index catalog rows: unknown access path carries zero physical penalty
-};
-
 const MIN_EDGE_WEIGHT_FOR_LOG = 1e-6; // Guard against -Math.log(0) = Infinity
-const TABLE_SCAN_ROW_SCALE_BASE = 1000; // Log10 row scaling baseline for table scans
-const TABLE_SCAN_ROW_SCALE_WEIGHT = 0.5; // Added cost per order of magnitude above 1k rows on a scan
-const INDEXED_ROW_TIEBREAK_WEIGHT = 0.01; // Small deterministic tie-break favoring smaller indexed tables
+const DEFAULT_ROW_ESTIMATE = 10_000; // Fallback row count when entity RowCount metadata is null
+const DEFAULT_DRIVING_SELECTIVITY = 0.05; // Default analytical filter selectivity (5% of driving table)
+const MIN_DEFAULT_DRIVING_ROWS = 100; // Floor for inferred analytical driving set size
+const HASH_MEMORY_SPILL_THRESHOLD = 100_000; // Build-side rows above which hash join incurs spill penalty
+const FANOUT_WARNING_THRESHOLD = 5; // Minimum 1:N expansion ratio to annotate in prompt output
 const COST_TIE_EPSILON = 1e-9; // Floating-point equality tolerance for cost comparisons
 
 /** Semantic tier 0: Canon-endorsed meaning path (no disfavored hops). */
@@ -101,11 +93,53 @@ export function ClampMaxPaths(maxPaths?: number): number {
     return Math.max(1, Math.min(MAX_WEIGHTED_PATHS, Math.floor(maxPaths)));
 }
 
+/** Directed join cardinality along the current traversal direction. */
+export type DirectedJoinCardinality = 'OneToOne' | 'ManyToOne' | 'OneToMany';
+
+/** Dominant physical join operator predicted by {@link EstimateJoinStepWork}. */
+export type JoinOperatorModel =
+    | 'PKSeek'
+    | 'UniqueSeek'
+    | 'IndexSeek'
+    | 'FilteredSeek'
+    | 'NonLeadingIndexScan+Hash'
+    | 'HashJoin(FullScan)'
+    | 'TableScan+HashJoin'
+    | 'TableScan+NestedLoop'
+    | 'NestedLoop(NonEqui)'
+    | 'Unknown';
+
+/** Optional overrides for {@link EstimateJoinStepWork}. */
+export interface EstimateJoinStepOptions {
+    /** Equi-join (`true`, default) vs. non-equi predicate (`false` -> nested loop). */
+    IsEquiJoin?: boolean;
+    /** Override covering-index heuristic; defaults to PK or non-empty `IncludeColumns`. */
+    IsCovering?: boolean;
+    /** Build-side row threshold above which hash join incurs a spill penalty (default 100,000). */
+    HashSpillThreshold?: number;
+}
+
+/** Analytical physical join-work and cardinality-propagation estimate for one hop. */
+export interface JoinStepWorkEstimate {
+    StepWork: number;
+    NextDrivingRows: number;
+    Operator: JoinOperatorModel;
+    Fanout: number;
+}
+
 /** Directional physical access metadata extracted from a derived `References` edge's `Attributes`. */
 export interface ExtractedReferenceAccess {
     Access: EntityReferenceAccessInfo | null;
     ScannedRows: number | null;
+    /** Row count of the driving (incoming) side in this traversal direction, or `null` if unknown. */
+    DrivingSideRows: number | null;
+    /** Row count of the edge's Source entity (`SourceRowCount`), or `null` if unknown. */
+    SourceRows: number | null;
+    /** Row count of the edge's Target entity (`TargetRowCount`), or `null` if unknown. */
+    TargetRows: number | null;
     EstimatedCardinality: 'OneToOne' | 'ManyToOne' | null;
+    /** Cardinality oriented along the traversal direction (`ManyToOne` becomes `OneToMany` in reverse). */
+    DirectedCardinality: DirectedJoinCardinality | null;
     FieldName: string | null;
     TargetFieldName: string | null;
 }
@@ -113,10 +147,24 @@ export interface ExtractedReferenceAccess {
 const EMPTY_REFERENCE_ACCESS: ExtractedReferenceAccess = {
     Access: null,
     ScannedRows: null,
+    DrivingSideRows: null,
+    SourceRows: null,
+    TargetRows: null,
     EstimatedCardinality: null,
+    DirectedCardinality: null,
     FieldName: null,
     TargetFieldName: null,
 };
+
+function parseNonNegativeRowCount(value: unknown): number | null {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function computeInitialDrivingRows(sourceRows: number | null, selectivity: number = DEFAULT_DRIVING_SELECTIVITY): number {
+    const src = sourceRows ?? DEFAULT_ROW_ESTIMATE;
+    const clampedSel = Number.isFinite(selectivity) ? Math.max(1e-6, Math.min(1, selectivity)) : DEFAULT_DRIVING_SELECTIVITY;
+    return Math.max(1, Math.min(src, Math.max(MIN_DEFAULT_DRIVING_ROWS, src * clampedSel)));
+}
 
 /**
  * Safely reads directional physical join metadata from a **derived `References` edge's**
@@ -133,13 +181,33 @@ export function ExtractReferenceAccess(edge: GraphEdgeView, forward: boolean): E
         return EMPTY_REFERENCE_ACCESS;
     }
     const access = parseAccessInfo(attrs, forward ? 'ForwardAccess' : 'ReverseAccess');
-    const rawRows = forward ? attrs['TargetRowCount'] : attrs['SourceRowCount'];
-    const scannedRows = typeof rawRows === 'number' && Number.isFinite(rawRows) && rawRows >= 0 ? rawRows : null;
+    const sourceRows = parseNonNegativeRowCount(attrs['SourceRowCount']);
+    const targetRows = parseNonNegativeRowCount(attrs['TargetRowCount']);
+    const scannedRows = forward ? targetRows : sourceRows;
+    const drivingSideRows = forward ? sourceRows : targetRows;
     const rawCard = attrs['EstimatedCardinality'];
     const cardinality = rawCard === 'OneToOne' || rawCard === 'ManyToOne' ? rawCard : null;
+    const directedCardinality: DirectedJoinCardinality | null =
+        cardinality === 'OneToOne'
+            ? 'OneToOne'
+            : cardinality === 'ManyToOne'
+              ? forward
+                  ? 'ManyToOne'
+                  : 'OneToMany'
+              : null;
     const fieldName = typeof attrs['FieldName'] === 'string' ? attrs['FieldName'] : null;
     const targetFieldName = typeof attrs['TargetFieldName'] === 'string' ? attrs['TargetFieldName'] : null;
-    return { Access: access, ScannedRows: scannedRows, EstimatedCardinality: cardinality, FieldName: fieldName, TargetFieldName: targetFieldName };
+    return {
+        Access: access,
+        ScannedRows: scannedRows,
+        DrivingSideRows: drivingSideRows,
+        SourceRows: sourceRows,
+        TargetRows: targetRows,
+        EstimatedCardinality: cardinality,
+        DirectedCardinality: directedCardinality,
+        FieldName: fieldName,
+        TargetFieldName: targetFieldName,
+    };
 }
 
 function parseAccessInfo(
@@ -178,23 +246,138 @@ function parseAccessInfo(
 }
 
 /**
- * Computes the non-negative additive physical join cost for traversing `edge` in `forward`
+ * Analytical relational join-work estimator (MJ #6956 Step 5A).
+ *
+ * Models operator choice and running cardinality fan-out for joining a driving row set `a`
+ * against a target table of `b` rows using the extracted access metadata:
+ * - Indexed equi-joins: `min(c * a * log2(b + 1), hashWork)` so selective probes favor B-tree
+ *   seeks while unselective full-table joins automatically model the optimizer's Hash Join crossover.
+ * - `NonLeadingIndexKey`: narrow index leaf scan + hash join (`1.5 * (a + 0.35 * b) * spill`).
+ * - `TableScan`: equi-join Hash Join (`1.5 * (a + b) * spill`) vs. non-equi Nested Loop (`a * b`).
+ * - `OneToMany` hops propagate `nextA = min(b, a * max(1, b / srcRows))` so `1:N -> 1:N`
+ *   chasm-trap fan-out is penalized even when every FK is indexed.
+ * - `Unknown` access path always returns `StepWork = 0` (never fabricates a scan penalty).
+ */
+export function EstimateJoinStepWork(
+    drivingRows: number,
+    info: Pick<ExtractedReferenceAccess, 'Access' | 'ScannedRows' | 'DrivingSideRows' | 'DirectedCardinality'>,
+    options?: EstimateJoinStepOptions,
+): JoinStepWorkEstimate {
+    const a = Math.max(1, Number.isFinite(drivingRows) ? drivingRows : MIN_DEFAULT_DRIVING_ROWS);
+    const srcRows = info.DrivingSideRows ?? DEFAULT_ROW_ESTIMATE;
+    const b = Math.max(1, info.ScannedRows ?? DEFAULT_ROW_ESTIMATE);
+    const isEqui = options?.IsEquiJoin !== false;
+
+    let fanout = 1;
+    let nextA = a;
+    if (info.DirectedCardinality === 'OneToMany') {
+        fanout = Math.max(1, b / Math.max(1, srcRows));
+        nextA = Math.min(b, a * fanout);
+    }
+
+    if (!info.Access || info.Access.AccessPath === 'Unknown') {
+        return { StepWork: 0, NextDrivingRows: nextA, Operator: 'Unknown', Fanout: fanout };
+    }
+
+    const spillThreshold = options?.HashSpillThreshold ?? HASH_MEMORY_SPILL_THRESHOLD;
+    const buildSide = Math.min(a, b);
+    const spillFactor =
+        buildSide > spillThreshold ? 1 + 0.5 * Math.log10(buildSide / spillThreshold) : 1.0;
+    const hashWork = 1.5 * (a + b) * spillFactor;
+    const nestedLoopWork = a * b;
+
+    if (!isEqui) {
+        return {
+            StepWork: nestedLoopWork,
+            NextDrivingRows: nextA,
+            Operator: 'NestedLoop(NonEqui)',
+            Fanout: fanout,
+        };
+    }
+
+    const isCovering =
+        options?.IsCovering ??
+        (info.Access.AccessPath === 'PrimaryKey' || info.Access.IncludeColumns.length > 0);
+
+    switch (info.Access.AccessPath) {
+        case 'PrimaryKey': {
+            const seekWork = 1.0 * a * Math.log2(b + 1);
+            const work = Math.min(seekWork, hashWork);
+            return {
+                StepWork: work,
+                NextDrivingRows: nextA,
+                Operator: work === seekWork ? 'PKSeek' : 'HashJoin(FullScan)',
+                Fanout: fanout,
+            };
+        }
+        case 'UniqueIndex': {
+            const c = isCovering ? 1.1 : 1.3;
+            const seekWork = c * a * Math.log2(b + 1);
+            const work = Math.min(seekWork, hashWork);
+            return {
+                StepWork: work,
+                NextDrivingRows: nextA,
+                Operator: work === seekWork ? 'UniqueSeek' : 'HashJoin(FullScan)',
+                Fanout: fanout,
+            };
+        }
+        case 'IndexSeek': {
+            const c = isCovering ? 1.2 : 2.2;
+            const seekWork = c * a * Math.log2(b + 1);
+            const work = Math.min(seekWork, hashWork);
+            return {
+                StepWork: work,
+                NextDrivingRows: nextA,
+                Operator: work === seekWork ? 'IndexSeek' : 'HashJoin(FullScan)',
+                Fanout: fanout,
+            };
+        }
+        case 'FilteredIndex': {
+            const c = isCovering ? 1.5 : 2.6;
+            const seekWork = c * a * Math.log2(b + 1);
+            const work = Math.min(seekWork, hashWork);
+            return {
+                StepWork: work,
+                NextDrivingRows: nextA,
+                Operator: work === seekWork ? 'FilteredSeek' : 'HashJoin(FullScan)',
+                Fanout: fanout,
+            };
+        }
+        case 'NonLeadingIndexKey': {
+            const narrowScanWork = 1.5 * (a + 0.35 * b) * spillFactor;
+            return {
+                StepWork: Math.min(narrowScanWork, nestedLoopWork),
+                NextDrivingRows: nextA,
+                Operator: 'NonLeadingIndexScan+Hash',
+                Fanout: fanout,
+            };
+        }
+        case 'TableScan': {
+            return {
+                StepWork: Math.min(hashWork, nestedLoopWork),
+                NextDrivingRows: nextA,
+                Operator: hashWork <= nestedLoopWork ? 'TableScan+HashJoin' : 'TableScan+NestedLoop',
+                Fanout: fanout,
+            };
+        }
+    }
+}
+
+/**
+ * Computes the non-negative analytical physical join work for traversing `edge` in `forward`
  * (`Source -> Target`) or reverse (`Target -> Source`) direction. Returns `0` when access metadata
  * is absent or `AccessPath === 'Unknown'` (Finding 275).
  */
-export function ComputeEdgePhysicalCost(edge: GraphEdgeView, forward: boolean): number {
+export function ComputeEdgePhysicalCost(edge: GraphEdgeView, forward: boolean, drivingRows?: number): number {
     const info = ExtractReferenceAccess(edge, forward);
     if (!info.Access || info.Access.AccessPath === 'Unknown') {
         return 0;
     }
-    const base = ACCESS_PATH_BASE_COST[info.Access.AccessPath];
-    const rows = info.ScannedRows ?? TABLE_SCAN_ROW_SCALE_BASE;
-    if (info.Access.AccessPath === 'TableScan') {
-        const scale = Math.log10(Math.max(1, rows / TABLE_SCAN_ROW_SCALE_BASE));
-        return base + TABLE_SCAN_ROW_SCALE_WEIGHT * scale;
-    }
-    // Tiny deterministic tie-breaker preferring smaller tables when access paths are equal
-    return base + INDEXED_ROW_TIEBREAK_WEIGHT * Math.log10(Math.max(1, rows));
+    const effectiveDriving =
+        drivingRows != null && Number.isFinite(drivingRows) && drivingRows > 0
+            ? drivingRows
+            : computeInitialDrivingRows(info.DrivingSideRows);
+    return EstimateJoinStepWork(effectiveDriving, info).StepWork;
 }
 
 /**
@@ -259,6 +442,16 @@ export interface WeightedPathSearchInput {
      * discovered visible nodes regardless of traversal direction or depth (Finding 319).
      */
     LoadDisfavorEdges?: (nodeRefs: readonly GraphNodeRef[]) => Promise<readonly GraphEdgeView[]>;
+    /**
+     * Optional initial driving row count for analytical join-cost estimation along candidate paths
+     * (e.g. `1` for point-lookup queries; omitted to infer from `DrivingSelectivity * SourceRows`).
+     */
+    DrivingRows?: number;
+    /**
+     * Fractional selectivity applied to the first entity's row count when `DrivingRows` is not
+     * explicitly supplied (default `0.05`, clamped to `(0, 1]`).
+     */
+    DrivingSelectivity?: number;
 }
 
 /** Detailed outcome of {@link FindWeightedPathsDetailed}, surfacing `MaxNodes` budget truncation (Finding 273). */
@@ -304,6 +497,7 @@ interface DirectedStep {
     Forward: boolean;
     MeaningStepCost: number;
     PhysicalStepCost: number;
+    RefAccess: ExtractedReferenceAccess;
     IsEndorsed: boolean;
     IsProposed: boolean;
 }
@@ -333,6 +527,8 @@ interface SearchState {
     HasDisfavored: boolean;
     MeaningCost: number;
     PhysicalCost: number;
+    /** Running driving-set cardinality propagated along `References` hops (`null` before first entity hop). */
+    DrivingRows: number | null;
     /** Admissible lower bound on final semantic tier (actual tier when `IsGoal`). */
     TierLB: number;
     /** Admissible lower bound on final meaning cost for `TierLB` (actual meaning cost when `IsGoal`). */
@@ -558,6 +754,7 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
                 Forward: true,
                 MeaningStepCost: fwdCost.MeaningStepCost,
                 PhysicalStepCost: fwdCost.PhysicalStepCost,
+                RefAccess: ExtractReferenceAccess(edge, true),
                 IsEndorsed: isEndorsed,
                 IsProposed: isProposed,
             });
@@ -571,6 +768,7 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
                 Forward: false,
                 MeaningStepCost: revCost.MeaningStepCost,
                 PhysicalStepCost: revCost.PhysicalStepCost,
+                RefAccess: ExtractReferenceAccess(edge, false),
                 IsEndorsed: isEndorsed,
                 IsProposed: isProposed,
             });
@@ -581,7 +779,21 @@ export async function FindWeightedPathsDetailed(input: WeightedPathSearchInput):
         list.sort((a, b) => compareOrdinal(a.Edge.ID, b.Edge.ID) || (a.Forward === b.Forward ? 0 : a.Forward ? -1 : 1));
     }
 
-    const foundPaths = exactTopKPaths(startKey, targetKey, maxDepth, maxPaths, adjacency, disfavoredNodeKeys);
+    const initialDrivingRows =
+        input.DrivingRows != null && Number.isFinite(input.DrivingRows) && input.DrivingRows > 0
+            ? input.DrivingRows
+            : null;
+    const drivingSelectivity = input.DrivingSelectivity ?? DEFAULT_DRIVING_SELECTIVITY;
+    const foundPaths = exactTopKPaths(
+        startKey,
+        targetKey,
+        maxDepth,
+        maxPaths,
+        adjacency,
+        disfavoredNodeKeys,
+        initialDrivingRows,
+        drivingSelectivity,
+    );
     const limitMessage = limitReached
         ? `Search stopped at the ${maxNodes}-node limit; the returned path${foundPaths.length === 1 ? '' : 's'} may not be optimal.`
         : undefined;
@@ -938,6 +1150,8 @@ function exactTopKPaths(
     k: number,
     adjacency: Map<string, DirectedStep[]>,
     disfavoredNodeKeys: Set<string>,
+    initialDrivingRows: number | null = null,
+    drivingSelectivity: number = DEFAULT_DRIVING_SELECTIVITY,
 ): InternalPath[] {
     const bounds = computeBackwardBounds(startKey, targetKey, maxDepth, adjacency, disfavoredNodeKeys);
     const startDisfavored = disfavoredNodeKeys.has(startKey);
@@ -954,6 +1168,7 @@ function exactTopKPaths(
         HasDisfavored: startDisfavored,
         MeaningCost: 0,
         PhysicalCost: 0,
+        DrivingRows: initialDrivingRows,
         TierLB: startLB.TierLB,
         MeaningLB: startLB.HMeaning,
         PhysicalLB: 0,
@@ -1021,7 +1236,18 @@ function exactTopKPaths(
             const nextEndorsed = cur.HasEndorsed || step.IsEndorsed;
             const nextDisfavored = cur.HasDisfavored || step.IsProposed || disfavoredNodeKeys.has(step.ToKey);
             const nextMeaning = cur.MeaningCost + step.MeaningStepCost;
-            const nextPhysical = cur.PhysicalCost + step.PhysicalStepCost;
+            let stepPhysical = 0;
+            let nextDrivingRows = cur.DrivingRows;
+            if (step.RefAccess.Access != null) {
+                const effectiveDriving =
+                    cur.DrivingRows != null
+                        ? cur.DrivingRows
+                        : computeInitialDrivingRows(step.RefAccess.DrivingSideRows, drivingSelectivity);
+                const workEst = EstimateJoinStepWork(effectiveDriving, step.RefAccess);
+                stepPhysical = workEst.StepWork;
+                nextDrivingRows = workEst.NextDrivingRows;
+            }
+            const nextPhysical = cur.PhysicalCost + stepPhysical;
             const isGoal = step.ToKey === targetKey;
 
             let tierLB: number;
@@ -1053,6 +1279,7 @@ function exactTopKPaths(
                 HasDisfavored: nextDisfavored,
                 MeaningCost: nextMeaning,
                 PhysicalCost: nextPhysical,
+                DrivingRows: nextDrivingRows,
                 TierLB: tierLB,
                 MeaningLB: meaningLB,
                 PhysicalLB: nextPhysical,
@@ -1143,6 +1370,27 @@ export function FormatReferenceAccessBadge(edge: GraphEdgeView, forward: boolean
     }
 }
 
+/**
+ * Formats an optional `1:N` fan-out warning badge when traversing a `References` edge in the
+ * `OneToMany` direction expands row cardinality by at least {@link FANOUT_WARNING_THRESHOLD}x.
+ */
+export function FormatReferenceFanoutBadge(edge: GraphEdgeView, forward: boolean): string | null {
+    const info = ExtractReferenceAccess(edge, forward);
+    if (
+        info.DirectedCardinality !== 'OneToMany' ||
+        info.DrivingSideRows == null ||
+        info.DrivingSideRows <= 0 ||
+        info.ScannedRows == null
+    ) {
+        return null;
+    }
+    const fanout = info.ScannedRows / info.DrivingSideRows;
+    if (fanout < FANOUT_WARNING_THRESHOLD) {
+        return null;
+    }
+    return `[1:N ~${Math.round(fanout)}x fan-out]`;
+}
+
 /** Formats semantic tier label for prompt rendering. */
 export function FormatSemanticTierBadge(tier: number | undefined): string {
     if (tier === SEMANTIC_TIER_ENDORSED) {
@@ -1229,12 +1477,14 @@ export function DescribePathWithAnnotations(
         const arrow = !edge.IsDirected ? '<-->' : forward ? '-->' : '<--';
         const accessBadge = FormatReferenceAccessBadge(edge, forward);
         const badgePart = accessBadge ? ` ${accessBadge}` : '';
+        const fanoutBadge = FormatReferenceFanoutBadge(edge, forward);
+        const fanoutPart = fanoutBadge ? ` ${fanoutBadge}` : '';
         const joinClause = formatReferenceJoinClause(edge, forward, current, next, nodeSqlCache[i], nodeSqlCache[i + 1]);
         const joinPart = joinClause ? ` ${joinClause}` : '';
         const desc = edge.Description ? ` (${edge.Description})` : '';
         const nextSqlSuffix = formatEntitySqlSuffix(nodeSqlCache[i + 1]);
         lines.push(
-            `  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${badgePart}${joinPart}${desc} **[${next.EntityName}] ${next.Label}**${nextSqlSuffix}`,
+            `  ${arrow} [${edge.TypeName} (${edge.Weight.toFixed(2)})]${badgePart}${fanoutPart}${joinPart}${desc} **[${next.EntityName}] ${next.Label}**${nextSqlSuffix}`,
         );
     }
     if (limitReached) {
