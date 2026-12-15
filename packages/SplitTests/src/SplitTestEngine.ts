@@ -417,6 +417,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     if (ctx.ExistingAssignment) {
       return this.handleExistingAssignment(
+        rv,
         splitTest,
         ctx.ExistingAssignment,
         ctx,
@@ -1740,6 +1741,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
   }
 
   private async handleExistingAssignment(
+    rv: RunView,
     splitTest: MJSplitTestEntity,
     existing: MJSplitTestAssignmentEntity,
     ctx: AssignContext,
@@ -1771,6 +1773,10 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         Options: options,
       });
     }
+    const visitorIdToMerge = this.resolveVisitorIdForPromotion(input);
+    const wasMerged = visitorIdToMerge
+      ? await this.mergeOrphanedVisitorAssignmentIfPresent(rv, splitTest.ID, existing, visitorIdToMerge, options)
+      : false;
     if (input.RecordExposureImmediately && !existingVariant.IsHoldout) {
       await this.RecordExposure(
         { AssignmentID: existing.ID, Channel: input.ExposureChannel, IsMachineEvent: input.IsMachineEvent },
@@ -1779,7 +1785,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     }
     return this.buildAssignResult(splitTest, existing, existingVariant, ctx.Group, {
       WasExisting: true,
-      WasPromoted: false,
+      WasPromoted: wasMerged,
       LifecycleOverridden: false,
       PersistedVariant: existingVariant,
       AllowCarryoverToken: ctx.LifecyclePolicy.AllowCarryoverToken,
@@ -1787,6 +1793,30 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       SubjectKeyOverride: responseSubjectKey,
       Options: options,
     });
+  }
+
+  private resolveVisitorIdForPromotion(input: AssignSubjectInput): string | null {
+    if (input.Subject.SubjectKind === 'Visitor') {
+      return null;
+    }
+    const candidate = input.AnonymousVisitorID ?? input.Subject.VisitorID ?? null;
+    return candidate && candidate.trim().length > 0 ? candidate.trim() : null;
+  }
+
+  private async mergeOrphanedVisitorAssignmentIfPresent(
+    rv: RunView,
+    splitTestId: string,
+    existingPrincipal: MJSplitTestAssignmentEntity,
+    visitorId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<boolean> {
+    const visitorKey = FormatCanonicalSubjectKey({ SubjectKind: 'Visitor', VisitorID: visitorId });
+    const visitorAssignment = await this.findAssignmentBySubjectKey(rv, splitTestId, visitorKey, options);
+    if (!visitorAssignment || UUIDsEqual(visitorAssignment.ID, existingPrincipal.ID)) {
+      return false;
+    }
+    await this.mergeVisitorIntoPrincipalAssignment(existingPrincipal, visitorAssignment, visitorId);
+    return true;
   }
 
   private handleNonRunningNewSubject(
@@ -1809,9 +1839,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     input: AssignSubjectInput,
     options: SplitTestExecutionOptions,
   ): Promise<AssignSubjectResult | null> {
-    const visitorIdToPromote = input.Subject.SubjectKind !== 'Visitor'
-      ? (input.AnonymousVisitorID ?? input.Subject.VisitorID ?? null)
-      : null;
+    const visitorIdToPromote = this.resolveVisitorIdForPromotion(input);
     if (!visitorIdToPromote) {
       return null;
     }
@@ -2005,12 +2033,22 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!existingPrincipal.VisitorID) {
       existingPrincipal.VisitorID = visitorId;
     }
-    existingPrincipal.ExposureCount = (existingPrincipal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
-    if (
-      visitorAssignment.FirstExposedAt &&
-      (!existingPrincipal.FirstExposedAt || visitorAssignment.FirstExposedAt < existingPrincipal.FirstExposedAt)
-    ) {
-      existingPrincipal.FirstExposedAt = visitorAssignment.FirstExposedAt;
+    if (UUIDsEqual(existingPrincipal.SplitTestVariantID, visitorAssignment.SplitTestVariantID)) {
+      existingPrincipal.ExposureCount = (existingPrincipal.ExposureCount ?? 0) + (visitorAssignment.ExposureCount ?? 0);
+      if (
+        visitorAssignment.FirstExposedAt &&
+        (!existingPrincipal.FirstExposedAt ||
+          new Date(visitorAssignment.FirstExposedAt).getTime() < new Date(existingPrincipal.FirstExposedAt).getTime())
+      ) {
+        existingPrincipal.FirstExposedAt = visitorAssignment.FirstExposedAt;
+      }
+      if (
+        visitorAssignment.LastExposedAt &&
+        (!existingPrincipal.LastExposedAt ||
+          new Date(visitorAssignment.LastExposedAt).getTime() > new Date(existingPrincipal.LastExposedAt).getTime())
+      ) {
+        existingPrincipal.LastExposedAt = visitorAssignment.LastExposedAt;
+      }
     }
     await this.saveEntityOrThrow(existingPrincipal, 'MJ: Split Test Assignments');
     const deleted = await visitorAssignment.Delete();

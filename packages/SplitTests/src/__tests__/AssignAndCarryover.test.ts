@@ -2110,4 +2110,269 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     expect(findHoldoutRow()['FirstExposedAt']).toBeNull();
     expect(countHoldoutExposeEvents()).toBe(0);
   });
+
+  it('merges orphaned visitor assignment into existing principal row on Running Assign (via AnonymousVisitorID or Subject.VisitorID) and carries exposures only when variants match', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:10:00.000Z');
+    const t2 = new Date('2026-12-14T10:20:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Orphan Visitor Merge Test',
+        Slug: 'orphan-visitor-merge-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    const controlId = created.VariantIDsByKey['control'];
+    const variantBId = created.VariantIDsByKey['b'];
+
+    // Case 1: Principal and visitor share the SAME variant -> merge deletes visitor row and carries over exposures & earliest/latest timestamps
+    const sameVisitorId = '88000001-0000-0000-0000-000000000001';
+    const samePrincipalRecordId = 'contact-same-variant-1';
+    const samePrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${samePrincipalRecordId}`;
+    const samePrincipalRow = provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: samePrincipalRecordId,
+      VisitorID: null,
+      SubjectKey: samePrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t1,
+      FirstExposedAt: t1,
+      LastExposedAt: t1,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: sameVisitorId,
+      SubjectKey: `v:${sameVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t2,
+      ExposureCount: 2,
+    });
+
+    const sameMergeRes = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: samePrincipalRecordId,
+        },
+        AnonymousVisitorID: sameVisitorId,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+
+    expect(sameMergeRes.WasExisting).toBe(true);
+    expect(sameMergeRes.WasPromoted).toBe(true);
+    expect(sameMergeRes.AssignmentID).toBe(samePrincipalRow['ID']);
+    expect(sameMergeRes.VariantID).toBe(controlId);
+    expect(sameMergeRes.PromotedFromVisitorID).toBe(sameVisitorId);
+
+    const sameRows = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((r) => r['SubjectKey'] === samePrincipalKey || r['SubjectKey'] === `v:${sameVisitorId}`);
+    expect(sameRows).toHaveLength(1);
+    expect(sameRows[0]['ID']).toBe(samePrincipalRow['ID']);
+    expect(sameRows[0]['PromotedFromVisitorID']).toBe(sameVisitorId);
+    expect(sameRows[0]['VisitorID']).toBe(sameVisitorId);
+    expect(sameRows[0]['ExposureCount']).toBe(3);
+    expect(sameRows[0]['FirstExposedAt']).toEqual(t0);
+    expect(sameRows[0]['LastExposedAt']).toEqual(t2);
+
+    // Case 2: Principal and visitor are on DIFFERENT variants (via non-Visitor Subject.VisitorID) -> merge deletes visitor row
+    // and links PromotedFromVisitorID/VisitorID, but MUST NOT carry over exposures from the other variant
+    const diffVisitorId = '88000001-0000-0000-0000-000000000002';
+    const diffPrincipalRecordId = 'contact-diff-variant-2';
+    const diffPrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${diffPrincipalRecordId}`;
+    const diffPrincipalRow = provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: diffPrincipalRecordId,
+      VisitorID: null,
+      SubjectKey: diffPrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t1,
+      FirstExposedAt: null,
+      LastExposedAt: null,
+      ExposureCount: 0,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: variantBId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: diffVisitorId,
+      SubjectKey: `v:${diffVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t2,
+      ExposureCount: 4,
+    });
+
+    const diffMergeRes = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: diffPrincipalRecordId,
+          VisitorID: diffVisitorId,
+        },
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+
+    expect(diffMergeRes.WasExisting).toBe(true);
+    expect(diffMergeRes.WasPromoted).toBe(true);
+    expect(diffMergeRes.AssignmentID).toBe(diffPrincipalRow['ID']);
+    expect(diffMergeRes.VariantID).toBe(controlId);
+    expect(diffMergeRes.PromotedFromVisitorID).toBe(diffVisitorId);
+
+    const diffRows = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((r) => r['SubjectKey'] === diffPrincipalKey || r['SubjectKey'] === `v:${diffVisitorId}`);
+    expect(diffRows).toHaveLength(1);
+    expect(diffRows[0]['ID']).toBe(diffPrincipalRow['ID']);
+    expect(diffRows[0]['PromotedFromVisitorID']).toBe(diffVisitorId);
+    expect(diffRows[0]['VisitorID']).toBe(diffVisitorId);
+    expect(diffRows[0]['ExposureCount']).toBe(0);
+    expect(diffRows[0]['FirstExposedAt']).toBeNull();
+    expect(diffRows[0]['LastExposedAt']).toBeNull();
+
+    // Case 3: PromoteVisitorAssignments across DIFFERENT variants also leaves principal exposure counts untouched
+    const bulkVisitorId = '88000001-0000-0000-0000-000000000003';
+    const bulkPrincipalRecordId = 'contact-bulk-diff-3';
+    const bulkPrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${bulkPrincipalRecordId}`;
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: bulkPrincipalRecordId,
+      VisitorID: null,
+      SubjectKey: bulkPrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t1,
+      FirstExposedAt: t1,
+      LastExposedAt: t1,
+      ExposureCount: 1,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: variantBId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: bulkVisitorId,
+      SubjectKey: `v:${bulkVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t2,
+      ExposureCount: 5,
+    });
+
+    const bulkPromo = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: bulkVisitorId,
+        PrincipalEntityID: TEST_ENTITY_IDS.Contacts,
+        PrincipalRecordID: bulkPrincipalRecordId,
+        SplitTestID: created.SplitTestID,
+      },
+      { ContextUser: contextUser, Provider: provider },
+    );
+    expect(bulkPromo.MergedCount).toBe(1);
+    const bulkRows = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((r) => r['SubjectKey'] === bulkPrincipalKey || r['SubjectKey'] === `v:${bulkVisitorId}`);
+    expect(bulkRows).toHaveLength(1);
+    expect(bulkRows[0]['PromotedFromVisitorID']).toBe(bulkVisitorId);
+    expect(bulkRows[0]['ExposureCount']).toBe(1);
+    expect(bulkRows[0]['FirstExposedAt']).toEqual(t1);
+    expect(bulkRows[0]['LastExposedAt']).toEqual(t1);
+
+    // Case 4: Non-Running (Paused) test does NOT merge or delete the visitor row
+    const testRow = provider.GetTableRows('MJ: Split Tests').find((t) => t['ID'] === created.SplitTestID)!;
+    testRow['Status'] = 'Paused';
+    const pausedVisitorId = '88000001-0000-0000-0000-000000000004';
+    const pausedPrincipalRecordId = 'contact-paused-4';
+    const pausedPrincipalKey = `p:${TEST_ENTITY_IDS.Contacts.toLowerCase()}:${pausedPrincipalRecordId}`;
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Principal',
+      EntityID: TEST_ENTITY_IDS.Contacts,
+      RecordID: pausedPrincipalRecordId,
+      VisitorID: null,
+      SubjectKey: pausedPrincipalKey,
+      AssignmentSource: 'Audience Partition',
+      PromotedFromVisitorID: null,
+      AssignedAt: t1,
+      FirstExposedAt: null,
+      LastExposedAt: null,
+      ExposureCount: 0,
+    });
+    provider.InsertRow('MJ: Split Test Assignments', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      SubjectKind: 'Visitor',
+      EntityID: null,
+      RecordID: null,
+      VisitorID: pausedVisitorId,
+      SubjectKey: `v:${pausedVisitorId}`,
+      AssignmentSource: 'Hash',
+      PromotedFromVisitorID: null,
+      AssignedAt: t0,
+      FirstExposedAt: t0,
+      LastExposedAt: t0,
+      ExposureCount: 1,
+    });
+
+    const pausedRes = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: pausedPrincipalRecordId,
+        },
+        AnonymousVisitorID: pausedVisitorId,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t2 },
+    );
+    expect(pausedRes.WasPromoted).toBe(false);
+    const pausedRows = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((r) => r['SubjectKey'] === pausedPrincipalKey || r['SubjectKey'] === `v:${pausedVisitorId}`);
+    expect(pausedRows).toHaveLength(2);
+  });
 });
