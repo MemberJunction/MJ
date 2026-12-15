@@ -16,6 +16,7 @@ export * from './generic/AdaptiveBoundarySegmenter';
 export * from './generic/PagedContentSegmenter';
 export * from './generic/BaseContentCleaner';
 export * from './generic/HtmlContentCleaner';
+export * from './generic/AutoHtmlContentCleaner';
 export * from './generic/PlainTextContentCleaner';
 export * from './generic/SegmentationResolver';
 

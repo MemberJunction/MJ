@@ -1410,9 +1410,10 @@ import {
     LLMReranker,
 } from '@memberjunction/ai-reranker';
 
-// @memberjunction/ai-segmentation (8 classes)
+// @memberjunction/ai-segmentation (9 classes)
 import {
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3326,6 +3327,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     DecisionReranker,
     LLMReranker,
     AdaptiveBoundarySegmenter,
+    AutoHtmlContentCleaner,
     FixedWindowSegmenter,
     HtmlContentCleaner,
     PagedContentSegmenter,
@@ -3333,11 +3335,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SemanticTextSegmenter,
     StructuralTextSegmenter,
     TranscriptSegmenter,
-    DecisionReasoningProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DecisionReasoningProvider,
     DecisionThenPromptReasoningProvider,
     PromptReasoningProvider,
     ConsentEvidenceRuleDriver,
@@ -3537,11 +3539,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphResumeServerOperation,
     TaskGraphRetryTaskServerOperation,
     TaskGraphSetBreakpointsServerOperation,
-    TaskGraphSkipTaskServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    TaskGraphSkipTaskServerOperation,
     TaskGraphStepServerOperation,
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
@@ -3741,11 +3743,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
-    DecisionEvalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DecisionEvalDriver,
     PromptEvalDriver,
     RubricCalibrationTestDriver,
     ComputerUseAction,
@@ -3945,11 +3947,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
-    LoadAgentSpecAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    LoadAgentSpecAction,
     LoopAction,
     MCPToolAction,
     ManageAgentSuggestionsAction,
@@ -4119,7 +4121,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1750;
+export const CLASS_REGISTRATIONS_COUNT = 1751;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
