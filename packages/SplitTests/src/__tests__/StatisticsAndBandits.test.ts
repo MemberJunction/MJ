@@ -1456,6 +1456,23 @@ describe('SplitTestEngine.ComputeSnapshots & GetResults (IsMachineEvent exclusio
     expect(holdoutResult.ExposedCount).toBe(0);
     expect(holdoutResult.ConversionsCount).toBe(2);
     expect(holdoutResult.ConversionRate).toBeCloseTo(0.5, 6);
+
+    // Defense-in-depth: even if a holdout row in storage has a stale non-zero ExposureCount,
+    // ComputeSnapshots and GetResults must still force ExposedCount = 0 on holdout arms.
+    const holdoutRows = provider
+      .GetTableRows('MJ: Split Test Assignments')
+      .filter((a) => a['SplitTestVariantID'] === created.VariantIDsByKey['holdout']);
+    holdoutRows[0]['ExposureCount'] = 3;
+    const forcedSnap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: afterWindowAt, Seed: 41 },
+    );
+    const forcedHoldout = forcedSnap.Snapshots.find(
+      (s) => s.VariantKey === 'holdout' && s.GoalName === 'Organic Purchase',
+    )!;
+    expect(forcedHoldout.AssignedCount).toBe(4);
+    expect(forcedHoldout.ExposedCount).toBe(0);
+    expect(forcedHoldout.ConversionsCount).toBe(2);
   });
 
   it('distinguishes case-sensitive non-UUID record IDs in Entity Condition, Engagement Event, and Comms Activity goals', async () => {

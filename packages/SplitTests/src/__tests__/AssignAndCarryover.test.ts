@@ -1595,13 +1595,16 @@ describe('RecordExposure lifecycle gating', () => {
       opts,
     );
 
-    // Intercept RunView for 'MJ: Split Tests' status check to simulate a concurrent exposure bumping ExposureCount 1 -> 2
+    // Intercept RunViews for 'MJ: Split Tests' status check to simulate a concurrent exposure bumping ExposureCount 1 -> 2
     // after the initial assignment load but right before RecordExposure reloads & increments.
-    const originalRunView = provider.RunView.bind(provider);
+    const originalRunViews = provider.RunViews.bind(provider);
     let injected = false;
-    provider.RunView = async (params) => {
-      const res = await originalRunView(params);
-      if (!injected && params.EntityName === 'MJ: Split Tests' && params.Fields?.includes('Status')) {
+    provider.RunViews = async (paramsList) => {
+      const res = await originalRunViews(paramsList);
+      if (
+        !injected &&
+        paramsList.some((p) => p.EntityName === 'MJ: Split Tests' && p.Fields?.includes('Status'))
+      ) {
         injected = true;
         const row = provider
           .GetTableRows('MJ: Split Test Assignments')
@@ -1978,5 +1981,133 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
     unpairedEvent.PrincipalRecordID = 'user-without-entity';
     expect(await unpairedEvent.Save()).toBe(false);
     expect(unpairedEvent.LatestResult?.CompleteMessage).toContain('CK_EngagementEvent_PrincipalPair');
+  });
+
+  it('never records exposures or emits Split Test Expose when Assign with RecordExposureImmediately lands in holdout or when RecordExposure is called directly on holdout', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T10:15:00.000Z');
+    const opts = { ContextUser: contextUser, Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Holdout No Exposure Test',
+        Slug: 'holdout-no-exposure-test',
+        TargetKind: 'Page',
+        HoldoutPct: 50,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+      },
+      opts,
+    );
+
+    // Find a visitor that deterministically lands in the holdout arm when assigned with RecordExposureImmediately: true
+    let holdoutVisitorId: string | null = null;
+    let holdoutAssign: Awaited<ReturnType<typeof SplitTestEngine.Instance.Assign>> | null = null;
+    for (let i = 1; i <= 50; i++) {
+      const candidateVisitorId = `77000001-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      const res = await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: candidateVisitorId },
+          RecordExposureImmediately: true,
+        },
+        opts,
+      );
+      if (res.IsHoldout) {
+        holdoutVisitorId = candidateVisitorId;
+        holdoutAssign = res;
+        break;
+      }
+    }
+
+    expect(holdoutVisitorId).not.toBeNull();
+    expect(holdoutAssign).not.toBeNull();
+
+    // Verify fresh holdout assignment has ExposureCount=0, FirstExposedAt=null, LastExposedAt=null, and zero Split Test Expose events
+    const findHoldoutRow = () =>
+      provider
+        .GetTableRows('MJ: Split Test Assignments')
+        .find((r) => r['ID'] === holdoutAssign!.AssignmentID)!;
+    expect(findHoldoutRow()['ExposureCount']).toBe(0);
+    expect(findHoldoutRow()['FirstExposedAt']).toBeNull();
+    expect(findHoldoutRow()['LastExposedAt']).toBeNull();
+
+    const countHoldoutExposeEvents = () =>
+      provider
+        .GetTableRows('MJ: Engagement Events')
+        .filter(
+          (e) =>
+            e['EventType'] === 'Split Test Expose' &&
+            e['SplitTestVariantID'] === holdoutAssign!.VariantID,
+        ).length;
+    expect(countHoldoutExposeEvents()).toBe(0);
+
+    // Repeat sticky Assign with RecordExposureImmediately: true on the holdout assignment must remain unexposed
+    const repeatHoldout = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: holdoutVisitorId! },
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(repeatHoldout.WasExisting).toBe(true);
+    expect(repeatHoldout.IsHoldout).toBe(true);
+    expect(findHoldoutRow()['ExposureCount']).toBe(0);
+    expect(findHoldoutRow()['FirstExposedAt']).toBeNull();
+    expect(countHoldoutExposeEvents()).toBe(0);
+
+    // Direct RecordExposure by AssignmentID must skip with SkipReason: 'Holdout'
+    const directById = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: holdoutAssign!.AssignmentID, Channel: 'Web' },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(directById.Recorded).toBe(false);
+    expect(directById.SkipReason).toBe('Holdout');
+    expect(directById.SkippedAsMachineEvent).toBe(false);
+    expect(directById.SplitTestStatus).toBe('Running');
+    expect(directById.ExposureCount).toBe(0);
+    expect(directById.FirstExposedAt).toBeNull();
+    expect(directById.LastExposedAt).toBeNull();
+    expect(countHoldoutExposeEvents()).toBe(0);
+
+    // Direct RecordExposure by Subject (including IsMachineEvent: true) must also skip with SkipReason: 'Holdout' and emit no event
+    const directBySubject = await SplitTestEngine.Instance.RecordExposure(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: { SubjectKind: 'Visitor', VisitorID: holdoutVisitorId! },
+        IsMachineEvent: true,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(directBySubject.Recorded).toBe(false);
+    expect(directBySubject.SkipReason).toBe('Holdout');
+    expect(directBySubject.SkippedAsMachineEvent).toBe(false);
+    expect(directBySubject.ExposureCount).toBe(0);
+    expect(countHoldoutExposeEvents()).toBe(0);
+
+    // Promoting the holdout visitor with RecordExposureImmediately: true must keep holdout unexposed
+    const promotedHoldout = await SplitTestEngine.Instance.Assign(
+      {
+        SplitTestID: created.SplitTestID,
+        Subject: {
+          SubjectKind: 'Principal',
+          EntityID: TEST_ENTITY_IDS.Contacts,
+          RecordID: 'contact-holdout-promoted-1',
+        },
+        AnonymousVisitorID: holdoutVisitorId!,
+        RecordExposureImmediately: true,
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t1 },
+    );
+    expect(promotedHoldout.WasPromoted).toBe(true);
+    expect(promotedHoldout.IsHoldout).toBe(true);
+    expect(findHoldoutRow()['ExposureCount']).toBe(0);
+    expect(findHoldoutRow()['FirstExposedAt']).toBeNull();
+    expect(countHoldoutExposeEvents()).toBe(0);
   });
 });

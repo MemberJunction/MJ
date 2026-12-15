@@ -296,7 +296,7 @@ export interface RecordExposureInput {
 }
 
 /** Reason an exposure was not recorded by {@link SplitTestEngine.RecordExposure}. */
-export type RecordExposureSkipReason = 'MachineEvent' | 'LifecycleNotRunning';
+export type RecordExposureSkipReason = 'MachineEvent' | 'LifecycleNotRunning' | 'Holdout';
 
 /** Result returned by {@link SplitTestEngine.RecordExposure}. */
 export interface RecordExposureResult {

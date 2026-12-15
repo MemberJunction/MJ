@@ -452,10 +452,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
   /**
    * Records a confirmed exposure on an existing sticky assignment when its owning
-   * split test is in `'Running'` status. Non-`Running` tests return `Recorded: false`
-   * with `SkipReason: 'LifecycleNotRunning'` without mutating the assignment or
-   * emitting an engagement event; machine/bot hits (`IsMachineEvent === true`) on
-   * active tests never increment exposure counts (`SkipReason: 'MachineEvent'`).
+   * split test is in `'Running'` status and the assigned variant is not a holdout arm.
+   * Non-`Running` tests return `Recorded: false` with `SkipReason: 'LifecycleNotRunning'`,
+   * holdout assignments return `Recorded: false` with `SkipReason: 'Holdout'` (never mutating
+   * the assignment or emitting `'Split Test Expose'`), and machine/bot hits (`IsMachineEvent === true`)
+   * on active non-holdout arms never increment exposure counts (`SkipReason: 'MachineEvent'`).
    *
    * Reloads the assignment immediately before incrementing `ExposureCount` to minimize
    * stale read-modify-write overwrites under concurrent requests. Snapshot denominators
@@ -470,11 +471,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const md = this.resolveProvider(options);
     const rv = this.createRunView(options);
     const now = options.Now ?? new Date();
-    const { Assignment: assignment, SplitTestStatus: splitTestStatus } =
+    const { Assignment: assignment, SplitTestStatus: splitTestStatus, IsHoldout: isHoldout } =
       await this.resolveAssignmentAndStatusForExposure(md, rv, input, options);
 
     if (splitTestStatus !== 'Running') {
       return this.buildSkippedExposureResult(assignment, splitTestStatus, 'LifecycleNotRunning');
+    }
+    if (isHoldout) {
+      return this.buildSkippedExposureResult(assignment, splitTestStatus, 'Holdout');
     }
     if (input.IsMachineEvent === true) {
       return this.recordSkippedMachineExposure(md, assignment, splitTestStatus, input, now, options);
@@ -1767,7 +1771,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         Options: options,
       });
     }
-    if (input.RecordExposureImmediately) {
+    if (input.RecordExposureImmediately && !existingVariant.IsHoldout) {
       await this.RecordExposure(
         { AssignmentID: existing.ID, Channel: input.ExposureChannel, IsMachineEvent: input.IsMachineEvent },
         options,
@@ -1828,7 +1832,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!promotedVariant) {
       throw new Error(`Promoted assignment '${promoted.ID}' references missing variant '${promoted.SplitTestVariantID}'.`);
     }
-    if (input.RecordExposureImmediately) {
+    if (input.RecordExposureImmediately && !promotedVariant.IsHoldout) {
       await this.RecordExposure(
         { AssignmentID: promoted.ID, Channel: input.ExposureChannel, IsMachineEvent: input.IsMachineEvent },
         options,
@@ -1865,6 +1869,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       md,
       splitTest,
       chosen.Variant.ID,
+      chosen.Variant.IsHoldout,
       chosen.AssignmentSource,
       subjectKey,
       input,
@@ -1881,7 +1886,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       input,
       options,
     );
-    if (!persisted.WasExisting && input.RecordExposureImmediately && !input.IsMachineEvent) {
+    if (!persisted.WasExisting && !persisted.Variant.IsHoldout && input.RecordExposureImmediately && !input.IsMachineEvent) {
       await this.emitExposureEngagementEvent(md, persisted.Assignment, input.ExposureChannel ?? 'Web', now, undefined, options);
     }
 
@@ -1900,6 +1905,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     md: IMetadataProvider,
     splitTest: MJSplitTestEntity,
     variantId: string,
+    isHoldout: boolean,
     assignmentSource: MJSplitTestAssignmentEntity['AssignmentSource'],
     subjectKey: string,
     input: AssignSubjectInput,
@@ -1925,7 +1931,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     assignment.FirstExposedAt = null;
     assignment.LastExposedAt = null;
     assignment.ExposureCount = 0;
-    if (input.RecordExposureImmediately && !input.IsMachineEvent) {
+    if (input.RecordExposureImmediately && !input.IsMachineEvent && !isHoldout) {
       assignment.FirstExposedAt = now;
       assignment.LastExposedAt = now;
       assignment.ExposureCount = 1;
@@ -2113,7 +2119,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!winnerVariant) {
         throw new Error(`Existing assignment '${winner.ID}' references missing variant '${winner.SplitTestVariantID}'.`);
       }
-      if (input.RecordExposureImmediately) {
+      if (input.RecordExposureImmediately && !winnerVariant.IsHoldout) {
         await this.RecordExposure(
           {
             AssignmentID: winner.ID,
@@ -2709,7 +2715,11 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     rv: RunView,
     input: RecordExposureInput,
     options: SplitTestExecutionOptions,
-  ): Promise<{ Assignment: MJSplitTestAssignmentEntity; SplitTestStatus: MJSplitTestEntity['Status'] }> {
+  ): Promise<{
+    Assignment: MJSplitTestAssignmentEntity;
+    SplitTestStatus: MJSplitTestEntity['Status'];
+    IsHoldout: boolean;
+  }> {
     if (input.AssignmentID) {
       const entity = await md.GetEntityObject<MJSplitTestAssignmentEntity>(
         'MJ: Split Test Assignments',
@@ -2719,8 +2729,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       if (!loaded) {
         throw new Error(`Split test assignment '${input.AssignmentID}' not found.`);
       }
-      const status = await this.loadSplitTestStatus(rv, entity.SplitTestID, options);
-      return { Assignment: entity, SplitTestStatus: status };
+      const { SplitTestStatus, IsHoldout } = await this.loadSplitTestStatusAndVariantHoldout(
+        rv,
+        entity.SplitTestID,
+        entity.SplitTestVariantID,
+        options,
+      );
+      return { Assignment: entity, SplitTestStatus, IsHoldout };
     }
 
     if (!input.Subject) {
@@ -2733,7 +2748,8 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     if (!existing) {
       throw new Error(`No split test assignment found for subject '${subjectKey}' in test '${splitTest.Slug}'.`);
     }
-    return { Assignment: existing, SplitTestStatus: splitTest.Status };
+    const isHoldout = await this.loadVariantIsHoldout(rv, existing.SplitTestVariantID, options);
+    return { Assignment: existing, SplitTestStatus: splitTest.Status, IsHoldout: isHoldout };
   }
 
   private async reloadAssignmentForExposure(
@@ -2749,30 +2765,78 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return loaded ? fresh : assignment;
   }
 
-  private async loadSplitTestStatus(
+  private async loadSplitTestStatusAndVariantHoldout(
     rv: RunView,
     splitTestId: string,
+    variantId: string,
     options: SplitTestExecutionOptions,
     bypassCache: boolean = false,
-  ): Promise<MJSplitTestEntity['Status']> {
-    const res = await rv.RunView<{ ID: string; Status: MJSplitTestEntity['Status'] }>(
+  ): Promise<{ SplitTestStatus: MJSplitTestEntity['Status']; IsHoldout: boolean }> {
+    const [testRes, variantRes] = await rv.RunViews<
+      { ID: string; Status: MJSplitTestEntity['Status'] } | { ID: string; IsHoldout: boolean }
+    >(
+      [
+        {
+          EntityName: 'MJ: Split Tests',
+          ExtraFilter: `ID = '${EscapeSQLString(splitTestId)}'`,
+          MaxRows: 1,
+          Fields: ['ID', 'Status'],
+          ResultType: 'simple',
+          BypassCache: bypassCache,
+        },
+        {
+          EntityName: 'MJ: Split Test Variants',
+          ExtraFilter: `ID = '${EscapeSQLString(variantId)}'`,
+          MaxRows: 1,
+          Fields: ['ID', 'IsHoldout'],
+          ResultType: 'simple',
+          BypassCache: bypassCache,
+        },
+      ],
+      options.ContextUser,
+    );
+    if (!testRes.Success) {
+      throw new Error(`Failed to load status for split test '${splitTestId}': ${testRes.ErrorMessage}`);
+    }
+    if (testRes.Results.length === 0) {
+      throw new Error(`Split test '${splitTestId}' not found.`);
+    }
+    if (!variantRes.Success) {
+      throw new Error(`Failed to load variant '${variantId}': ${variantRes.ErrorMessage}`);
+    }
+    if (variantRes.Results.length === 0) {
+      throw new Error(`Split test variant '${variantId}' not found.`);
+    }
+    const testRow = testRes.Results[0] as { ID: string; Status: MJSplitTestEntity['Status'] };
+    const variantRow = variantRes.Results[0] as { ID: string; IsHoldout: boolean };
+    return {
+      SplitTestStatus: testRow.Status,
+      IsHoldout: variantRow.IsHoldout === true,
+    };
+  }
+
+  private async loadVariantIsHoldout(
+    rv: RunView,
+    variantId: string,
+    options: SplitTestExecutionOptions,
+  ): Promise<boolean> {
+    const res = await rv.RunView<{ ID: string; IsHoldout: boolean }>(
       {
-        EntityName: 'MJ: Split Tests',
-        ExtraFilter: `ID = '${EscapeSQLString(splitTestId)}'`,
+        EntityName: 'MJ: Split Test Variants',
+        ExtraFilter: `ID = '${EscapeSQLString(variantId)}'`,
         MaxRows: 1,
-        Fields: ['ID', 'Status'],
+        Fields: ['ID', 'IsHoldout'],
         ResultType: 'simple',
-        BypassCache: bypassCache,
       },
       options.ContextUser,
     );
     if (!res.Success) {
-      throw new Error(`Failed to load status for split test '${splitTestId}': ${res.ErrorMessage}`);
+      throw new Error(`Failed to load variant '${variantId}': ${res.ErrorMessage}`);
     }
     if (res.Results.length === 0) {
-      throw new Error(`Split test '${splitTestId}' not found.`);
+      throw new Error(`Split test variant '${variantId}' not found.`);
     }
-    return res.Results[0].Status;
+    return res.Results[0].IsHoldout === true;
   }
 
   private async emitExposureEngagementEvent(
@@ -3543,10 +3607,12 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     const results: VariantGoalMetricInput[] = [];
     for (const variant of variants) {
       const variantAssignments = assignmentsByVariant.Get(variant.ID) ?? [];
-      const exposedAssignments = variantAssignments.filter((a) => (a.ExposureCount ?? 0) > 0);
-      const exposedCount = exposedAssignments.length;
-      // Holdout subjects are intentionally unexposed; measure organic baseline conversions
-      // over all assigned holdout subjects anchored at AssignedAt.
+      // Holdout subjects are intentionally unexposed: always force ExposedCount = 0 and measure
+      // organic baseline conversions over all assigned holdout subjects anchored at AssignedAt.
+      const exposedAssignments = variant.IsHoldout
+        ? []
+        : variantAssignments.filter((a) => (a.ExposureCount ?? 0) > 0);
+      const exposedCount = variant.IsHoldout ? 0 : exposedAssignments.length;
       const eligibleAssignments = variant.IsHoldout ? variantAssignments : exposedAssignments;
       const denominatorCount = variant.IsHoldout ? variantAssignments.length : exposedCount;
 
