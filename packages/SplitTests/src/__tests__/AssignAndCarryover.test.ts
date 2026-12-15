@@ -2432,7 +2432,7 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
         row.Delete = async () => false;
       }
     };
-    const failVisitorDelete = <R extends { Results: unknown[] }>(res: R): R => {
+    const failVisitorDelete = <T, R extends { Results: T[] }>(res: R): R => {
       for (const row of res.Results as MJSplitTestAssignmentEntity[]) {
         patchVisitorDeleteFail(row);
       }
@@ -3222,7 +3222,7 @@ describe('User subject persistence honours CK_SplitTestAssignment_EntityRecordPa
         };
       }
     };
-    const emulateReset = <R extends { Results: unknown[] }>(res: R): R => {
+    const emulateReset = <T, R extends { Results: T[] }>(res: R): R => {
       for (const row of res.Results as MJSplitTestAssignmentEntity[]) {
         patchDeleteReset(row);
       }
@@ -3371,5 +3371,62 @@ describe('Non-running new subject CarryoverTokenStatus accuracy', () => {
     );
     expect(withToken.VariantKey).toBe('control');
     expect(withToken.CarryoverTokenStatus).toBe('IgnoredLifecycle');
+  });
+
+  it('converts nested variant Configuration Payload and Custom objects into strongly-typed JSON payloads for surface adapters', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const opts = { ContextUser: contextUser, Provider: provider };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Nested Config Surface Adapter Test',
+        Slug: 'nested-config-surface-adapter-test',
+        TargetKind: 'Page',
+        Variants: [
+          {
+            VariantKey: 'control',
+            Name: 'Control',
+            IsControl: true,
+            TrafficWeight: 100,
+            Configuration: {
+              PageVersionID: 'pv-nested',
+              Payload: {
+                Hero: { Headline: 'Save More', Badges: ['SOC2', 'HIPAA'], DiscountPct: 25 },
+                FeatureFlags: [true, false, null],
+              },
+              Custom: {
+                ExperimentOwner: 'growth-team',
+              },
+            },
+          },
+        ],
+      },
+      opts,
+    );
+
+    const adapter = new PagesSurfaceAdapter();
+    const evaluated = await SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(
+      adapter,
+      {
+        PageID: 'page-nested',
+        VisitorID: '52000099-0000-0000-0000-000000000001',
+        BaseBlockOverrides: { Theme: 'light' },
+      },
+      { SplitTestID: created.SplitTestID, RecordExposureImmediately: true },
+      opts,
+    );
+
+    expect(evaluated.Applied.PageVersionID).toBe('pv-nested');
+    expect(evaluated.Applied.BlockOverrides).toEqual({
+      Theme: 'light',
+      Hero: { Headline: 'Save More', Badges: ['SOC2', 'HIPAA'], DiscountPct: 25 },
+      FeatureFlags: [true, false, null],
+    });
+    expect(evaluated.ExposureMetadata).toMatchObject({
+      SurfaceKind: 'Page',
+      PageID: 'page-nested',
+      VariantKey: 'control',
+    });
   });
 });

@@ -278,6 +278,53 @@ describe('@memberjunction/split-tests-client', () => {
         Properties: { TourID: 'tour-variant-b', VariantKey: 'variant-b', StepKey: 'welcome' },
       });
     });
+
+    it('GuidedToursSurfaceAdapter filters malformed step entries and drops non-finite Sequence fields', () => {
+      const adapter = new GuidedToursSurfaceAdapter();
+      const applied = adapter.ApplyVariant(
+        { DefaultTourID: 'tour-default', UserID: 'user-42' },
+        {
+          ...baseAssignment,
+          Configuration: {
+            Payload: {
+              TourID: 'tour-sanitized',
+              Steps: [
+                null,
+                'not-an-object',
+                { StepKey: '' },
+                {
+                  StepKey: 'intro',
+                  Title: 'Intro',
+                  Body: 'Hello',
+                  TargetSelector: '#hero',
+                  Sequence: 1,
+                },
+                {
+                  StepKey: 'bad-seq',
+                  Title: 'Valid Step With Bad Sequence',
+                  Sequence: Number.NaN,
+                },
+              ],
+            },
+          },
+        },
+      );
+
+      expect(applied.TourID).toBe('tour-sanitized');
+      expect(applied.Steps).toEqual([
+        {
+          StepKey: 'intro',
+          Title: 'Intro',
+          Body: 'Hello',
+          TargetSelector: '#hero',
+          Sequence: 1,
+        },
+        {
+          StepKey: 'bad-seq',
+          Title: 'Valid Step With Bad Sequence',
+        },
+      ]);
+    });
   });
 
   describe('AppendCarryoverTokenToURL preserves protocol-relative, non-HTTP, relative, anchor, and template links', () => {

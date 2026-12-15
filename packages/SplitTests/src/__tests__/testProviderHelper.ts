@@ -11,8 +11,21 @@ import {
   type RunViewResult,
   UserInfo,
 } from '@memberjunction/core';
+import type { SplitTestJsonValue } from '@memberjunction/split-tests-client';
 
-type RowRecord = Record<string, unknown>;
+type RowCellValue = SplitTestJsonValue | Date | object | undefined;
+type RowRecord = Record<string, RowCellValue>;
+
+interface MockEntityProxyTarget {
+  LatestResult: { CompleteMessage: string };
+  NewRecord(): void;
+  Get(fieldName: string): RowCellValue;
+  Set(fieldName: string, value: RowCellValue): void;
+  GetAll(): RowRecord;
+  Load(idOrKey: string | CompositeKey): Promise<boolean>;
+  Save(): Promise<boolean>;
+  Delete(): Promise<boolean>;
+}
 
 export interface InMemorySplitTestProviderOptions {
   /** Additional custom entities (e.g. CRM People or Accounts) for audience partitioning tests. */
@@ -187,7 +200,7 @@ function isUuidString(value: string): boolean {
   return UUID_PATTERN.test(value);
 }
 
-function valuesEqualLoose(actual: unknown, expected: string | number | boolean): boolean {
+function valuesEqualLoose(actual: RowCellValue, expected: string | number | boolean): boolean {
   if (actual === null || actual === undefined) return false;
   if (typeof actual === 'boolean') {
     if (expected === 1 || expected === true || expected === '1' || expected === 'true') return actual === true;
@@ -204,7 +217,7 @@ function valuesEqualLoose(actual: unknown, expected: string | number | boolean):
   return actualStr === expectedStr;
 }
 
-function toComparableNumberOrDate(value: unknown): number | null {
+function toComparableNumberOrDate(value: RowCellValue): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'string') {
@@ -272,7 +285,7 @@ function evaluateSqlFilter(
   return true;
 }
 
-function isNonNullValue(value: unknown): boolean {
+function isNonNullValue(value: RowCellValue): boolean {
   return value !== null && value !== undefined;
 }
 
@@ -338,7 +351,7 @@ function createEntityProxy(
   options: InMemorySplitTestProviderOptions,
 ): BaseEntity {
   const state: RowRecord = { ...initialRow };
-  const recordObj: RowRecord = {
+  const recordObj: MockEntityProxyTarget = {
     LatestResult: { CompleteMessage: '' },
     NewRecord(): void {
       for (const key of Object.keys(state)) {
@@ -346,10 +359,10 @@ function createEntityProxy(
       }
       state['ID'] = randomUUID();
     },
-    Get(fieldName: string): unknown {
+    Get(fieldName: string): RowCellValue {
       return state[fieldName];
     },
-    Set(fieldName: string, value: unknown): void {
+    Set(fieldName: string, value: RowCellValue): void {
       state[fieldName] = value;
     },
     GetAll(): RowRecord {
@@ -370,12 +383,12 @@ function createEntityProxy(
         await options.BeforeSaveHook(entityName, state);
       }
       if (options.FailSaveOnEntities?.includes(entityName)) {
-        recordObj['LatestResult'] = { CompleteMessage: `Simulated save failure on ${entityName}` };
+        recordObj.LatestResult = { CompleteMessage: `Simulated save failure on ${entityName}` };
         return false;
       }
       const constraintViolation = validateDatabaseCheckConstraints(entityName, state);
       if (constraintViolation) {
-        recordObj['LatestResult'] = { CompleteMessage: constraintViolation };
+        recordObj.LatestResult = { CompleteMessage: constraintViolation };
         return false;
       }
       const rows = tables.get(entityName) ?? [];
@@ -404,7 +417,7 @@ function createEntityProxy(
           },
         );
         if (conflict) {
-          recordObj['LatestResult'] = {
+          recordObj.LatestResult = {
             CompleteMessage: `Unique key violation on (SplitTestID, SubjectKey) for '${String(state['SubjectKey'] ?? '')}'`,
           };
           return false;
@@ -422,7 +435,7 @@ function createEntityProxy(
         await options.BeforeDeleteHook(entityName, state);
       }
       if (options.FailDeleteOnEntities?.includes(entityName)) {
-        recordObj['LatestResult'] = { CompleteMessage: `Simulated delete failure on ${entityName}` };
+        recordObj.LatestResult = { CompleteMessage: `Simulated delete failure on ${entityName}` };
         return false;
       }
       const rows = tables.get(entityName) ?? [];
@@ -430,7 +443,7 @@ function createEntityProxy(
         (r) => String(r['ID'] ?? '').toLowerCase() === String(state['ID']).toLowerCase(),
       );
       if (idx < 0) {
-        recordObj['LatestResult'] = {
+        recordObj.LatestResult = {
           CompleteMessage: `Record '${String(state['ID'] ?? '')}' not found in ${entityName}`,
         };
         return false;
@@ -445,9 +458,9 @@ function createEntityProxy(
   };
 
   const proxy = new Proxy(recordObj, {
-    get(target, prop): unknown {
+    get(target, prop) {
       if (typeof prop === 'string' && prop in target) {
-        return target[prop];
+        return Reflect.get(target, prop);
       }
       if (typeof prop === 'string' && prop.endsWith('Object')) {
         const baseProp = prop.slice(0, -6);
@@ -459,9 +472,9 @@ function createEntityProxy(
       }
       return undefined;
     },
-    set(target, prop, value): boolean {
+    set(target, prop, value: RowCellValue): boolean {
       if (typeof prop === 'string' && prop in target) {
-        target[prop] = value;
+        Reflect.set(target, prop, value);
         return true;
       }
       if (typeof prop === 'string') {

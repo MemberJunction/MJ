@@ -14,10 +14,10 @@ import {
   TEST_ENTITY_IDS,
 } from './testProviderHelper';
 
-function buildSeededContacts(): Array<Record<string, unknown>> {
+function buildSeededContacts(): Array<Record<string, string>> {
   const regions = ['NA', 'EMEA', 'APAC'];
   const tiers = ['Enterprise', 'Growth'];
-  const rows: Array<Record<string, unknown>> = [];
+  const rows: Array<Record<string, string>> = [];
   let idx = 1;
   for (const region of regions) {
     for (const tier of tiers) {
