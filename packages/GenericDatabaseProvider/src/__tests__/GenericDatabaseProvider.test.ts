@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
 import { SqlLoggingSessionImpl } from '../SqlLogger';
 import { SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
@@ -131,9 +131,10 @@ class TestGenericProvider extends GenericDatabaseProvider {
     public async testEncryptFieldValuesForSave(
         entity: BaseEntity,
         fieldValues: Map<EntityFieldInfo, unknown>,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        isNew?: boolean
     ): Promise<void> {
-        return this.EncryptFieldValuesForSave(entity, fieldValues, contextUser);
+        return this.EncryptFieldValuesForSave(entity, fieldValues, contextUser, isNew);
     }
 
     // Track ExecuteSQL calls for Load testing
@@ -1042,6 +1043,81 @@ describe('GenericDatabaseProvider', () => {
 
             expect(results).toHaveLength(1);
             expect(results[0]).toEqual([{ ID: '1', Name: 'Only' }]);
+        });
+    });
+
+    describe('EncryptFieldValuesForSave - masked placeholder values', () => {
+        const maskedField = {
+            Name: 'ClientSecret',
+            Encrypt: true,
+            EncryptionKeyID: 'key-id',
+        } as unknown as EntityFieldInfo;
+        const entity = { EntityInfo: { Name: 'Registrations' } } as unknown as BaseEntity;
+
+        beforeEach(() => {
+            mockEncryptionEngine.Encrypt.mockReset();
+            mockEncryptionEngine.Encrypt.mockResolvedValue('$ENC$ciphertext');
+            mockEncryptionEngine.GetKeyByID.mockReturnValue({ Marker: '$ENC$' });
+            mockEncryptionEngine.IsEncrypted.mockImplementation(
+                (value: unknown, marker?: string) =>
+                    typeof value === 'string' && (value === '[!ENCRYPTED$]' || value.startsWith(marker ?? '$ENC$'))
+            );
+        });
+
+        afterEach(() => {
+            mockEncryptionEngine.IsEncrypted.mockReset();
+            mockEncryptionEngine.IsEncrypted.mockReturnValue(false);
+        });
+
+        it('leaves the stored value in place when an update carries the masked placeholder', async () => {
+            const fieldValues = new Map<EntityFieldInfo, unknown>([[maskedField, '[!ENCRYPTED$]']]);
+
+            await provider.testEncryptFieldValuesForSave(entity, fieldValues, mockUser, false);
+
+            expect(fieldValues.has(maskedField)).toBe(false);
+        });
+
+        it('stores null when a create carries the masked placeholder', async () => {
+            const fieldValues = new Map<EntityFieldInfo, unknown>([[maskedField, '[!ENCRYPTED$]']]);
+
+            await provider.testEncryptFieldValuesForSave(entity, fieldValues, mockUser, true);
+
+            expect(fieldValues.get(maskedField)).toBeNull();
+        });
+    });
+
+    describe('Delete snapshot of an entity with an encrypted field', () => {
+        const notesField = { Name: 'Notes', Encrypt: true, EncryptionKeyID: 'key-1' } as unknown as EntityFieldInfo;
+        const entity = {
+            IsSaved: true,
+            EntityInfo: { Name: 'Employees', TrackRecordChanges: true, EncryptedFields: [notesField] },
+            GetAll: () => ({ ID: 'e-1', Name: 'Ada', Notes: 'notes-marker' }),
+        } as unknown as BaseEntity;
+
+        beforeEach(() => {
+            mockEncryptionEngine.Encrypt.mockReset();
+            mockEncryptionEngine.Encrypt.mockImplementation(async (value: string, keyId: string) => `$ENC$${keyId}$${value}`);
+            mockEncryptionEngine.IsEncrypted.mockReturnValue(false);
+        });
+
+        it('holds the encrypted form of the value while the delete runs, so a restore gives the value back', async () => {
+            const host = provider as unknown as {
+                RecordChangeDeleteSnapshot(e: BaseEntity, values: Record<string, unknown>): Record<string, unknown>;
+            };
+            let seen: Record<string, unknown> | undefined;
+            const superDelete = vi.spyOn(DatabaseProviderBase.prototype, 'Delete').mockImplementation(async (e: BaseEntity) => {
+                seen = host.RecordChangeDeleteSnapshot(e, e.GetAll());
+                return true;
+            });
+            try {
+                await provider.Delete(entity, new EntityDeleteOptions(), mockUser);
+            } finally {
+                superDelete.mockRestore();
+            }
+
+            expect(seen?.Notes).toBe('$ENC$key-1$notes-marker');
+            expect(seen?.Name).toBe('Ada');
+            expect(host.RecordChangeDeleteSnapshot(entity, { Notes: 'after' }).Notes).toBe('after');
         });
     });
 

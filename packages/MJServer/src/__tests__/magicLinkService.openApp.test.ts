@@ -121,3 +121,20 @@ describe('open applications at redemption (#3537)', () => {
         expect(mocks.savedAppRoles).toHaveLength(0);
     });
 });
+
+describe('MagicLinkService invite email', () => {
+    it('marks the invite email as containing secrets, so its link is not logged', async () => {
+        const service = new MagicLinkService('https://api.example.com', makeConfig());
+        const { CommunicationEngine } = await import('@memberjunction/communication-engine');
+        const send = vi.mocked(CommunicationEngine.Instance.SendSingleMessage);
+        send.mockClear();
+
+        const sent = await (service as unknown as {
+            sendInviteEmail(email: string, url: string, appName: string, user: UserInfo): Promise<boolean>;
+        }).sendInviteEmail('recipient@example.com', 'https://api.example.com/redeem?t=x', 'Forms', { ID: 'ctx' } as UserInfo);
+
+        expect(sent).toBe(true);
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0][2]).toMatchObject({ ContainsSecrets: true });
+    });
+});

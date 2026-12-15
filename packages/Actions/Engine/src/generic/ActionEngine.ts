@@ -11,7 +11,8 @@ import {
     ActionResultSimple,
     RunActionParams,
     RuntimeActionConfigurationSchema,
-    RuntimeActionBridgeBuilder
+    RuntimeActionBridgeBuilder,
+    SecretMaskedParamsToJSON,
 } from "@memberjunction/actions-base";
 import { RuntimeActionExecutor } from "@memberjunction/action-runtime";
 import type { BridgeHandlerMap } from "@memberjunction/code-execution";
@@ -664,7 +665,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       logEntity.StartedAt = new Date();
       logEntity.UserID = this.ContextUser.ID;
       // we will save this again in the EndActionLog, this is the initial state, and the action could add/modify the params
-      logEntity.Params = JSON.stringify(params.Params);
+      logEntity.Params = SecretMaskedParamsToJSON(params.Params);
 
       if (saveRecord){
          // Fire-and-forget the 'started' INSERT (unless the caller opts out) — the action runs
@@ -685,7 +686,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       // from the sandbox executor that lives on `result.Params`, so logging `params.Params` would lose
       // every new output key. Custom/Generated actions mutate `params.Params` in place, and
       // `result.Params` falls back to that same reference, so they remain equivalent.
-      const finalParams = JSON.stringify(result.Params ?? params.Params);
+      const finalParams = SecretMaskedParamsToJSON(result.Params ?? params.Params);
       const resultCode = result.Result?.ResultCode;
       const message = result.Message;
       // Fire-and-forget — the action's caller never blocks on the 'ended' UPDATE. The mutation runs
