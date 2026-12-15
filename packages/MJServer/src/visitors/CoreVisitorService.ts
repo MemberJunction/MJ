@@ -296,6 +296,10 @@ export interface ForgetVisitorInput {
 
 /** Result summary returned by {@link CoreVisitorService.ForgetVisitor}. */
 export interface ForgetVisitorResult {
+    /** True only when cluster lookup, visitor erasure saves, event anonymization, and widget cleanup all succeeded. */
+    Success: boolean;
+    /** Error messages captured when erasure fails; empty when `Success` is `true`. */
+    Errors: string[];
     VisitorsErased: number;
     ErasedVisitorIDs: string[];
     EventsAnonymized: number;
@@ -1322,63 +1326,82 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      *   `LastTouchAttribution`), `Configuration`, and principal links (`PrincipalEntityID`,
      *   `PrincipalRecordID`) across the visitor and any source visitors merged into it.
      * - Sets `IsErased = true`, `IdentityConfidence = 'Anonymous'`, and `TrackingConsentState = 'Denied'`.
+     * - Anonymizes PII columns on linked `MJ: Engagement Events` rows.
      * - When `RawVisitorKey` + `ApplicationID` are supplied, also archives auto-generated widget
      *   `MJ: AI Agent Notes` and clears `VisitorKey` on `MJ: Conversations`.
+     * - Executes cluster saves, event anonymization, and widget cleanup inside `RunInEntityTransaction`
+     *   when supported by `provider`, returning `Success: false` with `Errors` if any step fails.
      */
     public async ForgetVisitor(
         input: ForgetVisitorInput,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ForgetVisitorResult> {
-        const erasedVisitorIDs: string[] = [];
-        let eventsAnonymized = 0;
-        let notesArchived = 0;
-        let conversationsCleared = 0;
-
         try {
             const visitorsToErase = await this.collectVisitorClusterForErasure(input, contextUser, provider);
-            for (const visitor of visitorsToErase) {
-                this.clearVisitorPiiFields(visitor);
-                if (await visitor.Save()) {
-                    erasedVisitorIDs.push(visitor.ID);
-                } else {
-                    LogError(
-                        `[CoreVisitorService] ForgetVisitor failed to save erased visitor ${visitor.ID}: ${
+            const txResult = await this.runOptionalTransaction(provider, async () => {
+                const batchErasedIDs: string[] = [];
+                for (const visitor of visitorsToErase) {
+                    this.clearVisitorPiiFields(visitor);
+                    if (await visitor.Save()) {
+                        batchErasedIDs.push(visitor.ID);
+                    } else {
+                        const msg = `Failed to save erased visitor ${visitor.ID}: ${
                             visitor.LatestResult?.CompleteMessage ?? 'unknown'
-                        }`,
-                    );
+                        }`;
+                        LogError(`[CoreVisitorService] ForgetVisitor ${msg}`);
+                        throw new Error(msg);
+                    }
                 }
-            }
 
-            if (erasedVisitorIDs.length > 0) {
-                eventsAnonymized = await this.anonymizeEngagementEventsForVisitors(
-                    erasedVisitorIDs,
-                    contextUser,
-                    provider,
-                );
-            }
+                const batchEventsAnonymized =
+                    batchErasedIDs.length > 0
+                        ? await this.anonymizeEngagementEventsForVisitors(batchErasedIDs, contextUser, provider)
+                        : 0;
 
-            if (input.RawVisitorKey && input.ApplicationID) {
-                const widgetResult = await this.forgetWidgetConversationsAndNotes(
-                    input.RawVisitorKey,
-                    input.ApplicationID,
-                    contextUser,
-                    provider,
-                );
-                notesArchived = widgetResult.NotesArchived;
-                conversationsCleared = widgetResult.ConversationsCleared;
-            }
+                let batchNotesArchived = 0;
+                let batchConversationsCleared = 0;
+                if (input.RawVisitorKey && input.ApplicationID) {
+                    const widgetResult = await this.forgetWidgetConversationsAndNotes(
+                        input.RawVisitorKey,
+                        input.ApplicationID,
+                        contextUser,
+                        provider,
+                    );
+                    batchNotesArchived = widgetResult.NotesArchived;
+                    batchConversationsCleared = widgetResult.ConversationsCleared;
+                }
+
+                return {
+                    ErasedVisitorIDs: batchErasedIDs,
+                    EventsAnonymized: batchEventsAnonymized,
+                    NotesArchived: batchNotesArchived,
+                    ConversationsCleared: batchConversationsCleared,
+                };
+            });
+
+            return {
+                Success: true,
+                Errors: [],
+                VisitorsErased: txResult.ErasedVisitorIDs.length,
+                ErasedVisitorIDs: txResult.ErasedVisitorIDs,
+                EventsAnonymized: txResult.EventsAnonymized,
+                NotesArchived: txResult.NotesArchived,
+                ConversationsCleared: txResult.ConversationsCleared,
+            };
         } catch (err) {
-            LogError(`[CoreVisitorService] ForgetVisitor failed: ${err instanceof Error ? err.message : String(err)}`);
+            const message = err instanceof Error ? err.message : String(err);
+            LogError(`[CoreVisitorService] ForgetVisitor failed: ${message}`);
+            return {
+                Success: false,
+                Errors: [message],
+                VisitorsErased: 0,
+                ErasedVisitorIDs: [],
+                EventsAnonymized: 0,
+                NotesArchived: 0,
+                ConversationsCleared: 0,
+            };
         }
-
-        return {
-            VisitorsErased: erasedVisitorIDs.length,
-            ErasedVisitorIDs: erasedVisitorIDs,
-            EventsAnonymized: eventsAnonymized,
-            NotesArchived: notesArchived,
-            ConversationsCleared: conversationsCleared,
-        };
     }
 
     /**
@@ -1852,37 +1875,122 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
     }
 
+    private async queryVisitorsForErasure(
+        extraFilter: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        maxRows?: number,
+    ): Promise<MJVisitorEntity[]> {
+        const rv = createRunViewForProvider(provider);
+        const result = await rv.RunView<MJVisitorEntity>(
+            {
+                EntityName: VISITORS_ENTITY,
+                ExtraFilter: extraFilter,
+                ...(maxRows !== undefined ? { MaxRows: maxRows, SkipTotalRowCount: true } : {}),
+                ResultType: 'entity_object',
+            },
+            contextUser,
+        );
+        if (!result.Success) {
+            throw new Error(`Visitor lookup failed during erasure: ${result.ErrorMessage || 'RunView unsuccessful'}`);
+        }
+        return result.Results ?? [];
+    }
+
+    private async findAnchorVisitorForErasure(
+        input: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity | null> {
+        if (input.VisitorID?.trim()) {
+            const rows = await this.queryVisitorsForErasure(
+                `ID = '${EscapeSQLString(input.VisitorID.trim())}'`,
+                contextUser,
+                provider,
+                1,
+            );
+            return rows[0] ?? null;
+        }
+        if (input.RawVisitorKey?.trim()) {
+            const hash = HashVisitorKey(input.RawVisitorKey);
+            const rows = await this.queryVisitorsForErasure(
+                `VisitorKeyHash = '${EscapeSQLString(hash)}'`,
+                contextUser,
+                provider,
+                1,
+            );
+            return rows[0] ?? null;
+        }
+        if (input.VisitorKeyHash?.trim()) {
+            const normalized = input.VisitorKeyHash.trim().toLowerCase();
+            if (!IsValidVisitorKeyHash(normalized)) {
+                throw new Error('VisitorKeyHash must be a valid 64-character lowercase SHA-256 hex string.');
+            }
+            const rows = await this.queryVisitorsForErasure(
+                `VisitorKeyHash = '${EscapeSQLString(normalized)}'`,
+                contextUser,
+                provider,
+                1,
+            );
+            return rows[0] ?? null;
+        }
+        return null;
+    }
+
+    private async resolveCanonicalVisitorForErasure(
+        visitor: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity> {
+        let current = visitor;
+        const visited = new UUIDSet();
+        visited.Add(current.ID);
+
+        for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS; hop++) {
+            const nextID = current.MergedIntoVisitorID;
+            if (!nextID || visited.Has(nextID)) {
+                break;
+            }
+            const rows = await this.queryVisitorsForErasure(
+                `ID = '${EscapeSQLString(nextID.trim())}'`,
+                contextUser,
+                provider,
+                1,
+            );
+            const nextVisitor = rows[0] ?? null;
+            if (!nextVisitor) {
+                break;
+            }
+            visited.Add(nextVisitor.ID);
+            current = nextVisitor;
+        }
+        return current;
+    }
+
     private async collectVisitorClusterForErasure(
         input: ForgetVisitorInput,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MJVisitorEntity[]> {
-        const anchor = await this.resolveVisitorLocator(input, contextUser, provider, false);
+        const anchor = await this.findAnchorVisitorForErasure(input, contextUser, provider);
         if (!anchor) {
             return [];
         }
-        const canonical = await this.ResolveCanonicalVisitor(anchor, contextUser, provider);
+        const canonical = await this.resolveCanonicalVisitorForErasure(anchor, contextUser, provider);
         const cluster = new UUIDMap<MJVisitorEntity>();
         cluster.Set(anchor.ID, anchor);
         cluster.Set(canonical.ID, canonical);
 
-        const rv = createRunViewForProvider(provider);
         const frontier: string[] = [canonical.ID];
         for (let hop = 0; hop < MAX_VISITOR_MERGE_CHAIN_HOPS && frontier.length > 0; hop++) {
             const batch = frontier.splice(0, frontier.length);
             const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-            const result = await rv.RunView<MJVisitorEntity>(
-                {
-                    EntityName: VISITORS_ENTITY,
-                    ExtraFilter: `MergedIntoVisitorID IN (${inList})`,
-                    ResultType: 'entity_object',
-                },
+            const children = await this.queryVisitorsForErasure(
+                `MergedIntoVisitorID IN (${inList})`,
                 contextUser,
+                provider,
             );
-            if (!result.Success || !result.Results) {
-                break;
-            }
-            for (const child of result.Results) {
+            for (const child of children) {
                 if (!cluster.Has(child.ID)) {
                     cluster.Set(child.ID, child);
                     frontier.push(child.ID);
@@ -1959,10 +2067,12 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 },
                 contextUser,
             );
-            if (!result.Success || !result.Results) {
-                continue;
+            if (!result.Success) {
+                throw new Error(
+                    `Failed loading EngagementEvents for erasure: ${result.ErrorMessage || 'RunView unsuccessful'}`,
+                );
             }
-            for (const event of result.Results) {
+            for (const event of result.Results ?? []) {
                 event.PrincipalEntityID = null;
                 event.PrincipalRecordID = null;
                 event.Properties = null;
@@ -1972,11 +2082,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 if (await event.Save()) {
                     updatedCount++;
                 } else {
-                    LogError(
-                        `[CoreVisitorService] ForgetVisitor failed anonymizing EngagementEvent ${event.ID}: ${
-                            event.LatestResult?.CompleteMessage ?? 'unknown'
-                        }`,
-                    );
+                    const msg = `Failed anonymizing EngagementEvent ${event.ID}: ${
+                        event.LatestResult?.CompleteMessage ?? 'unknown'
+                    }`;
+                    LogError(`[CoreVisitorService] ForgetVisitor ${msg}`);
+                    throw new Error(msg);
                 }
             }
         }
@@ -2034,6 +2144,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         applicationID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        throwOnError: boolean = false,
     ): Promise<MJConversationEntity[]> {
         const rv = createRunViewForProvider(provider);
         const hash = HashVisitorKey(rawVisitorKey);
@@ -2046,7 +2157,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             contextUser,
         );
         if (!result.Success) {
-            LogError(`[CoreVisitorService] failed to load widget conversations: ${result.ErrorMessage}`);
+            const msg = `Failed to load widget conversations: ${result.ErrorMessage || 'RunView unsuccessful'}`;
+            LogError(`[CoreVisitorService] ${msg}`);
+            if (throwOnError) {
+                throw new Error(msg);
+            }
             return [];
         }
         return result.Results ?? [];
@@ -2097,7 +2212,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     ): Promise<{ NotesArchived: number; ConversationsCleared: number }> {
         let notesArchived = 0;
         let conversationsCleared = 0;
-        const conversations = await this.loadWidgetConversations(rawVisitorKey, applicationID, contextUser, provider);
+        const conversations = await this.loadWidgetConversations(
+            rawVisitorKey,
+            applicationID,
+            contextUser,
+            provider,
+            true,
+        );
         if (conversations.length === 0) {
             return { NotesArchived: 0, ConversationsCleared: 0 };
         }
@@ -2111,21 +2232,20 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             },
             contextUser,
         );
-        if (notes.Success) {
-            for (const note of notes.Results ?? []) {
-                note.Status = 'Archived';
-                if (await note.Save()) {
-                    notesArchived++;
-                } else {
-                    LogError(
-                        `[CoreVisitorService] failed to archive note ${note.ID}: ${
-                            note.LatestResult?.CompleteMessage ?? 'unknown'
-                        }`,
-                    );
-                }
+        if (!notes.Success) {
+            const msg = `Failed to load widget notes for forget: ${notes.ErrorMessage || 'RunView unsuccessful'}`;
+            LogError(`[CoreVisitorService] ${msg}`);
+            throw new Error(msg);
+        }
+        for (const note of notes.Results ?? []) {
+            note.Status = 'Archived';
+            if (await note.Save()) {
+                notesArchived++;
+            } else {
+                const msg = `Failed to archive note ${note.ID}: ${note.LatestResult?.CompleteMessage ?? 'unknown'}`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                throw new Error(msg);
             }
-        } else {
-            LogError(`[CoreVisitorService] failed to load notes for forget: ${notes.ErrorMessage}`);
         }
 
         for (const convo of conversations) {
@@ -2133,20 +2253,20 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             if (await convo.Save()) {
                 conversationsCleared++;
             } else {
-                LogError(
-                    `[CoreVisitorService] failed to clear VisitorKey on conversation ${convo.ID}: ${
-                        convo.LatestResult?.CompleteMessage ?? 'unknown'
-                    }`,
-                );
+                const msg = `Failed to clear VisitorKey on conversation ${convo.ID}: ${
+                    convo.LatestResult?.CompleteMessage ?? 'unknown'
+                }`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                throw new Error(msg);
             }
         }
         return { NotesArchived: notesArchived, ConversationsCleared: conversationsCleared };
     }
 
-    private async runOptionalTransaction(
+    private async runOptionalTransaction<T>(
         provider: IMetadataProvider,
-        work: () => Promise<boolean>,
-    ): Promise<boolean> {
+        work: () => Promise<T>,
+    ): Promise<T> {
         if (typeof RunInEntityTransaction === 'function' && isEntityTransactionCapable(provider)) {
             return RunInEntityTransaction(provider, work);
         }

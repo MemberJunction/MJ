@@ -135,6 +135,9 @@ export async function ForgetVisitor(args: {
       args.contextUser,
       args.provider,
     );
+    if (!result.Success) {
+      LogError(`[VisitorIdentity] ForgetVisitor failed: ${result.Errors.join('; ') || 'erasure unsuccessful'}`);
+    }
     return {
       notesArchived: result.NotesArchived,
       conversationsCleared: result.ConversationsCleared,

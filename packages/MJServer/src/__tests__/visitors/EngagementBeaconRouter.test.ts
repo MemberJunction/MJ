@@ -13,7 +13,7 @@ const mockConfig = vi.hoisted(() => ({
 }));
 vi.mock('../../config.js', () => mockConfig);
 
-import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 import {
     CoreVisitorService,
     HashVisitorKey,
@@ -29,6 +29,7 @@ import {
     PublicEndpointResolver,
 } from '../../publicEdge/index.js';
 import {
+    CreateEngagementBeaconRouter,
     ENGAGEMENT_BEACON_MOUNT_PATH,
     EngagementBeaconRouter,
     InMemorySlidingWindowRateLimiter,
@@ -351,6 +352,8 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             { ID: 'vis-1' } as import('@memberjunction/core-entities').MJVisitorEntity,
         );
         vi.spyOn(visitorService, 'ForgetVisitor').mockResolvedValue({
+            Success: true,
+            Errors: [],
             VisitorsErased: 1,
             ErasedVisitorIDs: ['vis-1'],
             EventsAnonymized: 3,
@@ -726,5 +729,122 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
         expect(queued[0].VisitorKeyHash).toBe(HashVisitorKey(callerCookie));
         expect(queued[1].VisitorKeyHash).toBe(HashVisitorKey(callerCookie));
         expect(queued[2].VisitorKeyHash).toBeNull();
+    });
+});
+
+describe('/engagement/forget failure semantics', () => {
+    it('must not report success or clear mj_vid when visitor erasure fails to persist', async () => {
+        const failingVisitor = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            MergedIntoVisitorID: null,
+            IsErased: false,
+            LatestResult: { CompleteMessage: 'db write failed' },
+            Save: vi.fn(async () => false),
+        };
+        const provider = {
+            RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                Results: (p.ExtraFilter?.includes('VisitorKeyHash') ? [failingVisitor] : []) as T[],
+                UserViewRunID: '',
+                RowCount: p.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                TotalRowCount: p.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            })),
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: 'u1', Name: 'sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+        const app = express();
+        app.use(
+            '/engagement',
+            CreateEngagementBeaconRouter({
+                PublicEdgeGuard: (_req, _res, next) => next(),
+                ResolveProvider: () => provider,
+                ResolveContextUser: () => user,
+            }),
+        );
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    cookie: `${VISITOR_COOKIE_NAME}=victim-key`,
+                },
+                body: '{}',
+            });
+            expect(failingVisitor.Save).toHaveBeenCalled();
+            expect(res.status).toBe(500);
+            expect(res.headers.get('set-cookie') ?? '').not.toContain('Max-Age=0');
+            const body = (await res.json()) as { success: boolean; errorCode: string };
+            expect(body.success).toBe(false);
+            expect(body.errorCode).toBe('forget_failed');
+        });
+    });
+
+    it('returns 500 forget_failed and preserves mj_vid cookie when event anonymization throws during ForgetVisitor', async () => {
+        const visitor = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            MergedIntoVisitorID: null,
+            IsErased: false,
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const rollback = vi.fn(async () => undefined);
+        const commit = vi.fn(async () => undefined);
+        const provider = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                IsNested: false,
+                Commit: commit,
+                Rollback: rollback,
+            })),
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            QuoteSchemaAndView: (schema: string, table: string) => `"${schema}"."${table}"`,
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            ExecuteSQL: vi.fn(async () => {
+                throw new Error('simulated event anonymization SQL failure');
+            }),
+            RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => ({
+                Success: true,
+                Results: (p.ExtraFilter?.includes('VisitorKeyHash') ? [visitor] : []) as T[],
+                UserViewRunID: '',
+                RowCount: p.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                TotalRowCount: p.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            })),
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: 'u1', Name: 'sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+        const app = express();
+        app.use(
+            '/engagement',
+            CreateEngagementBeaconRouter({
+                PublicEdgeGuard: (_req, _res, next) => next(),
+                ResolveProvider: () => provider,
+                ResolveContextUser: () => user,
+            }),
+        );
+        await withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    cookie: `${VISITOR_COOKIE_NAME}=victim-sql-err-key`,
+                },
+                body: '{}',
+            });
+            expect(res.status).toBe(500);
+            expect(res.headers.get('set-cookie') ?? '').not.toContain('Max-Age=0');
+            expect(rollback).toHaveBeenCalledTimes(1);
+            expect(commit).not.toHaveBeenCalled();
+            const body = (await res.json()) as { success: boolean; errorCode: string };
+            expect(body.success).toBe(false);
+            expect(body.errorCode).toBe('forget_failed');
+        });
     });
 });

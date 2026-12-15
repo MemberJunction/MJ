@@ -886,6 +886,17 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
                 contextUser,
                 provider,
             );
+            if (!result.Success) {
+                LogError(
+                    `[EngagementBeaconRouter] /forget failed: ${result.Errors.join('; ') || 'visitor erasure unsuccessful'}`,
+                );
+                res.status(500).json({
+                    success: false,
+                    errorCode: 'forget_failed',
+                    error: 'Failed erasing visitor.',
+                });
+                return;
+            }
             res.setHeader(
                 'Set-Cookie',
                 BuildVisitorSetCookieHeader('', { MaxAgeSeconds: 0, Secure: secureCookies }),

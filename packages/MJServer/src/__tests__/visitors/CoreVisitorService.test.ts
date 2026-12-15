@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
     type IMetadataProvider,
@@ -611,6 +611,8 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             harness.Provider,
         );
 
+        expect(forgetResult.Success).toBe(true);
+        expect(forgetResult.Errors).toEqual([]);
         expect(forgetResult.VisitorsErased).toBe(2);
         expect(forgetResult.EventsAnonymized).toBe(2);
         const erasedSet = new Set([anon.Visitor.ID, canonical.Visitor.ID]);
@@ -935,6 +937,8 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             harness.User,
             pgProvider,
         );
+        expect(pgResult.Success).toBe(true);
+        expect(pgResult.Errors).toEqual([]);
         expect(pgResult.VisitorsErased).toBe(1);
         expect(pgResult.EventsAnonymized).toBe(7);
         expect(pgCalls).toHaveLength(1);
@@ -948,5 +952,143 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(pgCalls[0].Sql).toContain('WHERE "VisitorID" IN ($1)');
         expect(pgCalls[0].Sql).toContain('SELECT COUNT(*)::int AS "UpdatedCount" FROM updated');
         expect(pgCalls[0].Params).toEqual([visitor.Visitor.ID]);
+    });
+
+    it('returns Success=false with Errors and rolls back transaction when ForgetVisitor fails during lookup, save, anonymization, or widget cleanup', async () => {
+        // 1. Cluster lookup RunView failure -> Success=false
+        const failingLookupProvider = {
+            ...harness.Provider,
+            async RunView<T>(): Promise<RunViewResult<T>> {
+                return {
+                    Success: false,
+                    Results: [],
+                    UserViewRunID: '',
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: 'connection reset during cluster lookup',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const lookupRes = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'lookup-fail-key' },
+            harness.User,
+            failingLookupProvider,
+        );
+        expect(lookupRes.Success).toBe(false);
+        expect(lookupRes.Errors[0]).toContain('connection reset during cluster lookup');
+        expect(lookupRes.VisitorsErased).toBe(0);
+
+        // 2. Visitor Save failure inside transaction -> rolls back and returns Success=false
+        const commitSaveFail = vi.fn(async () => undefined);
+        const rollbackSaveFail = vi.fn(async () => undefined);
+        const failingVisitor = {
+            ID: '11111111-1111-4111-8111-111111111111',
+            MergedIntoVisitorID: null,
+            IsErased: false,
+            LatestResult: { CompleteMessage: 'deadlock on visitor row' },
+            Save: vi.fn(async () => false),
+        };
+        const txSaveFailProvider = {
+            ...harness.Provider,
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                IsNested: false,
+                Commit: commitSaveFail,
+                Rollback: rollbackSaveFail,
+            })),
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                return {
+                    Success: true,
+                    Results: (params.ExtraFilter?.includes('VisitorKeyHash') ? [failingVisitor] : []) as T[],
+                    UserViewRunID: '',
+                    RowCount: params.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                    TotalRowCount: params.ExtraFilter?.includes('VisitorKeyHash') ? 1 : 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const saveFailRes = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'save-fail-key' },
+            harness.User,
+            txSaveFailProvider,
+        );
+        expect(saveFailRes.Success).toBe(false);
+        expect(saveFailRes.Errors[0]).toContain('deadlock on visitor row');
+        expect(saveFailRes.VisitorsErased).toBe(0);
+        expect(rollbackSaveFail).toHaveBeenCalledTimes(1);
+        expect(commitSaveFail).not.toHaveBeenCalled();
+
+        // 3. Widget conversation cleanup Save failure -> rolls back and returns Success=false
+        const commitWidgetFail = vi.fn(async () => undefined);
+        const rollbackWidgetFail = vi.fn(async () => undefined);
+        const okVisitor = {
+            ID: '22222222-2222-4222-8222-222222222222',
+            MergedIntoVisitorID: null,
+            IsErased: false,
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const failingConvo = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            VisitorKey: 'widget-fail-key',
+            LatestResult: { CompleteMessage: 'conversation write rejected' },
+            Save: vi.fn(async () => false),
+        };
+        const txWidgetFailProvider = {
+            ...harness.Provider,
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: vi.fn(async () => ({
+                IsNested: false,
+                Commit: commitWidgetFail,
+                Rollback: rollbackWidgetFail,
+            })),
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.EntityName === 'MJ: Visitors' && params.ExtraFilter?.includes('VisitorKeyHash')) {
+                    return {
+                        Success: true,
+                        Results: [okVisitor] as T[],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Conversations') {
+                    return {
+                        Success: true,
+                        Results: [failingConvo] as T[],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [] as T[],
+                    UserViewRunID: '',
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const widgetFailRes = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'widget-fail-key', ApplicationID: '50000000-0000-0000-0000-000000000001' },
+            harness.User,
+            txWidgetFailProvider,
+        );
+        expect(widgetFailRes.Success).toBe(false);
+        expect(widgetFailRes.Errors[0]).toContain('conversation write rejected');
+        expect(rollbackWidgetFail).toHaveBeenCalledTimes(1);
+        expect(commitWidgetFail).not.toHaveBeenCalled();
     });
 });
