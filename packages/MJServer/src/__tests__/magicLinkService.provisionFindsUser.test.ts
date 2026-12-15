@@ -36,7 +36,7 @@ vi.mock('../isolatedProvider.js', () => ({
     },
 }));
 
-import { Metadata, RunView, type DatabaseProviderBase, type IMetadataProvider, type RoleInfo, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
+import { Metadata, RunView, type DatabaseProviderBase, type IMetadataProvider, type RoleInfo, type RunViewParams, type RunViewResult, UserInfo } from '@memberjunction/core';
 import type { MJMagicLinkInviteEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { MagicLinkConfig } from '../config.js';
@@ -183,6 +183,8 @@ let failSaves: Set<string>;
 let committedRows: string[];
 let isoProviders: FakeTransactionalProvider[];
 let commitError: Error | null;
+/** Runs once the commit has succeeded, before `CommitTransaction` returns. */
+let afterCommit: (() => void) | null;
 
 interface FakeEntity {
     ID?: string;
@@ -210,6 +212,7 @@ class FakeTransactionalProvider {
             throw commitError;
         }
         this.settle(true);
+        afterCommit?.();
     });
     RollbackTransaction = vi.fn(async (): Promise<void> => {
         events.push('rollback');
@@ -377,6 +380,7 @@ beforeEach(async () => {
     committedRows = [];
     isoProviders = [];
     commitError = null;
+    afterCommit = null;
     isolated.create = async (): Promise<object> => {
         const p = new FakeTransactionalProvider();
         isoProviders.push(p);
@@ -552,7 +556,7 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
     let internals: ServiceInternals;
     let globalBegin: MockInstance<() => Promise<void>>;
     let sign: MockInstance<MagicLinkKeyManager['Sign']>;
-    let cachePush: MockInstance<UserInfo[]['push']>;
+    let cacheSeed: MockInstance<UserCache['AddOrUpdateUser']>;
     /** Isolated-provider transaction depths seen by each `recordRedemption` call. */
     let depthsAtRecord: number[][];
     /** The invite the lookup returns, before the row's live use count is copied in. */
@@ -593,10 +597,10 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
             depthsAtRecord.push(isoProviders.map((p) => p.TransactionDepth));
         });
         sign = vi.spyOn(MagicLinkKeyManager.Instance, 'Sign').mockReturnValue('signed-session-token');
-        const users = cache.Users;
-        cachePush = vi.spyOn(users, 'push').mockImplementation(function (this: UserInfo[], ...items: UserInfo[]) {
-            events.push('cache-push');
-            return Array.prototype.push.apply(this, items);
+        const addOrUpdate = cache.AddOrUpdateUser.bind(cache);
+        cacheSeed = vi.spyOn(cache, 'AddOrUpdateUser').mockImplementation((user: UserInfo) => {
+            events.push('cache-seed');
+            addOrUpdate(user);
         });
     });
 
@@ -639,7 +643,7 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
             'save:MJ: User Applications',
             'consume',
             'commit',
-            'cache-push',
+            'cache-seed',
             'release',
             'record',
         ]);
@@ -733,7 +737,7 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(committed).toEqual(expect.objectContaining({ success: false, errorCode: 'server_error' }));
         expect(rolledBack).toEqual(expect.objectContaining({ success: false, errorCode: 'consumed' }));
         expect(sign).not.toHaveBeenCalled();
-        expect(cachePush).not.toHaveBeenCalled();
+        expect(cacheSeed).not.toHaveBeenCalled();
         expect(isoProviders).toHaveLength(2);
         for (const p of isoProviders) {
             expect(p.ResetTransactionState).toHaveBeenCalledTimes(1);
@@ -757,7 +761,7 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(isoProviders[0].RollbackTransaction).toHaveBeenCalledTimes(1);
         expect(isoProviders[0].CommitTransaction).not.toHaveBeenCalled();
         expect(committedRows).toEqual([]);
-        expect(cachePush).not.toHaveBeenCalled();
+        expect(cacheSeed).not.toHaveBeenCalled();
         expect(sign).not.toHaveBeenCalled();
     });
 
@@ -792,7 +796,7 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'server_error' }));
         expect(result.token).toBeUndefined();
         expect(sign).not.toHaveBeenCalled();
-        expect(cachePush).not.toHaveBeenCalled();
+        expect(cacheSeed).not.toHaveBeenCalled();
         expect(inviteRow.UseCount).toBe(0);
         expect(errorLines().some((line) => line.includes(INVITE_ID) && line.includes(NEW_EMAIL))).toBe(true);
     });
@@ -803,9 +807,38 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(result).toEqual(expect.objectContaining({ success: true, token: 'signed-session-token', email: NEW_EMAIL, applicationName: 'Portal' }));
         expect(isoProviders[0].CommitTransaction).toHaveBeenCalledTimes(1);
         expect(isoProviders[0].RollbackTransaction).not.toHaveBeenCalled();
-        expect(events.indexOf('commit')).toBeLessThan(events.indexOf('cache-push'));
-        expect(cachePush).toHaveBeenCalledTimes(1);
+        expect(events.indexOf('commit')).toBeLessThan(events.indexOf('cache-seed'));
+        expect(cacheSeed).toHaveBeenCalledTimes(1);
         expect(cache.UsersByEmail(NEW_EMAIL).map((u) => u.Email)).toEqual([NEW_EMAIL]);
+    });
+
+    it('a cache seed that throws after the commit still returns the committed redemption, with its token', async () => {
+        cacheSeed.mockImplementation(() => {
+            throw new Error('seed failed');
+        });
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: true, token: 'signed-session-token', email: NEW_EMAIL }));
+        expect(inviteRow.UseCount).toBe(1);
+        expect(errorLines().some((line) => line.includes('seed failed'))).toBe(true);
+    });
+
+    it('when the per-user reload loaded the new user before the seed, the cache still holds one entry for it', async () => {
+        // The commit delivers the `MJ: Users` save to UserCache, whose per-user reload (MJ-126) can
+        // load the row before the redemption seeds it. The seed must replace that entry, not add one.
+        afterCommit = () => {
+            const reloaded = new UserInfo(Metadata.Provider, { ID: 'MJ: Users-0', Email: NEW_EMAIL, Name: NEW_EMAIL, Type: 'User', IsActive: true, UserRoles: [] });
+            Array.prototype.push.call(cache.Users, reloaded); // as the reload's append leaves it
+            cache.NoteUsersChanged();
+        };
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: true, email: NEW_EMAIL }));
+        expect(cache.Users.filter((u) => u.ID === 'MJ: Users-0')).toHaveLength(1);
+        expect(cache.UsersByEmail(NEW_EMAIL)).toHaveLength(1);
+        expect(cache.UserByID('MJ: Users-0')?.UserRoles.map((r) => r.RoleID)).toEqual([ROLE_ID]);
     });
 
     it('a multi-use invite whose provisioning failed can be redeemed again', async () => {
