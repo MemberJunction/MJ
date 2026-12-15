@@ -111,6 +111,7 @@ Core Semantic Graph and Canon governance entities, access providers, lifecycle a
 - **Permission Provider (`GraphPermissionProvider`)**: Registered via `@RegisterClass(PermissionProviderBase, 'MJGraphPermissionProvider')` in `src/custom/PermissionProviders/GraphPermissionProvider.ts` and loaded automatically by `LoadPermissionProviders()`. Evaluates `MJ: Graph Permissions` grants for users and roles, mapping `PermissionLevel` (`None` / `Read` / `Use` / `Approve`) to normalized permission actions (`Read`, `Execute`, `Admin`) for the `Graph Permissions` permission domain (`DisplayOrder: 85`, `SupportedGranteeTypes: 'User,Role'`). `PermissionEngine` (`DOMAIN_TO_AUDIT_ENTITIES`, `PERMISSION_DOMAIN_ICONS`) includes `'Graph Permissions'` for cross-domain permission audits and UI icons.
 - **Canon Member Lifecycle Adapters & `StaleMemberPolicy` (`src/graph/canon-members/`)**: Pure read-model adapters unify Canon governance across all 11 Canon-eligible entity kinds (`QueryCanonMemberAdapter`, `ComponentCanonMemberAdapter`, `UserViewCanonMemberAdapter`, `DashboardCanonMemberAdapter`, `ActionCanonMemberAdapter`, `AISkillCanonMemberAdapter`, `AlternateBaseViewCanonMemberAdapter`, `GraphConceptCanonMemberAdapter`, `GraphEdgeCanonMemberAdapter`, `AIAgentNoteCanonMemberAdapter`, `AIAgentExampleCanonMemberAdapter`) via `CanonState` (`Draft | Proposed | Approved | Stale | Deprecated | Rejected`, exported as `CANON_STATES`). `CanonMemberAdapterRegistry` (`LoadCoreCanonMemberAdapters()`, `GetCoreOverrideViolations()`, `AssertNoCoreOverrides()`) locks built-in entity keys while allowing Open Apps to register adapters for custom entities. The four fingerprinted adapters (`MJ: Queries`, `MJ: Components`, `MJ: User Views`, `MJ: Dashboards`) compare live definition hashes against `ApprovedFingerprint` stamps (recording missing post-approval fingerprints server-side via `CanonFingerprintRecording` before comparison), and `ResolveStaleMemberPolicy(graph.StaleMemberPolicy, options.StaleMemberPolicy)` enforces the non-loosening `'Hide'` / `'Show With Warning'` ceiling without ever widening RLS, FLS, `UserCanRun`, or access-policy visibility.
 - **Lazy Per-Graph Loading (`GraphEngine`)**: `GraphEngine.Config()` loads small graph metadata tables only; concepts load on demand per graph via `EnsureGraphConceptsLoaded(graphId)` / `EnsureGraphsConceptsLoaded(graphIds)` with `IsGraphLoaded(graphId)`, `LoadedGraphIDs`, `ConceptsForGraph(graphId)`, `UnloadGraph(graphId)`, and keyset-paged stored edge queries.
+- **Polymorphic Graph Scoping (`CanonGraphEngine`)**: `GetGraphsForScope(entityName, recordId, userOrOptions?)`, `GetGraphsForScopes(scopes, userOrOptions?)`, and `GetGraphsForBrand(brandId, userOrOptions?)` resolve `MJ: Graphs` scoped by `ScopeEntityID` and `ScopeRecordID` via batched `RunViews` lookups, with `IncludeOrgWide`, `IncludeDisabled`, `IncludeParentBrands` hierarchy traversal (walking `Brand.ParentBrandID` via `BrandKitEngine`), and caller/`AudienceReaders` read-permission enforcement.
 - **Taxonomy & Semantic-Model Importers (`src/graph/importers/`)**: `ICanonTaxonomyImporter` and `RunCanonTaxonomyImport` (dry-run by default, `'Awaiting Approval'` ledger entries proposing `Proposed` concepts/edges only, 5 MiB payload cap, `MJ: Graph Edge Type Endpoints` validation, `ClaimHash` rejection suppression) ship with built-in implementations for W3C SKOS (`SkosCanonImporter`), Portable Canon Bundles (`ExportCanonGraphBundle` / `CanonBundleImporter`), and Apache Ossie `0.1.1` (`ApacheOssieCanonImporter`).
 
 ### Extended Entity Classes
@@ -504,10 +505,34 @@ khEngine.ContentFileTypes;   // All content file types (.pdf, .html, etc.)
 
 Source: [`src/engines/knowledgeHubMetadata.ts`](src/engines/knowledgeHubMetadata.ts)
 
+### BrandKitEngine
+
+Centralized singleton cache for `MJ: Brands`, `MJ: Brand Kits`, `MJ: Brand Kit Assets`, and `MJ: Brand Kit Versions`. Provides typed brand kit resolution (`ResolveBrandKit`) honoring pinned versions versus follow-latest via `BrandKit.CurrentPublishedVersionID`, brand hierarchy traversal via `Brand.ParentBrandID`, distinct `EditorialVoice` alongside backward-compatible TTS `Voice` settings, and transactional snapshot publishing (`PublishBrandKitVersion`) that supersedes prior `Published` versions atomically.
+
+```typescript
+import { BrandKitEngine } from '@memberjunction/core-entities';
+
+await BrandKitEngine.Instance.Config(false, contextUser);
+
+// Follow-latest resolution via BrandKit.CurrentPublishedVersionID (or pass brandKitVersionId to pin)
+const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId });
+
+// Publish an immutable version snapshot, superseding the previous published version atomically
+const publishResult = await BrandKitEngine.Instance.PublishBrandKitVersion({
+    brandKitId,
+    changeSummary: 'Updated brand palette and editorial tone',
+    publishedByUser: contextUser,
+});
+```
+
+Source: [`src/engines/BrandKitEngine.ts`](src/engines/BrandKitEngine.ts)
+
 ### Other Engines
 
 | Engine | Purpose |
 |---|---|
+| `BrandKitEngine` | Caches `MJ: Brands`, `MJ: Brand Kits`, `MJ: Brand Kit Assets`, and `MJ: Brand Kit Versions`; resolves pin-vs-follow-latest kits and publishes immutable snapshots |
+| `CanonGraphEngine` | Resolves `MJ: Graphs` by polymorphic `(ScopeEntityID, ScopeRecordID)` target (`GetGraphsForScope`, `GetGraphsForScopes`, `GetGraphsForBrand`) and evaluates accessible Canon concepts |
 | `KnowledgeHubMetadataEngine` | Caches entity documents, vector indexes/databases, content sources/types/file types |
 | `ConversationEngine` | Reactive cache for conversations, messages, and agent runs (user-scoped) |
 | `EncryptionEngineBase` | Caches encryption keys, algorithms, and key sources |

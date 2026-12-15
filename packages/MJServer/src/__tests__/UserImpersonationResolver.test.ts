@@ -2975,5 +2975,39 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                 }
             }
         });
+
+        it('Finding 9: blocks MJ: Public Endpoints and MJ: Page Domains in impersonation guard, pattern fallback, and API-key deny scope pattern', () => {
+            const target = makeUser({ id: TARGET_USER_ID, name: 'Bob', email: 'bob@example.com' });
+            StampImpersonationSession(target, {
+                apiKeyId: MINTED_KEY_ID,
+                mode: 'ActAs',
+                readOnly: false,
+                actorUserId: ACTOR_USER_ID,
+                targetUserId: TARGET_USER_ID,
+            });
+
+            // Explicit forbidden list includes both MJ: Public Endpoints and MJ: Page Domains
+            expect(IMPERSONATION_FORBIDDEN_ENTITY_NAMES).toContain('MJ: Public Endpoints');
+            expect(IMPERSONATION_FORBIDDEN_ENTITY_NAMES).toContain('MJ: Page Domains');
+
+            // Guard blocks both MJ entities AND Open App Public Endpoints entities via pattern fallback
+            for (const entityName of ['MJ: Public Endpoints', 'MJ: Page Domains', 'CustomApp: Public Endpoints']) {
+                expect(IsEntityForbiddenDuringImpersonation(entityName, target)).toBe(true);
+                expect(() => ImpersonationPreRunViewHook({ EntityName: entityName }, target)).toThrow();
+                const entityObj = { EntityInfo: { Name: entityName }, IsSaved: true } as unknown as BaseEntity;
+                expect(typeof ImpersonationPreSaveHook(entityObj, target)).toBe('string');
+                expect(typeof ImpersonationPreDeleteHook(entityObj, target)).toBe('string');
+            }
+
+            // API-key deny pattern sync covers both MJ: Public Endpoints and MJ: Page Domains
+            const denyGlobs = IMPERSONATION_SENSITIVE_ENTITY_DENY_PATTERN.split(',').map((p) => p.trim());
+            const matchesAnyGlob = (name: string): boolean =>
+                denyGlobs.some((glob) => {
+                    const regex = new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i');
+                    return regex.test(name);
+                });
+            expect(matchesAnyGlob('MJ: Public Endpoints')).toBe(true);
+            expect(matchesAnyGlob('MJ: Page Domains')).toBe(true);
+        });
     });
 });

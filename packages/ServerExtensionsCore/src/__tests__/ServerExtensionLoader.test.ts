@@ -508,7 +508,9 @@ describe('ServerExtensionLoader', () => {
 
             const fakeMagicLink = {
                 CreateInvite: async () => ({ success: true, inviteId: 'inv-1' }),
+                MintAnonymousResourceInvite: async () => ({ success: true, inviteId: 'inv-embed-1' }),
                 RevokeInvite: async () => ({ success: true, inviteId: 'inv-1', status: 'Revoked' }),
+                SetInviteExpiry: async () => ({ success: true, inviteId: 'inv-1', status: 'Active' }),
                 UpdateInviteExpiry: async () => ({ success: true, inviteId: 'inv-1', status: 'Active' }),
                 VerifySessionToken: () => null,
             };

@@ -40,6 +40,7 @@ export * from './custom/QueryDiagnostics';
 export * from './custom/approvals';
 export * from './custom/MJThemeEntityExtended';
 export * from './custom/AIAgentNoteStatus';
+export * from './custom/integrationSchemaNaming';
 
 export * from './custom/ResourcePermissions/ResourcePermissionEngine';
 export * from './custom/ResourcePermissions/MJResourcePermissionEntityExtended';
@@ -104,6 +105,7 @@ import { LoadArtifactPermissionDelegates } from './custom/ArtifactPermissionDele
 import { LoadDocumentLiveBlocks } from './custom/DocumentLiveBlockEngine';
 import { LoadSpreadsheetEngine } from './custom/SpreadsheetEngine';
 import { LoadGraphEdgeProviders } from './graph';
+import { LoadBrandKitThemeSync } from './engines/BrandKitEngine';
 LoadPermissionProviders();
 LoadPermissionEntityExtensions();
 LoadAuthorizationCheckOperation();
@@ -111,3 +113,4 @@ LoadArtifactPermissionDelegates();
 LoadDocumentLiveBlocks();
 LoadSpreadsheetEngine();
 LoadGraphEdgeProviders();
+LoadBrandKitThemeSync();
