@@ -53,6 +53,29 @@ describe('MJ #6995 bake-off scoring utilities', () => {
         assert.equal(summary['defuddle-sync-linkedom'].successCount, 1);
     });
 
+    it('computes partial boilerplate rejection and harmonic-mean F1 when one boilerplate phrase leaks', () => {
+        const pageSpec = {
+            id: 'sample-partial',
+            mustKeepPhrases: ['core body paragraph', 'second key fact'],
+            boilerplatePhrases: ['Accept all cookies', 'Related articles'],
+        };
+        const partial = scoreExtractionResult(
+            {
+                extractorId: 'partial-test',
+                success: true,
+                text: 'Core body paragraph with second key fact. Related articles',
+                elapsedMs: 10,
+                domParseMs: 1,
+            },
+            pageSpec,
+            null
+        );
+        assert.equal(partial.mustKeepRecall, 1);
+        assert.equal(partial.boilerplateRejectionRate, 0.5);
+        // Harmonic mean of 1.0 and 0.5 is 2 * 1.0 * 0.5 / 1.5 = 0.6667 (not arithmetic mean 0.75)
+        assert.equal(partial.f1Score, 0.6667);
+    });
+
     it('does not reward failed or empty extractions with boilerplate rejection credit', () => {
         const pageSpec = {
             id: 'sample-fail',

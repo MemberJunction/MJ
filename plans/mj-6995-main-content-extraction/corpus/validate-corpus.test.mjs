@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const harnessRequire = createRequire(new URL('../harness/package.json', import.meta.url));
@@ -88,7 +88,12 @@ function loadCorpus() {
 }
 
 describe('MJ #6995 main content extraction corpus validation', () => {
-    const { manifest, parsedPages } = loadCorpus();
+    let manifest;
+    let parsedPages;
+
+    before(() => {
+        ({ manifest, parsedPages } = loadCorpus());
+    });
 
     it('corpus size and category coverage: 50-100 distinct pages across all 5 categories with non-empty snapshots', () => {
         const count = manifest.pages.length;
