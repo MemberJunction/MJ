@@ -6,9 +6,9 @@ port: 7880                  # HTTP + WebSocket signaling — this is the port in
 
 rtc:
   tcp_port: 7881            # WebRTC media over TCP — the reliable fallback on Docker / macOS
-  port_range_start: 7882    # WebRTC media over UDP (single port, so it's trivial to map in compose)
-  port_range_end: 7882
-  use_external_ip: false    # advertise the local IP; on a dev box media falls back to TCP if UDP can't traverse
+  udp_port: 7882            # Single-port UDP mux — allows unlimited concurrent PeerConnections (incl. publisher+subscriber PCs) over one mapped port
+  use_external_ip: false    # advertise node_ip instead of STUN external IP
+  node_ip: 127.0.0.1        # Required on Docker Desktop (macOS/Windows) so host @livekit/rtc-node connects via mapped localhost ports instead of an unreachable 172.x container IP
 
 redis:
   # Required for distributed room state, multi-node coordination, and LiveKit Egress dispatch.
