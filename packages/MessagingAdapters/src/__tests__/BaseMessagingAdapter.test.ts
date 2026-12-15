@@ -255,10 +255,11 @@ class TestAdapter extends BaseMessagingAdapter {
     public async testResolveAgent(
         msg: IncomingMessage,
         threadHistory: IncomingMessage[] = [],
-        user?: UserInfo
+        user?: UserInfo,
+        rememberedAgentId?: string
     ): Promise<ResolveAgentResult> {
         // Use specified user or fallbackContextUser for testing; Initialize() must be called first
-        return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory);
+        return this.resolveAgent(msg, user ?? this.fallbackContextUser!, threadHistory, rememberedAgentId);
     }
 
     public testBuildConversationMessages(history: IncomingMessage[], current: IncomingMessage) {
@@ -2269,7 +2270,7 @@ describe('BaseMessagingAdapter', () => {
             expect(JSON.stringify(available)).not.toContain('Secret Agent');
         });
 
-        it("applies the replying user's permissions to thread affinity", async () => {
+        it("checks the replying user's access to the agent that answered last in the thread", async () => {
             const catalog = [
                 { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
                 { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
@@ -2297,23 +2298,162 @@ describe('BaseMessagingAdapter', () => {
                 }),
             ];
 
-            // Bob (admin) continues the thread with Finance Agent via thread affinity
+            // Bob (admin) continues the thread with Finance Agent, the agent that answered last
             const bobReply = await secAdapter.testResolveAgent(
                 createMessage({ ThreadID: 't1', Text: 'break down by region', MentionedAgentNames: [] }),
                 threadHistory,
-                bob
+                bob,
+                'finance-id'
             );
             expect(bobReply.agent?.Name).toBe('Finance Agent');
 
-            // Alice (cannot view/run Finance Agent) replying in the same thread gets the default
-            // agent, and no note names Finance Agent.
+            // Alice (cannot view/run Finance Agent) replying in the same thread gets a refusal that
+            // does not name the agent.
             const aliceReply = await secAdapter.testResolveAgent(
                 createMessage({ ThreadID: 't1', Text: 'show me too', MentionedAgentNames: [] }),
                 threadHistory,
-                alice
+                alice,
+                'finance-id'
             );
-            expect(aliceReply.agent?.Name).toBe('Default Agent');
-            expect(aliceReply.multiAgentNote ?? '').not.toContain('Finance Agent');
+            expect(aliceReply.agent).toBeNull();
+            expect(aliceReply.refusalMessage).toContain("don't have permission");
+            expect(aliceReply.refusalMessage).not.toContain('Finance Agent');
+        });
+
+        it('HandleMessage refuses a Slack-style thread reply when the replier cannot use the agent that answered the thread', async () => {
+            const catalog = [
+                { ID: 'default-id', Name: 'Default Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+                { ID: 'finance-id', Name: 'Finance Agent', Status: 'Active', InvocationMode: 'Top-Level', ParentID: null },
+            ];
+            const perms = [
+                { AgentID: 'finance-id', RoleID: 'role-admin', CanView: true, CanRun: true, CanEdit: false, CanDelete: false },
+            ];
+            seedCatalog(catalog, perms);
+
+            const { AgentRunner } = await import('@memberjunction/ai-agents');
+            const executedAgents: string[] = [];
+            vi.mocked(AgentRunner).mockImplementation(() => ({
+                RunAgentInConversation: vi.fn().mockImplementation(async (params: { agent: { Name: string } }) => {
+                    executedAgents.push(params.agent.Name);
+                    return {
+                        agentResult: {
+                            success: true,
+                            payload: {},
+                            agentRun: { Message: `Reply from ${params.agent.Name}`, Steps: [] },
+                        },
+                        conversationId: 'slack-convo-1',
+                        userMessageDetailId: 'u-1',
+                        agentResponseDetailId: 'a-1',
+                        artifactInfo: undefined,
+                    };
+                }),
+                FollowHandoffs: vi.fn().mockResolvedValue([]),
+            }) as ReturnType<typeof vi.fn>);
+
+            const secAdapter = new TestAdapter(defaultSettings);
+            await secAdapter.Initialize();
+
+            // Turn 1: Bob (admin) starts a Slack thread with @Finance Agent; Finance Agent answers it
+            secAdapter.MockThreadHistory = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-finance',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'bob-platform-id',
+                SenderEmail: bob.Email,
+                Text: '@Finance Agent pull Q4 numbers',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent']);
+
+            // Turn 2: Alice (cannot view or run Finance Agent) replies in that thread, with Slack
+            // thread history available.
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-finance',
+                    ChannelID: 'C1',
+                    SenderID: 'bob-platform-id',
+                    SenderEmail: bob.Email,
+                    Text: '@Finance Agent pull Q4 numbers',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-finance-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Finance Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-finance-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-finance',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'show me too',
+                MentionedAgentNames: [],
+            }));
+
+            // Alice gets a refusal that does not name the agent, and no agent runs for her
+            expect(executedAgents).toEqual(['Finance Agent']);
+            expect(secAdapter.FinalMessages).toHaveLength(1);
+            expect(secAdapter.FinalMessages[0].PlainText).toContain("don't have permission");
+            expect(secAdapter.FinalMessages[0].PlainText).not.toContain('Finance Agent');
+
+            // Alice starts a separate thread mentioning @Finance Agent; Default Agent answers it.
+            secAdapter.MockThreadHistory = [];
+            secAdapter.FinalMessages = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-default',
+                ChannelID: 'C1',
+                ThreadID: null,
+                IsBotMention: true,
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: '@Finance Agent hello',
+                MentionedAgentNames: ['Finance Agent'],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent']);
+
+            // Alice replies in that thread; Default Agent answered last, so it answers again.
+            secAdapter.MockThreadHistory = [
+                createMessage({
+                    MessageID: 't-default',
+                    ChannelID: 'C1',
+                    SenderID: 'alice-platform-id',
+                    SenderEmail: alice.Email,
+                    Text: '@Finance Agent hello',
+                    MentionedAgentNames: ['Finance Agent'],
+                }),
+                createMessage({
+                    MessageID: 't-default-bot',
+                    ChannelID: 'C1',
+                    SenderID: 'BOT123',
+                    Text: 'Reply from Default Agent',
+                }),
+            ];
+            secAdapter.FinalMessages = [];
+            secAdapter.FinalUpdates = [];
+            await secAdapter.HandleMessage(createMessage({
+                MessageID: 't-default-reply',
+                ChannelID: 'C1',
+                ThreadID: 't-default',
+                SenderID: 'alice-platform-id',
+                SenderEmail: alice.Email,
+                Text: 'follow up',
+                MentionedAgentNames: [],
+            }));
+            expect(executedAgents).toEqual(['Finance Agent', 'Default Agent', 'Default Agent']);
+            const secondThreadOutputs = [
+                ...secAdapter.FinalMessages.map(m => m.PlainText),
+                ...secAdapter.FinalUpdates.map(u => u.response.PlainText),
+            ];
+            expect(secondThreadOutputs).toHaveLength(1);
+            expect(secondThreadOutputs[0]).not.toContain("don't have permission");
+            expect(secondThreadOutputs[0]).not.toContain('Finance Agent');
         });
 
         it('refuses when user lacks CanRun on the default agent itself', async () => {
