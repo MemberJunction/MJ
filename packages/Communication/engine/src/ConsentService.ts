@@ -30,6 +30,9 @@ const DEFAULT_BRIDGE_EVAL_CONCURRENCY = 10; // bounds concurrent external bridge
 /** Default per-bridge evaluation timeout in milliseconds so a hung consent bridge cannot stall sends. */
 export const DEFAULT_BRIDGE_EVAL_TIMEOUT_MS = 5_000; // 5s fail-closed fallback timeout per EvaluateExternalConsent call when TimeoutMs is unset
 
+/** Default per-bridge notification timeout in milliseconds so a hung consent bridge cannot stall consent writers. */
+export const DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS = 5_000; // 5s fallback timeout per OnConsentChanged call when timeoutMs is unset
+
 /** Input parameters for {@link InitiateDoubleOptIn}. */
 export interface InitiateDoubleOptInParams {
   /** Principal record requesting double opt-in. */
@@ -369,23 +372,31 @@ export async function EvaluateConsentBridgesBatch(
 }
 
 /**
- * Fans out a consent change event to all applicable ClassFactory-registered consent bridges,
- * strictly skipping the bridge whose `BridgeKey` matches `event.OriginBridgeKey` to prevent echo loops.
- * Any error thrown by `AppliesToEntity` or `OnConsentChanged` is recorded in `Errors`.
+ * Fans out a consent change event concurrently to all applicable ClassFactory-registered consent
+ * bridges, strictly skipping the bridge whose `BridgeKey` matches `event.OriginBridgeKey` to
+ * prevent echo loops. Each `OnConsentChanged` call is guarded by a per-bridge timeout (`timeoutMs`);
+ * any error or timeout is logged and recorded in `Errors` without blocking sibling bridges.
  */
 export async function NotifyConsentBridges(
   event: ConsentChangeEvent,
   contextUser: UserInfo,
   provider?: IMetadataProvider,
+  timeoutMs: number = DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS,
+  discoveryCache?: ConsentBridgeDiscoveryCache,
 ): Promise<ConsentBridgeNotificationResult> {
   const entityName = event.EntityName ?? resolveEntityName(event.Principal.EntityID, provider);
-  const instantiated = instantiateAllConsentBridgesSafe();
-  const discovery = filterBridgesForEntitySafe(
-    instantiated.Bridges,
-    event.Principal.EntityID,
-    entityName,
-    instantiated.Errors,
-  );
+  let discovery: ConsentBridgeDiscoveryResult;
+  if (discoveryCache) {
+    discovery = discoveryCache.GetForEntity(event.Principal.EntityID, entityName);
+  } else {
+    const instantiated = instantiateAllConsentBridgesSafe();
+    discovery = filterBridgesForEntitySafe(
+      instantiated.Bridges,
+      event.Principal.EntityID,
+      entityName,
+      instantiated.Errors,
+    );
+  }
   const originKey = event.OriginBridgeKey?.trim().toLowerCase();
   const notified: string[] = [];
   const errors: Array<{ BridgeKey: string; Message: string }> = [];
@@ -404,23 +415,120 @@ export async function NotifyConsentBridges(
     EntityName: entityName,
   };
 
+  const targetBridges: BaseCommunicationConsentBridge[] = [];
   for (const bridge of discovery.Bridges) {
     if (originKey && bridge.BridgeKey.trim().toLowerCase() === originKey) {
       skippedOrigin = bridge.BridgeKey;
       continue;
     }
-    try {
-      await bridge.OnConsentChanged(enrichedEvent, contextUser);
-      notified.push(bridge.BridgeKey);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      LogError(`ConsentBridge '${bridge.BridgeKey}' OnConsentChanged failed: ${msg}`);
-      errors.push({ BridgeKey: bridge.BridgeKey, Message: msg });
+    targetBridges.push(bridge);
+  }
+
+  const outcomes = await Promise.all(
+    targetBridges.map(async (bridge): Promise<{ BridgeKey: string; Error?: string }> => {
+      try {
+        await notifyBridgeWithTimeout(bridge, enrichedEvent, contextUser, timeoutMs);
+        return { BridgeKey: bridge.BridgeKey };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        LogError(`ConsentBridge '${bridge.BridgeKey}' OnConsentChanged failed: ${msg}`);
+        return { BridgeKey: bridge.BridgeKey, Error: msg };
+      }
+    }),
+  );
+
+  for (const outcome of outcomes) {
+    if (outcome.Error !== undefined) {
+      errors.push({ BridgeKey: outcome.BridgeKey, Message: outcome.Error });
+    } else {
+      notified.push(outcome.BridgeKey);
     }
   }
 
   return {
     NotifiedBridgeKeys: notified,
+    SkippedOriginBridgeKey: skippedOrigin,
+    Errors: errors,
+  };
+}
+
+/**
+ * Fans out a batch of consent change events across all applicable ClassFactory-registered consent
+ * bridges. Discovers bridges once via {@link ConsentBridgeDiscoveryCache}, batches events per
+ * bridge so distinct bridges run concurrently while each bridge receives its events in order,
+ * enforces `OriginBridgeKey` loop prevention, and guards every `OnConsentChanged` call with a
+ * per-bridge timeout (`timeoutMs`).
+ */
+export async function NotifyConsentBridgesBatch(
+  events: ReadonlyArray<ConsentChangeEvent>,
+  contextUser: UserInfo,
+  provider?: IMetadataProvider,
+  timeoutMs: number = DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS,
+): Promise<ConsentBridgeNotificationResult> {
+  if (events.length === 0) {
+    return { NotifiedBridgeKeys: [], Errors: [] };
+  }
+
+  const discoveryCache = new ConsentBridgeDiscoveryCache();
+  const perBridge = new Map<
+    string,
+    { Bridge: BaseCommunicationConsentBridge; Events: ConsentChangeEvent[] }
+  >();
+  const errors: Array<{ BridgeKey: string; Message: string }> = [];
+  const recordedDiscoveryErrors = new Set<string>();
+  let skippedOrigin: string | undefined;
+
+  for (const event of events) {
+    const entityName = event.EntityName ?? resolveEntityName(event.Principal.EntityID, provider);
+    const discovery = discoveryCache.GetForEntity(event.Principal.EntityID, entityName);
+    const originKey = event.OriginBridgeKey?.trim().toLowerCase();
+
+    for (const err of discovery.Errors) {
+      if (originKey && err.BridgeKey.trim().toLowerCase() === originKey) {
+        skippedOrigin = err.BridgeKey;
+        continue;
+      }
+      const errDedupKey = `${err.BridgeKey.toLowerCase()}::${err.Message}`;
+      if (!recordedDiscoveryErrors.has(errDedupKey)) {
+        recordedDiscoveryErrors.add(errDedupKey);
+        errors.push(err);
+      }
+    }
+
+    const enrichedEvent: ConsentChangeEvent = { ...event, EntityName: entityName };
+    for (const bridge of discovery.Bridges) {
+      if (originKey && bridge.BridgeKey.trim().toLowerCase() === originKey) {
+        skippedOrigin = bridge.BridgeKey;
+        continue;
+      }
+      const key = bridge.BridgeKey.trim().toLowerCase();
+      let entry = perBridge.get(key);
+      if (!entry) {
+        entry = { Bridge: bridge, Events: [] };
+        perBridge.set(key, entry);
+      }
+      entry.Events.push(enrichedEvent);
+    }
+  }
+
+  const notifiedSet = new Set<string>();
+  await Promise.all(
+    Array.from(perBridge.values()).map(async ({ Bridge, Events }) => {
+      for (const ev of Events) {
+        try {
+          await notifyBridgeWithTimeout(Bridge, ev, contextUser, timeoutMs);
+          notifiedSet.add(Bridge.BridgeKey);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          LogError(`ConsentBridge '${Bridge.BridgeKey}' OnConsentChanged failed: ${msg}`);
+          errors.push({ BridgeKey: Bridge.BridgeKey, Message: msg });
+        }
+      }
+    }),
+  );
+
+  return {
+    NotifiedBridgeKeys: Array.from(notifiedSet),
     SkippedOriginBridgeKey: skippedOrigin,
     Errors: errors,
   };
@@ -809,10 +917,8 @@ export async function BulkImportConsent(
     }
   }
 
-  if (notifyBridges) {
-    for (const event of finalEvents.values()) {
-      await NotifyConsentBridges(event, contextUser, md);
-    }
+  if (notifyBridges && finalEvents.size > 0) {
+    await NotifyConsentBridgesBatch(Array.from(finalEvents.values()), contextUser, md);
   }
 
   return {
@@ -998,6 +1104,35 @@ export async function SyncExternalConsent(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+async function notifyBridgeWithTimeout(
+  bridge: BaseCommunicationConsentBridge,
+  event: ConsentChangeEvent,
+  contextUser: UserInfo,
+  timeoutMs: number,
+): Promise<void> {
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_BRIDGE_NOTIFY_TIMEOUT_MS;
+  let timerHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timerHandle = setTimeout(() => {
+      reject(new Error(`timed out after ${effectiveTimeoutMs}ms`));
+    }, effectiveTimeoutMs);
+    if (typeof timerHandle.unref === 'function') {
+      timerHandle.unref();
+    }
+  });
+  try {
+    await Promise.race([
+      bridge.OnConsentChanged(event, contextUser),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timerHandle !== undefined) {
+      clearTimeout(timerHandle);
+    }
+  }
+}
 
 async function evaluateBridgeWithTimeout(
   bridge: BaseCommunicationConsentBridge,

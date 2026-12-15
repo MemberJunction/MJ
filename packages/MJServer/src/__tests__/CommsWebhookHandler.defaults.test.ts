@@ -59,6 +59,7 @@ const state = vi.hoisted(() => ({
   publishImpl: undefined as ((requests: object[]) => Promise<object[]>) | undefined,
   bridgeEnabled: false,
   bridgeEvents: [] as ConsentChangeEvent[],
+  bridgeDelayMs: 0,
 }));
 
 @RegisterClass(BaseCommunicationConsentBridge, 'comms-webhook-defaults-test-bridge')
@@ -76,6 +77,12 @@ class CommsWebhookDefaultsTestBridge extends BaseCommunicationConsentBridge {
   }
 
   public async OnConsentChanged(event: ConsentChangeEvent, _contextUser: UserInfo): Promise<void> {
+    if (state.bridgeDelayMs > 0) {
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, state.bridgeDelayMs);
+        if (typeof t.unref === 'function') t.unref();
+      });
+    }
     state.bridgeEvents.push(event);
   }
 }
@@ -468,6 +475,7 @@ beforeEach(() => {
   state.publishImpl = undefined;
   state.bridgeEnabled = false;
   state.bridgeEvents = [];
+  state.bridgeDelayMs = 0;
 });
 
 afterEach(() => {
@@ -1796,7 +1804,7 @@ describe('POST /preferences/:token with the default save', () => {
 
         expect(status).toBe(200);
         expect(result.Success).toBe(true);
-        expect(state.bridgeEvents).toHaveLength(1);
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1));
         expect(state.bridgeEvents[0]).toMatchObject({
           Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
           PreferenceID: 'pref-news',
@@ -1831,6 +1839,7 @@ describe('POST /preferences/:token with the default save', () => {
         expect(result.Success).toBe(true);
         expect(result.UnsubscribedAll).toBe(true);
 
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(3));
         const globalEvent = state.bridgeEvents.find((e) => e.PreferenceID === null);
         expect(globalEvent).toBeDefined();
         expect(globalEvent).toMatchObject({
@@ -1848,6 +1857,27 @@ describe('POST /preferences/:token with the default save', () => {
           .sort();
         expect(topicIds).toEqual(['pref-news', 'pref-offers']);
         expect(state.bridgeEvents.every((e) => e.State === 'Opted Out' && e.Source === 'Preference Center')).toBe(true);
+      });
+    });
+
+    it('returns the HTTP response immediately without waiting for slow consent bridge notifications', async () => {
+      state.bridgeEnabled = true;
+      state.bridgeDelayMs = 350;
+
+      await withDefaults(async (baseUrl) => {
+        const start = Date.now();
+        const { status, result } = await save(baseUrl, {
+          Preferences: [choice('pref-news', 'Opted Out')],
+        });
+        const elapsedMs = Date.now() - start;
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        // Response returns before the 350ms bridge delay completes
+        expect(elapsedMs).toBeLessThan(250);
+        // Post-response notification still completes in the background
+        await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1), { timeout: 2_000 });
+        expect(state.bridgeEvents[0].PreferenceID).toBe('pref-news');
       });
     });
   });
@@ -2044,7 +2074,7 @@ describe('POST /confirm/:token with the default confirmation', () => {
 
       expect(status).toBe(200);
       expect(result.Confirmed).toBe(true);
-      expect(state.bridgeEvents).toHaveLength(1);
+      await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1));
       expect(state.bridgeEvents[0]).toMatchObject({
         Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
         PreferenceID: 'pref-news',
@@ -2074,6 +2104,25 @@ describe('POST /confirm/:token with the default confirmation', () => {
       const { status } = await confirm(baseUrl);
       expect(status).toBe(500);
       expect(state.bridgeEvents).toHaveLength(0);
+    });
+  });
+
+  it('returns POST /confirm/:token immediately without waiting for slow consent bridge notifications', async () => {
+    state.bridgeEnabled = true;
+    state.bridgeDelayMs = 350;
+    const pref = pending();
+    pref.CommunicationSenderID = 'sender-1';
+
+    await withDefaults(async (baseUrl) => {
+      const start = Date.now();
+      const { status, result } = await confirm(baseUrl);
+      const elapsedMs = Date.now() - start;
+
+      expect(status).toBe(200);
+      expect(result.Confirmed).toBe(true);
+      expect(elapsedMs).toBeLessThan(250);
+      await vi.waitFor(() => expect(state.bridgeEvents).toHaveLength(1), { timeout: 2_000 });
+      expect(state.bridgeEvents[0].State).toBe('Opted In');
     });
   });
 

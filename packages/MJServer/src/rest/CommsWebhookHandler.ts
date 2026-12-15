@@ -29,7 +29,7 @@ import { IEntityDataProvider, IMetadataProvider, LogError, RunInEntityTransactio
 import { CommunicationEngineBase, type ConsentChangeEvent } from '@memberjunction/communication-types';
 import {
     ComputeTrackingSignature,
-    NotifyConsentBridges,
+    NotifyConsentBridgesBatch,
     VerifyOpenPixelSignature,
     VerifyTrackingSignature,
 } from '@memberjunction/communication-engine';
@@ -287,8 +287,12 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
     const getHmacSecret = resolveSecretAccessor(options.HmacSecret);
     const nowSeconds = options.NowSeconds ?? (() => Math.floor(Date.now() / 1000));
     const resolvePrefData = options.ResolvePreferenceCenterData ?? defaultResolvePreferenceCenterData;
-    const savePrefChoices = options.SavePreferenceCenterChoices ?? defaultSavePreferenceCenterChoices;
-    const confirmOptIn = options.ConfirmDoubleOptIn ?? defaultConfirmDoubleOptIn;
+    const savePrefChoices: SavePreferenceChoicesFn = options.SavePreferenceCenterChoices
+        ? (input) => options.SavePreferenceCenterChoices!(input)
+        : (input, onPostResponse) => defaultSavePreferenceCenterChoices(input, undefined, onPostResponse);
+    const confirmOptIn: ConfirmOptInFn = options.ConfirmDoubleOptIn
+        ? (input) => options.ConfirmDoubleOptIn!(input)
+        : (input, onPostResponse) => defaultConfirmDoubleOptIn(input, undefined, onPostResponse);
     const resolveUnsubRedirect = options.ResolveUnsubscribeRedirect ?? defaultResolveUnsubscribeRedirect;
     const elementSrc = options.PreferenceElementSrc ?? process.env.MJ_COMMS_PREFERENCE_ELEMENT_SRC;
     const generateNonce = options.GenerateNonce ?? (() => crypto.randomBytes(16).toString('base64'));
@@ -909,10 +913,39 @@ async function handleGetPreferences(
     );
 }
 
+type PostResponseScheduler = (task: () => Promise<void>) => void;
+type SavePreferenceChoicesFn = (
+    input: SavePreferenceChoicesInput,
+    onPostResponse?: PostResponseScheduler,
+) => Promise<SavePreferenceChoicesResult>;
+type ConfirmOptInFn = (
+    input: ConfirmOptInInput,
+    onPostResponse?: PostResponseScheduler,
+) => Promise<ConfirmOptInResult>;
+
+function schedulePostResponseTasks(
+    res: express.Response,
+    tasks: ReadonlyArray<() => Promise<void>>,
+): void {
+    if (tasks.length === 0) return;
+    const run = (): void => {
+        for (const task of tasks) {
+            void task().catch((ex) => {
+                LogError(`[CommsWebhook] Post-response task failed: ${ex instanceof Error ? ex.message : String(ex)}`);
+            });
+        }
+    };
+    if (res.writableFinished) {
+        setImmediate(run);
+    } else {
+        res.once('finish', run);
+    }
+}
+
 async function handlePostPreferences(
     req: express.Request,
     res: express.Response,
-    savePrefChoices: (input: SavePreferenceChoicesInput) => Promise<SavePreferenceChoicesResult>,
+    savePrefChoices: SavePreferenceChoicesFn,
 ): Promise<void> {
     const token = extractRouteToken(req);
     if (!token) {
@@ -938,19 +971,26 @@ async function handlePostPreferences(
         return;
     }
 
+    const postResponseTasks: Array<() => Promise<void>> = [];
     try {
-        const result = await savePrefChoices({
-            Token: token,
-            UnsubscribeAll: unsubscribeAll,
-            Preferences: prefs,
-            IPAddress: req.ip,
-            UserAgent: req.get('user-agent'),
-        });
+        const result = await savePrefChoices(
+            {
+                Token: token,
+                UnsubscribeAll: unsubscribeAll,
+                Preferences: prefs,
+                IPAddress: req.ip,
+                UserAgent: req.get('user-agent'),
+            },
+            (task) => {
+                postResponseTasks.push(task);
+            },
+        );
         if (!result.Found) {
             res.status(404).json({ error: 'Preference token not found' });
             return;
         }
         res.setHeader('Cache-Control', 'no-store');
+        schedulePostResponseTasks(res, postResponseTasks);
         res.status(result.Success ? 200 : 400).json(result);
     } catch (ex) {
         LogError(`[CommsWebhook] Failed to save preference choices: ${ex instanceof Error ? ex.message : String(ex)}`);
@@ -987,7 +1027,7 @@ function handleGetConfirm(
 async function handlePostConfirm(
     req: express.Request,
     res: express.Response,
-    confirmOptIn: (input: ConfirmOptInInput) => Promise<ConfirmOptInResult>,
+    confirmOptIn: ConfirmOptInFn,
     generateNonce: () => string,
 ): Promise<void> {
     res.setHeader('Cache-Control', 'no-store');
@@ -1003,12 +1043,18 @@ async function handlePostConfirm(
         return;
     }
 
+    const postResponseTasks: Array<() => Promise<void>> = [];
     try {
-        const result = await confirmOptIn({
-            Token: token,
-            IPAddress: req.ip,
-            UserAgent: req.get('user-agent'),
-        });
+        const result = await confirmOptIn(
+            {
+                Token: token,
+                IPAddress: req.ip,
+                UserAgent: req.get('user-agent'),
+            },
+            (task) => {
+                postResponseTasks.push(task);
+            },
+        );
         if (!result.Found) {
             if (prefersJson(req)) {
                 res.status(404).json({ error: 'Confirmation token not found' });
@@ -1051,6 +1097,7 @@ async function handlePostConfirm(
             }
             return;
         }
+        schedulePostResponseTasks(res, postResponseTasks);
         if (prefersJson(req)) {
             res.status(200).json(result);
             return;
@@ -1399,6 +1446,7 @@ class PreferenceSaveRefusedError extends Error {}
 async function defaultSavePreferenceCenterChoices(
     input: SavePreferenceChoicesInput,
     provider?: IMetadataProvider,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<SavePreferenceChoicesResult> {
     const systemUser = getSystemUser();
     if (!systemUser) {
@@ -1454,8 +1502,13 @@ async function defaultSavePreferenceCenterChoices(
         throw ex;
     }
 
-    for (const event of bridgeEvents) {
-        await safeNotifyConsentBridges(event, systemUser, md);
+    if (bridgeEvents.length > 0) {
+        const notifyTask = () => safeNotifyConsentBridgesBatch(bridgeEvents, systemUser, md);
+        if (onPostResponse) {
+            onPostResponse(notifyTask);
+        } else {
+            await notifyTask();
+        }
     }
 
     const updated = await defaultResolvePreferenceCenterData(input.Token, md);
@@ -1618,6 +1671,7 @@ async function saveTopicChoices(ctx: PreferenceSaveContext): Promise<void> {
 async function defaultConfirmDoubleOptIn(
     input: ConfirmOptInInput,
     provider?: IMetadataProvider,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<ConfirmOptInResult> {
     const systemUser = getSystemUser();
     if (!systemUser) {
@@ -1653,7 +1707,7 @@ async function defaultConfirmDoubleOptIn(
     if (IsConfirmationExpired(pref.ConsentAt, new Date())) {
         return { Found: true, Confirmed: false, Expired: true, State: pref.State, ErrorMessage: 'This confirmation link has expired' };
     }
-    return confirmPendingPreference(pref, input, md, systemUser);
+    return confirmPendingPreference(pref, input, md, systemUser, onPostResponse);
 }
 
 /** Whether a pending opt-in recorded at `consentAt` is too old to confirm at `now`. */
@@ -1668,6 +1722,7 @@ async function confirmPendingPreference(
     input: ConfirmOptInInput,
     md: IMetadataProvider,
     systemUser: UserInfo,
+    onPostResponse?: PostResponseScheduler,
 ): Promise<ConfirmOptInResult> {
     const prevValue = JSON.stringify({ State: pref.State, ConfirmedAt: pref.ConfirmedAt });
     const now = new Date();
@@ -1696,38 +1751,41 @@ async function confirmPendingPreference(
         // the caller sees of it.
         return { Found: true, Confirmed: false, ErrorMessage: ex instanceof Error ? ex.message : String(ex) };
     }
-    await safeNotifyConsentBridges(
-        {
-            Principal: { EntityID: pref.EntityID, RecordID: pref.RecordID },
-            PreferenceID: pref.CommunicationPreferenceID,
-            SenderID: pref.CommunicationSenderID ?? null,
-            State: 'Opted In',
-            OptInMethod: 'Double',
-            ConsentAt: now,
-            Source: 'Preference Center',
-            CommunicationLogID: pref.CommunicationLogID ?? null,
-            IPAddress: input.IPAddress ?? null,
-            UserAgent: input.UserAgent ?? null,
-        },
-        systemUser,
-        md,
-    );
+    const confirmEvent: ConsentChangeEvent = {
+        Principal: { EntityID: pref.EntityID, RecordID: pref.RecordID },
+        PreferenceID: pref.CommunicationPreferenceID,
+        SenderID: pref.CommunicationSenderID ?? null,
+        State: 'Opted In',
+        OptInMethod: 'Double',
+        ConsentAt: now,
+        Source: 'Preference Center',
+        CommunicationLogID: pref.CommunicationLogID ?? null,
+        IPAddress: input.IPAddress ?? null,
+        UserAgent: input.UserAgent ?? null,
+    };
+    const notifyTask = () => safeNotifyConsentBridgesBatch([confirmEvent], systemUser, md);
+    if (onPostResponse) {
+        onPostResponse(notifyTask);
+    } else {
+        await notifyTask();
+    }
     return { Found: true, Confirmed: true, State: 'Opted In', ConfirmedAt: now.toISOString() };
 }
 
 /**
- * Notifies ClassFactory-registered consent bridges after a committed preference or confirmation write.
- * Bridge notification errors are logged and never fail an already-committed HTTP consent response.
+ * Notifies ClassFactory-registered consent bridges in a single batched pass after a committed
+ * preference or confirmation write. Runs after the HTTP response finishes so slow or hung bridges
+ * never stall public consent routes; bridge errors are logged and never propagate.
  */
-async function safeNotifyConsentBridges(
-    event: ConsentChangeEvent,
+async function safeNotifyConsentBridgesBatch(
+    events: ReadonlyArray<ConsentChangeEvent>,
     systemUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<void> {
     try {
-        await NotifyConsentBridges(event, systemUser, provider);
+        await NotifyConsentBridgesBatch(events, systemUser, provider);
     } catch (ex) {
-        LogError(`[CommsWebhook] NotifyConsentBridges failed: ${ex instanceof Error ? ex.message : String(ex)}`);
+        LogError(`[CommsWebhook] NotifyConsentBridgesBatch failed: ${ex instanceof Error ? ex.message : String(ex)}`);
     }
 }
 

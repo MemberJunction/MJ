@@ -34,6 +34,7 @@ import {
   EvaluateConsentBridges,
   EvaluateConsentBridgesBatch,
   NotifyConsentBridges,
+  NotifyConsentBridgesBatch,
   RecordPublicConsent,
   SyncExternalConsent,
 } from '../ConsentService';
@@ -51,6 +52,11 @@ interface MockBridgeState {
   BridgeAInFlightEvals: number;
   BridgeAMaxConcurrentEvals: number;
   BrokenBridgeMode: 'none' | 'ctor' | 'key';
+  BridgeANotifyHangForever: boolean;
+  BridgeANotifyDelayMs: number;
+  BridgeBNotifyDelayMs: number;
+  NotifyInFlight: number;
+  MaxConcurrentNotifies: number;
 }
 
 const BRIDGE_STATE: MockBridgeState = {
@@ -65,6 +71,11 @@ const BRIDGE_STATE: MockBridgeState = {
   BridgeAInFlightEvals: 0,
   BridgeAMaxConcurrentEvals: 0,
   BrokenBridgeMode: 'none',
+  BridgeANotifyHangForever: false,
+  BridgeANotifyDelayMs: 0,
+  BridgeBNotifyDelayMs: 0,
+  NotifyInFlight: 0,
+  MaxConcurrentNotifies: 0,
 };
 
 @RegisterClass(BaseCommunicationConsentBridge, 'mock-external-bridge-a')
@@ -108,18 +119,34 @@ class MockExternalConsentBridgeA extends BaseCommunicationConsentBridge {
   }
 
   public async OnConsentChanged(event: ConsentChangeEvent, contextUser: UserInfo): Promise<void> {
-    BRIDGE_STATE.BridgeAReceivedEvents.push(event);
-    // Simulate a bridge that echoes back into MJ with a newer timestamp and its own OriginBridgeKey:
-    // loop prevention MUST stop re-notifying BridgeA while still allowing peer notification!
-    if (BRIDGE_STATE.BridgeAEchoEnabled && event.PreferenceID) {
-      await SyncExternalConsent(
-        {
-          ...event,
-          ConsentAt: new Date(event.ConsentAt.getTime() + 1_000),
-          OriginBridgeKey: this.BridgeKey,
-        },
-        contextUser,
-      );
+    BRIDGE_STATE.NotifyInFlight++;
+    if (BRIDGE_STATE.NotifyInFlight > BRIDGE_STATE.MaxConcurrentNotifies) {
+      BRIDGE_STATE.MaxConcurrentNotifies = BRIDGE_STATE.NotifyInFlight;
+    }
+    try {
+      if (BRIDGE_STATE.BridgeANotifyHangForever) {
+        await new Promise<void>(() => {
+          // Intentionally never resolves to verify NotifyConsentBridges timeout protection
+        });
+      }
+      if (BRIDGE_STATE.BridgeANotifyDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, BRIDGE_STATE.BridgeANotifyDelayMs));
+      }
+      BRIDGE_STATE.BridgeAReceivedEvents.push(event);
+      // Simulate a bridge that echoes back into MJ with a newer timestamp and its own OriginBridgeKey:
+      // loop prevention MUST stop re-notifying BridgeA while still allowing peer notification!
+      if (BRIDGE_STATE.BridgeAEchoEnabled && event.PreferenceID) {
+        await SyncExternalConsent(
+          {
+            ...event,
+            ConsentAt: new Date(event.ConsentAt.getTime() + 1_000),
+            OriginBridgeKey: this.BridgeKey,
+          },
+          contextUser,
+        );
+      }
+    } finally {
+      BRIDGE_STATE.NotifyInFlight--;
     }
   }
 }
@@ -142,7 +169,18 @@ class MockExternalConsentBridgeB extends BaseCommunicationConsentBridge {
   }
 
   public async OnConsentChanged(event: ConsentChangeEvent, _contextUser: UserInfo): Promise<void> {
-    BRIDGE_STATE.BridgeBReceivedEvents.push(event);
+    BRIDGE_STATE.NotifyInFlight++;
+    if (BRIDGE_STATE.NotifyInFlight > BRIDGE_STATE.MaxConcurrentNotifies) {
+      BRIDGE_STATE.MaxConcurrentNotifies = BRIDGE_STATE.NotifyInFlight;
+    }
+    try {
+      if (BRIDGE_STATE.BridgeBNotifyDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, BRIDGE_STATE.BridgeBNotifyDelayMs));
+      }
+      BRIDGE_STATE.BridgeBReceivedEvents.push(event);
+    } finally {
+      BRIDGE_STATE.NotifyInFlight--;
+    }
   }
 }
 
@@ -192,6 +230,11 @@ function resetBridgeState(): void {
   BRIDGE_STATE.BridgeAInFlightEvals = 0;
   BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
   BRIDGE_STATE.BrokenBridgeMode = 'none';
+  BRIDGE_STATE.BridgeANotifyHangForever = false;
+  BRIDGE_STATE.BridgeANotifyDelayMs = 0;
+  BRIDGE_STATE.BridgeBNotifyDelayMs = 0;
+  BRIDGE_STATE.NotifyInFlight = 0;
+  BRIDGE_STATE.MaxConcurrentNotifies = 0;
 }
 
 describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop prevention (REQ-2.2.5)', () => {
@@ -487,10 +530,9 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     // the nested echo-sync (OriginBridgeKey='mock-external-bridge-a') and the original webhook fan-out.
     expect(BRIDGE_STATE.BridgeAReceivedEvents).toHaveLength(1);
     expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(2);
-    expect(BRIDGE_STATE.BridgeBReceivedEvents.map((e) => e.OriginBridgeKey)).toEqual([
-      'mock-external-bridge-a',
-      undefined,
-    ]);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents.map((e) => e.OriginBridgeKey)).toEqual(
+      expect.arrayContaining(['mock-external-bridge-a', undefined]),
+    );
   });
 
   it('contains ZERO bizapps-* references anywhere in Communication base-types or engine source', () => {
@@ -810,6 +852,90 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
       expect(notifyRes.NotifiedBridgeKeys).toContain('mock-external-bridge-b');
       expect(notifyRes.Errors.some((e) => e.BridgeKey === 'mock-broken-bridge')).toBe(true);
     }
+  });
+
+  it('applies per-bridge timeouts and concurrent fan-out in NotifyConsentBridges and NotifyConsentBridgesBatch', async () => {
+    // 1. Concurrent fan-out: both bridges run in parallel rather than serially
+    BRIDGE_STATE.BridgeANotifyDelayMs = 25;
+    BRIDGE_STATE.BridgeBNotifyDelayMs = 25;
+    const concurrentRes = await NotifyConsentBridges(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-notify-conc' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('2026-12-10T00:00:00Z'),
+        Source: 'API',
+      },
+      users.CallerUser,
+    );
+    expect(concurrentRes.Errors).toHaveLength(0);
+    expect(concurrentRes.NotifiedBridgeKeys.sort()).toEqual([
+      'mock-external-bridge-a',
+      'mock-external-bridge-b',
+    ]);
+    expect(BRIDGE_STATE.MaxConcurrentNotifies).toBeGreaterThanOrEqual(2);
+
+    // 2. Per-bridge timeout: hung BridgeA times out in Errors while healthy BridgeB succeeds
+    resetBridgeState();
+    BRIDGE_STATE.BridgeANotifyHangForever = true;
+    const start = Date.now();
+    const timeoutRes = await NotifyConsentBridges(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-notify-timeout' },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        State: 'Opted Out',
+        ConsentAt: new Date('2026-12-10T00:00:00Z'),
+        Source: 'API',
+      },
+      users.CallerUser,
+      undefined,
+      40,
+    );
+    expect(Date.now() - start).toBeLessThan(1_000);
+    expect(timeoutRes.NotifiedBridgeKeys).toEqual(['mock-external-bridge-b']);
+    expect(timeoutRes.Errors).toHaveLength(1);
+    expect(timeoutRes.Errors[0].BridgeKey).toBe('mock-external-bridge-a');
+    expect(timeoutRes.Errors[0].Message).toMatch(/timed out after 40ms/i);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(1);
+
+    // 3. NotifyConsentBridgesBatch: discovers once per entity, batches multiple events per bridge,
+    //    respects per-bridge timeout, and delivers all events to healthy bridges
+    resetBridgeState();
+    BRIDGE_STATE.BridgeANotifyHangForever = true;
+    const batchStart = Date.now();
+    const batchRes = await NotifyConsentBridgesBatch(
+      [
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-batch-1' },
+          PreferenceID: null,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: new Date('2026-12-10T01:00:00Z'),
+          Source: 'Preference Center',
+        },
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'rec-batch-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: new Date('2026-12-10T01:00:01Z'),
+          Source: 'Preference Center',
+        },
+      ],
+      users.CallerUser,
+      undefined,
+      40,
+    );
+    expect(Date.now() - batchStart).toBeLessThan(1_000);
+    // AppliesToEntity ran ONCE for the shared entity across both batched events
+    expect(BRIDGE_STATE.BridgeAAppliesCallCount).toBe(1);
+    expect(batchRes.NotifiedBridgeKeys).toEqual(['mock-external-bridge-b']);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents).toHaveLength(2);
+    expect(BRIDGE_STATE.BridgeBReceivedEvents.map((e) => e.PreferenceID)).toEqual([null, IDS.Preference]);
+    expect(batchRes.Errors.length).toBe(2);
+    expect(batchRes.Errors.every((e) => e.BridgeKey === 'mock-external-bridge-a' && /timed out after 40ms/i.test(e.Message))).toBe(true);
   });
 });
 
