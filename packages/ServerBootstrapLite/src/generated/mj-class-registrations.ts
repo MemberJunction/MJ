@@ -1986,15 +1986,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     FileCompressAction,
     FinalizeDocumentAction,
     FindBestActionAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     FindBestAgentAction,
     FindCandidateActionsAction,
     FindCandidateAgentsAction,
     GammaGeneratePresentationAction,
     GenerateImageAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     GenerateIntegrationActionAction,
     GeocodeAddressAction,
     GetActiveFormForEntityAction,

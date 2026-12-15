@@ -2472,15 +2472,15 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ValidateEmailUniqueAction,
     VectorizeEntityAction,
     VoidSignatureRequestAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
     XMLParserAction,
     AutotagAndVectorizeContentAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AgentEvalDriver,
     ComputerUseAction,
     ComputerUseTestDriver,
