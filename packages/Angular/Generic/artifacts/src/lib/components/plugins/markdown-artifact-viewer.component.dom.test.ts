@@ -3,7 +3,7 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ComposerModule } from '@memberjunction/ng-composer';
 import { ConversationUtility } from '@memberjunction/ai-core-plus';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   EntityInfo,
   type IMetadataProvider,
@@ -20,7 +20,7 @@ import { MjContextMenuComponent } from '../context-menu/mj-context-menu.componen
 import { ArtifactAgentPresenceBarComponent } from '../presence/artifact-agent-presence-bar.component';
 import { ArtifactCommandPaletteComponent } from './artifact-command-palette.component';
 import { ArtifactAgentRegionIndicatorComponent } from '../presence/artifact-agent-region-indicator.component';
-import { DocumentCollaborationService } from '../../services/document-collaboration.service';
+import { DocumentCollaborationService, DocumentCollaborationSession } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
 import {
   StubArtifactEmbedFrameComponent,
@@ -331,6 +331,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     content = INITIAL_DOC_CONTENT,
     readonly = false,
     providerOverride?: IMetadataProvider | null,
+    isHistoricalVersion = false,
   ) {
     const mock = providerOverride === undefined ? createDocsMockProvider().provider : providerOverride;
     const f = renderComponentFixture(MarkdownArtifactViewerComponent, {
@@ -358,6 +359,7 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
           Content: content,
         } as Partial<MJArtifactVersionEntity> as MJArtifactVersionEntity,
         readonly,
+        IsHistoricalVersion: isHistoricalVersion,
       },
     });
     await f.whenStable();
@@ -365,6 +367,92 @@ describe('MarkdownArtifactViewerComponent (DOM)', () => {
     f.detectChanges();
     return f;
   }
+
+  it('checks permissions for a historical version without joining the live room, even when the endpoint changes', async () => {
+    const service = DocumentCollaborationService.prototype;
+    const create = vi.spyOn(service, 'CreateSession');
+    const permissions = vi.spyOn(service, 'ResolvePermissionsFromServer');
+    vi.spyOn(service, 'HasCollaborationBackend').mockReturnValue(true);
+    const connect = vi.spyOn(DocumentCollaborationSession.prototype, 'Connect').mockResolvedValue();
+    const f = await renderDocsViewer('Original text', true, undefined, true);
+    const comp = f.componentInstance;
+    f.componentRef.setInput('CollaborationWsUrl', 'wss://example.invalid');
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledOnce();
+    expect(comp.HasEditPermission).toBe(true);
+    expect(comp.CanUserEdit).toBe(false);
+    expect(create).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+    expect(comp.CollaborationSession).toBeNull();
+
+    // A read-only viewer of the current version still receives live changes.
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.detectChanges();
+    expect(create).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledOnce();
+    expect(comp.CanUserEdit).toBe(false);
+  });
+
+  it('disconnects a reused Markdown viewer for history and rejoins only on returning to the latest version', async () => {
+    const create = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const f = await renderDocsViewer('Original text', true, undefined, true);
+    const comp = f.componentInstance;
+    const root: HTMLElement = f.nativeElement;
+    const original = comp.artifactVersion;
+    const latest = { ID: 'ver-doc-2', ArtifactID: original.ArtifactID, VersionNumber: 2, Content: 'Latest text' };
+    const showLatest = async () => {
+      f.componentRef.setInput('IsHistoricalVersion', false);
+      f.componentRef.setInput('artifactVersion', latest);
+      f.componentRef.setInput('readonly', false);
+      f.detectChanges();
+      await vi.waitFor(() => expect(comp.CanUserEdit).toBe(true));
+    };
+    await showLatest();
+    const live = comp.CollaborationSession;
+    assert.isNotNull(live);
+    const destroy = vi.spyOn(live, 'Destroy');
+    comp.CreateOrUpdatePendingSuggestion(comp.DocumentSegments[0].SegmentID, 'Latest text', 'Revised text', 'Review');
+    expect(comp.PendingSuggestionsCount).toBe(1);
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', original);
+    f.componentRef.setInput('readonly', true);
+    f.detectChanges();
+    await f.whenStable();
+    expect(destroy).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+    expect(comp.CollaborationSession).toBeNull();
+    expect(comp.Collaborators).toEqual([]);
+    expect(comp.PendingSuggestionsCount).toBe(0);
+    expect(comp.ViewMode).toBe('preview');
+    expect(root.querySelector('.markdown-preview')?.textContent).toContain('Original text');
+    expect(root.querySelector('[data-testid="mode-edit-btn"]')).toBeNull();
+
+    await showLatest();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(comp.CollaborationSession?.GetContent()).toBe('Latest text');
+  });
+
+  it('never saves the selected historical text when a live save is waiting on thumbnail capture', async () => {
+    const mock = createDocsMockProvider();
+    const f = await renderDocsViewer('Current version', false, mock.provider);
+    const comp = f.componentInstance;
+    const commit = vi.spyOn(DocumentCollaborationService.prototype, 'CommitInlineEditOnServer');
+    comp.OnMarkdownChanged('Unsaved draft');
+    const saving = comp.OnSaveDocumentVersion();
+    expect(comp.IsSavingVersion).toBe(true);
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('readonly', true);
+    f.componentRef.setInput('artifactVersion', {
+      ID: 'older-version', ArtifactID: comp.artifactVersion.ArtifactID, VersionNumber: 0, Content: 'Historical text',
+    });
+    f.detectChanges();
+    await saving;
+    expect(commit).not.toHaveBeenCalled();
+    expect(mock.savedEntities).toEqual([]);
+    expect(comp.MarkdownContent).toBe('Historical text');
+    expect(comp.HasUnsavedChanges).toBe(false);
+  });
 
   it('defaults HasEditPermission and CanUserShareArtifact to false when permissions are unresolved (B3)', async () => {
     const fNoProvider = await renderDocsViewer('# Protected Doc', false, null);

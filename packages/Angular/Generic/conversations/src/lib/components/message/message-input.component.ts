@@ -3363,12 +3363,14 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       }
 
       // The server wrote the manager's reply; show it as the server left it before routing on.
-      await this.settleReply(conversationManagerMessage, `❌ ${managerName} could not start.`);
+      // A silent manager steps aside for a specialist and has no reply to announce.
+      const announceCompletion = !!result.agentRun.Message && this.shouldAnnounceCompletion(result);
+      await this.settleReply(conversationManagerMessage, `❌ ${managerName} could not start.`, announceCompletion);
       await this.routeConversationManagerResult(userMessage, result, conversationId, branchId, conversationManagerMessage);
     } catch (error) {
       console.error('❌ Error processing message through agents:', error);
       if (conversationManagerMessage) {
-        await this.settleReply(conversationManagerMessage, `❌ Error: ${String(error)}`);
+        await this.settleReply(conversationManagerMessage, `❌ Error: ${String(error)}`, false);
       }
       // Mark user message as complete
       await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
@@ -3411,7 +3413,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     // Mark as completing FIRST if status is Complete or Error
     // This ensures task cleanup happens even if we return early due to guard clause
     if (status === 'Complete' || status === 'Error') {
-      this.markMessageComplete(convoDetail);
+      this.markMessageComplete(convoDetail, this.shouldAnnounceCompletion(result));
     }
 
     // Race condition guard: Before writing Error *or* In-Progress, reload from DB.
@@ -3422,7 +3424,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if ((status === 'Error' || status === 'In-Progress') && convoDetail.ID) {
       await convoDetail.Load(convoDetail.ID);
       if (convoDetail.Status === 'Complete' || convoDetail.Status === 'Error') {
-        this.markMessageComplete(convoDetail);
+        this.markMessageComplete(convoDetail, this.shouldAnnounceCompletion(result));
         this.MessageSent.emit(convoDetail);
         return;
       }
@@ -3509,8 +3511,8 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * may have created some even when the result payload is empty, e.g. a remote stage server), and
    * completes the user's message.
    */
-  private async showDelegateReply(reply: MJConversationDetailEntity, userMessage: MJConversationDetailEntity): Promise<void> {
-    await this.settleReply(reply, '❌ The agent could not start.');
+  private async showDelegateReply(reply: MJConversationDetailEntity, userMessage: MJConversationDetailEntity, result: ExecuteAgentResult): Promise<void> {
+    await this.settleReply(reply, '❌ The agent could not start.', this.shouldAnnounceCompletion(result));
     this.emitArtifactReload(reply);
     this.MessageSent.emit(reply);
     await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
@@ -3609,7 +3611,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       );
 
       if (continuityResult && continuityResult.success) {
-        await this.showDelegateReply(reply, userMessage);
+        await this.showDelegateReply(reply, userMessage, continuityResult);
       } else {
         await this.applyAgentFailureToDetail(reply, userMessage, agentName, continuityResult, 'failed during refinement');
       }
@@ -3686,7 +3688,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
       if (result && result.success) {
         this.emitAfterAgentTurn(conversationId, result);
-        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`);
+        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`, this.shouldAnnounceCompletion(result));
 
         // Normal chat response (handoffs and task graphs now execute server-side in AgentRunner)
         // Server created artifacts - emit event to trigger UI reload
@@ -3931,7 +3933,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
 
       if (result && result.success) {
         this.emitAfterAgentTurn(conversationId, result);
-        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`);
+        await this.settleReply(agentResponseMessage, `❌ **${agentName}** could not start.`, this.shouldAnnounceCompletion(result));
 
         // Server created artifacts (handles versioning) - emit event to trigger UI reload
         if (result.payload && Object.keys(result.payload).length > 0) {
@@ -4047,14 +4049,22 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * A settled reply may be a handoff to another agent or a question the server announces
+   * separately. Chat and AwaitingFeedback alone also occur on ordinary answers.
+   */
+  private shouldAnnounceCompletion(result?: ExecuteAgentResult | null): boolean {
+    return !result?.feedbackRequestId && !result?.handoff;
+  }
+
+  /**
    * Shows a reply as the server left it once its run has returned. The server wrote the reply's
    * text and status (the chat no longer saves it), so the row is reloaded. A row still In-Progress
    * is watched until the server settles it. A placeholder the server never acknowledged has no row:
    * it is marked failed on screen only, with `failureText`, and never saved.
    */
-  private async settleReply(reply: MJConversationDetailEntity, failureText: string): Promise<void> {
+  private async settleReply(reply: MJConversationDetailEntity, failureText: string, announceCompletion: boolean): Promise<void> {
     if (!reply.IsSaved) {
-      this.markMessageComplete(reply);
+      this.markMessageComplete(reply, announceCompletion);
       reply.Status = 'Error';
       reply.Message = failureText;
       this.MessageSent.emit(reply);
@@ -4064,10 +4074,10 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     await reply.Load(reply.ID);
     if (reply.Status === 'In-Progress') {
       this.MessageSent.emit(reply);
-      this.startInFlightDetailWatch(reply);
+      this.startInFlightDetailWatch(reply, announceCompletion);
       return;
     }
-    this.markMessageComplete(reply);
+    this.markMessageComplete(reply, announceCompletion);
     this.MessageSent.emit(reply);
     this.cleanupCompletionTimestamp(reply.ID);
   }
@@ -4124,40 +4134,41 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
       return;
     }
+    const announceCompletion = this.shouldAnnounceCompletion(result);
     if (disposition.status === 'In-Progress' && agentResponseMessage.IsSaved) {
       await agentResponseMessage.Load(agentResponseMessage.ID);
       if (agentResponseMessage.Status === 'In-Progress') {
         agentResponseMessage.Message = `⏳ **${agentName}** is still running on the server.\n\n${disposition.message}`;
         this.MessageSent.emit(agentResponseMessage);
-        this.startInFlightDetailWatch(agentResponseMessage);
+        this.startInFlightDetailWatch(agentResponseMessage, announceCompletion);
       } else {
-        this.markMessageComplete(agentResponseMessage);
+        this.markMessageComplete(agentResponseMessage, announceCompletion);
         this.MessageSent.emit(agentResponseMessage);
       }
     } else {
-      await this.settleReply(agentResponseMessage, `❌ **${agentName}** ${failedVerb}\n\n${disposition.message}`);
+      await this.settleReply(agentResponseMessage, `❌ **${agentName}** ${failedVerb}\n\n${disposition.message}`, announceCompletion);
     }
     await this.updateConversationDetail(userMessage, userMessage.Message, 'Complete');
   }
 
-  private startInFlightDetailWatch(detail: MJConversationDetailEntity): void {
+  private startInFlightDetailWatch(detail: MJConversationDetailEntity, announceCompletion: boolean): void {
     if (!detail.ID) {
       return;
     }
     this.stopInFlightDetailWatch(detail.ID);
-    this.scheduleInFlightDetailPoll(detail, 0);
+    this.scheduleInFlightDetailPoll(detail, 0, announceCompletion);
   }
 
-  private scheduleInFlightDetailPoll(detail: MJConversationDetailEntity, step: number): void {
+  private scheduleInFlightDetailPoll(detail: MJConversationDetailEntity, step: number, announceCompletion: boolean): void {
     const delays = MessageInputComponent.IN_FLIGHT_WATCH_BACKOFF_MS;
     const delay = delays[Math.min(step, delays.length - 1)];
     const handle = setTimeout(() => {
-      void this.pollInFlightDetail(detail, step);
+      void this.pollInFlightDetail(detail, step, announceCompletion);
     }, delay);
     this.inFlightWatches.set(detail.ID, handle);
   }
 
-  private async pollInFlightDetail(detail: MJConversationDetailEntity, step: number): Promise<void> {
+  private async pollInFlightDetail(detail: MJConversationDetailEntity, step: number, announceCompletion: boolean): Promise<void> {
     if (!this.inFlightWatches.has(detail.ID)) {
       return;
     }
@@ -4165,7 +4176,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       await detail.Load(detail.ID);
       if (detail.Status === 'Complete' || detail.Status === 'Error') {
         this.stopInFlightDetailWatch(detail.ID);
-        this.markMessageComplete(detail);
+        this.markMessageComplete(detail, announceCompletion);
         this.MessageSent.emit(detail);
         return;
       }
@@ -4175,7 +4186,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
     if (!this.inFlightWatches.has(detail.ID)) {
       return;
     }
-    this.scheduleInFlightDetailPoll(detail, step + 1);
+    this.scheduleInFlightDetailPoll(detail, step + 1, announceCompletion);
   }
 
   private stopInFlightDetailWatch(detailId: string): void {
@@ -4197,7 +4208,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
    * Marks a conversation detail as complete and records timestamp to prevent race conditions
    * Emits event to parent to refresh agent run data from database
    */
-  private markMessageComplete(conversationDetail: MJConversationDetailEntity): void {
+  private markMessageComplete(conversationDetail: MJConversationDetailEntity, announceCompletion: boolean): void {
     const now = Date.now();
     this.completionTimestamps.set(conversationDetail.ID, now);
     this.stopInFlightDetailWatch(conversationDetail.ID);
@@ -4230,7 +4241,7 @@ export class MessageInputComponent extends BaseAngularComponent implements OnIni
       // If they're watching, the inline completion is sufficient.
       const isConvoVisible = UUIDsEqual(this.bridge.ActiveConversationID$.value, task.conversationId)
         && (this.bridge.OverlayActive$.value || this.bridge.WorkspaceActive$.value);
-      if (!isConvoVisible) {
+      if (announceCompletion && !isConvoVisible) {
         // The server announces the same completion through its Agent Completion notification
         // (when the run produced an artifact); the shared dedupe key folds the two into one
         // toast, and this wording — the later of the two — is what stays on screen.
