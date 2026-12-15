@@ -48,7 +48,7 @@ import {
 } from '@memberjunction/viewing-core';
 import { Subscription } from 'rxjs';
 import { AfterRowClickEventArgs, AfterRowDoubleClickEventArgs } from '../../entity-data-grid/events/grid-events';
-import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest } from '../view-type.contracts';
+import { IViewRenderer, ViewDataRequest, ViewDrilldownFilterRequest, ViewRelatedRecordNavigation } from '../view-type.contracts';
 import {
   ChartLegendPosition,
   ChartViewConfig,
@@ -403,7 +403,8 @@ export interface ChartDrilldownFilterRequest extends ViewDrilldownFilterRequest 
                   (CloseAllRequested)="ClearDrilldown(true)"
                   (OpenAsGridFilterRequested)="OnOpenDrilldownTabAsGridFilter($event)"
                   (RowClicked)="OnDrilldownRowClick($event)"
-                  (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)">
+                  (RowDoubleClicked)="OnDrilldownRowDoubleClick($event)"
+                  (OpenRelatedRecordRequested)="openRelatedRecordRequested.emit($event)">
                 </mj-drilldown-tabs-pane>
               </div>
             </mj-split-pane>
@@ -903,6 +904,8 @@ export class ChartViewRendererComponent
   @Output() configChanged = new EventEmitter<ChartViewConfig>();
   @Output() dataRequest = new EventEmitter<ViewDataRequest>();
   @Output() DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
+  /** NAVIGATION: a drill-down grid foreign-key click asks the outer app to open the related record. */
+  @Output() openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
 
   /** Latest projection built by `@memberjunction/viewing-core`'s {@link ChartSeriesEngine}. */
   public Projection: ChartProjection = {
