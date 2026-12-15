@@ -863,6 +863,10 @@ export class SQLServerDataProvider
   protected override BuildSoftLinkDependencySQL(entityName: string, compositeKey: CompositeKey): string {
     // we need to go through ALL of the entities in the system and find all of the EntityFields that have a non-null EntityIDFieldName
     // for each of these, we generate a SQL Statement that will return the EntityName, RelatedEntityName, FieldName, and the primary key values of the related entity
+    // The record key is written once as an escaped string. The soft-link column holds keys of any entity as nvarchar,
+    // so the key type of each entity holding a soft link does not apply to it.
+    // We only use the first primary key value, this is because we don't yet support composite primary keys.
+    const recordKeyLiteral = `'${EscapeSQLString(String(compositeKey.GetValueByIndex(0)))}'`;
     let sSQL = '';
     this.Entities.forEach((entity) => {
       // we build a string that will concatenate all of the primary key values into a single string, this is because the primary key could be a composite key
@@ -888,7 +892,7 @@ export class SQLServerDataProvider
                             [${entity.SchemaName}].[${entity.BaseView}]
                         WHERE
                             [${f.EntityIDFieldName}] = ${quotes}${entity.ID}${quotes} AND
-                            [${f.Name}] = ${quotes}${compositeKey.GetValueByIndex(0)}${quotes}`; // we only use the first primary key value, this is because we don't yet support composite primary keys
+                            [${f.Name}] = ${recordKeyLiteral}`;
       });
     });
     return sSQL;
