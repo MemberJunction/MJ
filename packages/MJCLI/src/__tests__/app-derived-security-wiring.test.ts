@@ -18,6 +18,11 @@ vi.mock('@memberjunction/open-app-engine', () => ({
       ? { Success: true, AppName: 'acme', Version: '1.0.0', MutatedEntityNames: ['MJ: Entity Permissions'] }
       : { Success: false, ErrorMessage: 'Cannot read Acme/Private.' },
   ),
+  InstallAppPackages: vi.fn(async () =>
+    engine.success
+      ? { Success: true, AppName: 'acme', Version: '1.0.0' }
+      : { Success: false, ErrorMessage: 'Cannot read Acme/Private.' },
+  ),
   UpgradeApp: vi.fn(async () =>
     engine.success
       ? { Success: true, AppName: 'acme', Version: '1.1.0', MutatedEntityNames: ['MJ: Entity Permissions'] }
@@ -26,6 +31,8 @@ vi.mock('@memberjunction/open-app-engine', () => ({
 }));
 vi.mock('../utils/open-app-context.js', () => ({
   BuildOrchestratorContext: vi.fn(async () => ({ RepoRoot: '/repo' })),
+  BuildPackageStepContext: vi.fn(() => ({ RepoRoot: '/repo' })),
+  CloseConnectionPool: vi.fn(async () => undefined),
 }));
 vi.mock('../lib/derived-security.js', () => ({
   ReconcileDerivedSecurityAfterAppChange: (...args: unknown[]) => mockReconcileAfterAppChange(...args),

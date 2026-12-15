@@ -101,6 +101,8 @@ export const TRIGGER_GLOBS = [
     '.github/actions/restore-sqlserver-db-snapshot/**',
     'scripts/codegen-idempotency-check.mjs',
     '.github/scripts/wait-for-mjapi.sh',
+    '.github/scripts/integration-sql-images.sh',
+    '.github/scripts/integration-build.mjs',
     '.github/scripts/check-fls-wire-bundles-ran.mjs',
     '.github/scripts/select-integration-tier.mjs',
     '.github/scripts/check-integration-known-failures.mjs',

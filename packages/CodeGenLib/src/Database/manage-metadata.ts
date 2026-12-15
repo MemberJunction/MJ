@@ -17,6 +17,7 @@ import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
 import { ApplyIncludeSchemaScope, FindUnmatchedIncludeSchemas } from "./schema-scope";
+import { EntityInCustomBaseViewRefreshScope } from "./schema-filters";
 import { BuildHealSchemaRoutineParams, GetAuthoredExcludeSchemas, SnapshotAuthoredExcludeSchemas } from "./heal-schema-params";
 import { JSON_VALIDATOR_CATEGORY_NAME, JSONCheckStore, JSONCheckTranslator, JSONFieldRow, JSONValidatorResult, ResolveJSONCheckValidators } from "./json-check-validators";
 import { AdvancedGeneration, EntityDescriptionResult, EntityDisplayNameResult, EntityNameResult, SmartFieldIdentificationResult, FormLayoutResult, VirtualEntityDecorationResult, IsPlausibleEntityName } from "../Misc/advanced_generation";
@@ -1352,12 +1353,13 @@ export class ManageMetadataBase {
     * All SQL is executed AND logged via LogSQLAndExecute for complete CI/CD traceability.
     * Must run AFTER entities are created.
     */
-   protected async processOrganicKeyConfig(pool: CodeGenConnection): Promise<OrganicKeyConfigResult> {
+   protected async processOrganicKeyConfig(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<OrganicKeyConfigResult> {
       const result: OrganicKeyConfigResult = { success: true, createdCount: 0, updatedCount: 0, unchangedCount: 0, failedCount: 0 };
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return result;
 
-      const allOrganicKeys = this.extractOrganicKeysFromConfig(config as Record<string, unknown>, true);
+      const allOrganicKeys = this.extractOrganicKeysFromConfig(config as Record<string, unknown>, true)
+         .filter(tc => this.isSchemaInScope(tc.SchemaName, excludeSchemas));
       if (allOrganicKeys.length === 0) return result;
 
       const entities = new ConfigEntityIndex(await this.loadEntityRefsForRetraction(pool));
@@ -2120,7 +2122,7 @@ export class ManageMetadataBase {
     * within the given schema) and sets Entity.ParentID on the child entity.
     * Must run AFTER entities are created but BEFORE manageParentEntityFields().
     */
-   protected async processISARelationshipConfig(pool: CodeGenConnection): Promise<{ success: boolean; updatedCount: number }> {
+   protected async processISARelationshipConfig(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<{ success: boolean; updatedCount: number }> {
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return { success: true, updatedCount: 0 };
 
@@ -2131,6 +2133,9 @@ export class ManageMetadataBase {
       const schema = MjCoreSchema();
 
       for (const rel of relationships) {
+         if (rel.SchemaName && !this.isSchemaInScope(rel.SchemaName, excludeSchemas)) {
+            continue;
+         }
          try {
             // Look up the parent entity — try by Name first, then by BaseTable within the given schema
             const parentLookup = this.buildISAEntityLookupSQL(schema, 'ID, Name', 'ParentName', rel.SchemaName);
@@ -2148,7 +2153,7 @@ export class ManageMetadataBase {
             const parentName = parentResult.recordset[0].Name;
 
             // Look up the child entity — same strategy
-            const childLookup = this.buildISAEntityLookupSQL(schema, 'ID, Name, ParentID', 'ChildName', rel.SchemaName);
+            const childLookup = this.buildISAEntityLookupSQL(schema, 'ID, Name, SchemaName, ParentID', 'ChildName', rel.SchemaName);
             const childResult = await this.runQueryWithParams(pool, childLookup.sql, {
                'ChildName': rel.ChildEntity,
                ...childLookup.params,
@@ -2156,6 +2161,11 @@ export class ManageMetadataBase {
 
             if (childResult.recordset.length === 0) {
                logError(`    > IS-A config: child entity "${rel.ChildEntity}" not found — skipping`);
+               continue;
+            }
+
+            const childSchemaName = childResult.recordset[0].SchemaName as string | undefined;
+            if (childSchemaName && !this.isSchemaInScope(childSchemaName, excludeSchemas)) {
                continue;
             }
 
@@ -2310,7 +2320,7 @@ export class ManageMetadataBase {
     * Reserved keys (BaseTable, SchemaName, AutoAddPermissions) are excluded from the UPDATE statement.
     * Must run AFTER entities are created.
     */
-   protected async processEntityConfigs(pool: CodeGenConnection): Promise<{ success: boolean; updatedCount: number }> {
+   protected async processEntityConfigs(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<{ success: boolean; updatedCount: number }> {
       const config = ManageMetadataBase.getSoftPKFKConfig();
       if (!config) return { success: true, updatedCount: 0 };
 
@@ -2323,6 +2333,9 @@ export class ManageMetadataBase {
       const reservedKeys = new Set(['BaseTable', 'SchemaName', 'AutoAddPermissions']);
 
       for (const ec of entityConfigs) {
+         if (!this.isSchemaInScope(ec.SchemaName, excludeSchemas)) {
+            continue;
+         }
          try {
             // Collect the attribute columns to update (everything except BaseTable/SchemaName)
             const attrs = Object.entries(ec).filter(([key]) => !reservedKeys.has(key));
@@ -2414,7 +2427,7 @@ export class ManageMetadataBase {
     * file generation include it in this same run. Must run BEFORE manageVirtualEntities().
     * An entry whose EntityName is already in use is skipped before anything is written to the capture.
     */
-   protected async processVirtualEntityConfig(pool: CodeGenConnection, currentUser: UserInfo, md: Metadata): Promise<{ success: boolean; createdCount: number; createdEntityNames: string[] }> {
+   protected async processVirtualEntityConfig(pool: CodeGenConnection, currentUser: UserInfo, md: Metadata, excludeSchemas: string[] = []): Promise<{ success: boolean; createdCount: number; createdEntityNames: string[] }> {
       const config = ManageMetadataBase.GetSoftPKFKConfig();
       if (!config) return { success: true, createdCount: 0, createdEntityNames: [] };
 
@@ -2427,6 +2440,9 @@ export class ManageMetadataBase {
 
       for (const ve of virtualEntities) {
          const viewSchema = this.resolveVirtualEntitySchema(ve);
+         if (!this.isSchemaInScope(viewSchema, excludeSchemas)) {
+            continue;
+         }
          const viewName = ve.ViewName;
          const configuredName = ve.EntityName || this.deriveEntityNameFromView(viewName);
 
@@ -3457,7 +3473,7 @@ export class ManageMetadataBase {
 
       // Config-driven virtual entity creation — run BEFORE manageVirtualEntities
       // so newly created entities get their fields synced in the next step
-      const vecResult = await this.processVirtualEntityConfig(pool, currentUser, md);
+      const vecResult = await this.processVirtualEntityConfig(pool, currentUser, md, excludeSchemas);
       if (vecResult.createdCount > 0) {
          logStatus(`    > Created ${vecResult.createdCount} virtual entit${vecResult.createdCount === 1 ? 'y' : 'ies'} from config`);
          // Refresh metadata so manageVirtualEntities can find the newly-created entities
@@ -3474,7 +3490,7 @@ export class ManageMetadataBase {
          logStatus(`    > Query materialization: processed ${queryMatResult.processedCount} quer${queryMatResult.processedCount === 1 ? 'y' : 'ies'} (${queryMatResult.mintedCount} new entit${queryMatResult.mintedCount === 1 ? 'y' : 'ies'})`);
       }
 
-      const veResult = await this.manageVirtualEntities(pool)
+      const veResult = await this.manageVirtualEntities(pool, excludeSchemas);
       if (! veResult.success) {
          logError('   Error managing virtual entities');
          bSuccess = false;
@@ -3488,7 +3504,7 @@ export class ManageMetadataBase {
 
       // External-data-source entities: introspect the REMOTE schema and sync their EntityField rows
       // (the remote analogue of reading the local view's columns for a virtual entity).
-      const eeResult = await this.manageExternalEntities(pool, currentUser)
+      const eeResult = await this.manageExternalEntities(pool, currentUser, excludeSchemas);
       if (! eeResult.success) {
          logError('   Error managing external data source entities');
          bSuccess = false;
@@ -3505,11 +3521,11 @@ export class ManageMetadataBase {
       }
 
       // LLM-assisted virtual entity field decoration — identify PKs, FKs, and descriptions
-      await this.decorateVirtualEntitiesWithLLM(pool, currentUser);
+      await this.decorateVirtualEntitiesWithLLM(pool, currentUser, excludeSchemas);
 
       // Config-driven IS-A relationship setup — set ParentID on child entities
       // Must run AFTER entities exist but BEFORE manageEntityFields() which calls manageParentEntityFields()
-      const isaConfigResult = await this.processISARelationshipConfig(pool);
+      const isaConfigResult = await this.processISARelationshipConfig(pool, excludeSchemas);
       if (isaConfigResult.updatedCount > 0) {
          logStatus(`    > Set ParentID on ${isaConfigResult.updatedCount} IS-A child entit${isaConfigResult.updatedCount === 1 ? 'y' : 'ies'} from config`);
       }
@@ -3525,7 +3541,7 @@ export class ManageMetadataBase {
 
       // Config-driven Entity attribute updates (e.g., AllowMultipleSubtypes, TrackRecordChanges)
       // Must run AFTER entities exist
-      const entityConfigResult = await this.processEntityConfigs(pool);
+      const entityConfigResult = await this.processEntityConfigs(pool, excludeSchemas);
       if (entityConfigResult.updatedCount > 0) {
          logStatus(`    > Updated attributes on ${entityConfigResult.updatedCount} entit${entityConfigResult.updatedCount === 1 ? 'y' : 'ies'} from config`);
       }
@@ -3534,7 +3550,7 @@ export class ManageMetadataBase {
       // Must run AFTER entities exist. The state before it runs is kept for the retraction pass
       // below: a related row the pass reshapes in place loses the bridge view it referenced.
       const organicKeysBeforeConfig = await this.loadOrganicKeyStateForRetraction(pool);
-      const organicKeyResult = await this.processOrganicKeyConfig(pool);
+      const organicKeyResult = await this.processOrganicKeyConfig(pool, excludeSchemas);
       if (organicKeyResult.createdCount > 0 || organicKeyResult.updatedCount > 0 || organicKeyResult.unchangedCount > 0) {
          logStatus(`    > Organic keys: ${organicKeyResult.createdCount} created, ${organicKeyResult.updatedCount} updated, ${organicKeyResult.unchangedCount} unchanged from config`);
       }
@@ -3803,16 +3819,26 @@ export class ManageMetadataBase {
       }
    }
 
-   protected async manageVirtualEntities(pool: CodeGenConnection): Promise<{success: boolean, anyUpdates: boolean}> {
+   /**
+    * Returns true when `schemaName` is inside the active CodeGen schema scope
+    * (`includeSchemas` allow-list and `excludeSchemas` deny-list).
+    */
+   protected isSchemaInScope(schemaName: string | null | undefined, excludeSchemas: string[] = []): boolean {
+      return EntityInCustomBaseViewRefreshScope(schemaName ?? '', excludeSchemas, configInfo.includeSchemas);
+   }
+
+   protected async manageVirtualEntities(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<{success: boolean, anyUpdates: boolean}> {
       let bSuccess = true;
       // virtual entities are records defined in the entity metadata and do NOT define a distinct base table
       // but they do specify a base view. We DO NOT generate a base view for a virtual entity, we simply use it to figure
       // out the fields that should be in the entity definition and add/update/delete the entity definition to match what's in the view when this runs
       const sql = `SELECT * FROM ${this.qs(MjCoreSchema(), 'vwEntities')} WHERE VirtualEntity = ${this.boolLit(true)}`;
       const virtualEntitiesResult = await this.runQuery(pool, sql);
-      const virtualEntities = virtualEntitiesResult.recordset;
+      const virtualEntities = (virtualEntitiesResult.recordset ?? []).filter(
+         (ve: EntityInfo) => this.isSchemaInScope(ve.SchemaName, excludeSchemas)
+      );
       let anyUpdates: boolean = false;
-      if (virtualEntities && virtualEntities.length > 0) {
+      if (virtualEntities.length > 0) {
          // we have 1+ virtual entities, now loop through them and process each one
          for (const ve of virtualEntities) {
             const {success, updatedEntity} = await this.manageSingleVirtualEntity(pool, ve);
@@ -3886,7 +3912,7 @@ export class ManageMetadataBase {
       return this._materializedResultTableExists;
    }
 
-   protected async manageExternalEntities(pool: CodeGenConnection, currentUser: UserInfo): Promise<{success: boolean, anyUpdates: boolean, relationshipsUpdated: boolean}> {
+   protected async manageExternalEntities(pool: CodeGenConnection, currentUser: UserInfo, excludeSchemas: string[] = []): Promise<{success: boolean, anyUpdates: boolean, relationshipsUpdated: boolean}> {
       let bSuccess = true;
       let anyUpdates = false;
       let relationshipsUpdated = false;
@@ -3898,8 +3924,10 @@ export class ManageMetadataBase {
       }
       const sql = `SELECT * FROM ${this.qs(MjCoreSchema(), 'vwEntities')} WHERE ExternalDataSourceID IS NOT NULL`;
       const result = await this.runQuery(pool, sql);
-      const externalEntities = result.recordset;
-      if (!externalEntities || externalEntities.length === 0) {
+      const externalEntities = (result.recordset ?? []).filter(
+         (ee: EntityInfo) => this.isSchemaInScope(ee.SchemaName, excludeSchemas)
+      );
+      if (externalEntities.length === 0) {
          return {success: true, anyUpdates: false, relationshipsUpdated: false};
       }
       // Lazily load the External Data Sources engine + drivers — ONLY now that we know external
@@ -4330,14 +4358,14 @@ export class ManageMetadataBase {
     * Only runs if the VirtualEntityFieldDecoration advanced generation feature is enabled.
     * Idempotent: skips entities that already have soft PK/FK annotations.
     */
-   protected async decorateVirtualEntitiesWithLLM(pool: CodeGenConnection, currentUser: UserInfo): Promise<void> {
+   protected async decorateVirtualEntitiesWithLLM(pool: CodeGenConnection, currentUser: UserInfo, excludeSchemas: string[] = []): Promise<void> {
       const ag = new AdvancedGeneration();
       if (!ag.featureEnabled('VirtualEntityFieldDecoration')) {
          return; // Feature not enabled, nothing to do
       }
 
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
-      const virtualEntities = md.Entities.filter(e => e.VirtualEntity);
+      const virtualEntities = md.Entities.filter(e => e.VirtualEntity && this.isSchemaInScope(e.SchemaName, excludeSchemas));
       if (virtualEntities.length === 0) {
          return;
       }
@@ -5899,7 +5927,7 @@ export class ManageMetadataBase {
       // Fix: derive virtual field AllowsNull from the FK column that drives the JOIN.
       // The virtual field name = FK field name minus trailing "ID" (e.g. ClassID → Class).
       if (this.dbProvider.NeedsVirtualFieldNullabilityFix) {
-         const fixSQL = this.dbProvider.getFixVirtualFieldNullabilitySQL(MjCoreSchema());
+         const fixSQL = this.dbProvider.getFixVirtualFieldNullabilitySQL(MjCoreSchema(), excludeSchemas);
          if (fixSQL) {
             await this.logSQLAndExecute(pool, fixSQL, 'SQL to fix virtual field nullability');
          }
@@ -5935,7 +5963,7 @@ export class ManageMetadataBase {
 
       // Apply soft PK/FK configuration if config file exists
       const stepConfigStartTime: Date = new Date();
-      if (! await this.applySoftPKFKConfig(pool)) {
+      if (! await this.applySoftPKFKConfig(pool, excludeSchemas)) {
          logError('Error applying soft PK/FK configuration');
          bSuccess = false;
       }
@@ -6099,7 +6127,7 @@ export class ManageMetadataBase {
     * Covers table entries only. VirtualEntities entries are applied after the view-column sync by
     * {@link applyVirtualEntitySoftKeys}.
     */
-   protected async applySoftPKFKConfig(pool: CodeGenConnection): Promise<boolean> {
+   protected async applySoftPKFKConfig(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<boolean> {
       // Check if additionalSchemaInfo is configured (mj.config.cjs or the RSU env override)
       const configPath = ResolveAdditionalSchemaInfoPath();
       if (!configPath) {
@@ -6129,7 +6157,8 @@ export class ManageMetadataBase {
          //   1. Schema-as-key (template format): { "dbo": [{ "TableName": "Orders", ... }] }
          //   2. Flat tables array (legacy format): { "tables": [{ "SchemaName": "dbo", "TableName": "Orders", ... }] }
          // Both use PascalCase property names.
-         await this.applySoftKeysToTables(pool, this.extractTablesFromConfig(config), false);
+         const scopedTables = this.extractTablesFromConfig(config).filter(t => this.isSchemaInScope(t.SchemaName, excludeSchemas));
+         await this.applySoftKeysToTables(pool, scopedTables, false);
          return true;
       } catch (e) {
          logError(`Error applying soft PK/FK configuration: ${e}`);
@@ -6143,9 +6172,10 @@ export class ManageMetadataBase {
     * composite key it also clears IsUnique, which spCreateVirtualEntity set on the first column.
     * @returns success, and the number of UPDATEs written
     */
-   protected async applyVirtualEntitySoftKeys(pool: CodeGenConnection): Promise<{ success: boolean; writeCount: number }> {
+   protected async applyVirtualEntitySoftKeys(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<{ success: boolean; writeCount: number }> {
       const config = ManageMetadataBase.GetSoftPKFKConfig();
-      const entries = config ? this.virtualEntityConfigsAsTableConfigs(config) : [];
+      const entries = (config ? this.virtualEntityConfigsAsTableConfigs(config) : [])
+         .filter(e => this.isSchemaInScope(e.SchemaName, excludeSchemas));
       if (entries.length === 0) {
          return { success: true, writeCount: 0 };
       }
@@ -6163,7 +6193,7 @@ export class ManageMetadataBase {
     * changed. Runs on every CodeGen run, right after the view-column sync.
     */
    protected async applyConfiguredVirtualEntityKeys(pool: CodeGenConnection, excludeSchemas: string[], md: Metadata): Promise<boolean> {
-      const { success, writeCount } = await this.applyVirtualEntitySoftKeys(pool);
+      const { success, writeCount } = await this.applyVirtualEntitySoftKeys(pool, excludeSchemas);
       if (!success) {
          logError('   Error applying soft PK/FK configuration for virtual entities');
          return false;

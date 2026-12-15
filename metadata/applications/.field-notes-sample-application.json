@@ -1,0 +1,18 @@
+{
+  "fields": {
+    "Name": "Field Notes (Sample)",
+    "Description": "Worked example of an application hosted inside the MJ mobile app. Disabled by default so it does not appear in standard Explorer deployments — see metadata-optional/mobile-app-sample/ and guides/MOBILE_APP_HOSTING_GUIDE.md.",
+    "Icon": "fa-solid fa-note-sticky",
+    "DefaultForNewUser": false,
+    "DefaultSequence": 9000,
+    "Color": "#1a8a5f",
+    "Status": "Disabled",
+    "DefaultNavItems": null
+  },
+  "relatedEntities": {
+    "MJ: Application Entities": []
+  },
+  "primaryKey": {
+    "ID": "D4DF5208-17B7-4254-A740-D2653BB0D2CA"
+  }
+}
