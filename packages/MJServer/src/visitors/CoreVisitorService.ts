@@ -30,6 +30,7 @@ import {
 import type {
     MJAIAgentNoteEntity,
     MJConversationEntity,
+    MJEngagementEventEntity,
     MJJurisdictionEntity,
     MJVisitorEntity,
     MJVisitorEntity_IVisitorAttributionSnapshot,
@@ -45,9 +46,13 @@ import {
 } from '@memberjunction/global';
 
 const VISITORS_ENTITY = 'MJ: Visitors';
+const ENGAGEMENT_EVENTS_ENTITY = 'MJ: Engagement Events';
 const JURISDICTIONS_ENTITY = 'MJ: Jurisdictions';
 const CONVERSATIONS_ENTITY = 'MJ: Conversations';
 const AGENT_NOTES_ENTITY = 'MJ: AI Agent Notes';
+
+/** Parameter batch ceiling per IN-clause during GDPR event anonymization (well below SQL Server's 2100-parameter limit). */
+const ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE = 200;
 
 /** Standard first-party visitor cookie name hashed into `Visitor.VisitorKeyHash`. */
 export const VISITOR_COOKIE_NAME = 'mj_vid';
@@ -293,6 +298,7 @@ export interface ForgetVisitorInput {
 export interface ForgetVisitorResult {
     VisitorsErased: number;
     ErasedVisitorIDs: string[];
+    EventsAnonymized: number;
     NotesArchived: number;
     ConversationsCleared: number;
 }
@@ -437,6 +443,94 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
         provider !== null &&
         'RunView' in provider &&
         typeof provider.RunView === 'function'
+    );
+}
+
+interface DirectSqlUpdateProvider {
+    PlatformKey?: string;
+    ConfigData?: { MJCoreSchemaName?: string };
+    QuoteSchemaAndView(schemaName: string, objectName: string): string;
+    QuoteIdentifier(name: string): string;
+    BuildParameterPlaceholder(index: number): string;
+    ExecuteSQL<T = Record<string, unknown>>(
+        query: string,
+        parameters?: unknown[],
+        options?: { isMutation?: boolean },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
+}
+
+function hasDirectSqlUpdateProvider(provider: IMetadataProvider): provider is IMetadataProvider & DirectSqlUpdateProvider {
+    return (
+        typeof provider === 'object' &&
+        provider !== null &&
+        'ExecuteSQL' in provider &&
+        typeof provider.ExecuteSQL === 'function' &&
+        'QuoteSchemaAndView' in provider &&
+        typeof provider.QuoteSchemaAndView === 'function' &&
+        'QuoteIdentifier' in provider &&
+        typeof provider.QuoteIdentifier === 'function' &&
+        'BuildParameterPlaceholder' in provider &&
+        typeof provider.BuildParameterPlaceholder === 'function'
+    );
+}
+
+function stripPageUrlQueryString(pageUrl: string | null | undefined): string | null {
+    if (typeof pageUrl !== 'string') {
+        return null;
+    }
+    const queryIdx = pageUrl.indexOf('?');
+    return queryIdx >= 0 ? pageUrl.slice(0, queryIdx) : pageUrl;
+}
+
+function buildAnonymizeEngagementEventsSQL(
+    provider: DirectSqlUpdateProvider,
+    tableRef: string,
+    visitorCount: number,
+): string {
+    const q = (col: string): string => provider.QuoteIdentifier(col);
+    const principalEntityCol = q('PrincipalEntityID');
+    const principalRecordCol = q('PrincipalRecordID');
+    const propertiesCol = q('Properties');
+    const sessionCol = q('SessionID');
+    const clickCol = q('ClickID');
+    const pageUrlCol = q('PageURL');
+    const visitorIdCol = q('VisitorID');
+    const updatedCountCol = q('UpdatedCount');
+    const placeholders = Array.from({ length: visitorCount }, (_, idx) =>
+        provider.BuildParameterPlaceholder(idx),
+    ).join(', ');
+    const isPg =
+        provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+
+    if (isPg) {
+        return (
+            `WITH updated AS (` +
+            `UPDATE ${tableRef} ` +
+            `SET ${principalEntityCol} = NULL, ` +
+            `${principalRecordCol} = NULL, ` +
+            `${propertiesCol} = NULL, ` +
+            `${sessionCol} = NULL, ` +
+            `${clickCol} = NULL, ` +
+            `${pageUrlCol} = CASE WHEN POSITION('?' IN ${pageUrlCol}) > 0 ` +
+            `THEN LEFT(${pageUrlCol}, POSITION('?' IN ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+            `WHERE ${visitorIdCol} IN (${placeholders}) ` +
+            `RETURNING 1) ` +
+            `SELECT COUNT(*)::int AS ${updatedCountCol} FROM updated`
+        );
+    }
+
+    return (
+        `UPDATE ${tableRef} ` +
+        `SET ${principalEntityCol} = NULL, ` +
+        `${principalRecordCol} = NULL, ` +
+        `${propertiesCol} = NULL, ` +
+        `${sessionCol} = NULL, ` +
+        `${clickCol} = NULL, ` +
+        `${pageUrlCol} = CASE WHEN CHARINDEX('?', ${pageUrlCol}) > 0 ` +
+        `THEN LEFT(${pageUrlCol}, CHARINDEX('?', ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+        `WHERE ${visitorIdCol} IN (${placeholders}); ` +
+        `SELECT @@ROWCOUNT AS ${updatedCountCol};`
     );
 }
 
@@ -1237,6 +1331,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         provider: IMetadataProvider,
     ): Promise<ForgetVisitorResult> {
         const erasedVisitorIDs: string[] = [];
+        let eventsAnonymized = 0;
         let notesArchived = 0;
         let conversationsCleared = 0;
 
@@ -1253,6 +1348,14 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                         }`,
                     );
                 }
+            }
+
+            if (erasedVisitorIDs.length > 0) {
+                eventsAnonymized = await this.anonymizeEngagementEventsForVisitors(
+                    erasedVisitorIDs,
+                    contextUser,
+                    provider,
+                );
             }
 
             if (input.RawVisitorKey && input.ApplicationID) {
@@ -1272,6 +1375,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return {
             VisitorsErased: erasedVisitorIDs.length,
             ErasedVisitorIDs: erasedVisitorIDs,
+            EventsAnonymized: eventsAnonymized,
             NotesArchived: notesArchived,
             ConversationsCleared: conversationsCleared,
         };
@@ -1800,6 +1904,83 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitor.ResolvedAt = null;
         visitor.TrackingConsentState = 'Denied';
         visitor.IsErased = true;
+    }
+
+    /**
+     * Anonymizes PII-bearing columns (`PrincipalEntityID`, `PrincipalRecordID`, `Properties`,
+     * `SessionID`, `ClickID`, and `PageURL` query string) on `MJ: Engagement Events` rows
+     * belonging to erased visitors using set-based parameterized SQL (with entity fallback for
+     * providers that do not expose `ExecuteSQL`).
+     */
+    private async anonymizeEngagementEventsForVisitors(
+        erasedVisitorIDs: ReadonlyArray<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> {
+        const uniqueIDs = Array.from(new UUIDSet(erasedVisitorIDs));
+        if (uniqueIDs.length === 0) {
+            return 0;
+        }
+
+        if (hasDirectSqlUpdateProvider(provider)) {
+            const entityInfo = provider.EntityByName(ENGAGEMENT_EVENTS_ENTITY);
+            const schema = entityInfo?.SchemaName || provider.ConfigData?.MJCoreSchemaName || '__mj';
+            const baseTable = entityInfo?.BaseTable || 'EngagementEvent';
+            const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
+            let totalUpdated = 0;
+
+            for (let offset = 0; offset < uniqueIDs.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
+                const batch = uniqueIDs.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
+                const sql = buildAnonymizeEngagementEventsSQL(provider, tableRef, batch.length);
+                const rows = await provider.ExecuteSQL<{ UpdatedCount?: number | string }>(
+                    sql,
+                    batch,
+                    { isMutation: true },
+                    contextUser,
+                );
+                const countVal = Number(rows?.[0]?.UpdatedCount ?? 0);
+                if (Number.isFinite(countVal) && countVal > 0) {
+                    totalUpdated += countVal;
+                }
+            }
+            return totalUpdated;
+        }
+
+        const rv = createRunViewForProvider(provider);
+        let updatedCount = 0;
+        for (let offset = 0; offset < uniqueIDs.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
+            const batch = uniqueIDs.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
+            const inList = batch.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const result = await rv.RunView<MJEngagementEventEntity>(
+                {
+                    EntityName: ENGAGEMENT_EVENTS_ENTITY,
+                    ExtraFilter: `VisitorID IN (${inList})`,
+                    ResultType: 'entity_object',
+                },
+                contextUser,
+            );
+            if (!result.Success || !result.Results) {
+                continue;
+            }
+            for (const event of result.Results) {
+                event.PrincipalEntityID = null;
+                event.PrincipalRecordID = null;
+                event.Properties = null;
+                event.SessionID = null;
+                event.ClickID = null;
+                event.PageURL = stripPageUrlQueryString(event.PageURL);
+                if (await event.Save()) {
+                    updatedCount++;
+                } else {
+                    LogError(
+                        `[CoreVisitorService] ForgetVisitor failed anonymizing EngagementEvent ${event.ID}: ${
+                            event.LatestResult?.CompleteMessage ?? 'unknown'
+                        }`,
+                    );
+                }
+            }
+        }
+        return updatedCount;
     }
 
     private async promoteWidgetConversationsAndNotes(

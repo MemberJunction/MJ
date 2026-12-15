@@ -353,6 +353,7 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
         vi.spyOn(visitorService, 'ForgetVisitor').mockResolvedValue({
             VisitorsErased: 1,
             ErasedVisitorIDs: ['vis-1'],
+            EventsAnonymized: 3,
             NotesArchived: 2,
             ConversationsCleared: 1,
         });
@@ -394,8 +395,13 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             });
             expect(forgetRes.status).toBe(200);
             expect(forgetRes.headers.get('set-cookie')).toContain('Max-Age=0');
-            const forgetJson = (await forgetRes.json()) as { visitorsErased: number; notesArchived: number };
+            const forgetJson = (await forgetRes.json()) as {
+                visitorsErased: number;
+                eventsAnonymized: number;
+                notesArchived: number;
+            };
             expect(forgetJson.visitorsErased).toBe(1);
+            expect(forgetJson.eventsAnonymized).toBe(3);
             expect(forgetJson.notesArchived).toBe(2);
         });
     });

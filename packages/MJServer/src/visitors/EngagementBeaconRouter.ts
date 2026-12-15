@@ -893,6 +893,7 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             res.status(200).json({
                 success: true,
                 visitorsErased: result.VisitorsErased,
+                eventsAnonymized: result.EventsAnonymized,
                 notesArchived: result.NotesArchived,
                 conversationsCleared: result.ConversationsCleared,
             });

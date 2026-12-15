@@ -193,6 +193,7 @@ interface TestHarness {
 function createVisitorTestHarness(): TestHarness {
     const tables = new Map<string, MemoryRow[]>([
         ['MJ: Visitors', []],
+        ['MJ: Engagement Events', []],
         ['MJ: Jurisdictions', [
             { ID: '10000000-0000-0000-0000-000000000001', Code: 'DE', Name: 'Germany', Type: 'Country', Status: 'Active' },
             { ID: '10000000-0000-0000-0000-000000000002', Code: 'US', Name: 'United States', Type: 'Country', Status: 'Active' },
@@ -559,6 +560,51 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             harness.Provider,
         );
 
+        // Seed behavioral EngagementEvent rows across both merged visitors + an unrelated visitor
+        const unrelatedVisitor = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'unrelated-visitor-cookie', JurisdictionCode: 'US' },
+            harness.User,
+            harness.Provider,
+        );
+        harness.Tables.get('MJ: Engagement Events')?.push(
+            {
+                ID: '80000000-0000-0000-0000-000000000001',
+                VisitorID: anon.Visitor.ID,
+                PrincipalEntityID: '30000000-0000-0000-0000-000000000001',
+                PrincipalRecordID: '20000000-0000-0000-0000-000000000001',
+                EventType: 'Page View',
+                Channel: 'Web',
+                Properties: JSON.stringify({ email: 'erase-me@corp.example' }),
+                SessionID: 'sess-secret-1',
+                ClickID: 'gclid-12345',
+                PageURL: 'https://example.com/pricing?email=erase-me@corp.example&utm_source=ads',
+            },
+            {
+                ID: '80000000-0000-0000-0000-000000000002',
+                VisitorID: canonical.Visitor.ID,
+                PrincipalEntityID: '30000000-0000-0000-0000-000000000001',
+                PrincipalRecordID: '20000000-0000-0000-0000-000000000001',
+                EventType: 'Form Submit',
+                Channel: 'Web',
+                Properties: JSON.stringify({ phone: '555-0100' }),
+                SessionID: 'sess-secret-2',
+                ClickID: 'fbclid-999',
+                PageURL: 'https://example.com/thank-you',
+            },
+            {
+                ID: '80000000-0000-0000-0000-000000000003',
+                VisitorID: unrelatedVisitor.Visitor.ID,
+                PrincipalEntityID: '30000000-0000-0000-0000-000000000001',
+                PrincipalRecordID: '20000000-0000-0000-0000-000000000099',
+                EventType: 'Page View',
+                Channel: 'Web',
+                Properties: JSON.stringify({ keep: true }),
+                SessionID: 'sess-other',
+                ClickID: 'gclid-other',
+                PageURL: 'https://example.com/keep?ref=ok',
+            },
+        );
+
         const forgetResult = await CoreVisitorService.Instance.ForgetVisitor(
             { RawVisitorKey: 'forget-source-cookie' },
             harness.User,
@@ -566,7 +612,9 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         );
 
         expect(forgetResult.VisitorsErased).toBe(2);
-        const allRows = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(forgetResult.EventsAnonymized).toBe(2);
+        const erasedSet = new Set([anon.Visitor.ID, canonical.Visitor.ID]);
+        const allRows = (harness.Tables.get('MJ: Visitors') ?? []).filter((r) => erasedSet.has(r.ID));
         for (const row of allRows) {
             expect(row.IsErased).toBe(true);
             expect(row.EnrichmentProfile).toBeNull();
@@ -578,6 +626,28 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             expect(row.IdentityConfidence).toBe('Anonymous');
             expect(row.TrackingConsentState).toBe('Denied');
         }
+
+        // Verify EngagementEvent PII columns are nulled and PageURL query string stripped for erased visitors
+        const events = harness.Tables.get('MJ: Engagement Events') ?? [];
+        const ev1 = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000001');
+        const ev2 = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000002');
+        const evOther = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000003');
+        expect(ev1?.PrincipalEntityID).toBeNull();
+        expect(ev1?.PrincipalRecordID).toBeNull();
+        expect(ev1?.Properties).toBeNull();
+        expect(ev1?.SessionID).toBeNull();
+        expect(ev1?.ClickID).toBeNull();
+        expect(ev1?.PageURL).toBe('https://example.com/pricing');
+        expect(ev2?.PrincipalEntityID).toBeNull();
+        expect(ev2?.PrincipalRecordID).toBeNull();
+        expect(ev2?.Properties).toBeNull();
+        expect(ev2?.SessionID).toBeNull();
+        expect(ev2?.ClickID).toBeNull();
+        expect(ev2?.PageURL).toBe('https://example.com/thank-you');
+        // Unrelated visitor's event remains completely untouched
+        expect(evOther?.SessionID).toBe('sess-other');
+        expect(evOther?.ClickID).toBe('gclid-other');
+        expect(evOther?.PageURL).toBe('https://example.com/keep?ref=ok');
 
         // Subsequent enrichment on erased visitor must be rejected
         const afterForget = await CoreVisitorService.Instance.RecordEnrichment(
@@ -804,5 +874,79 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         });
         expect(updated.ConsentDecision.TrackingAllowed).toBe(false);
         expect(updated.ConsentDecision.EnrichmentAllowed).toBe(false);
+    });
+
+    it('uses set-based parameterized SQL to anonymize EngagementEvent PII columns on both SQL Server and PostgreSQL', async () => {
+        const visitor = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'sql-forget-cookie', JurisdictionCode: 'US' },
+            harness.User,
+            harness.Provider,
+        );
+
+        const ssCalls: Array<{ Sql: string; Params: unknown[] | undefined }> = [];
+        const ssProvider = {
+            ...harness.Provider,
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            QuoteSchemaAndView: (schema: string, table: string) => `[${schema}].[${table}]`,
+            QuoteIdentifier: (col: string) => `[${col}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            async ExecuteSQL<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> {
+                ssCalls.push({ Sql: sql, Params: params });
+                return [{ UpdatedCount: 4 } as T];
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const ssResult = await CoreVisitorService.Instance.ForgetVisitor(
+            { VisitorID: visitor.Visitor.ID },
+            harness.User,
+            ssProvider,
+        );
+        expect(ssResult.VisitorsErased).toBe(1);
+        expect(ssResult.EventsAnonymized).toBe(4);
+        expect(ssCalls).toHaveLength(1);
+        expect(ssCalls[0].Sql).toContain('UPDATE [__mj].[EngagementEvent]');
+        expect(ssCalls[0].Sql).toContain('[PrincipalEntityID] = NULL');
+        expect(ssCalls[0].Sql).toContain('[PrincipalRecordID] = NULL');
+        expect(ssCalls[0].Sql).toContain('[Properties] = NULL');
+        expect(ssCalls[0].Sql).toContain('[SessionID] = NULL');
+        expect(ssCalls[0].Sql).toContain('[ClickID] = NULL');
+        expect(ssCalls[0].Sql).toContain("CHARINDEX('?', [PageURL])");
+        expect(ssCalls[0].Sql).toContain('WHERE [VisitorID] IN (@p0)');
+        expect(ssCalls[0].Sql).toContain('SELECT @@ROWCOUNT AS [UpdatedCount]');
+        expect(ssCalls[0].Params).toEqual([visitor.Visitor.ID]);
+
+        const pgCalls: Array<{ Sql: string; Params: unknown[] | undefined }> = [];
+        const pgProvider = {
+            ...harness.Provider,
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            QuoteSchemaAndView: (schema: string, table: string) => `"${schema}"."${table}"`,
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            async ExecuteSQL<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]> {
+                pgCalls.push({ Sql: sql, Params: params });
+                return [{ UpdatedCount: 7 } as T];
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const pgResult = await CoreVisitorService.Instance.ForgetVisitor(
+            { VisitorID: visitor.Visitor.ID },
+            harness.User,
+            pgProvider,
+        );
+        expect(pgResult.VisitorsErased).toBe(1);
+        expect(pgResult.EventsAnonymized).toBe(7);
+        expect(pgCalls).toHaveLength(1);
+        expect(pgCalls[0].Sql).toContain('WITH updated AS (UPDATE "__mj"."EngagementEvent"');
+        expect(pgCalls[0].Sql).toContain('"PrincipalEntityID" = NULL');
+        expect(pgCalls[0].Sql).toContain('"PrincipalRecordID" = NULL');
+        expect(pgCalls[0].Sql).toContain('"Properties" = NULL');
+        expect(pgCalls[0].Sql).toContain('"SessionID" = NULL');
+        expect(pgCalls[0].Sql).toContain('"ClickID" = NULL');
+        expect(pgCalls[0].Sql).toContain(`POSITION('?' IN "PageURL")`);
+        expect(pgCalls[0].Sql).toContain('WHERE "VisitorID" IN ($1)');
+        expect(pgCalls[0].Sql).toContain('SELECT COUNT(*)::int AS "UpdatedCount" FROM updated');
+        expect(pgCalls[0].Params).toEqual([visitor.Visitor.ID]);
     });
 });
