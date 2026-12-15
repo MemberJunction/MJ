@@ -1,0 +1,8917 @@
+/**
+ * @fileoverview Standalone Angular 21 Root Component for the MemberJunction Browser Extension
+ * Side Panel (`<mj-extension-sidepanel-app>`).
+ *
+ * Architecture:
+ * - Runs natively inside `chrome-extension://<id>/sidepanel.html` (zero `<iframe>`, zero `MJExplorer` shell).
+ * - Connects directly to `MJAPI` via `SetupGraphQLClient` (`@memberjunction/graphql-dataprovider`).
+ * - Mounts `@memberjunction/ng-conversations` (`<mj-conversation-chat-area [overlayMode]="true">`)
+ *   for standard MemberJunction agent chat, markdown, artifacts, `@` mentions, `/` skills, and realtime voice.
+ * - Mounts `@memberjunction/ng-browser-extension` (`<mj-extension-playbook-stepper>`) for guided actions.
+ * - Executes live 2-stage `RunViews` context braiding against real business entities only (zero mock data)
+ *   and isolates DOM inspection to `frameId: 0` (blocking third-party ad/tracker iframes).
+ */
+
+import {
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  OnDestroy,
+  OnInit,
+  inject,
+} from '@angular/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+  CompositeKey,
+  RunView,
+  SetProvider,
+  UserInfo,
+} from '@memberjunction/core';
+import {
+  ArtifactMetadataEngine,
+  ConversationEngine,
+  MJConversationEntity,
+  MJCredentialEntity,
+  MJCredentialTypeEntity,
+  MJEnvironmentEntityExtended,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import {
+  BuildAppContextSnapshot,
+  ParseAgentSettings,
+  type AppContextSnapshot,
+  type ClientToolMetadata,
+  type RealtimeChannelExposure,
+} from '@memberjunction/ai-core-plus';
+import type { InteractiveElement } from '@memberjunction/computer-use/browser-probe';
+import {
+  GraphQLDataProvider,
+  GraphQLProviderConfigData,
+  SetupGraphQLClient,
+} from '@memberjunction/graphql-dataprovider';
+import { AgentClientService } from '@memberjunction/ng-agent-client';
+import {
+  ConversationChatAreaComponent,
+  ConversationsModule,
+  RealtimeSessionService,
+} from '@memberjunction/ng-conversations';
+import {
+  MJExtensionPlaybookStepperComponent,
+  PlaybookStepExecuteEvent,
+} from '@memberjunction/ng-browser-extension';
+import {
+  BrowserControlBackendMode,
+  type BrowserExecutionGuard,
+  BrowserPageStateSnapshot,
+  BrowserPlaybookDefinition,
+  ChromeDebuggerBrowserAdapter,
+  ControlModeCascade,
+  DomainPolicyPreferencesStore,
+  EnterpriseManagedPolicy,
+  ExtensionBrandProfile,
+  ExtensionBrowserAdapter,
+  ExtensionOAuthProviderConfig,
+  ExtensionOAuthProviderKind,
+  ExtensionRunPrivacyMode,
+  GuidedPlaybookRunner,
+  type IBrowserControlAdapter,
+  type IChromeDebuggerTransport,
+  type IContentScriptDomBridge,
+  type IMJCredentialVaultWriter,
+  IsAllowedNavigationUrlScheme,
+  LocalBrowserChannel,
+  MatchesExternallyConnectable,
+  ModelBlindSecretVaultPipe,
+  type PreActSupervisorContext,
+  type PreActSupervisorHook,
+  RuntimeBrandKitHydrator,
+  SensitivePageGuard,
+  SupportPermissionLadder,
+  SupportPermissionLevel,
+} from '@memberjunction/browser-extension-core';
+import type {
+  ChromeExtensionNamespace,
+  ChromeWindowCreateResult,
+  PersistedHandoffSession,
+  SidePanelWindowGlobals,
+} from './chrome-extension-ambient';
+import type {
+  ContextualQuickActionItem,
+  DiscoveredAuthProviderCatalogEntry,
+  InteractiveElementRoleFilter,
+  LiveBraidedFacetGroup,
+  LivePageContextDossier,
+  MjHostSessionExtractResult,
+  PersistedAuthSession,
+  SyncedConversationMessage,
+} from './chrome-extension-types';
+
+type SidePanelTabId = 'context' | 'chat' | 'playbooks';
+
+interface PendingOAuthPkceFlow {
+  provider: ExtensionOAuthProviderKind;
+  clientId: string;
+  redirectUri: string;
+  codeVerifier: string;
+  tokenEndpoint: string;
+  state: string;
+  windowId: number | null;
+  tabId: number | null;
+  signOutEpoch: number;
+}
+
+interface DynamicContextRuleEntry {
+  RuleName?: string;
+  EntityName?: string;
+  EntityResolution?: {
+    EntityName?: string;
+  };
+}
+
+interface DynamicEntityFacetEntry {
+  ApplicationName?: string;
+  SourceApp?: string;
+  AnchorEntityName?: string;
+  ParentEntityName?: string;
+  HeaderLabel?: string;
+  Title?: string;
+  FacetEntityName?: string;
+  RelatedEntityName?: string;
+  ForeignKeyField?: string;
+  ForeignKeyFilterTemplate?: string;
+  OrderBy?: string;
+  MaxRecords?: number;
+  TitleField?: string;
+  SubtitleField?: string;
+  BadgeField?: string;
+  Query?: {
+    EntityName?: string;
+    FilterTemplate?: string;
+    OrderBy?: string;
+    MaxRows?: number;
+  };
+  QuickActions?: Array<{
+    Label?: string;
+    IconClass?: string;
+    Kind?: 'agent-prompt' | 'remote-operation' | 'open-in-explorer' | 'create-related-record';
+    Target?: string;
+  }>;
+}
+
+interface DynamicPlaybookEntry extends BrowserPlaybookDefinition {
+  UrlPatterns?: string[];
+  SourceApp?: string;
+}
+
+const BROWSER_EXTENSION_TOOL_MANIFEST: ClientToolMetadata[] = [
+  {
+    Name: 'GetActiveTabPageState',
+    Description:
+      'Reads the active browser tab URL, title, hostname, OpenGraph metadata, visible text excerpt, and grounded interactive elements.',
+    Category: 'Browser Extension',
+    InputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    Name: 'HighlightElementOnPage',
+    Description:
+      'Draws a non-intrusive Shadow-DOM Coach-Mark Spotlight ring and floating instruction callout around an element on the active browser tab.',
+    Category: 'Browser Extension',
+    InputSchema: {
+      type: 'object',
+      properties: {
+        Selector: {
+          type: 'string',
+          description: 'CSS selector or xpath=... expression of the element to highlight.',
+        },
+        Index: {
+          type: 'number',
+          description: 'Grounded interactive element index from GetActiveTabPageState or TopGroundedElements.',
+        },
+        Label: {
+          type: 'string',
+          description: 'Instruction text shown in the floating Coach-Mark callout.',
+        },
+        StepBadge: {
+          type: 'string',
+          description: 'Optional step badge pill text (e.g. "Step 1 of 3").',
+        },
+      },
+      required: ['Label'],
+    },
+  },
+  {
+    Name: 'ClearPageHighlights',
+    Description: 'Clears all Coach-Mark Spotlight rings and callouts on the active browser tab.',
+    Category: 'Browser Extension',
+    InputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    Name: 'ClickElementOnPage',
+    Description: 'Clicks a grounded interactive element on the active browser tab by Selector or Index.',
+    Category: 'Browser Extension',
+    InputSchema: {
+      type: 'object',
+      properties: {
+        Selector: {
+          type: 'string',
+          description: 'CSS selector or xpath=... expression of the element to click.',
+        },
+        Index: {
+          type: 'number',
+          description: 'Grounded interactive element index from GetActiveTabPageState or TopGroundedElements.',
+        },
+      },
+    },
+  },
+  {
+    Name: 'FillInputOnPage',
+    Description: 'Fills text into an input or textarea on the active browser tab by Selector or Index.',
+    Category: 'Browser Extension',
+    InputSchema: {
+      type: 'object',
+      properties: {
+        Selector: {
+          type: 'string',
+          description: 'CSS selector or xpath=... expression of the input element.',
+        },
+        Index: {
+          type: 'number',
+          description: 'Grounded interactive element index from GetActiveTabPageState or TopGroundedElements.',
+        },
+        Value: {
+          type: 'string',
+          description: 'Text value to enter into the input.',
+        },
+        PressEnter: {
+          type: 'boolean',
+          description: 'Whether to press Enter after filling the input.',
+        },
+      },
+      required: ['Value'],
+    },
+  },
+];
+
+interface GraphQLRunViewBatchItem {
+  Success: boolean;
+  TotalRowCount: number;
+  ErrorMessage?: string;
+  Results: Array<Record<string, string | number | boolean | null | undefined>>;
+}
+
+const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
+  BrandSlug: 'extension-agent',
+  BrandName: 'Browser Agent',
+  ShortName: 'Agent',
+  Version: '1.0.0',
+  Description: 'Enterprise AI Browser Agent with multi-app context braiding and guided playbooks.',
+  AssistantDisplayName: 'Agent',
+  AgentTabLabel: 'Agent',
+  SidePanelHeaderTitle: 'Browser Agent',
+  PortalDisplayName: 'Web Portal',
+  PlatformDisplayName: 'Workspace',
+  Tagline: 'Enterprise AI Browser Agent',
+  DefaultServerUrl: 'http://localhost:4000/graphql',
+  DefaultAuthProvider: 'msal',
+  UseChromeIdentityRedirect: true,
+  RunPrivacyMode: 'EphemeralPayload',
+  DefaultControlBackend: 'content-script',
+  IncludeDebuggerPermission: true,
+  HostPermissions: ['<all_urls>'],
+  ExternallyConnectableMatches: ['http://localhost:*/*'],
+  BlockedDomains: ['*.1password.com', '*.lastpass.com', '*.bitwarden.com', '*.dashlane.com'],
+  ThemeSeeds: {
+    primary: '#0076B6',
+    accent: '#5CC0ED',
+    tertiary: '#092340',
+    radius: 8,
+  },
+  Icons: {
+    Icon16: 'icons/icon-16.png',
+    Icon32: 'icons/icon-32.png',
+    Icon48: 'icons/icon-48.png',
+    Icon128: 'icons/icon-128.png',
+  },
+};
+
+/**
+ * Root Angular standalone component for the Chrome side panel shell.
+ * Hydrates runtime branding, authenticates via typed OAuthProviders or MJAPI discovery,
+ * enforces MDM policy and SupportPermissionLadder bounds, and hosts chat/context/playbook tabs.
+ */
+@Component({
+  selector: 'mj-extension-sidepanel-app',
+  standalone: true,
+  imports: [ConversationsModule, MJExtensionPlaybookStepperComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `
+    <div
+      id="mj-extension-sidepanel-root"
+      class="mj-sidepanel-shell"
+      [attr.data-brand-slug]="BrandProfile.BrandSlug"
+      [attr.data-assistant-name]="BrandProfile.AssistantDisplayName"
+      [attr.data-agent-tab-label]="AgentTabLabel"
+      [attr.data-ready]="IsBootstrapped ? 'true' : null"
+      [attr.data-default-backend]="BrandProfile.DefaultControlBackend"
+      [attr.data-last-oauth-url]="LastOAuthUrl"
+      [attr.data-last-oauth-provider]="LastOAuthProvider"
+      [attr.data-app-context-app]="AgentAppContext.App.Name"
+      [attr.data-app-context-resource-type]="AgentAppContext.ActiveNavItem ? AgentAppContext.ActiveNavItem.ResourceType : null"
+      [attr.data-app-context-tools]="AgentAppContext.Capabilities?.Tools?.length ?? 0"
+      [attr.data-app-context-has-instructions]="AgentAppContext.AdditionalContext?.['SpecialAgentInstructions'] ? 'true' : 'false'"
+    >
+      <!-- Top Brand & Connection Header -->
+      <header class="mj-sidepanel-header">
+        <div class="mj-brand-identity">
+          <div class="mj-brand-mark" [attr.aria-label]="BrandProfile.AssistantDisplayName">
+            @if (ResolvedHeaderLogoUrl && !HeaderLogoLoadFailed) {
+              <img
+                class="mj-brand-mark-img"
+                [src]="ResolvedHeaderLogoUrl"
+                [alt]="BrandProfile.AssistantDisplayName"
+                (error)="OnHeaderLogoError()"
+              />
+            } @else {
+              <span aria-hidden="true">{{ BrandInitials }}</span>
+            }
+          </div>
+          <div class="mj-brand-copy">
+            <div class="mj-brand-title-row">
+              <h1 class="mj-sidepanel-title">{{ BrandProfile.AssistantDisplayName }}</h1>
+              <span id="mj-active-host-badge" class="mj-host-badge" [title]="ActiveTabUrl">
+                <i class="fa-solid fa-globe" aria-hidden="true"></i>
+                {{ ActiveHostLabel }}
+              </span>
+            </div>
+            <p class="mj-sidepanel-tagline">{{ BrandProfile.Tagline }}</p>
+          </div>
+        </div>
+        <div class="mj-header-actions">
+          <button
+            id="mj-btn-toggle-auth"
+            type="button"
+            class="mj-auth-pill"
+            [class.connected]="IsSignedIn"
+            title="Account &amp; Connection Status"
+            (click)="OnToggleAuthDrawer()"
+          >
+            @if (IsSignedIn) {
+              <span class="mj-status-dot" aria-hidden="true"></span>
+              <span class="mj-auth-pill-name">{{ SignedInUserDisplay }}</span>
+            } @else {
+              <i class="fa-solid fa-plug" aria-hidden="true"></i>
+              <span>Sign In</span>
+            }
+          </button>
+          <button
+            id="mj-btn-resume-in-explorer"
+            type="button"
+            class="mj-icon-btn"
+            [title]="'Open in ' + PortalDisplayName"
+            [attr.aria-label]="'Open in ' + PortalDisplayName"
+            (click)="OnResumeConversationInExplorer()"
+          >
+            <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+          </button>
+          <button
+            id="mj-btn-toggle-settings"
+            type="button"
+            class="mj-icon-btn"
+            title="Page Perception &amp; Control Mode Settings"
+            aria-label="Page Perception and Control Mode Settings"
+            (click)="OnToggleSettingsDrawer()"
+          >
+            <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          </button>
+        </div>
+      </header>
+
+      <!-- Collapsible Sign-In Drawer -->
+      <section
+        id="mj-auth-drawer"
+        class="mj-drawer"
+        [class.open]="AuthDrawerOpen"
+        [attr.aria-label]="PlatformDisplayName + ' Sign-In'"
+      >
+        <div class="mj-drawer-header">
+          <strong class="mj-drawer-title">Connect to {{ PlatformDisplayName }}</strong>
+          <span
+            id="mj-auth-mode-badge"
+            class="mj-badge"
+            [class.mj-badge-success]="IsSignedIn"
+            [class.mj-badge-warn]="!IsSignedIn"
+          >
+            @if (IsSignedIn) {
+              Signed In ({{ AuthProviderLabel }})
+            } @else if (IsConnectingProvider) {
+              Connecting...
+            } @else {
+              Not Signed In
+            }
+          </span>
+        </div>
+
+        @if (!IsSignedIn) {
+          <p class="mj-drawer-copy">
+            Sign in with one click using your open <strong>{{ PortalDisplayName }}</strong> session (auto-detects your API endpoint &amp; active conversation).
+          </p>
+        } @else {
+          <div id="mj-signed-in-user-bar" class="mj-signed-in-bar">
+            <span id="mj-signed-in-user-label" class="mj-signed-in-label">
+              <span class="mj-status-dot" aria-hidden="true"></span>
+              {{ SignedInUserDisplay }}@if (SignedInUserEmail) { ({{ SignedInUserEmail }}) }
+            </span>
+            <button id="mj-btn-sign-out" type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnSignOut()">
+              Sign Out
+            </button>
+          </div>
+        }
+
+        <button
+          id="mj-btn-sync-explorer-tab"
+          type="button"
+          class="mj-ext-btn mj-ext-btn-primary mj-ext-btn-hero"
+          [disabled]="IsConnectingProvider"
+          (click)="OnSyncFromMjExplorerTab()"
+        >
+          <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+          <span>{{ IsSignedIn ? 'Refresh Session from ' + PortalDisplayName : 'Sign In via ' + PortalDisplayName }}</span>
+        </button>
+
+        @if (EffectiveOAuthProviders.length > 0 || AdditionalDiscoveredProviders.length > 0) {
+          <div id="mj-provider-catalog-list" class="mj-catalog-list">
+            @for (prov of EffectiveOAuthProviders; track prov.Type + ':' + prov.ClientId) {
+              <button
+                type="button"
+                class="mj-ext-btn mj-ext-btn-primary"
+                [attr.data-oauth-provider]="prov.Type"
+                (click)="OnLaunchOAuthProvider(prov)"
+              >
+                🔐 Sign In with {{ prov.DisplayName || prov.Type.toUpperCase() }}
+              </button>
+            }
+            @for (entry of AdditionalDiscoveredProviders; track entry.Type + ':' + (entry.ClientId || entry.Name)) {
+              <button
+                type="button"
+                class="mj-ext-btn mj-ext-btn-primary"
+                [attr.data-discovered-provider]="entry.Type"
+                (click)="OnLaunchCatalogProvider(entry)"
+              >
+                🔐 Sign In with {{ entry.DisplayName || entry.Name || entry.Type.toUpperCase() }}
+              </button>
+            }
+          </div>
+        }
+
+        <details id="mj-auth-advanced-details" class="mj-advanced-details">
+          <summary class="mj-advanced-summary">Direct SSO &amp; Server Endpoint Options</summary>
+          <div class="mj-advanced-body">
+            <div class="mj-toolbar-actions">
+              <button id="mj-btn-discover-catalog" type="button" class="mj-ext-btn" (click)="OnDiscoverAuthProviders()">
+                🔄 Discover /auth/providers
+              </button>
+            </div>
+
+            <label class="mj-field-label" for="mj-input-api-url">
+              API GraphQL Endpoint URL
+              @if (IsServerUrlLocked) {
+                <span class="mj-badge mj-badge-info">MDM Locked</span>
+              }
+            </label>
+            <input
+              id="mj-input-api-url"
+              class="mj-input"
+              type="url"
+              [value]="ConnectedServerUrl"
+              [disabled]="IsServerUrlLocked"
+              (input)="OnServerUrlInput($event)"
+              placeholder="https://api.example.com/graphql"
+            />
+
+            <label class="mj-field-label" for="mj-input-api-token">Bearer Token (auto-filled from {{ PortalDisplayName }})</label>
+            <input
+              id="mj-input-api-token"
+              class="mj-input"
+              type="password"
+              [value]="ApiTokenInput"
+              (input)="OnApiTokenInput($event)"
+              [placeholder]="'Auto-populated via ' + PortalDisplayName + ' or OAuth PKCE...'"
+            />
+
+            <div class="mj-toolbar-actions">
+              <button id="mj-btn-save-auth" type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="OnSaveAndConnectAuth()">
+                Save &amp; Connect
+              </button>
+              <button id="mj-btn-open-explorer" type="button" class="mj-ext-btn" (click)="OnOpenMjExplorer()">
+                Open {{ PortalDisplayName }}
+              </button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- Collapsible Perception & Control Mode Settings Drawer -->
+      <section
+        id="mj-settings-drawer"
+        class="mj-drawer"
+        [class.open]="SettingsDrawerOpen"
+        aria-label="Perception and Control Mode Settings"
+      >
+        <div class="mj-drawer-header">
+          <strong class="mj-drawer-title">
+            Page Guidance &amp; Perception Controls
+            @if (ManagedPolicyActive) {
+              <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">MDM Enforced</span>
+            }
+          </strong>
+          <span class="mj-el-counter">Grounded Elements: <strong id="mj-el-count">{{ GroundedElementCount }}</strong></span>
+        </div>
+        <div class="mj-trust-row">
+          <select
+            id="mj-select-exposure"
+            class="mj-select"
+            aria-label="Channel Exposure Ceiling"
+            [value]="ExposureMode"
+            (change)="OnExposureChange($event)"
+          >
+            <option value="state" [disabled]="IsExposureOptionRestricted('state')">Exposure: DOM State</option>
+            <option value="pixels" [disabled]="IsExposureOptionRestricted('pixels')">Exposure: Pixels + DOM</option>
+            <option value="none">Exposure: Paused (None)</option>
+          </select>
+          <select
+            id="mj-select-backend"
+            class="mj-select"
+            aria-label="Browser Control Backend Mode"
+            [value]="ControlBackendMode"
+            (change)="OnBackendModeChange($event)"
+          >
+            <option value="content-script">Mode 1: Content Script</option>
+            <option value="auto" [disabled]="!AllowDebuggerCDP">Mode 3: Auto Escalation</option>
+            @if (BrandProfile.IncludeDebuggerPermission && AllowDebuggerCDP) {
+              <option value="debugger-cdp">Mode 2: Debugger CDP</option>
+            }
+          </select>
+        </div>
+        <div class="mj-permission-row">
+          <label class="mj-field-label" for="mj-select-support-permission">Support Permission Ladder</label>
+          <select
+            id="mj-select-support-permission"
+            class="mj-select"
+            aria-label="Support Permission Ladder"
+            [value]="SupportPermissionLevel"
+            (change)="OnSupportPermissionChange($event)"
+          >
+            @for (tier of SupportPermissionOptions; track tier.Value) {
+              <option [value]="tier.Value" [disabled]="IsSupportPermissionOptionRestricted(tier.Value)">
+                {{ tier.Label }}
+              </option>
+            }
+          </select>
+        </div>
+        <div class="mj-toolbar-actions">
+          <button id="mj-btn-scan-tab" type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="ScanActiveTab()">
+            🔄 Rescan Page
+          </button>
+          <button id="mj-btn-spotlight-main" type="button" class="mj-ext-btn" (click)="OnSpotlightPrimaryElement()">
+            🎯 Spotlight Header
+          </button>
+          <button id="mj-btn-clear-spotlight" type="button" class="mj-ext-btn" (click)="OnClearSpotlights()">
+            🧹 Clear Spotlight
+          </button>
+        </div>
+      </section>
+
+      <!-- Status Toast -->
+      @if (ToastMessage) {
+        <div id="mj-status-toast" class="mj-status-toast visible" role="status" aria-live="polite">
+          {{ ToastMessage }}
+        </div>
+      }
+
+      <!-- Primary 3-Tab Strip -->
+      <nav class="mj-nav-tabs" aria-label="Extension Views">
+        <button
+          type="button"
+          class="mj-nav-tab"
+          [class.active]="ActiveTab === 'context'"
+          data-tab="context"
+          (click)="SwitchTab('context')"
+        >
+          Context
+        </button>
+        <button
+          type="button"
+          class="mj-nav-tab"
+          [class.active]="ActiveTab === 'chat'"
+          data-tab="chat"
+          (click)="SwitchTab('chat')"
+        >
+          {{ AgentTabLabel }}
+        </button>
+        <button
+          type="button"
+          class="mj-nav-tab"
+          [class.active]="ActiveTab === 'playbooks'"
+          data-tab="playbooks"
+          (click)="SwitchTab('playbooks')"
+        >
+          Actions
+        </button>
+      </nav>
+
+      <!-- Main Viewport -->
+      <main id="mj-sidepanel-context-view" class="mj-main-viewport" [class.mj-chat-active]="ActiveTab === 'chat'">
+        <!-- TAB 1: CONTEXT -->
+        @if (ActiveTab === 'context') {
+          <div class="mj-tab-scroll">
+            @if (PageSnapshot?.IsAuthOrMfaScreen) {
+              <div class="mj-sensitive-banner" role="alert">
+                🔒 <strong>Sensitive Login / MFA Screen Detected</strong> — Password, OTP, and payment inputs are automatically redacted before context leaves the page.
+              </div>
+            }
+
+            @if (PageDossier; as dossier) {
+              <article class="mj-card">
+                <div class="mj-entity-hero">
+                  <div class="mj-entity-avatar" aria-hidden="true">{{ GetInitials(dossier.DisplayName) }}</div>
+                  <div class="mj-entity-hero-body">
+                    <div class="mj-entity-title-row">
+                      <h2 class="mj-entity-name">{{ dossier.DisplayName }}</h2>
+                      @if (dossier.MatchedInMJ) {
+                        <span class="mj-badge mj-badge-success">✓ In {{ PlatformDisplayName }} ({{ dossier.MatchedEntityName }})</span>
+                      } @else if (IsSignedIn) {
+                        <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }} ({{ dossier.EntityType }})</span>
+                      } @else {
+                        <span class="mj-badge mj-badge-warn">Not in {{ PlatformDisplayName }} · Sign in to check</span>
+                      }
+                    </div>
+                    <p class="mj-entity-sub">{{ dossier.Subtitle }}</p>
+                  </div>
+                </div>
+
+                @for (entry of dossier.FieldEntries; track entry.Key) {
+                  <div class="mj-kv-row">
+                    <span class="mj-kv-key">{{ entry.Key }}</span>
+                    <span class="mj-kv-val">{{ entry.Value }}</span>
+                  </div>
+                }
+
+                <div class="mj-toolbar-actions mj-top-gap">
+                  @if (dossier.MatchedInMJ && dossier.MatchedRecordID) {
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-primary"
+                      (click)="OnOpenMatchedRecordInExplorer(dossier)"
+                    >
+                      ↗ Open Record in {{ PortalDisplayName }}
+                    </button>
+                  } @else {
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-primary"
+                      (click)="OnCaptureCandidateToMj(dossier)"
+                    >
+                      ➕ Create in {{ PlatformDisplayName }}
+                    </button>
+                  }
+                  <button type="button" class="mj-ext-btn" (click)="OnAskAgentAboutPage(dossier)">
+                    💬 Ask {{ AgentTabLabel }}
+                  </button>
+                  <button type="button" class="mj-ext-btn" (click)="OnSpotlightPrimaryElement()">
+                    🎯 Highlight on Page
+                  </button>
+                </div>
+              </article>
+
+              @if (!IsSignedIn) {
+                <section class="mj-card mj-muted-card">
+                  <strong class="mj-card-kicker">Connect to Query Live {{ PlatformDisplayName }} Records</strong>
+                  <p class="mj-card-body-copy">
+                    Only real signals extracted from <strong>{{ PageSnapshot?.Hostname || 'this tab' }}</strong> are shown above. Sign in via <strong>{{ PortalDisplayName }}</strong> to resolve matching Organizations, People, and installed Open App records.
+                  </p>
+                </section>
+              } @else if (dossier.Facets.length > 0) {
+                @for (facet of dossier.Facets; track facet.Header) {
+                  <section class="mj-card">
+                    <div class="mj-facet-header">
+                      <div>
+                        <div class="mj-facet-app">{{ facet.App }}</div>
+                        <h3 class="mj-facet-title">{{ facet.Header }}</h3>
+                      </div>
+                      <span class="mj-badge mj-badge-info">{{ facet.Badge }}</span>
+                    </div>
+                    @for (item of facet.Items; track item.RecordID) {
+                      <div class="mj-facet-item">
+                        <div class="mj-facet-item-main">
+                          <div class="mj-facet-item-title">{{ item.Title }}</div>
+                          <div class="mj-facet-item-sub">{{ item.Subtitle }}</div>
+                        </div>
+                        <span class="mj-badge mj-badge-success">{{ item.Badge }}</span>
+                      </div>
+                    }
+                  </section>
+                }
+              } @else if (!dossier.MatchedInMJ) {
+                <section class="mj-card mj-muted-card">
+                  <strong class="mj-card-kicker">No Matching {{ dossier.TargetEntityName }} Found in {{ PlatformDisplayName }}</strong>
+                  <p class="mj-card-body-copy">
+                    Queried live <code>{{ dossier.TargetEntityName }}</code> records on your {{ PlatformDisplayName }} server and found <strong>0</strong> matches for <strong>{{ dossier.DisplayName }}</strong>. Click <strong>➕ Create in {{ PlatformDisplayName }}</strong> above to add this record, or switch to <strong>{{ AgentTabLabel }}</strong>.
+                  </p>
+                </section>
+              }
+
+              <details class="mj-card mj-signals-details">
+                <summary class="mj-signals-summary">
+                  Extracted Page Signals ({{ dossier.FieldEntries.length }} fields · {{ GroundedElementCount }} grounded elements)
+                </summary>
+                <div class="mj-signals-list">
+                  @for (entry of dossier.FieldEntries; track entry.Key) {
+                    <div class="mj-signal-line">
+                      <span>{{ entry.Key }}</span>
+                      <code>{{ entry.Value }}</code>
+                    </div>
+                  }
+                </div>
+              </details>
+            } @else {
+              <section class="mj-card mj-muted-card">
+                <strong class="mj-card-kicker">Scanning Active Browser Tab</strong>
+                <p class="mj-card-body-copy">
+                  Switch to any web page (such as LinkedIn, Wikipedia, or a customer website) or click <strong>🔄 Rescan Page</strong> to extract live DOM signals.
+                </p>
+                <div class="mj-toolbar-actions mj-top-gap">
+                  <button type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="ScanActiveTab()">
+                    🔄 Scan Active Tab
+                  </button>
+                </div>
+              </section>
+            }
+          </div>
+        }
+
+        <!-- TAB 2: AGENT (Mounts standard @memberjunction/ng-conversations directly — ZERO iframe, ZERO MJExplorer shell) -->
+        <div class="mj-agent-pane" [hidden]="ActiveTab !== 'chat'">
+          <!-- Compact Page Context & Handoff Strip -->
+          <div class="mj-agent-context-strip">
+            <div class="mj-agent-context-meta">
+              <span
+                class="mj-agent-context-dot"
+                [class.paused]="ExposureMode === 'none'"
+                aria-hidden="true"
+              ></span>
+              <span class="mj-agent-context-label" [title]="ActiveTabUrl">
+                @if (ExposureMode === 'none') {
+                  <strong>Context Paused</strong>
+                  <span class="mj-agent-tools-count"> · Perception Off</span>
+                } @else {
+                  <strong>{{ PageDossier?.DisplayName || ActiveHostLabel }}</strong>
+                  <span class="mj-agent-tools-count">
+                    · {{ GroundedElementCount }} els · 5 Tools@if (PageDossier?.MatchedInMJ) { · ✓ {{ PlatformDisplayName }} Linked }
+                  </span>
+                }
+              </span>
+            </div>
+            <div class="mj-agent-context-actions">
+              @if (IsProviderReady) {
+                <button
+                  type="button"
+                  class="mj-strip-btn"
+                  title="Start a new conversation"
+                  (click)="OnStartNewConversation()"
+                >
+                  <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                  <span>New</span>
+                </button>
+              }
+              <button
+                type="button"
+                class="mj-strip-btn"
+                [title]="'Open in ' + PortalDisplayName"
+                (click)="OnResumeConversationInExplorer()"
+              >
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                <span>{{ PortalDisplayName }}</span>
+              </button>
+            </div>
+          </div>
+
+          @if (IsProviderReady && CurrentUser) {
+            <div class="mj-conversations-host">
+              <mj-conversation-chat-area
+                [Provider]="Provider"
+                [environmentId]="EnvironmentId"
+                [currentUser]="CurrentUser"
+                [conversationId]="ActiveConversationId"
+                [conversation]="ActiveConversation"
+                [isNewConversation]="IsNewConversation"
+                [pendingMessage]="PendingMessage"
+                [pendingAttachments]="PendingAttachments"
+                [pendingMessageConversationId]="PendingMessageConversationId"
+                [linkedEntityId]="MatchedEntityId"
+                [linkedRecordId]="PageDossier?.MatchedRecordID ?? null"
+                [overlayMode]="true"
+                [showExportButton]="false"
+                [showShareButton]="false"
+                [showArtifactIndicator]="true"
+                [assistantDisplayName]="BrandProfile.AssistantDisplayName"
+                [appContext]="AgentAppContext"
+                [emptyStateGreeting]="EmptyStateGreeting"
+                (conversationCreated)="OnConversationCreated($event)"
+                (conversationRenamed)="OnConversationRenamed($event)"
+                (pendingMessageConsumed)="OnPendingMessageConsumed()"
+                (openEntityRecord)="OnOpenEntityRecordFromChat($event)"
+              ></mj-conversation-chat-area>
+            </div>
+          } @else if (IsConnectingProvider) {
+            <div class="mj-agent-placeholder">
+              <div class="mj-spinner" aria-hidden="true"></div>
+              <strong>Connecting {{ BrandProfile.AssistantDisplayName }} to {{ PlatformDisplayName }}...</strong>
+              <p>Loading entity metadata and conversation workspace from {{ ConnectedServerUrl }}.</p>
+            </div>
+          } @else if (IsSignedIn && SyncedLightweightMessages.length > 0) {
+            <!-- Lightweight RunViews-only mode (used when connected to a minimal RunViews test endpoint without full GetAllMetadata) -->
+            <div class="mj-tab-scroll">
+              <section class="mj-card">
+                <div class="mj-facet-header">
+                  <div>
+                    <div class="mj-facet-app">Synced {{ PortalDisplayName }} Conversation</div>
+                    <h3 class="mj-facet-title">{{ ActiveConversationName || 'Active Conversation' }}</h3>
+                  </div>
+                  <span class="mj-badge mj-badge-success">Live Sync</span>
+                </div>
+                <div class="mj-synced-messages">
+                  @for (msg of SyncedLightweightMessages; track msg.ID) {
+                    <div class="mj-synced-bubble" [class.mj-synced-user]="msg.Role === 'User'">
+                      <div class="mj-synced-role">{{ msg.Role === 'User' ? 'You' : BrandProfile.AssistantDisplayName }}</div>
+                      <div class="mj-synced-text">{{ msg.Message }}</div>
+                    </div>
+                  }
+                </div>
+              </section>
+            </div>
+          } @else if (IsSignedIn) {
+            <div class="mj-agent-placeholder">
+              <i class="fa-solid fa-rotate mj-placeholder-icon" aria-hidden="true"></i>
+              <strong>Reconnect {{ BrandProfile.AssistantDisplayName }} Workspace</strong>
+              <p>
+                {{ ProviderConnectionError || ('Your saved token expired or the server restarted. Refresh your active session from ' + PortalDisplayName + '.') }}
+              </p>
+              <button
+                type="button"
+                class="mj-ext-btn mj-ext-btn-primary"
+                (click)="OnSyncFromMjExplorerTab()"
+              >
+                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                <span>Refresh Session from {{ PortalDisplayName }}</span>
+              </button>
+            </div>
+          } @else {
+            <div class="mj-agent-placeholder">
+              <i class="fa-solid fa-comments mj-placeholder-icon" aria-hidden="true"></i>
+              <strong>Sign in to launch {{ BrandProfile.AssistantDisplayName }}</strong>
+              <p>
+                Click <strong>Sign In via {{ PortalDisplayName }}</strong> to mount the live {{ PlatformDisplayName }} Conversations workspace with text, artifacts, and realtime voice.
+              </p>
+              <button
+                type="button"
+                class="mj-ext-btn mj-ext-btn-primary"
+                (click)="OnSyncFromMjExplorerTab()"
+              >
+                <i class="fa-solid fa-bolt" aria-hidden="true"></i>
+                <span>Sign In via {{ PortalDisplayName }}</span>
+              </button>
+            </div>
+          }
+        </div>
+
+        <!-- TAB 3: ACTIONS & GUIDED PLAYBOOKS (100% Live DOM + Metadata-Driven — Zero Hardcoded Playbooks) -->
+        @if (ActiveTab === 'playbooks') {
+          <div class="mj-tab-scroll">
+            <!-- 1. Contextual Agent & Record Quick Actions -->
+            <section id="mj-contextual-actions-card" class="mj-card">
+              <div class="mj-facet-header">
+                <div>
+                  <div class="mj-facet-app">Live Page &amp; {{ PlatformDisplayName }}</div>
+                  <h2 class="mj-facet-title">Contextual Actions</h2>
+                </div>
+                <span class="mj-badge mj-badge-info">{{ ActiveHostLabel }}</span>
+              </div>
+              <div class="mj-toolbar-actions mj-top-gap">
+                @for (act of ContextualQuickActions; track act.Id) {
+                  <button
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-compact"
+                    [class.mj-ext-btn-primary]="act.Id === 'summarize-page'"
+                    (click)="OnRunContextualQuickAction(act)"
+                  >
+                    <i [class]="act.IconClass" aria-hidden="true"></i>
+                    <span>{{ act.Label }}</span>
+                  </button>
+                }
+              </div>
+            </section>
+
+            <!-- 2. Live Grounded Interactive Elements on Active Browser Tab -->
+            <section id="mj-grounded-elements-card" class="mj-card">
+              <div class="mj-facet-header">
+                <div>
+                  <div class="mj-facet-app">DOM Perception · Coach-Marks</div>
+                  <h2 class="mj-facet-title">Grounded Elements on {{ ActiveHostLabel }}</h2>
+                </div>
+                <span class="mj-badge mj-badge-neutral">
+                  {{ FilteredInteractiveElements.length }} / {{ GroundedElementCount }}
+                </span>
+              </div>
+
+              <div class="mj-toolbar-actions">
+                <button type="button" class="mj-ext-btn mj-ext-btn-xs mj-ext-btn-primary" (click)="ScanActiveTab()">
+                  <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                  <span>Rescan Tab</span>
+                </button>
+                <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnSpotlightPrimaryElement()">
+                  <i class="fa-solid fa-bullseye" aria-hidden="true"></i>
+                  <span>Spotlight #0</span>
+                </button>
+                <button type="button" class="mj-ext-btn mj-ext-btn-xs" (click)="OnClearSpotlights()">
+                  <i class="fa-solid fa-eraser" aria-hidden="true"></i>
+                  <span>Clear Highlights</span>
+                </button>
+              </div>
+
+              @if (ExposureMode === 'none') {
+                <p class="mj-card-body-copy mj-top-gap">
+                  Page perception is paused (<code>Exposure: None</code>). Re-enable DOM State in Settings to inspect or spotlight live elements.
+                </p>
+              } @else if (GroundedElementCount === 0) {
+                <p class="mj-card-body-copy mj-top-gap">
+                  No grounded interactive elements captured yet. Focus an <code>http://</code> or <code>https://</code> tab and click <strong>Rescan Tab</strong>.
+                </p>
+              } @else {
+                <search class="mj-elements-search mj-top-gap">
+                  <label class="mj-field-label" for="mj-filter-elements-input">
+                    Filter elements on {{ ActiveHostLabel }}
+                  </label>
+                  <input
+                    id="mj-filter-elements-input"
+                    name="elementFilter"
+                    type="search"
+                    class="mj-input"
+                    [value]="ElementSearchQuery"
+                    (input)="OnElementSearchInput($event)"
+                    placeholder="Search buttons, links, inputs..."
+                    autocorrect="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                  />
+                  <div class="mj-role-filter-row" role="group" aria-label="Filter by element role">
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-xs"
+                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'all'"
+                      (click)="SetElementRoleFilter('all')"
+                    >
+                      All ({{ GroundedElementCount }})
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-xs"
+                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'button'"
+                      (click)="SetElementRoleFilter('button')"
+                    >
+                      Buttons
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-xs"
+                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'link'"
+                      (click)="SetElementRoleFilter('link')"
+                    >
+                      Links
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-xs"
+                      [class.mj-ext-btn-primary]="ElementRoleFilter === 'input'"
+                      (click)="SetElementRoleFilter('input')"
+                    >
+                      Inputs
+                    </button>
+                  </div>
+                </search>
+
+                @if (FilteredInteractiveElements.length === 0) {
+                  <p class="mj-card-body-copy mj-top-gap">
+                    No elements match "{{ ElementSearchQuery }}" in filter <code>{{ ElementRoleFilter }}</code>.
+                  </p>
+                } @else {
+                  <ul class="mj-grounded-element-list">
+                    @for (el of FilteredInteractiveElements; track el.Index) {
+                      <li class="mj-grounded-element-item">
+                        <div class="mj-grounded-element-info">
+                          <div class="mj-grounded-element-header">
+                            <span class="mj-el-idx-pill">#{{ el.Index }}</span>
+                            <span class="mj-el-role-pill">{{ el.Role }}</span>
+                            @if (el.Scope) {
+                              <span class="mj-el-scope-text">{{ el.Scope }}</span>
+                            }
+                          </div>
+                          <div class="mj-grounded-element-name">{{ GetElementDisplayLabel(el) }}</div>
+                        </div>
+                        <div class="mj-grounded-element-actions">
+                          <button
+                            type="button"
+                            class="mj-ext-btn mj-ext-btn-xs"
+                            title="Draw Coach-Mark Spotlight on page"
+                            (click)="OnSpotlightElement(el)"
+                          >
+                            Spotlight
+                          </button>
+                          <button
+                            type="button"
+                            class="mj-ext-btn mj-ext-btn-xs"
+                            [disabled]="el.Disabled"
+                            title="Click element on active tab"
+                            (click)="OnClickGroundedElement(el)"
+                          >
+                            Click
+                          </button>
+                          <button
+                            type="button"
+                            class="mj-ext-btn mj-ext-btn-xs"
+                            title="Ask Agent about this element"
+                            (click)="OnAskAgentAboutElement(el)"
+                          >
+                            Ask
+                          </button>
+                        </div>
+                      </li>
+                    }
+                  </ul>
+                }
+              }
+            </section>
+
+            <!-- 3. Metadata-Driven Guided Playbooks (from Application.AgentSettings.BrowserExtension.Playbooks) -->
+            <section id="mj-guided-playbooks-card" class="mj-card mj-playbook-picker-card">
+              @if (AvailablePlaybooks.length > 1) {
+                <div class="mj-playbook-tabs">
+                  @for (pb of AvailablePlaybooks; track pb.Id) {
+                    <button
+                      type="button"
+                      class="mj-ext-btn mj-ext-btn-xs"
+                      [class.mj-ext-btn-primary]="SelectedPlaybook?.Id === pb.Id"
+                      (click)="SelectPlaybook(pb)"
+                    >
+                      {{ pb.Name }}
+                    </button>
+                  }
+                </div>
+              }
+              <mj-extension-playbook-stepper
+                [Provider]="Provider"
+                [Playbook]="SelectedPlaybook"
+                [HostLabel]="ActiveHostLabel"
+                [PlatformDisplayName]="PlatformDisplayName"
+                [ActiveStepIndex]="ActivePlaybookStepIndex"
+                (ExecuteStep)="OnExecutePlaybookStep($event)"
+              ></mj-extension-playbook-stepper>
+            </section>
+          </div>
+        }
+      </main>
+    </div>
+  `,
+  styles: [
+    `
+      :host {
+        display: block;
+        width: 100%;
+        height: 100%;
+        font-family: var(
+          --mj-font-family,
+          Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          system-ui,
+          sans-serif
+        );
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font-family: inherit;
+      }
+      .mj-sidepanel-shell {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100vh;
+        overflow: hidden;
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        font-family: var(
+          --mj-font-family,
+          Inter,
+          -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          Roboto,
+          system-ui,
+          sans-serif
+        );
+      }
+      .mj-sidepanel-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        flex-shrink: 0;
+      }
+      .mj-brand-identity {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-brand-mark {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        font-size: 11px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        overflow: hidden;
+      }
+      .mj-brand-mark-img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      .mj-brand-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-brand-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        overflow: hidden;
+      }
+      .mj-sidepanel-title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        flex-shrink: 1;
+      }
+      .mj-sidepanel-tagline {
+        margin: 1px 0 0;
+        font-size: 10.5px;
+        color: var(--mj-text-secondary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mj-host-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1.5px 6px;
+        border-radius: 999px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-brand-primary);
+        max-width: 110px;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .mj-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .mj-status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--mj-status-success);
+        display: inline-block;
+        flex-shrink: 0;
+      }
+      .mj-auth-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.2;
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-primary);
+        cursor: pointer;
+        max-width: 132px;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .mj-auth-pill-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mj-auth-pill.connected {
+        background: var(--mj-status-success-bg);
+        border-color: var(--mj-status-success);
+        color: var(--mj-status-success-text);
+      }
+      .mj-icon-btn {
+        width: 27px;
+        height: 27px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-secondary);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 11.5px;
+        padding: 0;
+        flex-shrink: 0;
+        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .mj-icon-btn:hover {
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-drawer {
+        display: none;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px 12px;
+        background: var(--mj-bg-surface-sunken);
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .mj-drawer.open {
+        display: flex;
+      }
+      .mj-drawer-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .mj-drawer-title {
+        font-size: 12px;
+      }
+      .mj-drawer-copy {
+        margin: 0;
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--mj-text-secondary);
+      }
+      .mj-signed-in-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--mj-status-success-bg);
+        border: 1px solid var(--mj-status-success);
+        color: var(--mj-status-success-text);
+        font-size: 11px;
+      }
+      .mj-signed-in-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .mj-catalog-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .mj-oauth-section {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-oauth-buttons {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mj-oauth-divider {
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-mdm-banner {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+        border: 1px solid var(--mj-status-info);
+      }
+      .mj-permission-row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .mj-advanced-details {
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-advanced-summary {
+        cursor: pointer;
+        font-weight: 600;
+        user-select: none;
+      }
+      .mj-advanced-body {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .mj-field-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mj-text-secondary);
+      }
+      .mj-input,
+      .mj-select {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        font-family: inherit;
+        font-size: 12px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+      }
+      .mj-trust-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 6px;
+      }
+      .mj-el-counter {
+        font-size: 10px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-nav-tabs {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px;
+        padding: 5px 10px;
+        background: var(--mj-bg-surface-sunken);
+        border-bottom: 1px solid var(--mj-border-default);
+        flex-shrink: 0;
+      }
+      .mj-nav-tab {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding: 6px 4px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 600;
+        text-align: center;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--mj-text-secondary);
+        cursor: pointer;
+      }
+      .mj-nav-tab.active {
+        background: var(--mj-bg-surface);
+        color: var(--mj-brand-primary);
+        border-color: var(--mj-border-default);
+        box-shadow: var(--mj-shadow-sm);
+      }
+      .mj-main-viewport {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .mj-tab-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .mj-agent-pane {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .mj-agent-context-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 10px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+        font-size: 11.5px;
+        line-height: 1.3;
+        flex-shrink: 0;
+      }
+      .mj-agent-context-meta {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-agent-context-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--mj-status-success);
+        flex-shrink: 0;
+      }
+      .mj-agent-context-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--mj-text-primary);
+        font-weight: 500;
+      }
+      .mj-agent-tools-count {
+        color: var(--mj-text-secondary);
+        font-weight: 400;
+        font-size: 11px;
+      }
+      .mj-agent-context-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .mj-strip-btn {
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.2;
+        letter-spacing: -0.005em;
+        padding: 4px 8px;
+        border-radius: 6px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+      .mj-strip-btn i {
+        font-size: 10px;
+        color: var(--mj-brand-primary);
+      }
+      .mj-strip-btn:hover {
+        background: var(--mj-bg-surface-sunken);
+        border-color: var(--mj-brand-primary);
+        color: var(--mj-brand-primary);
+      }
+      .mj-conversations-host {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      .mj-conversations-host ::ng-deep mj-conversation-chat-area {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+      .mj-agent-placeholder {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 10px;
+        padding: 24px 18px;
+        color: var(--mj-text-secondary);
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .mj-placeholder-icon {
+        font-size: 28px;
+        color: var(--mj-brand-primary);
+      }
+      .mj-spinner {
+        width: 22px;
+        height: 22px;
+        border-radius: 999px;
+        border: 2.5px solid var(--mj-border-default);
+        border-top-color: var(--mj-brand-primary);
+        animation: mj-spin 0.8s linear infinite;
+      }
+      @keyframes mj-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .mj-card {
+        border: 1px solid var(--mj-border-default);
+        border-radius: var(--mj-radius-md, 10px);
+        padding: 12px;
+        background: var(--mj-bg-surface-card);
+      }
+      .mj-muted-card {
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-card-kicker {
+        display: block;
+        font-size: 12px;
+        color: var(--mj-text-primary);
+      }
+      .mj-card-body-copy {
+        margin: 4px 0 0;
+        font-size: 11px;
+        line-height: 1.45;
+        color: var(--mj-text-secondary);
+      }
+      .mj-entity-hero {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        margin-bottom: 8px;
+      }
+      .mj-entity-avatar {
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        font-weight: 800;
+        font-size: 13px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .mj-entity-hero-body {
+        min-width: 0;
+        flex: 1;
+      }
+      .mj-entity-title-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mj-entity-name {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+      }
+      .mj-entity-sub {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-kv-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 12px;
+        padding: 4px 0;
+        border-bottom: 1px dashed var(--mj-border-default);
+      }
+      .mj-kv-key {
+        color: var(--mj-text-secondary);
+        flex-shrink: 0;
+      }
+      .mj-kv-val {
+        font-weight: 600;
+        text-align: right;
+        word-break: break-word;
+      }
+      .mj-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: 999px;
+      }
+      .mj-badge-success {
+        background: var(--mj-status-success-bg);
+        color: var(--mj-status-success-text);
+      }
+      .mj-badge-info {
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+      }
+      .mj-badge-warn {
+        background: var(--mj-status-warning-bg);
+        color: var(--mj-status-warning-text);
+      }
+      .mj-badge-neutral {
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+      }
+      .mj-ext-btn {
+        font-family: inherit;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 1.25;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .mj-ext-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+      .mj-ext-btn-compact {
+        padding: 4px 7px;
+        font-size: 11px;
+      }
+      .mj-ext-btn-xs {
+        padding: 3px 7px;
+        font-size: 11px;
+      }
+      .mj-ext-btn-primary {
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+        border-color: var(--mj-brand-primary);
+      }
+      .mj-ext-btn-hero {
+        width: 100%;
+        justify-content: center;
+        padding: 8px 12px;
+        font-size: 12.5px;
+        font-weight: 700;
+      }
+      .mj-toolbar-actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .mj-top-gap {
+        margin-top: 10px;
+      }
+      .mj-facet-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 6px;
+      }
+      .mj-facet-app {
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--mj-text-secondary);
+        text-transform: uppercase;
+      }
+      .mj-facet-title {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 700;
+      }
+      .mj-facet-item {
+        padding: 7px 9px;
+        border-radius: 7px;
+        background: var(--mj-bg-surface-sunken);
+        margin-top: 6px;
+        font-size: 12px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+      }
+      .mj-facet-item-title {
+        font-weight: 600;
+      }
+      .mj-facet-item-sub {
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+      }
+      .mj-signals-details {
+        font-size: 12px;
+      }
+      .mj-signals-summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+      }
+      .mj-signals-list {
+        margin-top: 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .mj-signal-line {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11px;
+        min-width: 0;
+      }
+      .mj-signal-line code {
+        overflow-wrap: anywhere;
+        text-align: right;
+      }
+      .mj-sensitive-banner {
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--mj-status-warning-bg);
+        color: var(--mj-status-warning-text);
+        font-size: 11px;
+        border: 1px solid var(--mj-status-warning);
+      }
+      .mj-status-toast {
+        margin: 6px 12px 0;
+        padding: 7px 10px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: var(--mj-status-info-bg);
+        color: var(--mj-status-info-text);
+        border: 1px solid var(--mj-status-info);
+        flex-shrink: 0;
+      }
+      .mj-playbook-picker-card {
+        padding: 0;
+        overflow: hidden;
+      }
+      .mj-playbook-tabs {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-synced-messages {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .mj-synced-bubble {
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-sunken);
+        font-size: 12px;
+      }
+      .mj-synced-bubble.mj-synced-user {
+        background: var(--mj-brand-accent-subtle);
+      }
+      .mj-synced-role {
+        font-size: 10px;
+        font-weight: 700;
+        color: var(--mj-text-secondary);
+        margin-bottom: 2px;
+      }
+      .mj-synced-text {
+        white-space: pre-wrap;
+      }
+      .mj-agent-context-dot.paused {
+        background: var(--mj-text-muted);
+      }
+      .mj-elements-search {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-role-filter-row {
+        display: flex;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+      .mj-grounded-element-list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        max-height: 290px;
+        overflow-y: auto;
+      }
+      .mj-grounded-element-item {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 9px;
+        border-radius: 7px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+      }
+      .mj-grounded-element-info {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+      .mj-grounded-element-header {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+      .mj-el-idx-pill {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+      }
+      .mj-el-role-pill {
+        font-size: 10px;
+        font-weight: 600;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+      }
+      .mj-el-scope-text {
+        font-size: 10px;
+        color: var(--mj-text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 150px;
+      }
+      .mj-grounded-element-name {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+        word-break: break-word;
+      }
+      .mj-grounded-element-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-wrap: wrap;
+      }
+    `,
+  ],
+})
+export class ExtensionSidePanelRootComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private readonly realtimeSession = inject(RealtimeSessionService);
+  private readonly agentClient = inject(AgentClientService);
+  private readonly brandHydrator = new RuntimeBrandKitHydrator();
+  private readonly cascade = new ControlModeCascade();
+  private readonly browserChannel = new LocalBrowserChannel();
+  private activeBrowserAdapter: IBrowserControlAdapter | null = null;
+  private secretVaultPipe: ModelBlindSecretVaultPipe | null = null;
+  private sensitivePageGuard = new SensitivePageGuard({
+    ExtraBlockedDomains: DEFAULT_BRAND_PROFILE.BlockedDomains ?? [],
+  });
+
+  public BrandProfile: ExtensionBrandProfile = DEFAULT_BRAND_PROFILE;
+  public IsBootstrapped = false;
+  public ActiveTab: SidePanelTabId = 'context';
+
+  // Enterprise MDM & Support Permission Ladder state (enforced via chrome.storage.managed + ControlModeCascade)
+  public ManagedPolicy: EnterpriseManagedPolicy | null = null;
+  public ManagedPolicyActive = false;
+  public IsServerUrlLocked = false;
+  public SupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+  public SupportPermissionCeiling: SupportPermissionLevel | null = null;
+  public ExposureCeiling: RealtimeChannelExposure | null = null;
+  public AllowDebuggerCDP = true;
+  public RunPrivacyMode: ExtensionRunPrivacyMode = 'EphemeralPayload';
+  public HeaderLogoLoadFailed = false;
+
+  // Connection & Auth state
+  public AuthDrawerOpen = false;
+  public SettingsDrawerOpen = false;
+  public IsSignedIn = false;
+  public IsConnectingProvider = false;
+  public IsProviderReady = false;
+  public ProviderConnectionError: string | null = null;
+  public ConnectedServerUrl: string = DEFAULT_BRAND_PROFILE.DefaultServerUrl || 'http://localhost:4000/graphql';
+  public ApiTokenInput = '';
+  public SignedInUserDisplay = '';
+  public SignedInUserEmail = '';
+  public AuthProviderLabel = DEFAULT_BRAND_PROFILE.PortalDisplayName || 'Web Portal';
+  public LastOAuthUrl: string | null = null;
+  public LastOAuthProvider: string | null = null;
+  public DiscoveredProviders: DiscoveredAuthProviderCatalogEntry[] = [];
+
+  // MemberJunction GraphQL Provider & Conversations state
+  public GraphQLProvider: GraphQLDataProvider | null = null;
+  public CurrentUser: UserInfo | null = null;
+  public EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
+  public ActiveConversationId: string | null = null;
+  public ActiveConversationName: string | null = null;
+  public ActiveConversation: MJConversationEntity | null = null;
+  public IsNewConversation = true;
+  public PendingMessage: string | null = null;
+  public PendingAttachments: ConversationChatAreaComponent['PendingAttachments'] = null;
+  public PendingMessageConversationId: string | null = null;
+  public SyncedLightweightMessages: SyncedConversationMessage[] = [];
+
+  // Active Browser Tab & Braided Context state
+  public ActiveTabId: number | null = null;
+  public ActiveTabUrl = '';
+  public ActiveHostLabel = 'Ready';
+  public ExplorerTabId: number | null = null;
+  public ExplorerOrigin = DEFAULT_BRAND_PROFILE.DefaultPortalUrl || 'http://localhost:4201';
+  public PageSnapshot: BrowserPageStateSnapshot | null = null;
+  public PageDossier: LivePageContextDossier | null = null;
+  public ExposureMode: RealtimeChannelExposure = 'state';
+  public ControlBackendMode: BrowserControlBackendMode = 'content-script';
+
+  // Actions Tab: Grounded Elements & Metadata-Driven Guided Playbooks (zero hardcoded playbooks)
+  public ElementSearchQuery = '';
+  public ElementRoleFilter: InteractiveElementRoleFilter = 'all';
+  public ContextualQuickActions: ContextualQuickActionItem[] = [];
+  public AvailablePlaybooks: BrowserPlaybookDefinition[] = [];
+  public SelectedPlaybook: BrowserPlaybookDefinition | null = null;
+  public ActivePlaybookStepIndex = 0;
+
+  // Canonical AppContextSnapshot & Linked Entity Context for <mj-conversation-chat-area> + Realtime Voice
+  public MatchedEntityId: string | null = null;
+  public AgentAppContext: AppContextSnapshot = BuildAppContextSnapshot({
+    App: {
+      Name: DEFAULT_BRAND_PROFILE.BrandName,
+      Description: DEFAULT_BRAND_PROFILE.Description,
+    },
+    Capabilities: { Tools: BROWSER_EXTENSION_TOOL_MANIFEST },
+  });
+
+  // Toast feedback
+  public ToastMessage = '';
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Dynamic Open App context rules, entity facets, prompt instructions & playbooks
+  private installedAppNames: string[] = [];
+  private dynamicContextRules: DynamicContextRuleEntry[] = [];
+  private dynamicEntityFacets: DynamicEntityFacetEntry[] = [];
+  private dynamicAgentPromptInstructions: string[] = [];
+  private allConfiguredPlaybooks: DynamicPlaybookEntry[] = [];
+  private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
+  private boundForwardListener: ((ev: Event) => void) | null = null;
+  private activeScanSeq = 0;
+  private activeDomainHostname: string | null = null;
+  private committedSnapshotTabId: number | null = null;
+  private committedSnapshotUrl: string | null = null;
+  private activeWindowId: number | null = null;
+  private tabActivatedEpoch = 0;
+  private pageNavigationEpoch = 0;
+  private policyChangeEpoch = 0;
+  private readonly activeTabNavObservers = new Set<
+    (info: { TabId: number | null; Url: string | null }) => void
+  >();
+  private domainPreferenceWriteSeqByField: {
+    Exposure: number;
+    ControlBackend: number;
+    SupportPermissionLevel: number;
+  } = {
+    Exposure: 0,
+    ControlBackend: 0,
+    SupportPermissionLevel: 0,
+  };
+  private pendingDomainPreferences: {
+    Exposure?: {
+      Seq: number;
+      Value: RealtimeChannelExposure;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+    ControlBackend?: {
+      Seq: number;
+      Value: BrowserControlBackendMode;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+    SupportPermissionLevel?: {
+      Seq: number;
+      Value: SupportPermissionLevel;
+      StartTabActivatedEpoch: number;
+      StartActiveTabId: number | null;
+      StartDomainHostname: string | null;
+    };
+  } = {};
+  private playbookRunner: GuidedPlaybookRunner | null = null;
+  private playbookExecutionSeq = 0;
+  private pendingPlaybookStepKey: string | null = null;
+  private approvedPlaybookStepKey: string | null = null;
+  private hasTemporarySnapshotInvalidation = false;
+  private expectedPlaybookNavigation: {
+    PlaybookId: string;
+    TabId: number | null;
+    DestinationUrl: string | null;
+  } | null = null;
+  private authDiscoverySeq = 0;
+  private lastAppliedDiscoveryKey = '';
+  private sessionHydrationSeq = 0;
+  private manualAuthSessionSeq = 0;
+  private signOutEpoch = 0;
+  private handoffMetadataSeq = 0;
+  private unversionedHandoffSeq = 0;
+  private lastCommittedHandoffGeneration = 0;
+  private lastHandoffManualAuthSeq = 0;
+  private lastSignedOutAuthToken: string | null = null;
+  private readonly rolledBackHandoffGenerations = new Set<number>();
+  private suppressedExpiredAuthToken: string | null = null;
+  private conversationLoadSeq = 0;
+  private inFlightConversationLoad: { AuthSeq: number; ConversationID: string; Seq: number } | null = null;
+  private loadedConversationKey: string | null = null;
+  private managedPolicyLoadSeq = 0;
+  private readonly defaultExposureMode: RealtimeChannelExposure = 'state';
+  private readonly defaultSupportPermissionLevel: SupportPermissionLevel = 'ActSupervised';
+  private domainRequestedContextHostname: string | null = null;
+  private requestedExposureMode: RealtimeChannelExposure | null = null;
+  private requestedSupportPermissionLevel: SupportPermissionLevel | null = null;
+  private requestedControlBackendMode: BrowserControlBackendMode | null = null;
+
+  private get defaultControlBackendMode(): BrowserControlBackendMode {
+    return this.BrandProfile.DefaultControlBackend || 'content-script';
+  }
+
+  private resetDomainRequestedPreferences(hostname: string | null): void {
+    this.domainRequestedContextHostname = hostname;
+    this.requestedExposureMode = null;
+    this.requestedSupportPermissionLevel = null;
+    this.requestedControlBackendMode = null;
+  }
+
+  public get AgentTabLabel(): string {
+    return this.BrandProfile.AgentTabLabel || 'Agent';
+  }
+
+  public get PortalDisplayName(): string {
+    return this.BrandProfile.PortalDisplayName || 'Web Portal';
+  }
+
+  public get PlatformDisplayName(): string {
+    return this.BrandProfile.PlatformDisplayName || this.BrandProfile.PortalDisplayName || 'Workspace';
+  }
+
+  public get BrandInitials(): string {
+    return (this.BrandProfile.ShortName || this.BrandProfile.AssistantDisplayName || 'AI')
+      .slice(0, 2)
+      .toUpperCase();
+  }
+
+  public get ResolvedHeaderLogoUrl(): string | null {
+    const raw = this.BrandProfile.HeaderLogoUrl?.trim();
+    if (!raw) {
+      return null;
+    }
+    if (!raw.startsWith('/') && !/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(raw)) {
+      const normalizedRel = raw.replace(/^(?:\.\/)+/, '');
+      const chromeApi = this.getChromeApi();
+      return chromeApi?.runtime?.getURL ? chromeApi.runtime.getURL(normalizedRel) : `../${normalizedRel}`;
+    }
+    return raw;
+  }
+
+  private isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  private readValidatedOptionalString(value: unknown): { Valid: boolean; Value?: string } {
+    if (value === undefined || value === null) {
+      return { Valid: true, Value: undefined };
+    }
+    if (typeof value !== 'string') {
+      return { Valid: false };
+    }
+    const trimmed = value.trim();
+    return { Valid: true, Value: trimmed || undefined };
+  }
+
+  private readValidatedConfigString(
+    cfg: Record<string, unknown> | undefined,
+    ...keys: string[]
+  ): { Valid: boolean; Value?: string } {
+    if (!cfg) {
+      return { Valid: true, Value: undefined };
+    }
+    let firstValidValue: string | undefined;
+    for (const key of keys) {
+      if (!Object.prototype.hasOwnProperty.call(cfg, key)) {
+        continue;
+      }
+      const res = this.readValidatedOptionalString(cfg[key]);
+      if (!res.Valid) {
+        return { Valid: false };
+      }
+      if (firstValidValue === undefined && res.Value !== undefined) {
+        firstValidValue = res.Value;
+      }
+    }
+    return { Valid: true, Value: firstValidValue };
+  }
+
+  private validateOAuthScopes(rawScopes: unknown): { Valid: boolean; Value?: string[] } {
+    if (rawScopes === undefined || rawScopes === null) {
+      return { Valid: true, Value: undefined };
+    }
+    if (!Array.isArray(rawScopes)) {
+      return { Valid: false };
+    }
+    const cleaned: string[] = [];
+    for (const entry of rawScopes) {
+      if (typeof entry !== 'string') {
+        return { Valid: false };
+      }
+      const trimmed = entry.trim();
+      if (!trimmed) {
+        return { Valid: false };
+      }
+      cleaned.push(trimmed);
+    }
+    return { Valid: true, Value: cleaned };
+  }
+
+  private isLoopbackHostname(hostname: string): boolean {
+    const lower = hostname.trim().toLowerCase();
+    return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
+  }
+
+  private isValidOAuthEndpointUrl(rawUrl: string): boolean {
+    if (!rawUrl || !rawUrl.trim()) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.username || parsed.password || !parsed.hostname) {
+        return false;
+      }
+      if (parsed.protocol === 'https:') {
+        return true;
+      }
+      if (parsed.protocol === 'http:') {
+        return this.isLoopbackHostname(parsed.hostname);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private isValidOAuthRedirectUrl(rawUrl: string): boolean {
+    if (this.isValidOAuthEndpointUrl(rawUrl)) {
+      return true;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return (
+        parsed.protocol === 'chrome-extension:' ||
+        parsed.protocol === 'moz-extension:' ||
+        parsed.protocol === 'safari-web-extension:'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private validateProviderEndpointFields(candidate: {
+    Type?: string;
+    Name?: string;
+    DisplayName?: string;
+    ClientId?: string;
+    Authority?: string;
+    Domain?: string;
+    Issuer?: string;
+    AuthorizationEndpoint?: string;
+    TokenEndpoint?: string;
+    RedirectUri?: string;
+  }): boolean {
+    if (candidate.RedirectUri !== undefined && !this.isValidOAuthRedirectUrl(candidate.RedirectUri)) {
+      return false;
+    }
+    if (candidate.AuthorizationEndpoint !== undefined && !this.isValidOAuthEndpointUrl(candidate.AuthorizationEndpoint)) {
+      return false;
+    }
+    if (candidate.TokenEndpoint !== undefined && !this.isValidOAuthEndpointUrl(candidate.TokenEndpoint)) {
+      return false;
+    }
+    if (candidate.Authority !== undefined && !this.normalizeOAuthBaseUrl(candidate.Authority)) {
+      return false;
+    }
+    if (candidate.Domain !== undefined && !this.normalizeOAuthBaseUrl(candidate.Domain)) {
+      return false;
+    }
+    if (candidate.Issuer !== undefined && !this.normalizeOAuthBaseUrl(candidate.Issuer.replace(/\/v2\.0\/?$/, ''))) {
+      return false;
+    }
+    return true;
+  }
+
+  private sanitizeCatalogEntry(rawEntry: unknown): DiscoveredAuthProviderCatalogEntry | null {
+    if (!this.isPlainRecord(rawEntry)) {
+      return null;
+    }
+    const typeRes = this.readValidatedOptionalString(rawEntry['Type']);
+    const nameRes = this.readValidatedOptionalString(rawEntry['Name']);
+    const displayNameRes = this.readValidatedOptionalString(rawEntry['DisplayName']);
+    const clientIdRes = this.readValidatedOptionalString(rawEntry['ClientId']);
+    const domainRes = this.readValidatedOptionalString(rawEntry['Domain']);
+    const issuerRes = this.readValidatedOptionalString(rawEntry['Issuer']);
+    const authorityRes = this.readValidatedOptionalString(rawEntry['Authority']);
+    const authEpRes = this.readValidatedOptionalString(rawEntry['AuthorizationEndpoint']);
+    const tokenEpRes = this.readValidatedOptionalString(rawEntry['TokenEndpoint']);
+    const redirectRes = this.readValidatedOptionalString(rawEntry['RedirectUri']);
+    const scopesRes = this.validateOAuthScopes(rawEntry['Scopes']);
+    if (
+      !typeRes.Valid ||
+      !typeRes.Value ||
+      !nameRes.Valid ||
+      !nameRes.Value ||
+      !displayNameRes.Valid ||
+      !clientIdRes.Valid ||
+      !clientIdRes.Value ||
+      !domainRes.Valid ||
+      !issuerRes.Valid ||
+      !authorityRes.Valid ||
+      !authEpRes.Valid ||
+      !tokenEpRes.Valid ||
+      !redirectRes.Valid ||
+      !scopesRes.Valid
+    ) {
+      return null;
+    }
+    const kind = this.normalizeOAuthProviderKind(typeRes.Value);
+    const normalized: DiscoveredAuthProviderCatalogEntry = {
+      Name: nameRes.Value,
+      DisplayName: displayNameRes.Value || nameRes.Value,
+      Type: kind,
+      ClientId: clientIdRes.Value,
+      Domain: domainRes.Value,
+      Issuer: issuerRes.Value,
+      Authority: authorityRes.Value,
+      AuthorizationEndpoint: authEpRes.Value,
+      TokenEndpoint: tokenEpRes.Value,
+      RedirectUri: redirectRes.Value,
+      Scopes: scopesRes.Value,
+    };
+    if (!this.validateProviderEndpointFields(normalized)) {
+      return null;
+    }
+    const resolved = this.resolveOAuthProviderEndpoints(kind, normalized, null);
+    if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+      return null;
+    }
+    return normalized;
+  }
+
+  private sanitizeDiscoveredCatalogItem(rawItem: unknown): DiscoveredAuthProviderCatalogEntry | null {
+    if (!this.isPlainRecord(rawItem)) {
+      return null;
+    }
+    const nameRes = this.readValidatedOptionalString(rawItem['name']);
+    const driverClassRes = this.readValidatedOptionalString(rawItem['driverClass']);
+    const displayNameRes = this.readValidatedOptionalString(rawItem['displayName']);
+    const topClientIdRes = this.readValidatedOptionalString(rawItem['clientId']);
+    const topDomainRes = this.readValidatedOptionalString(rawItem['domain']);
+    const topIssuerRes = this.readValidatedOptionalString(rawItem['issuer']);
+    const topScopesRes = this.validateOAuthScopes(rawItem['scopes']);
+    const rawCfg = rawItem['clientConfiguration'];
+    if (rawCfg !== undefined && rawCfg !== null && !this.isPlainRecord(rawCfg)) {
+      return null;
+    }
+    const cfg = this.isPlainRecord(rawCfg) ? rawCfg : undefined;
+    const cfgClientIdRes = this.readValidatedConfigString(cfg, 'clientId', 'clientID');
+    const cfgDomainRes = this.readValidatedConfigString(cfg, 'domain', 'tenantDomain');
+    const cfgIssuerRes = this.readValidatedConfigString(cfg, 'issuer', 'issuerUrl');
+    const cfgRedirectRes = this.readValidatedConfigString(cfg, 'redirectUri', 'redirectURI');
+    const cfgTokenEpRes = this.readValidatedConfigString(cfg, 'tokenEndpoint', 'tokenUrl');
+    const cfgAuthEpRes = this.readValidatedConfigString(
+      cfg,
+      'authorizationEndpoint',
+      'authorizeUrl',
+      'authorizationUrl'
+    );
+    const cfgAuthorityRes = this.readValidatedConfigString(cfg, 'authority');
+    const cfgScopesRes = this.validateOAuthScopes(cfg ? cfg['scopes'] : undefined);
+    if (
+      !nameRes.Valid ||
+      !nameRes.Value ||
+      !driverClassRes.Valid ||
+      !driverClassRes.Value ||
+      !displayNameRes.Valid ||
+      !topClientIdRes.Valid ||
+      !topDomainRes.Valid ||
+      !topIssuerRes.Valid ||
+      !topScopesRes.Valid ||
+      !cfgClientIdRes.Valid ||
+      !cfgDomainRes.Valid ||
+      !cfgIssuerRes.Valid ||
+      !cfgRedirectRes.Valid ||
+      !cfgTokenEpRes.Valid ||
+      !cfgAuthEpRes.Valid ||
+      !cfgAuthorityRes.Valid ||
+      !cfgScopesRes.Valid
+    ) {
+      return null;
+    }
+
+    const clientId = topClientIdRes.Value || cfgClientIdRes.Value || '';
+    if (!clientId) {
+      return null;
+    }
+    const domain = topDomainRes.Value || cfgDomainRes.Value;
+    const issuer = topIssuerRes.Value || cfgIssuerRes.Value;
+    const kind = this.mapDriverClassToProviderKind(driverClassRes.Value, {
+      ClientId: clientId,
+      Issuer: issuer,
+      Domain: domain,
+      Authority: cfgAuthorityRes.Value,
+      AuthorizationEndpoint: cfgAuthEpRes.Value,
+    });
+    if (!kind) {
+      return null;
+    }
+    const candidate: DiscoveredAuthProviderCatalogEntry = {
+      Name: nameRes.Value,
+      DisplayName: displayNameRes.Value || nameRes.Value,
+      Type: kind,
+      ClientId: clientId,
+      Domain: domain,
+      Issuer: issuer,
+      Scopes: topScopesRes.Value ?? cfgScopesRes.Value,
+      RedirectUri: cfgRedirectRes.Value,
+      TokenEndpoint: cfgTokenEpRes.Value,
+      AuthorizationEndpoint: cfgAuthEpRes.Value,
+      Authority: cfgAuthorityRes.Value,
+    };
+    if (!this.validateProviderEndpointFields(candidate)) {
+      return null;
+    }
+    const resolved = this.resolveOAuthProviderEndpoints(kind, candidate, null);
+    if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+      return null;
+    }
+    return candidate;
+  }
+
+  private normalizeOAuthProviderKind(rawType: unknown): ExtensionOAuthProviderKind {
+    const lowerType = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
+    if (
+      lowerType === 'msal' ||
+      lowerType === 'auth0' ||
+      lowerType === 'okta' ||
+      lowerType === 'cognito' ||
+      lowerType === 'custom-oidc'
+    ) {
+      return lowerType;
+    }
+    return 'custom-oidc';
+  }
+
+  public get EffectiveOAuthProviders(): ExtensionOAuthProviderConfig[] {
+    const validProviders: ExtensionOAuthProviderConfig[] = [];
+    for (const p of this.BrandProfile.OAuthProviders ?? []) {
+      if (!this.isPlainRecord(p)) {
+        continue;
+      }
+      const clientIdRes = this.readValidatedOptionalString(p['ClientId']);
+      const displayNameRes = this.readValidatedOptionalString(p['DisplayName']);
+      const authorityRes = this.readValidatedOptionalString(p['Authority']);
+      const domainRes = this.readValidatedOptionalString(p['Domain']);
+      const issuerRes = this.readValidatedOptionalString(p['Issuer']);
+      const authEpRes = this.readValidatedOptionalString(p['AuthorizationEndpoint']);
+      const tokenEpRes = this.readValidatedOptionalString(p['TokenEndpoint']);
+      const redirectRes = this.readValidatedOptionalString(p['RedirectUri']);
+      const scopesRes = this.validateOAuthScopes(p['Scopes']);
+      if (
+        !clientIdRes.Valid ||
+        !clientIdRes.Value ||
+        !displayNameRes.Valid ||
+        !authorityRes.Valid ||
+        !domainRes.Valid ||
+        !issuerRes.Valid ||
+        !authEpRes.Valid ||
+        !tokenEpRes.Valid ||
+        !redirectRes.Valid ||
+        !scopesRes.Valid
+      ) {
+        continue;
+      }
+      const kind = this.normalizeOAuthProviderKind(p['Type']);
+      const normalized: ExtensionOAuthProviderConfig = {
+        Type: kind,
+        ClientId: clientIdRes.Value,
+        DisplayName: displayNameRes.Value,
+        Authority: authorityRes.Value,
+        Domain: domainRes.Value,
+        Issuer: issuerRes.Value,
+        AuthorizationEndpoint: authEpRes.Value,
+        TokenEndpoint: tokenEpRes.Value,
+        RedirectUri: redirectRes.Value,
+        Scopes: scopesRes.Value,
+      };
+      if (!this.validateProviderEndpointFields({ ...normalized, Name: normalized.DisplayName })) {
+        continue;
+      }
+      const resolved = this.resolveOAuthProviderEndpoints(normalized.Type, null, normalized);
+      if (resolved.ErrorMessage || !resolved.AuthorizationEndpoint || !resolved.TokenEndpoint) {
+        continue;
+      }
+      validProviders.push(normalized);
+    }
+    return validProviders;
+  }
+
+  public get AdditionalDiscoveredProviders(): DiscoveredAuthProviderCatalogEntry[] {
+    const configuredKeys = new Set(
+      this.EffectiveOAuthProviders.map((p) => `${p.Type}:${p.ClientId}`)
+    );
+    const results: DiscoveredAuthProviderCatalogEntry[] = [];
+    for (const raw of this.DiscoveredProviders ?? []) {
+      const sanitized = this.sanitizeCatalogEntry(raw);
+      if (!sanitized || configuredKeys.has(`${sanitized.Type}:${sanitized.ClientId}`)) {
+        continue;
+      }
+      results.push(sanitized);
+    }
+    return results;
+  }
+
+  public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
+    return [
+      { Value: 'Disabled', Label: '0. Disabled (No Extension Access)' },
+      { Value: 'SeeOnly', Label: '1. See Only (Read-Only Perception)' },
+      { Value: 'CoBrowseHighlight', Label: '2. Co-Browse Highlight (Non-Mutating)' },
+      { Value: 'ActWithApproval', Label: '3. Act With Approval (Supervised)' },
+      { Value: 'ActSupervised', Label: '4. Act Supervised (Full Pre-Act Hook)' },
+    ];
+  }
+
+  public IsExposureOptionRestricted(exposure: RealtimeChannelExposure): boolean {
+    if (!this.ExposureCeiling) {
+      return false;
+    }
+    return ControlModeCascade.ClampExposureToCeiling(exposure, this.ExposureCeiling) !== exposure;
+  }
+
+  public IsSupportPermissionOptionRestricted(level: SupportPermissionLevel): boolean {
+    if (!this.SupportPermissionCeiling) {
+      return false;
+    }
+    if (!SupportPermissionLadder.IsValidLevel(level)) {
+      return true;
+    }
+    return (
+      SupportPermissionLadder.RankOf(level) >
+      SupportPermissionLadder.RankOf(
+        SupportPermissionLadder.NormalizeLevel(this.SupportPermissionCeiling, 'Disabled')
+      )
+    );
+  }
+
+  public OnHeaderLogoError(): void {
+    this.HeaderLogoLoadFailed = true;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Registers an optional pre-action supervisor hook on the internal {@link LocalBrowserChannel}
+   * so enterprise governance policies can inspect strictly zero-DOM metadata before any verb executes.
+   */
+  public SetPreActSupervisorHook(hook: PreActSupervisorHook | null): void {
+    this.browserChannel.SetPreActSupervisorHook(hook);
+  }
+
+  public get GroundedElementCount(): number {
+    return this.PageSnapshot?.InteractiveElements?.length ?? 0;
+  }
+
+  public get FilteredInteractiveElements(): InteractiveElement[] {
+    const all = this.PageSnapshot?.InteractiveElements ?? [];
+    const q = this.ElementSearchQuery.trim().toLowerCase();
+    return all
+      .filter((el) => {
+        const role = (el.Role || '').toLowerCase();
+        if (this.ElementRoleFilter === 'button' && !role.includes('button') && role !== 'tab' && role !== 'menuitem') {
+          return false;
+        }
+        if (this.ElementRoleFilter === 'link' && !role.includes('link')) {
+          return false;
+        }
+        if (
+          this.ElementRoleFilter === 'input' &&
+          !['textbox', 'searchbox', 'combobox', 'checkbox', 'radio', 'spinbutton', 'slider'].includes(role)
+        ) {
+          return false;
+        }
+        if (!q) {
+          return true;
+        }
+        const hay = `${el.Name || ''} ${el.Role || ''} ${el.Scope || ''} ${el.Value || ''} #${el.Index}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .slice(0, 40);
+  }
+
+  public get EmptyStateGreeting(): string {
+    const target = this.PageDossier?.DisplayName;
+    return target
+      ? `Ask ${this.BrandProfile.AssistantDisplayName} about ${target}`
+      : `How can ${this.BrandProfile.AssistantDisplayName} help with this page?`;
+  }
+
+  public ngOnInit(): void {
+    this.hydrateBrandProfile();
+    this.configureBrowserChannelAdapter();
+    this.registerSidePanelSupervisorHostHook();
+    this.rebuildAgentAppContext();
+    this.wireInProcessBrowserToolBridge();
+    this.wireChromeExtensionListeners();
+    void this.captureCurrentWindowId();
+    void this.initializeMdmAndSession();
+  }
+
+  private async initializeMdmAndSession(): Promise<void> {
+    const initSeq = ++this.sessionHydrationSeq;
+    const applied = await this.loadManagedPolicyFromChromeStorage();
+    if (applied) {
+      this.applyMdmPolicyPrecedence();
+    }
+    if (initSeq !== this.sessionHydrationSeq) {
+      this.IsBootstrapped = true;
+      this.cdr.markForCheck();
+      return;
+    }
+    await this.initializeSessionAndScan(initSeq);
+  }
+
+  public ngOnDestroy(): void {
+    this.tabActivatedEpoch += 1;
+    this.pageNavigationEpoch += 1;
+    this.managedPolicyLoadSeq += 1;
+    this.invalidatePendingPlaybookExecutions();
+    this.domainPreferenceWriteSeqByField.Exposure += 1;
+    this.domainPreferenceWriteSeqByField.ControlBackend += 1;
+    this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
+    this.pendingDomainPreferences = {};
+    if (this.boundForwardListener && typeof document !== 'undefined') {
+      document.removeEventListener('mj-ext-command', this.boundForwardListener);
+      this.boundForwardListener = null;
+    }
+    this.unregisterSidePanelSupervisorHostHook();
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+  }
+
+  public SwitchTab(tab: SidePanelTabId): void {
+    this.ActiveTab = tab;
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleAuthDrawer(): void {
+    this.AuthDrawerOpen = !this.AuthDrawerOpen;
+    if (this.AuthDrawerOpen) {
+      this.SettingsDrawerOpen = false;
+      if (this.EffectiveOAuthProviders.length === 0 && this.DiscoveredProviders.length === 0) {
+        void this.OnDiscoverAuthProviders();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnToggleSettingsDrawer(): void {
+    this.SettingsDrawerOpen = !this.SettingsDrawerOpen;
+    if (this.SettingsDrawerOpen) {
+      this.AuthDrawerOpen = false;
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnServerUrlInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    if (this.IsServerUrlLocked) {
+      if (input && input.value !== this.ConnectedServerUrl) {
+        input.value = this.ConnectedServerUrl;
+      }
+      return;
+    }
+    if (input) {
+      const nextUrl = input.value.trim();
+      if (nextUrl !== this.ConnectedServerUrl) {
+        this.ConnectedServerUrl = nextUrl;
+        this.authDiscoverySeq += 1;
+        this.lastAppliedDiscoveryKey = this.getEffectiveServerDiscoveryKey();
+        this.DiscoveredProviders = [];
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  public OnApiTokenInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    if (input) {
+      this.ApiTokenInput = input.value.trim();
+    }
+  }
+
+  public OnExposureChange(event: Event): void {
+    const select = event.target as HTMLSelectElement | null;
+    const val = select?.value;
+    if (val === 'state' || val === 'pixels' || val === 'none') {
+      const prevRequestedExposure = this.requestedExposureMode;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
+      this.requestedExposureMode = val;
+      const clamped = ControlModeCascade.ClampExposureToCeiling(val, this.ExposureCeiling);
+      if (clamped !== this.ExposureMode) {
+        this.policyChangeEpoch += 1;
+      }
+      this.ExposureMode = clamped;
+      if (select && select.value !== clamped) {
+        select.value = clamped;
+      }
+      this.browserChannel.ApplyExposure({
+        User: clamped,
+      });
+      const prefPromise = this.persistDomainPreferences(
+        { Exposure: clamped },
+        { Exposure: prevRequestedExposure }
+      );
+      if (this.isPerceptionSuppressed()) {
+        this.activeScanSeq += 1;
+        this.invalidatePendingPlaybookExecutions();
+        this.clearPagePerceptionState({ keepDomainHostname: true });
+        this.rebuildAgentAppContext();
+      } else {
+        const triggerScanSeq = ++this.activeScanSeq;
+        void prefPromise.then((persisted) => {
+          if (persisted && triggerScanSeq === this.activeScanSeq) {
+            return this.scanActiveTabInternal(triggerScanSeq);
+          }
+          return;
+        });
+      }
+      if (clamped !== val) {
+        this.showToast(
+          `Organization policy locks exposure ceiling to "${clamped}".`
+        );
+      } else {
+        this.showToast(`Perception exposure set to "${clamped}".`);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnBackendModeChange(event: Event): void {
+    const select = event.target as HTMLSelectElement | null;
+    const val = select?.value;
+    if (val === 'content-script' || val === 'auto' || val === 'debugger-cdp') {
+      const prevRequestedBackend = this.requestedControlBackendMode;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
+      this.requestedControlBackendMode = val;
+      const resolution = this.cascade.Resolve({
+        BrandDefaultBackend: this.defaultControlBackendMode,
+        UserRuntimeOverride: val,
+        AgentAllowDebuggerCDP: this.AllowDebuggerCDP,
+        RuntimeSupportsDebuggerCDP: ControlModeCascade.DetectRuntimeDebuggerSupport(),
+        ManagedPolicy: this.ManagedPolicy,
+        UserRequestedExposure: this.ExposureMode,
+        UserRequestedSupportPermission: this.SupportPermissionLevel,
+        BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+      });
+      this.ControlBackendMode = resolution.EffectiveMode;
+      if (select && select.value !== resolution.EffectiveMode) {
+        select.value = resolution.EffectiveMode;
+      }
+      void this.persistDomainPreferences(
+        { ControlBackend: resolution.EffectiveMode },
+        { ControlBackend: prevRequestedBackend }
+      );
+      this.rebuildAgentAppContext();
+      if (resolution.LockedByLayer === 'enterprise-safety-ceiling') {
+        this.showToast(
+          `Organization safety ceiling downgraded control mode to "${resolution.EffectiveMode}".`
+        );
+      } else {
+        this.showToast(`Browser control mode set to "${resolution.EffectiveMode}".`);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnSupportPermissionChange(event: Event): void {
+    const select = event.target as HTMLSelectElement | null;
+    const requested = select?.value as SupportPermissionLevel | undefined;
+    if (
+      requested === 'Disabled' ||
+      requested === 'SeeOnly' ||
+      requested === 'CoBrowseHighlight' ||
+      requested === 'ActWithApproval' ||
+      requested === 'ActSupervised'
+    ) {
+      const prevSuppressed = this.isPerceptionSuppressed();
+      const prevRequestedSupportPermission = this.requestedSupportPermissionLevel;
+      this.domainRequestedContextHostname = this.resolveCurrentDomainHostname();
+      this.requestedSupportPermissionLevel = requested;
+      const resolved = SupportPermissionLadder.Resolve({
+        UserRequestedLevel: requested,
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+      });
+      if (resolved.EffectiveLevel !== this.SupportPermissionLevel) {
+        this.policyChangeEpoch += 1;
+      }
+      this.SupportPermissionLevel = resolved.EffectiveLevel;
+      if (select && select.value !== resolved.EffectiveLevel) {
+        select.value = resolved.EffectiveLevel;
+      }
+      this.browserChannel.SetSupportPermissionPolicy({
+        UserRequestedLevel: requested,
+        OrgCeilingLevel: this.SupportPermissionCeiling,
+      });
+      const prefPromise = this.persistDomainPreferences(
+        { SupportPermissionLevel: resolved.EffectiveLevel },
+        { SupportPermissionLevel: prevRequestedSupportPermission }
+      );
+      if (this.isPerceptionSuppressed()) {
+        this.activeScanSeq += 1;
+        this.invalidatePendingPlaybookExecutions();
+        this.clearPagePerceptionState({ keepDomainHostname: true });
+        this.rebuildAgentAppContext();
+      } else if (prevSuppressed) {
+        const triggerScanSeq = ++this.activeScanSeq;
+        this.rebuildAgentAppContext();
+        void prefPromise.then((persisted) => {
+          if (persisted && triggerScanSeq === this.activeScanSeq) {
+            return this.scanActiveTabInternal(triggerScanSeq);
+          }
+          return;
+        });
+      } else {
+        this.rebuildAgentAppContext();
+      }
+      if (resolved.ClampedByOrgCeiling) {
+        this.showToast(
+          `Organization MDM policy clamps support permission to "${resolved.EffectiveLevel}".`
+        );
+      } else {
+        this.showToast(`Support permission set to "${resolved.EffectiveLevel}".`);
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  public GetInitials(label: string): string {
+    const cleaned = (label || this.BrandInitials).trim();
+    const parts = cleaned.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    return cleaned.slice(0, 2).toUpperCase();
+  }
+
+  public async OnSyncFromMjExplorerTab(): Promise<void> {
+    const synced = await this.syncWithOpenMjExplorerTab(false);
+    if (!synced) {
+      this.cdr.markForCheck();
+    }
+  }
+
+  public async OnSaveAndConnectAuth(): Promise<void> {
+    const token = this.ApiTokenInput.trim();
+    const requestedUrl = this.ConnectedServerUrl.trim() || this.BrandProfile.DefaultServerUrl || 'http://localhost:4000/graphql';
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      requestedUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    if (!serverPolicy.ServerUrlAllowed && serverPolicy.EffectiveServerUrl) {
+      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+      this.showToast(`Server URL rejected by MDM policy — locked to ${serverPolicy.EffectiveServerUrl}.`);
+      return;
+    }
+    const url = serverPolicy.EffectiveServerUrl || requestedUrl;
+    if (!token) {
+      this.showToast(`Provide a Bearer Token or click "Sign In via ${this.PortalDisplayName}".`);
+      return;
+    }
+    const claims = this.decodeJwtClaims(token);
+    this.manualAuthSessionSeq += 1;
+    this.sessionHydrationSeq += 1;
+    await this.applyAuthenticatedSession({
+      Provider: 'Bearer Token',
+      IdToken: token,
+      UserName: claims.name || claims.preferred_username || 'Authenticated User',
+      Email: claims.email || '',
+      GraphQLUrl: url,
+      ExplorerOrigin: this.ExplorerOrigin,
+      ActiveConversationId: this.ActiveConversationId ?? undefined,
+    });
+  }
+
+  private clearLocalSessionState(options?: { showSignOutToast?: boolean; skipRescan?: boolean }): void {
+    this.agentClient.StopSession();
+    if (typeof this.realtimeSession?.EndRealtimeSession === 'function') {
+      void Promise.resolve(this.realtimeSession.EndRealtimeSession()).catch(() => {});
+    }
+    if (typeof ConversationEngine.Instance?.ClearCache === 'function') {
+      ConversationEngine.Instance.ClearCache();
+    }
+    const pendingWinId = this.pendingOAuthFlow?.windowId ?? null;
+    this.pendingOAuthFlow = null;
+    if (pendingWinId !== null) {
+      const chromeApi = this.getChromeApi();
+      if (chromeApi?.windows?.remove) {
+        void chromeApi.windows.remove(pendingWinId).catch(() => {});
+      }
+    }
+    this.IsSignedIn = false;
+    this.IsProviderReady = false;
+    this.GraphQLProvider = null;
+    this.Provider = null;
+    this.CurrentUser = null;
+    this.ApiTokenInput = '';
+    this.SignedInUserDisplay = '';
+    this.SignedInUserEmail = '';
+    const resetServerPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      undefined,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    this.ConnectedServerUrl =
+      resetServerPolicy.EffectiveServerUrl ||
+      (resetServerPolicy.ServerUrlAllowed ? this.BrandProfile.DefaultServerUrl || 'http://localhost:4000/graphql' : '');
+    this.ExplorerOrigin = this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
+    this.ExplorerTabId = null;
+    this.setActiveConversationSelection(null, { forceInvalidate: true });
+    this.installedAppNames = [];
+    this.dynamicContextRules = [];
+    this.dynamicEntityFacets = [];
+    this.dynamicAgentPromptInstructions = [];
+    this.allConfiguredPlaybooks = [];
+    this.AvailablePlaybooks = [];
+    this.SelectedPlaybook = null;
+    this.AuthDrawerOpen = true;
+    this.activeScanSeq += 1;
+    this.authDiscoverySeq += 1;
+    this.signOutEpoch += 1;
+    this.manualAuthSessionSeq += 1;
+    this.sessionHydrationSeq += 1;
+    this.handoffMetadataSeq += 1;
+    this.unversionedHandoffSeq += 1;
+    this.policyChangeEpoch += 1;
+    this.hasTemporarySnapshotInvalidation = false;
+    this.expectedPlaybookNavigation = null;
+    this.approvedPlaybookStepKey = null;
+    this.invalidatePendingPlaybookExecutions();
+    DomainPolicyPreferencesStore.Instance.InvalidateSession();
+    this.tabActivatedEpoch += 1;
+    this.pageNavigationEpoch += 1;
+    this.domainPreferenceWriteSeqByField.Exposure += 1;
+    this.domainPreferenceWriteSeqByField.ControlBackend += 1;
+    this.domainPreferenceWriteSeqByField.SupportPermissionLevel += 1;
+    this.pendingDomainPreferences = {};
+    this.IsConnectingProvider = false;
+    this.DiscoveredProviders = [];
+    this.clearPagePerceptionState({ keepDomainHostname: false });
+    this.ActiveTabId = null;
+    const defaultPrivacyMode: ExtensionRunPrivacyMode =
+      this.BrandProfile.RunPrivacyMode ?? 'EphemeralPayload';
+    this.RunPrivacyMode = defaultPrivacyMode;
+    this.browserChannel.SetRunPrivacyMode(defaultPrivacyMode);
+    this.rebuildAgentAppContext();
+    if (!options?.skipRescan) {
+      void this.ScanActiveTab();
+    }
+    if (options?.showSignOutToast) {
+      this.showToast(`Signed out of ${this.PlatformDisplayName}.`);
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSignOut(): void {
+    this.suppressedExpiredAuthToken = null;
+    this.lastSignedOutAuthToken = this.ApiTokenInput || null;
+    this.clearLocalSessionState({ showSignOutToast: true });
+    const chromeApi = this.getChromeApi();
+    chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+    chromeApi?.storage?.session?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+    if (typeof chromeApi?.runtime?.sendMessage === 'function') {
+      Promise.resolve(chromeApi.runtime.sendMessage({ Type: 'MJ_EXT_SIGN_OUT' })).catch(() => {});
+    }
+  }
+
+  public OnOpenMjExplorer(): void {
+    const chromeApi = this.getChromeApi();
+    const targetUrl = this.ExplorerOrigin || this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
+    if (chromeApi?.tabs) {
+      void chromeApi.tabs.create({ url: targetUrl });
+    } else if (typeof window !== 'undefined') {
+      window.open(targetUrl, '_blank', 'noopener');
+    }
+  }
+
+  public async OnResumeConversationInExplorer(): Promise<void> {
+    await this.syncWithOpenMjExplorerTab(true);
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.tabs) {
+      if (this.ExplorerTabId) {
+        try {
+          await chromeApi.tabs.update(this.ExplorerTabId, { active: true });
+          if (this.ActiveConversationId) {
+            await chromeApi.tabs.sendMessage(
+              this.ExplorerTabId,
+              {
+                Type: 'MJ_CS_RESUME_CONVERSATION',
+                Payload: { ConversationID: this.ActiveConversationId },
+              },
+              { frameId: 0 }
+            );
+            this.showToast(`Switched to ${this.PortalDisplayName} & resumed conversation!`);
+            return;
+          }
+        } catch {
+          // Fall through to opening a fresh portal tab
+        }
+      }
+      const targetUrl = this.ActiveConversationId
+        ? `${this.ExplorerOrigin}/?conversationId=${encodeURIComponent(this.ActiveConversationId)}`
+        : this.ExplorerOrigin;
+      await chromeApi.tabs.create({ url: targetUrl });
+    }
+  }
+
+  private getEffectiveServerDiscoveryKey(): string {
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    return JSON.stringify({
+      effective: serverPolicy.EffectiveServerUrl || this.ConnectedServerUrl.trim(),
+      connected: this.ConnectedServerUrl.trim(),
+      locked: this.ManagedPolicy?.LockedServerUrl?.trim() || '',
+      allowed: this.ManagedPolicy?.AllowedServerUrls ?? [],
+    });
+  }
+
+  private mapDriverClassToProviderKind(
+    driverClass: string,
+    item: {
+      ClientId?: string;
+      Issuer?: string;
+      Domain?: string;
+      Authority?: string;
+      AuthorizationEndpoint?: string;
+    }
+  ): ExtensionOAuthProviderKind | null {
+    const lower = (typeof driverClass === 'string' ? driverClass : '').trim().toLowerCase();
+    if (!lower) {
+      return null;
+    }
+    if (lower === 'msal' || lower.includes('msal') || lower.includes('azure') || lower.includes('entra')) {
+      return 'msal';
+    }
+    if (lower === 'auth0' || lower.includes('auth0')) {
+      return 'auth0';
+    }
+    if (lower === 'okta' || lower.includes('okta')) {
+      return 'okta';
+    }
+    if (lower === 'cognito' || lower.includes('cognito')) {
+      return 'cognito';
+    }
+    if (lower === 'custom-oidc' || lower === 'oidc') {
+      return 'custom-oidc';
+    }
+    if (lower === 'local' || lower === 'magic-link' || lower === 'host-identity') {
+      return null;
+    }
+    if (
+      item.ClientId ||
+      item.Issuer ||
+      item.Domain ||
+      item.Authority ||
+      item.AuthorizationEndpoint
+    ) {
+      return 'custom-oidc';
+    }
+    return null;
+  }
+
+  public async OnDiscoverAuthProviders(): Promise<void> {
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    if (!serverPolicy.ServerUrlAllowed && serverPolicy.EffectiveServerUrl) {
+      if (this.ConnectedServerUrl !== serverPolicy.EffectiveServerUrl) {
+        this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+        this.DiscoveredProviders = [];
+        this.cdr.markForCheck();
+      }
+    }
+
+    const discoverySeq = ++this.authDiscoverySeq;
+    const discoveryKey = this.getEffectiveServerDiscoveryKey();
+    if (this.lastAppliedDiscoveryKey && this.lastAppliedDiscoveryKey !== discoveryKey) {
+      this.DiscoveredProviders = [];
+    }
+    this.lastAppliedDiscoveryKey = discoveryKey;
+    const isDiscoveryStale = (): boolean =>
+      discoverySeq !== this.authDiscoverySeq || discoveryKey !== this.getEffectiveServerDiscoveryKey();
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const effectiveServerUrl =
+      serverPolicy.EffectiveServerUrl || (mdmEnforcingServerUrl ? '' : 'http://localhost:4000');
+    const trimmed = effectiveServerUrl.trim();
+    const base =
+      trimmed && this.isServerUrlAllowedByMdm(trimmed)
+        ? trimmed.replace(/\/graphql\/?$/, '').replace(/\/+$/, '')
+        : '';
+
+    if (base) {
+      try {
+        const resp = await fetch(`${base}/auth/providers`);
+        if (isDiscoveryStale()) {
+          return;
+        }
+        if (resp.ok) {
+          const body: unknown = await resp.json();
+          if (isDiscoveryStale()) {
+            return;
+          }
+          const rawList =
+            this.isPlainRecord(body) && Array.isArray(body['providers']) ? body['providers'] : [];
+          const list: DiscoveredAuthProviderCatalogEntry[] = [];
+          for (const item of rawList) {
+            const validated = this.sanitizeDiscoveredCatalogItem(item);
+            if (validated) {
+              list.push(validated);
+            }
+          }
+          if (list.length > 0) {
+            this.DiscoveredProviders = list;
+            this.showToast(`Discovered ${list.length} auth provider(s) from ${base}/auth/providers.`);
+            this.cdr.markForCheck();
+            return;
+          }
+        }
+      } catch {
+        // Selected server unreachable; clear stale catalog below
+      }
+    }
+    if (isDiscoveryStale()) {
+      return;
+    }
+    this.DiscoveredProviders = [];
+    this.showToast(
+      this.EffectiveOAuthProviders.length > 0
+        ? `Could not reach /auth/providers — use configured brand providers or ${this.PortalDisplayName}.`
+        : `Could not reach /auth/providers — check Server URL or sign in via ${this.PortalDisplayName}.`
+    );
+    this.cdr.markForCheck();
+  }
+
+  public OnLaunchOAuthProvider(provider: ExtensionOAuthProviderConfig): void {
+    void this.launchOAuthFlow(provider.Type, null, provider);
+  }
+
+  public OnLaunchCatalogProvider(entry: DiscoveredAuthProviderCatalogEntry): void {
+    const kind = this.normalizeOAuthProviderKind(entry.Type);
+    void this.OnLaunchOAuthPopup(kind, entry);
+  }
+
+  private resolveOAuthRedirectUri(
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): string {
+    const chromeApi = this.getChromeApi();
+    if (this.BrandProfile.UseChromeIdentityRedirect !== false && chromeApi?.identity?.getRedirectURL) {
+      return chromeApi.identity.getRedirectURL('oauth-callback');
+    }
+    if (catalogEntry?.RedirectUri) {
+      return catalogEntry.RedirectUri;
+    }
+    if (brandProvider?.RedirectUri) {
+      return brandProvider.RedirectUri;
+    }
+    if (chromeApi?.runtime?.getURL) {
+      return chromeApi.runtime.getURL('oauth-callback');
+    }
+    if (typeof window !== 'undefined' && window.location?.origin && !window.location.origin.startsWith('chrome-extension://')) {
+      return `${window.location.origin}/oauth-callback`;
+    }
+    return '';
+  }
+
+  private normalizeOAuthBaseUrl(rawValue: string | undefined): string {
+    const trimmed = (rawValue ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (/^[a-zA-Z][a-zA-Z\d+.-]*:/.test(trimmed)) {
+      if (!this.isValidOAuthEndpointUrl(trimmed)) {
+        return '';
+      }
+      return trimmed.replace(/\/+$/, '');
+    }
+    if (/[\s?#\\@]/.test(trimmed)) {
+      return '';
+    }
+    const slashIdx = trimmed.indexOf('/');
+    const hostPart = (slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx)).trim();
+    const pathPart = slashIdx === -1 ? '' : trimmed.slice(slashIdx).replace(/\/+$/, '');
+    const validTenantHost =
+      /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?::\d{1,5})?$/.test(hostPart) ||
+      /^localhost(?::\d{1,5})?$/i.test(hostPart);
+    if (!validTenantHost || pathPart.includes('..')) {
+      return '';
+    }
+    const candidate = `https://${hostPart}${pathPart}`;
+    return this.isValidOAuthEndpointUrl(candidate) ? candidate.replace(/\/+$/, '') : '';
+  }
+
+  private resolveOAuthProviderEndpoints(
+    providerType: ExtensionOAuthProviderKind,
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): {
+    AuthorizationEndpoint: string;
+    TokenEndpoint: string;
+    ExtraAuthParams?: Record<string, string>;
+    ErrorMessage?: string;
+  } {
+    const explicitAuth = (catalogEntry?.AuthorizationEndpoint || brandProvider?.AuthorizationEndpoint || '').trim();
+    const explicitToken = (catalogEntry?.TokenEndpoint || brandProvider?.TokenEndpoint || '').trim();
+    const stripV2 = (val?: string): string => (val ? val.replace(/\/v2\.0\/?$/, '') : '');
+
+    const pickBase = (candidates: Array<string | undefined>): string => {
+      for (const candidate of candidates) {
+        const normalized = this.normalizeOAuthBaseUrl(candidate);
+        if (normalized) {
+          return normalized;
+        }
+      }
+      return '';
+    };
+
+    let baseAuthUrl = '';
+    let tokenEndpoint = '';
+    let extraAuthParams: Record<string, string> | undefined;
+
+    if (providerType === 'auth0') {
+      const base = pickBase([
+        catalogEntry?.Domain,
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        brandProvider?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+      ]);
+      const origin = base ? new URL(base).origin : '';
+      baseAuthUrl = explicitAuth || (origin ? `${origin}/authorize` : '');
+      tokenEndpoint = explicitToken || (origin ? `${origin}/oauth/token` : '');
+      if (!baseAuthUrl || !tokenEndpoint) {
+        return {
+          AuthorizationEndpoint: '',
+          TokenEndpoint: '',
+          ErrorMessage: 'Auth0 domain not configured in BrandProfile.OAuthProviders or /auth/providers.',
+        };
+      }
+    } else if (providerType === 'msal') {
+      let authority = pickBase([
+        catalogEntry?.Authority,
+        stripV2(catalogEntry?.Issuer),
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        stripV2(brandProvider?.Issuer),
+        brandProvider?.Domain,
+        'https://login.microsoftonline.com/common',
+      ]);
+      if (authority) {
+        const parsed = new URL(authority);
+        if (parsed.hostname.toLowerCase() === 'login.microsoftonline.com' && (parsed.pathname === '/' || !parsed.pathname)) {
+          authority = `${parsed.origin}/common`;
+        }
+      }
+      baseAuthUrl = explicitAuth || (authority ? `${authority}/oauth2/v2.0/authorize` : '');
+      tokenEndpoint = explicitToken || (authority ? `${authority}/oauth2/v2.0/token` : '');
+      extraAuthParams = {
+        response_mode: 'query',
+        prompt: 'select_account',
+      };
+    } else if (providerType === 'okta') {
+      const base = pickBase([
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+        brandProvider?.Domain,
+      ]);
+      const parsedPath = base ? new URL(base).pathname.replace(/\/+$/, '') : '';
+      const hasAuthServerPath = parsedPath.includes('/oauth2/');
+      baseAuthUrl =
+        explicitAuth ||
+        (base ? `${base}${hasAuthServerPath ? '/v1/authorize' : '/oauth2/v1/authorize'}` : '');
+      tokenEndpoint =
+        explicitToken ||
+        (base ? `${base}${hasAuthServerPath ? '/v1/token' : '/oauth2/v1/token'}` : '');
+    } else if (providerType === 'cognito') {
+      const base = pickBase([
+        catalogEntry?.Domain,
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        brandProvider?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+      ]);
+      baseAuthUrl = explicitAuth || (base ? `${base}/oauth2/authorize` : '');
+      tokenEndpoint = explicitToken || (base ? `${base}/oauth2/token` : '');
+    } else {
+      const base = pickBase([
+        catalogEntry?.Authority,
+        catalogEntry?.Issuer,
+        catalogEntry?.Domain,
+        brandProvider?.Authority,
+        brandProvider?.Issuer,
+        brandProvider?.Domain,
+      ]);
+      baseAuthUrl = explicitAuth || (base ? `${base}/oauth2/v1/authorize` : '');
+      tokenEndpoint = explicitToken || (base ? `${base}/oauth2/v1/token` : '');
+    }
+
+    if (!baseAuthUrl || !tokenEndpoint) {
+      return {
+        AuthorizationEndpoint: '',
+        TokenEndpoint: '',
+        ErrorMessage: `OIDC endpoints incomplete for ${catalogEntry?.Name || providerType}.`,
+      };
+    }
+    if (!this.isValidOAuthEndpointUrl(baseAuthUrl) || !this.isValidOAuthEndpointUrl(tokenEndpoint)) {
+      return {
+        AuthorizationEndpoint: '',
+        TokenEndpoint: '',
+        ErrorMessage: `Invalid OAuth endpoint URL for ${catalogEntry?.Name || providerType} (https required except localhost/127.0.0.1).`,
+      };
+    }
+
+    const authOrigin = new URL(baseAuthUrl).origin.toLowerCase();
+    const tokenOrigin = new URL(tokenEndpoint).origin.toLowerCase();
+    if (authOrigin !== tokenOrigin) {
+      return {
+        AuthorizationEndpoint: '',
+        TokenEndpoint: '',
+        ErrorMessage: `Rejected split-origin OAuth endpoints for ${catalogEntry?.Name || providerType} (authorization and token endpoints must share the same origin).`,
+      };
+    }
+
+    const activeSource = catalogEntry ?? brandProvider;
+    const declaredAuthorities = [
+      activeSource?.Authority,
+      activeSource?.Domain,
+      stripV2(activeSource?.Issuer),
+    ]
+      .map((raw) => this.normalizeOAuthBaseUrl(raw))
+      .filter((val): val is string => Boolean(val));
+    for (const declaredBase of declaredAuthorities) {
+      const declaredOrigin = new URL(declaredBase).origin.toLowerCase();
+      if (declaredOrigin !== authOrigin || declaredOrigin !== tokenOrigin) {
+        return {
+          AuthorizationEndpoint: '',
+          TokenEndpoint: '',
+          ErrorMessage: `Rejected OAuth endpoint origin mismatch against declared authority/issuer for ${catalogEntry?.Name || providerType}.`,
+        };
+      }
+    }
+
+    return {
+      AuthorizationEndpoint: baseAuthUrl,
+      TokenEndpoint: tokenEndpoint,
+      ExtraAuthParams: extraAuthParams,
+    };
+  }
+
+  public async OnLaunchOAuthPopup(
+    providerType: ExtensionOAuthProviderKind,
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null
+  ): Promise<void> {
+    if (catalogEntry !== null) {
+      const catalogClientId = catalogEntry.ClientId?.trim() || '';
+      if (!catalogClientId) {
+        this.showToast(
+          `Discovered OAuth provider "${catalogEntry.DisplayName || catalogEntry.Name || providerType}" is missing a ClientId.`
+        );
+        return;
+      }
+      const exactMatch =
+        this.EffectiveOAuthProviders.find(
+          (p) => p.Type === providerType && p.ClientId.trim() === catalogClientId
+        ) ?? null;
+      await this.launchOAuthFlow(providerType, catalogEntry, exactMatch);
+      return;
+    }
+
+    const configuredFallback =
+      this.EffectiveOAuthProviders.find(
+        (p) => p.Type === providerType && Boolean(p.ClientId?.trim())
+      ) ?? null;
+    await this.launchOAuthFlow(providerType, null, configuredFallback);
+  }
+
+  private async launchOAuthFlow(
+    providerType: ExtensionOAuthProviderKind,
+    catalogEntry: DiscoveredAuthProviderCatalogEntry | null,
+    brandProvider: ExtensionOAuthProviderConfig | null
+  ): Promise<void> {
+    const clientId = (
+      catalogEntry ? catalogEntry.ClientId?.trim() : brandProvider?.ClientId?.trim()
+    ) || '';
+    if (!clientId) {
+      this.showToast(
+        `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
+      );
+      return;
+    }
+
+    const redirectUri = this.resolveOAuthRedirectUri(catalogEntry, brandProvider);
+    if (!redirectUri) {
+      this.showToast(
+        'OAuth redirect URI unavailable (chrome.identity.getRedirectURL or provider RedirectUri required).'
+      );
+      return;
+    }
+
+    const resolvedEndpoints = this.resolveOAuthProviderEndpoints(providerType, catalogEntry, brandProvider);
+    if (resolvedEndpoints.ErrorMessage) {
+      this.showToast(resolvedEndpoints.ErrorMessage);
+      return;
+    }
+
+    const { codeVerifier, codeChallenge } = await this.generatePkcePair();
+    const stateToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
+    const nonceToken = this.base64UrlEncode(crypto.getRandomValues(new Uint8Array(16)));
+
+    const rawScopes =
+      catalogEntry?.Scopes && catalogEntry.Scopes.length > 0
+        ? catalogEntry.Scopes
+        : brandProvider?.Scopes && brandProvider.Scopes.length > 0
+          ? brandProvider.Scopes
+          : ['openid', 'profile', 'email'];
+    const scopes = rawScopes.join(' ');
+
+    const pkceParams = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      redirect_uri: redirectUri,
+      scope: scopes,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      state: stateToken,
+      nonce: nonceToken,
+    });
+    if (resolvedEndpoints.ExtraAuthParams) {
+      for (const [key, val] of Object.entries(resolvedEndpoints.ExtraAuthParams)) {
+        pkceParams.set(key, val);
+      }
+    }
+
+    const baseAuthUrl = resolvedEndpoints.AuthorizationEndpoint;
+    const tokenEndpoint = resolvedEndpoints.TokenEndpoint;
+
+    const parsedAuthUrl = new URL(baseAuthUrl);
+    for (const [key, val] of pkceParams.entries()) {
+      parsedAuthUrl.searchParams.set(key, val);
+    }
+    const authorizeUrl = parsedAuthUrl.toString();
+
+    this.LastOAuthUrl = authorizeUrl;
+    this.LastOAuthProvider = providerType;
+    this.pendingOAuthFlow = {
+      provider: providerType,
+      clientId,
+      redirectUri,
+      codeVerifier,
+      tokenEndpoint,
+      state: stateToken,
+      windowId: null,
+      tabId: null,
+      signOutEpoch: this.signOutEpoch,
+    };
+    this.cdr.markForCheck();
+
+    const chromeApi = this.getChromeApi();
+    if (this.BrandProfile.UseChromeIdentityRedirect !== false && chromeApi?.identity?.launchWebAuthFlow) {
+      try {
+        const callbackUrl = await chromeApi.identity.launchWebAuthFlow({
+          url: authorizeUrl,
+          interactive: true,
+        });
+        if (callbackUrl) {
+          await this.handleOAuthRedirectUrl(callbackUrl);
+        }
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.showToast(`Identity auth flow did not complete: ${msg}`);
+        return;
+      }
+    }
+    if (chromeApi?.windows?.create) {
+      try {
+        const win: ChromeWindowCreateResult = await chromeApi.windows.create({
+          url: authorizeUrl,
+          type: 'popup',
+          width: 520,
+          height: 680,
+          focused: true,
+        });
+        if (this.pendingOAuthFlow && win.id) {
+          this.pendingOAuthFlow.windowId = win.id;
+        }
+        return;
+      } catch {
+        // Fall through to window.open
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.open(authorizeUrl, 'mj_oauth_pkce_popup', 'popup=yes,width=520,height=680');
+    }
+  }
+
+  private normalizeUrlForNavigation(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      return new URL(rawUrl.trim()).href;
+    } catch {
+      return rawUrl.trim();
+    }
+  }
+
+  private extractHostnameSafe(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      return new URL(rawUrl.trim()).hostname.toLowerCase() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private resolveCurrentDomainHostname(): string | null {
+    return (
+      this.activeDomainHostname ||
+      this.PageSnapshot?.Hostname ||
+      this.extractHostnameSafe(this.ActiveTabUrl) ||
+      null
+    );
+  }
+
+  private isPerceptionSuppressed(): boolean {
+    return (
+      this.ExposureMode === 'none' ||
+      this.SupportPermissionLevel === 'Disabled' ||
+      this.SupportPermissionCeiling === 'Disabled'
+    );
+  }
+
+  private sanitizeUrlForPrivacy(rawUrl: string | null | undefined): string {
+    const trimmed = (rawUrl ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (this.RunPrivacyMode !== 'EphemeralPayload') {
+      return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return `${parsed.origin}${parsed.pathname}`;
+      }
+      return trimmed;
+    } catch {
+      return trimmed.split('?')[0].split('#')[0];
+    }
+  }
+
+  private matchesExpectedPlaybookDestination(expectedUrl: string, observedUrl: string): boolean {
+    if (expectedUrl === observedUrl) {
+      return true;
+    }
+    try {
+      const expectedParsed = new URL(expectedUrl);
+      const observedParsed = new URL(observedUrl);
+      if (
+        (expectedParsed.protocol !== 'http:' && expectedParsed.protocol !== 'https:') ||
+        (observedParsed.protocol !== 'http:' && observedParsed.protocol !== 'https:')
+      ) {
+        return false;
+      }
+      if (expectedParsed.origin.toLowerCase() === observedParsed.origin.toLowerCase()) {
+        return true;
+      }
+      if (this.SelectedPlaybook) {
+        const playbookEntry = this.SelectedPlaybook as DynamicPlaybookEntry;
+        const observedLower = observedUrl.toLowerCase();
+        if (Array.isArray(playbookEntry.UrlPatterns)) {
+          const matchesPattern = playbookEntry.UrlPatterns.some((pat) => {
+            const clean = pat.replace(/\*/g, '').trim().toLowerCase();
+            return Boolean(clean) && observedLower.includes(clean);
+          });
+          if (matchesPattern) {
+            return true;
+          }
+        }
+        for (const step of this.SelectedPlaybook.Steps) {
+          if (step.NavigateUrl) {
+            try {
+              if (new URL(step.NavigateUrl).origin.toLowerCase() === observedParsed.origin.toLowerCase()) {
+                return true;
+              }
+            } catch {
+              // Ignore malformed step NavigateUrl
+            }
+          }
+        }
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  private isExpectedPlaybookNavigation(tabId: number | null, url: string | null): boolean {
+    if (!this.expectedPlaybookNavigation || !this.SelectedPlaybook) {
+      return false;
+    }
+    if (this.expectedPlaybookNavigation.PlaybookId !== this.SelectedPlaybook.Id) {
+      return false;
+    }
+    if (
+      this.expectedPlaybookNavigation.TabId !== null &&
+      tabId !== null &&
+      this.expectedPlaybookNavigation.TabId !== tabId
+    ) {
+      return false;
+    }
+    const normalizedUrl = this.normalizeUrlForNavigation(url);
+    if (
+      this.expectedPlaybookNavigation.DestinationUrl !== null &&
+      normalizedUrl !== null &&
+      !this.matchesExpectedPlaybookDestination(this.expectedPlaybookNavigation.DestinationUrl, normalizedUrl)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private clearPagePerceptionState(options?: {
+    keepDomainHostname?: boolean;
+    temporarySnapshotOnly?: boolean;
+    channelReadSeq?: number;
+  }): void {
+    this.pageNavigationEpoch += 1;
+    this.PageSnapshot = null;
+    this.PageDossier = null;
+    this.MatchedEntityId = null;
+    this.committedSnapshotTabId = null;
+    this.committedSnapshotUrl = null;
+    this.ActiveTabUrl = '';
+    this.ActiveHostLabel = 'Ready';
+    this.hasTemporarySnapshotInvalidation = Boolean(
+      options?.keepDomainHostname && options?.temporarySnapshotOnly
+    );
+    if (!options?.keepDomainHostname) {
+      this.activeDomainHostname = null;
+      this.resetDomainRequestedPreferences(null);
+      this.expectedPlaybookNavigation = null;
+      this.invalidatePendingPlaybookExecutions();
+      this.ContextualQuickActions = [];
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      this.ElementSearchQuery = '';
+      this.ElementRoleFilter = 'all';
+    }
+    this.browserChannel.ClearPageSnapshot(
+      options?.temporarySnapshotOnly && options.channelReadSeq !== undefined
+        ? { SourceReadSeq: options.channelReadSeq }
+        : undefined
+    );
+  }
+
+  private isScanStaleOrPaused(scanSeq: number): boolean {
+    return scanSeq !== this.activeScanSeq || this.isPerceptionSuppressed();
+  }
+
+  private async readActiveTabPageSnapshot(
+    scanSeq: number,
+    options?: { channelReadSeq?: number }
+  ): Promise<{
+    Status: 'ok';
+    Snapshot: BrowserPageStateSnapshot;
+    IsNavigation: boolean;
+  } | {
+    Status: 'superseded' | 'suppressed' | 'blocked' | 'unavailable';
+  }> {
+    const tabTarget = await this.resolveCurrentWindowActiveWebTabTarget();
+    if (scanSeq !== this.activeScanSeq) {
+      return { Status: 'superseded' };
+    }
+
+    if (!tabTarget) {
+      this.ActiveTabId = null;
+      this.clearPagePerceptionState({ keepDomainHostname: false });
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+      this.cdr.markForCheck();
+      return { Status: 'unavailable' };
+    }
+
+    const prevTabId = this.ActiveTabId;
+    const prevPageUrl = this.normalizeUrlForNavigation(this.PageSnapshot?.Url || this.ActiveTabUrl);
+    const snapshotTabId = this.committedSnapshotTabId ?? prevTabId;
+    const snapshotUrl = this.committedSnapshotUrl ?? prevPageUrl;
+    const nextTabUrl = this.normalizeUrlForNavigation(tabTarget.TabUrl);
+    const nextTabHostname = this.extractHostnameSafe(tabTarget.TabUrl);
+    const prevTabHostname = this.PageSnapshot?.Hostname ?? this.activeDomainHostname ?? null;
+    const hostChanged =
+      this.PageSnapshot === null || prevTabHostname === null || prevTabHostname !== nextTabHostname;
+    const tabChangedBeforeRead = snapshotTabId !== null && snapshotTabId !== tabTarget.TabId;
+    const urlChangedBeforeRead =
+      snapshotUrl !== null && nextTabUrl !== null && snapshotUrl !== nextTabUrl;
+    const isNavBeforeRead =
+      (this.PageSnapshot !== null && prevTabHostname !== null && prevTabHostname !== nextTabHostname) ||
+      tabChangedBeforeRead ||
+      urlChangedBeforeRead;
+
+    // Track active tab identity and hostname independently of DOM perception while suppressed
+    this.ActiveTabId = tabTarget.TabId;
+    this.activeDomainHostname = nextTabHostname;
+    if (isNavBeforeRead) {
+      const expectedBeforeRead =
+        !tabChangedBeforeRead && this.isExpectedPlaybookNavigation(tabTarget.TabId, nextTabUrl);
+      if (
+        !expectedBeforeRead &&
+        this.SelectedPlaybook !== null &&
+        (this.ActivePlaybookStepIndex > 0 || this.pendingPlaybookStepKey !== null)
+      ) {
+        this.invalidatePendingPlaybookExecutions();
+        this.expectedPlaybookNavigation = null;
+        this.ActivePlaybookStepIndex = 0;
+      }
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        temporarySnapshotOnly: true,
+        channelReadSeq: options?.channelReadSeq,
+      });
+    }
+
+    if (hostChanged) {
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+      if (scanSeq !== this.activeScanSeq) {
+        return { Status: 'superseded' };
+      }
+    }
+
+    if (this.isPerceptionSuppressed()) {
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return { Status: 'suppressed' };
+    }
+
+    if (this.sensitivePageGuard.IsDomainBlocked(tabTarget.TabUrl)) {
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.ActiveHostLabel = (nextTabHostname || 'Blocked').slice(0, 22);
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return { Status: 'blocked' };
+    }
+
+    const tabResult = await this.sendMessageToTab<BrowserPageStateSnapshot>(
+      tabTarget.TabId,
+      tabTarget.TabUrl,
+      'MJ_CS_GET_PAGE_STATE',
+      {}
+    );
+    if (scanSeq !== this.activeScanSeq) {
+      return { Status: 'superseded' };
+    }
+    if (this.isPerceptionSuppressed()) {
+      this.hasTemporarySnapshotInvalidation = false;
+      return { Status: 'suppressed' };
+    }
+
+    const rawSnap = tabResult.Response;
+    if (!rawSnap || !rawSnap.Url) {
+      const fallbackTabId = tabResult.TabId ?? tabTarget.TabId;
+      const fallbackTabUrl = tabResult.TabUrl ?? tabTarget.TabUrl;
+      const tabChangedBeforeUnavailable =
+        snapshotTabId !== null && fallbackTabId !== null && snapshotTabId !== fallbackTabId;
+      const expectedOnLoadingDestination =
+        !tabChangedBeforeUnavailable &&
+        this.isExpectedPlaybookNavigation(fallbackTabId, fallbackTabUrl);
+      if (expectedOnLoadingDestination) {
+        const loadingHostname = this.extractHostnameSafe(fallbackTabUrl);
+        this.clearPagePerceptionState({
+          keepDomainHostname: true,
+          temporarySnapshotOnly: true,
+          channelReadSeq: options?.channelReadSeq,
+        });
+        this.hasTemporarySnapshotInvalidation = false;
+        this.ActiveTabId = fallbackTabId;
+        this.ActiveTabUrl = fallbackTabUrl;
+        this.activeDomainHostname = loadingHostname;
+        this.ActiveHostLabel = (loadingHostname || 'Web').slice(0, 22);
+        this.rebuildAgentAppContext();
+        this.cdr.markForCheck();
+        return { Status: 'unavailable' };
+      }
+      this.ActiveTabId = tabResult.TabId;
+      this.clearPagePerceptionState({ keepDomainHostname: false });
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return { Status: 'unavailable' };
+    }
+
+    if (this.sensitivePageGuard.IsDomainBlocked(rawSnap.Url)) {
+      this.hasTemporarySnapshotInvalidation = false;
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+      this.ActiveHostLabel = (rawSnap.Hostname || this.extractHostnameSafe(rawSnap.Url) || 'Blocked').slice(0, 22);
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+      return { Status: 'blocked' };
+    }
+
+    const sanitizedSnap = this.sensitivePageGuard.SanitizePageSnapshot(rawSnap);
+    const isAuthOrMfa =
+      Boolean(sanitizedSnap.IsAuthOrMfaScreen) ||
+      this.sensitivePageGuard.DetectAuthOrMfaScreen({
+        Url: sanitizedSnap.Url,
+        Title: sanitizedSnap.Title || '',
+        VisibleText: sanitizedSnap.VisibleTextExcerpt || '',
+        HasPasswordInput: sanitizedSnap.InteractiveElements.some(
+          (el) => (el.InputType ?? '').toLowerCase() === 'password'
+        ),
+        HasOtpInput: sanitizedSnap.InteractiveElements.some((el) =>
+          (el.Autocomplete ?? '').toLowerCase().includes('one-time-code')
+        ),
+      });
+    const snap: BrowserPageStateSnapshot = {
+      ...sanitizedSnap,
+      IsAuthOrMfaScreen: isAuthOrMfa,
+      VisibleTextExcerpt: isAuthOrMfa ? '' : sanitizedSnap.VisibleTextExcerpt,
+    };
+
+    const snapHostname = snap.Hostname || this.extractHostnameSafe(snap.Url);
+    const snapHostChanged = snapHostname !== null && snapHostname !== this.activeDomainHostname;
+    const snapNormalizedUrl = this.normalizeUrlForNavigation(snap.Url);
+    const snapTabChanged =
+      snapshotTabId !== null && tabResult.TabId !== null && snapshotTabId !== tabResult.TabId;
+    const snapUrlChanged =
+      snapshotUrl !== null && snapNormalizedUrl !== null && snapshotUrl !== snapNormalizedUrl;
+    const isNavigation = isNavBeforeRead || snapHostChanged || snapUrlChanged || snapTabChanged;
+
+    if (isNavigation) {
+      const expectedAfterRead =
+        !snapTabChanged && this.isExpectedPlaybookNavigation(tabResult.TabId, snap.Url);
+      if (
+        !expectedAfterRead &&
+        this.SelectedPlaybook !== null &&
+        (this.ActivePlaybookStepIndex > 0 || this.pendingPlaybookStepKey !== null)
+      ) {
+        this.invalidatePendingPlaybookExecutions();
+        this.expectedPlaybookNavigation = null;
+        this.ActivePlaybookStepIndex = 0;
+      }
+      this.clearPagePerceptionState({
+        keepDomainHostname: true,
+        temporarySnapshotOnly: true,
+        channelReadSeq: options?.channelReadSeq,
+      });
+    }
+    // Commit tab identity and snapshot together only after sequence & perception checks pass
+    this.hasTemporarySnapshotInvalidation = false;
+    this.ActiveTabId = tabResult.TabId;
+    this.committedSnapshotTabId = tabResult.TabId;
+    this.committedSnapshotUrl = snapNormalizedUrl ?? nextTabUrl ?? null;
+    this.PageSnapshot = snap;
+    this.ActiveTabUrl = snap.Url;
+    this.activeDomainHostname = snapHostname;
+    this.ActiveHostLabel = (snap.CapturedSignals?.['HostnameRoot'] || snap.Hostname || 'Web').slice(0, 22);
+    if (snapHostChanged) {
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+      if (scanSeq !== this.activeScanSeq) {
+        return { Status: 'superseded' };
+      }
+      if (this.isPerceptionSuppressed()) {
+        return { Status: 'suppressed' };
+      }
+    }
+
+    await this.browserChannel.UpdatePageSnapshot(
+      snap,
+      isNavigation,
+      options?.channelReadSeq !== undefined ? { SourceReadSeq: options.channelReadSeq } : undefined
+    );
+    if (scanSeq !== this.activeScanSeq) {
+      return { Status: 'superseded' };
+    }
+    if (this.isPerceptionSuppressed()) {
+      return { Status: 'suppressed' };
+    }
+
+    return { Status: 'ok', Snapshot: snap, IsNavigation: isNavigation };
+  }
+
+  public async ScanActiveTab(): Promise<void> {
+    await this.scanActiveTabInternal();
+  }
+
+  private async scanActiveTabInternal(existingScanSeq?: number): Promise<void> {
+    const scanSeq = existingScanSeq ?? ++this.activeScanSeq;
+    const outcome = await this.readActiveTabPageSnapshot(scanSeq);
+    if (outcome.Status !== 'ok') {
+      return;
+    }
+
+    const baseDossier = this.extractLivePageSignals(outcome.Snapshot);
+    const resolvedDossier = await this.resolveLiveMjBraiding(baseDossier, scanSeq, this.sessionHydrationSeq);
+    if (this.isScanStaleOrPaused(scanSeq)) {
+      return;
+    }
+
+    this.PageDossier = resolvedDossier;
+    this.rebuildAgentAppContext();
+    this.cdr.markForCheck();
+  }
+
+  public OnElementSearchInput(event: Event): void {
+    const input = event.target as HTMLInputElement | null;
+    this.ElementSearchQuery = input?.value ?? '';
+    this.cdr.markForCheck();
+  }
+
+  public SetElementRoleFilter(filter: InteractiveElementRoleFilter): void {
+    this.ElementRoleFilter = filter;
+    this.cdr.markForCheck();
+  }
+
+  public GetElementDisplayLabel(el: InteractiveElement): string {
+    const label = (el.Name || el.Value || '').trim();
+    if (label) {
+      return label.length > 90 ? `${label.slice(0, 87)}...` : label;
+    }
+    return el.Selector || `Element #${el.Index}`;
+  }
+
+  private getCurrentPageIdentityUrl(): string | null {
+    return this.normalizeUrlForNavigation(
+      this.committedSnapshotUrl || this.PageSnapshot?.Url || this.ActiveTabUrl
+    );
+  }
+
+  private createOriginatingTabAndPageGuard(
+    extraIsValid?: () => boolean,
+    options?: { requireValidSnapshot?: boolean }
+  ): BrowserExecutionGuard {
+    const expectedTabId = this.ActiveTabId;
+    const expectedUrl = this.getCurrentPageIdentityUrl();
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startPageNavigationEpoch = this.pageNavigationEpoch;
+    const requireValidSnapshot = options?.requireValidSnapshot === true;
+    const missingSnapshotAtStart =
+      requireValidSnapshot && (this.hasTemporarySnapshotInvalidation || expectedUrl === null || expectedTabId === null);
+
+    const isValid = (): boolean => {
+      if (missingSnapshotAtStart) {
+        return false;
+      }
+      if (requireValidSnapshot && this.hasTemporarySnapshotInvalidation) {
+        return false;
+      }
+      if (startTabActivatedEpoch !== this.tabActivatedEpoch) {
+        return false;
+      }
+      if (startPageNavigationEpoch !== this.pageNavigationEpoch) {
+        return false;
+      }
+      if (expectedTabId !== null && this.ActiveTabId !== expectedTabId) {
+        return false;
+      }
+      if (expectedUrl !== null) {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl !== expectedUrl) {
+          return false;
+        }
+      }
+      if (this.isPerceptionSuppressed()) {
+        return false;
+      }
+      if (extraIsValid && !extraIsValid()) {
+        return false;
+      }
+      return true;
+    };
+
+    return {
+      IsCancelled: () => !isValid(),
+      ExpectedTabId: expectedTabId ?? undefined,
+      ExpectedUrl: expectedUrl ?? undefined,
+    };
+  }
+
+  private createIntentionalNavigationGuard(options: {
+    ExpectedDestinationUrl: string | null;
+    Verb: string;
+    ApprovedByUser?: boolean;
+    ExtraIsValid?: () => boolean;
+  }): {
+    Guard: BrowserExecutionGuard;
+    IsNavigationCompletionValid: () => boolean;
+    Dispose: () => void;
+  } {
+    const expectedTabId = this.ActiveTabId;
+    const expectedOriginatingUrl = this.getCurrentPageIdentityUrl();
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startPolicyEpoch = this.policyChangeEpoch;
+    let expectedDestinationUrl = this.normalizeUrlForNavigation(options.ExpectedDestinationUrl);
+    let navigationDispatched = false;
+    let sawExpectedDestination = false;
+    let unexpectedNavigationOccurred = false;
+
+    const navObserver = (info: { TabId: number | null; Url: string | null }): void => {
+      if (!navigationDispatched) {
+        return;
+      }
+      if (expectedTabId !== null && info.TabId !== null && info.TabId !== expectedTabId) {
+        return;
+      }
+      const observedUrl = info.Url;
+      if (!observedUrl) {
+        return;
+      }
+      if (
+        expectedDestinationUrl &&
+        this.matchesExpectedPlaybookDestination(expectedDestinationUrl, observedUrl)
+      ) {
+        sawExpectedDestination = true;
+        return;
+      }
+      if (!sawExpectedDestination && expectedOriginatingUrl && observedUrl === expectedOriginatingUrl) {
+        return;
+      }
+      unexpectedNavigationOccurred = true;
+    };
+    this.activeTabNavObservers.add(navObserver);
+
+    const isTabAndPolicyValid = (): boolean =>
+      startTabActivatedEpoch === this.tabActivatedEpoch &&
+      (expectedTabId === null || this.ActiveTabId === expectedTabId) &&
+      startPolicyEpoch === this.policyChangeEpoch &&
+      !this.isPerceptionSuppressed() &&
+      SupportPermissionLadder.EvaluateVerb(options.Verb, this.SupportPermissionLevel, {
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+        ApprovedByUser: options.ApprovedByUser,
+      }).Allowed &&
+      (!options.ExtraIsValid || options.ExtraIsValid());
+
+    const originatingGuard = this.createOriginatingTabAndPageGuard(isTabAndPolicyValid);
+    const isNavigationCompletionValid = (): boolean => {
+      if (!isTabAndPolicyValid() || unexpectedNavigationOccurred) {
+        return false;
+      }
+      if (!navigationDispatched) {
+        return !originatingGuard.IsCancelled?.();
+      }
+      const currentUrl = this.getCurrentPageIdentityUrl();
+      if (currentUrl) {
+        if (
+          expectedDestinationUrl &&
+          this.matchesExpectedPlaybookDestination(expectedDestinationUrl, currentUrl)
+        ) {
+          return true;
+        }
+        if (expectedOriginatingUrl && currentUrl === expectedOriginatingUrl) {
+          return true;
+        }
+        return false;
+      }
+      return true;
+    };
+
+    return {
+      Guard: {
+        IsCancelled: () =>
+          navigationDispatched
+            ? !isNavigationCompletionValid()
+            : Boolean(originatingGuard.IsCancelled?.()),
+        IsCompletionCancelled: () => !isNavigationCompletionValid(),
+        OnNavigationDispatched: (dispatchedUrl?: string) => {
+          navigationDispatched = true;
+          if (!expectedDestinationUrl && dispatchedUrl) {
+            expectedDestinationUrl = this.normalizeUrlForNavigation(dispatchedUrl);
+          }
+        },
+        ExpectedTabId: originatingGuard.ExpectedTabId,
+        ExpectedUrl: originatingGuard.ExpectedUrl,
+      },
+      IsNavigationCompletionValid: isNavigationCompletionValid,
+      Dispose: () => {
+        this.activeTabNavObservers.delete(navObserver);
+      },
+    };
+  }
+
+  public async OnSpotlightElement(el: InteractiveElement): Promise<void> {
+    const labelText = this.GetElementDisplayLabel(el);
+    const executionGuard = this.createOriginatingTabAndPageGuard();
+    const result = await this.browserChannel.ApplyVerb(
+      'HighlightElement',
+      {
+        index: el.Index,
+        selector: el.Selector ?? null,
+        stepBadge: `#${el.Index} · ${el.Role}`,
+        label: labelText,
+        approvedByUser: true,
+      },
+      'user',
+      undefined,
+      () => Boolean(executionGuard.IsCancelled?.()),
+      executionGuard
+    );
+    if (executionGuard.IsCancelled?.() || result.ErrorCode === 'operation_superseded') {
+      return;
+    }
+    if (result.Success) {
+      this.showToast(`Spotlighted #${el.Index} (${labelText}) on ${this.ActiveHostLabel}.`);
+    } else {
+      this.showToast(result.Error || `Could not locate element #${el.Index} on active tab.`);
+    }
+  }
+
+  public async OnClickGroundedElement(el: InteractiveElement): Promise<void> {
+    const labelText = this.GetElementDisplayLabel(el);
+    const executionGuard = this.createOriginatingTabAndPageGuard();
+    const result = await this.browserChannel.ApplyVerb(
+      'ClickElement',
+      {
+        index: el.Index,
+        selector: el.Selector ?? null,
+        approvedByUser: true,
+      },
+      'user',
+      undefined,
+      () => Boolean(executionGuard.IsCancelled?.()),
+      executionGuard
+    );
+    if (executionGuard.IsCancelled?.() || result.ErrorCode === 'operation_superseded') {
+      return;
+    }
+    if (result.Success) {
+      this.showToast(`Clicked #${el.Index} (${labelText}).`);
+      setTimeout(() => {
+        void this.ScanActiveTab();
+      }, 350);
+    } else {
+      this.showToast(result.Error || `Could not click element #${el.Index}.`);
+    }
+  }
+
+  public OnAskAgentAboutElement(el: InteractiveElement): void {
+    const safeUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl) || this.ActiveHostLabel;
+    if (this.RunPrivacyMode === 'EphemeralPayload') {
+      this.sendPromptToAgent(
+        `Inspect interactive element #${el.Index} (${el.Role}) on ${safeUrl} using ephemeral page context (without persisting raw page text), highlight it if helpful, and explain what it does or how to proceed.`
+      );
+      return;
+    }
+    const labelText = this.GetElementDisplayLabel(el);
+    this.sendPromptToAgent(
+      `Inspect interactive element #${el.Index} (${el.Role}: "${labelText}") on ${safeUrl}, highlight it on the page if helpful, and explain what it does or how to proceed.`
+    );
+  }
+
+  public OnRunContextualQuickAction(action: ContextualQuickActionItem): void {
+    if (action.Kind === 'open-in-explorer' && this.PageDossier) {
+      this.OnOpenMatchedRecordInExplorer(this.PageDossier);
+      return;
+    }
+    if (action.Kind === 'spotlight-page') {
+      void this.OnSpotlightPrimaryElement();
+      return;
+    }
+    if (action.Prompt) {
+      this.sendPromptToAgent(action.Prompt);
+    }
+  }
+
+  public async OnSpotlightPrimaryElement(): Promise<void> {
+    const executionGuard = this.createOriginatingTabAndPageGuard();
+    const result = await this.browserChannel.ApplyVerb(
+      'HighlightElement',
+      {
+        index: 0,
+        stepBadge: this.BrandProfile.AssistantDisplayName,
+        label: `${this.BrandProfile.AssistantDisplayName} Spotlight`,
+        approvedByUser: true,
+      },
+      'user',
+      undefined,
+      () => Boolean(executionGuard.IsCancelled?.()),
+      executionGuard
+    );
+    if (executionGuard.IsCancelled?.() || result.ErrorCode === 'operation_superseded') {
+      return;
+    }
+    if (result.Success) {
+      this.showToast(`Highlighted primary interactive element on ${this.ActiveHostLabel}.`);
+    } else {
+      this.showToast(result.Error || 'No interactive element available to spotlight on this tab.');
+    }
+  }
+
+  public async OnClearSpotlights(): Promise<void> {
+    const executionGuard = this.createOriginatingTabAndPageGuard();
+    const result = await this.browserChannel.ApplyVerb(
+      'ClearHighlights',
+      { approvedByUser: true },
+      'user',
+      undefined,
+      () => Boolean(executionGuard.IsCancelled?.()),
+      executionGuard
+    );
+    if (executionGuard.IsCancelled?.() || result.ErrorCode === 'operation_superseded') {
+      return;
+    }
+    this.showToast('Cleared Coach-Mark highlights on page.');
+  }
+
+  private invalidatePendingPlaybookExecutions(): void {
+    this.playbookExecutionSeq += 1;
+    this.pendingPlaybookStepKey = null;
+  }
+
+  public SelectPlaybook(playbook: BrowserPlaybookDefinition): void {
+    this.expectedPlaybookNavigation = null;
+    this.invalidatePendingPlaybookExecutions();
+    this.SelectedPlaybook = playbook;
+    this.ActivePlaybookStepIndex = 0;
+    this.cdr.markForCheck();
+  }
+
+  public async OnExecutePlaybookStep(event: PlaybookStepExecuteEvent): Promise<void> {
+    if (!this.SelectedPlaybook || this.isPerceptionSuppressed()) {
+      if (this.isPerceptionSuppressed()) {
+        this.showToast('Playbook execution is blocked while browser perception is paused or disabled.');
+        this.cdr.markForCheck();
+      }
+      return;
+    }
+    if (event.PlaybookID && event.PlaybookID !== this.SelectedPlaybook.Id) {
+      return;
+    }
+    const step = this.SelectedPlaybook.Steps[event.StepIndex];
+    if (!step || (event.StepID && step.StepId !== event.StepID)) {
+      return;
+    }
+
+    if (step.RequiresConfirmationGate && !event.ConfirmedByUser) {
+      this.showToast(`Confirmation required before executing step "${step.Title}".`);
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const playbook = this.SelectedPlaybook;
+    const stepKey = `${playbook.Id}:${step.StepId}:${event.StepIndex}`;
+    const approvalKey = `${playbook.Id}:${step.StepId}`;
+    if (this.pendingPlaybookStepKey === stepKey) {
+      return;
+    }
+
+    const executionSeq = ++this.playbookExecutionSeq;
+    this.pendingPlaybookStepKey = stepKey;
+    this.approvedPlaybookStepKey = approvalKey;
+    let stepSucceeded = false;
+
+    const isNavigateStep = step.Kind === 'Navigate';
+    const expectedTabId = this.ActiveTabId;
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startPolicyEpoch = this.policyChangeEpoch;
+    const stepVerb =
+      step.Kind === 'HighlightElement'
+        ? 'HighlightElement'
+        : step.Kind === 'WaitForUserAction'
+          ? 'WaitForUserAction'
+          : 'RunPlaybookStep';
+    const isPlaybookAndPolicyValid = (): boolean =>
+      executionSeq === this.playbookExecutionSeq &&
+      this.SelectedPlaybook?.Id === playbook.Id &&
+      this.SelectedPlaybook.Steps[event.StepIndex]?.StepId === step.StepId &&
+      this.ActivePlaybookStepIndex === event.StepIndex &&
+      startTabActivatedEpoch === this.tabActivatedEpoch &&
+      (expectedTabId === null || this.ActiveTabId === expectedTabId) &&
+      startPolicyEpoch === this.policyChangeEpoch &&
+      !this.isPerceptionSuppressed() &&
+      SupportPermissionLadder.EvaluateVerb(stepVerb, this.SupportPermissionLevel, {
+        EnterpriseCeiling: this.SupportPermissionCeiling,
+        ApprovedByUser: true,
+      }).Allowed;
+
+    const previousExpectedPlaybookNavigation = this.expectedPlaybookNavigation;
+    const expectedNavDestUrl = isNavigateStep
+      ? this.normalizeUrlForNavigation((step.NavigateUrl ?? playbook.StartUrl ?? '').trim() || null)
+      : null;
+    if (isNavigateStep) {
+      this.expectedPlaybookNavigation = {
+        PlaybookId: playbook.Id,
+        TabId: expectedTabId,
+        DestinationUrl: expectedNavDestUrl,
+      };
+    }
+
+    const intentionalNavGuard = isNavigateStep
+      ? this.createIntentionalNavigationGuard({
+          ExpectedDestinationUrl: (step.NavigateUrl ?? playbook.StartUrl ?? '').trim() || null,
+          Verb: stepVerb,
+          ApprovedByUser: true,
+          ExtraIsValid: isPlaybookAndPolicyValid,
+        })
+      : null;
+    const executionGuard: BrowserExecutionGuard = intentionalNavGuard
+      ? intentionalNavGuard.Guard
+      : this.createOriginatingTabAndPageGuard(isPlaybookAndPolicyValid);
+    const isExecutionValid = (): boolean =>
+      intentionalNavGuard ? intentionalNavGuard.IsNavigationCompletionValid() : !executionGuard.IsCancelled?.();
+
+    try {
+      let receipt: { Success: boolean; Error?: string } = {
+        Success: false,
+        Error: `Unsupported playbook step kind "${String(step.Kind)}".`,
+      };
+
+      if (step.Kind === 'WaitForUserAction') {
+        const waitPolicyArgs = {
+          actionKind: step.WaitForActionKind ?? 'click',
+          selector: step.TargetSelector ?? null,
+          urlPattern: step.ExpectedUrlPattern ?? null,
+        };
+        const policyDenial = await this.browserChannel.EvaluatePreActPolicy(
+          'WaitForUserAction',
+          waitPolicyArgs,
+          'user'
+        );
+        if (!isExecutionValid()) {
+          return;
+        }
+        if (policyDenial) {
+          receipt = { Success: false, Error: policyDenial.Error };
+        } else if (this.browserChannel.GetAdapter()) {
+          const waitRes = await this.browserChannel.GetAdapter()!.WaitForUserAction({
+            ActionKind: step.WaitForActionKind ?? 'click',
+            Selector: step.TargetSelector,
+            UrlPattern: step.ExpectedUrlPattern,
+            ExecutionGuard: executionGuard,
+          });
+          if (!isExecutionValid() || waitRes.ErrorCode === 'operation_superseded') {
+            return;
+          }
+          receipt = waitRes.Success
+            ? { Success: true }
+            : { Success: false, Error: waitRes.ErrorMessage ?? 'Manual step confirmation failed.' };
+        } else {
+          receipt = { Success: true };
+        }
+      } else {
+        if (this.playbookRunner) {
+          this.playbookRunner.RegisterPlaybook(playbook);
+        }
+        const executor = this.browserChannel.GetPlaybookExecutor();
+        if (!executor) {
+          receipt = {
+            Success: false,
+            Error: `Unsupported or unavailable guided playbook executor for "${step.Kind}" step "${step.Title}".`,
+          };
+        } else if (step.Kind === 'HighlightElement') {
+          const policyDenial = await this.browserChannel.EvaluatePreActPolicy(
+            'HighlightElement',
+            {
+              selector: step.TargetSelector ?? null,
+              label: step.Instruction,
+              stepBadge: `Step ${event.StepIndex + 1} of ${playbook.Steps.length}`,
+              approvedByUser: true,
+            },
+            'user'
+          );
+          if (!isExecutionValid()) {
+            return;
+          }
+          if (policyDenial) {
+            receipt = { Success: false, Error: policyDenial.Error };
+          } else {
+            const outcome = await executor.ExecuteStepById(playbook.Id, step.StepId, {
+              ExecutionGuard: executionGuard,
+            });
+            if (!isExecutionValid()) {
+              return;
+            }
+            receipt = outcome.Success
+              ? { Success: true }
+              : { Success: false, Error: outcome.ErrorMessage ?? `Playbook step "${step.Title}" failed.` };
+          }
+        } else if (
+          step.Kind === 'Navigate' ||
+          step.Kind === 'ClickElement' ||
+          step.Kind === 'FillInput' ||
+          step.Kind === 'CopySecretToMJVault'
+        ) {
+          const verbRes = await this.browserChannel.ApplyVerb(
+            'RunPlaybookStep',
+            {
+              playbookId: playbook.Id,
+              stepId: step.StepId,
+            },
+            'user',
+            undefined,
+            () => !isExecutionValid(),
+            executionGuard
+          );
+          if (!isExecutionValid() || verbRes.ErrorCode === 'operation_superseded') {
+            return;
+          }
+          receipt = verbRes.Success
+            ? { Success: true }
+            : { Success: false, Error: verbRes.Error ?? `Playbook step "${step.Title}" failed.` };
+        } else {
+          receipt = {
+            Success: false,
+            Error: `Unsupported playbook step kind "${String(step.Kind)}".`,
+          };
+        }
+      }
+
+      if (!isExecutionValid()) {
+        return;
+      }
+      if (!receipt.Success) {
+        this.showToast(receipt.Error || 'Step blocked by permission policy.');
+        this.cdr.markForCheck();
+        return;
+      }
+      stepSucceeded = true;
+      const hasMoreSteps = this.ActivePlaybookStepIndex < this.SelectedPlaybook.Steps.length - 1;
+      if (hasMoreSteps) {
+        this.ActivePlaybookStepIndex += 1;
+      } else {
+        if (this.expectedPlaybookNavigation?.PlaybookId === playbook.Id) {
+          this.expectedPlaybookNavigation = null;
+        }
+        this.showToast(`Completed playbook "${this.SelectedPlaybook.Name}"!`);
+      }
+      if (isNavigateStep) {
+        // Refresh the active tab snapshot / transition page identity to the navigated destination URL
+        // so subsequent steps' execution guards bind ExpectedUrl to the destination without requiring
+        // a manual rescan.
+        await this.scanActiveTabInternal();
+      }
+      this.cdr.markForCheck();
+    } finally {
+      intentionalNavGuard?.Dispose();
+      if (this.approvedPlaybookStepKey === approvalKey) {
+        this.approvedPlaybookStepKey = null;
+      }
+      if (
+        isNavigateStep &&
+        !stepSucceeded &&
+        this.expectedPlaybookNavigation?.PlaybookId === playbook.Id
+      ) {
+        const currentIdentityUrl = this.getCurrentPageIdentityUrl();
+        const canRestorePrevious =
+          previousExpectedPlaybookNavigation?.PlaybookId === playbook.Id &&
+          previousExpectedPlaybookNavigation.DestinationUrl !== null &&
+          currentIdentityUrl !== null &&
+          this.matchesExpectedPlaybookDestination(
+            previousExpectedPlaybookNavigation.DestinationUrl,
+            currentIdentityUrl
+          ) &&
+          (previousExpectedPlaybookNavigation.TabId === null ||
+            this.ActiveTabId === null ||
+            previousExpectedPlaybookNavigation.TabId === this.ActiveTabId);
+        this.expectedPlaybookNavigation = canRestorePrevious
+          ? previousExpectedPlaybookNavigation
+          : null;
+      }
+      if (executionSeq === this.playbookExecutionSeq && this.pendingPlaybookStepKey === stepKey) {
+        this.pendingPlaybookStepKey = null;
+      }
+    }
+  }
+
+  public OnOpenMatchedRecordInExplorer(dossier: LivePageContextDossier): void {
+    if (!dossier.MatchedRecordID || !dossier.MatchedEntityName) {
+      return;
+    }
+    const url = `${this.ExplorerOrigin}/?entity=${encodeURIComponent(dossier.MatchedEntityName)}&recordId=${encodeURIComponent(dossier.MatchedRecordID)}`;
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.tabs) {
+      void chromeApi.tabs.create({ url });
+    } else if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener');
+    }
+  }
+
+  public OnCaptureCandidateToMj(dossier: LivePageContextDossier): void {
+    if (this.RunPrivacyMode === 'EphemeralPayload') {
+      const fieldNames = dossier.FieldEntries.map((e) => e.Key).join(', ');
+      this.sendPromptToAgent(
+        `Create or enrich a ${dossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${dossier.DisplayName}" using the ephemeral live page context fields (${fieldNames || 'active tab metadata'}) without persisting raw DOM text.`
+      );
+      return;
+    }
+    const summary = dossier.FieldEntries.map((e) => `${e.Key}: ${e.Value}`).join(', ');
+    this.sendPromptToAgent(
+      `Create or enrich a ${dossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${dossier.DisplayName}" using these live page details: ${summary}`
+    );
+  }
+
+  public OnAskAgentAboutPage(dossier: LivePageContextDossier): void {
+    const safeUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl) || this.ActiveHostLabel;
+    if (this.RunPrivacyMode === 'EphemeralPayload') {
+      this.sendPromptToAgent(
+        `Summarize this page (${dossier.DisplayName} — ${safeUrl}) using ephemeral page context and check any related ${this.PlatformDisplayName} records.`
+      );
+      return;
+    }
+    this.sendPromptToAgent(
+      `Summarize this page (${dossier.DisplayName} — ${safeUrl}) and check any related ${this.PlatformDisplayName} records.`
+    );
+  }
+
+  private sendPromptToAgent(prompt: string): void {
+    this.ActiveTab = 'chat';
+    if (this.IsProviderReady) {
+      this.IsNewConversation = !this.ActiveConversationId;
+      this.PendingMessageConversationId = this.ActiveConversationId;
+      this.PendingMessage = prompt;
+    } else {
+      this.AuthDrawerOpen = true;
+      this.showToast(`Sign in to ${this.PlatformDisplayName} first to run ${this.BrandProfile.AssistantDisplayName}.`);
+    }
+    this.cdr.markForCheck();
+  }
+
+  // --- @memberjunction/ng-conversations Event Handlers ---
+
+  public OnStartNewConversation(): void {
+    this.setActiveConversationSelection(null, { forceInvalidate: true });
+    this.PendingMessage = null;
+    this.PendingAttachments = null;
+    this.PendingMessageConversationId = null;
+    this.cdr.markForCheck();
+  }
+
+  public OnConversationCreated(
+    event: Parameters<ConversationChatAreaComponent['ConversationCreated']['emit']>[0]
+  ): void {
+    if (!event) {
+      return;
+    }
+    this.PendingMessage = event.pendingMessage || null;
+    this.PendingAttachments = event.pendingAttachments || null;
+    this.PendingMessageConversationId = event.conversation.ID;
+    this.ActiveConversation = event.conversation;
+    this.ActiveConversationId = event.conversation.ID;
+    this.ActiveConversationName = event.conversation.Name || null;
+    this.SyncedLightweightMessages = [];
+    this.IsNewConversation = false;
+    this.conversationLoadSeq += 1;
+    this.inFlightConversationLoad = null;
+    this.loadedConversationKey = this.buildConversationLoadKey(
+      this.sessionHydrationSeq,
+      this.conversationLoadSeq,
+      event.conversation.ID
+    );
+    this.cdr.markForCheck();
+  }
+
+  public OnConversationRenamed(event: { conversationId: string; name: string; description: string }): void {
+    if (this.ActiveConversation && UUIDsEqual(this.ActiveConversation.ID, event.conversationId)) {
+      this.ActiveConversationName = event.name;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnPendingMessageConsumed(): void {
+    this.PendingMessage = null;
+    this.PendingAttachments = null;
+    this.PendingMessageConversationId = null;
+    this.cdr.markForCheck();
+  }
+
+  public OnOpenEntityRecordFromChat(event: { entityName: string; compositeKey: CompositeKey }): void {
+    const recordId = event.compositeKey.ToCompactURLSegment();
+    const url = `${this.ExplorerOrigin}/?entity=${encodeURIComponent(event.entityName)}&recordId=${encodeURIComponent(recordId)}`;
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.tabs) {
+      void chromeApi.tabs.create({ url });
+    }
+  }
+
+  // --- Internal Plumbing ---
+
+  private rebuildSensitivePageGuard(): void {
+    this.sensitivePageGuard = new SensitivePageGuard({
+      ExtraBlockedDomains: this.BrandProfile.BlockedDomains ?? [],
+    });
+  }
+
+  private hydrateBrandProfile(): void {
+    const win = (typeof window !== 'undefined' ? window : undefined) as SidePanelWindowGlobals | undefined;
+    if (win?.__MJ_EXTENSION_BRAND_PROFILE__) {
+      this.BrandProfile = win.__MJ_EXTENSION_BRAND_PROFILE__;
+    }
+    this.rebuildSensitivePageGuard();
+    this.HeaderLogoLoadFailed = false;
+    this.ControlBackendMode = this.defaultControlBackendMode;
+    this.resetDomainRequestedPreferences(this.resolveCurrentDomainHostname());
+    this.RunPrivacyMode = this.BrandProfile.RunPrivacyMode || 'EphemeralPayload';
+    this.browserChannel.SetRunPrivacyMode(this.RunPrivacyMode);
+    if (this.BrandProfile.DefaultServerUrl) {
+      this.ConnectedServerUrl = this.BrandProfile.DefaultServerUrl;
+    }
+    if (this.BrandProfile.DefaultPortalUrl) {
+      this.ExplorerOrigin = this.BrandProfile.DefaultPortalUrl;
+    }
+    this.AuthProviderLabel = this.PortalDisplayName;
+    if (typeof document !== 'undefined') {
+      const hydrated = this.brandHydrator.HydrateFromBrandProfile(this.BrandProfile);
+      this.brandHydrator.ApplyThemeToDocument(document, hydrated);
+      document.title = this.BrandProfile.SidePanelHeaderTitle || this.BrandProfile.BrandName;
+    }
+  }
+
+  private registerSidePanelSupervisorHostHook(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const win = window as unknown as SidePanelWindowGlobals;
+    if (typeof win.__MJ_EXTENSION_PRE_ACT_SUPERVISOR_HOOK__ === 'function') {
+      this.SetPreActSupervisorHook(win.__MJ_EXTENSION_PRE_ACT_SUPERVISOR_HOOK__);
+    }
+    win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__ = (hook: PreActSupervisorHook | null): void => {
+      this.SetPreActSupervisorHook(hook);
+    };
+  }
+
+  private unregisterSidePanelSupervisorHostHook(): void {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const win = window as unknown as SidePanelWindowGlobals;
+    if (win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__) {
+      delete win.__MJ_EXTENSION_SET_PRE_ACT_SUPERVISOR__;
+    }
+  }
+
+  private createServiceWorkerDebuggerTransport(): IChromeDebuggerTransport {
+    const attachedTabs = new Set<number>();
+    const sendRuntimeCdp = async <TResult>(
+      type: 'MJ_EXT_CDP_ATTACH' | 'MJ_EXT_CDP_DETACH' | 'MJ_EXT_CDP_SEND_COMMAND',
+      payload: Record<string, unknown>
+    ): Promise<TResult> => {
+      const chromeApi = this.getChromeApi();
+      if (!chromeApi?.runtime?.sendMessage) {
+        throw new Error('Extension runtime messaging is unavailable for CDP transport.');
+      }
+      const response = (await chromeApi.runtime.sendMessage<Record<string, unknown>>({
+        Type: type,
+        Payload: payload,
+      })) as Record<string, unknown> | undefined;
+      if (!response || response['Success'] === false) {
+        const msg =
+          typeof response?.['ErrorMessage'] === 'string'
+            ? response['ErrorMessage']
+            : typeof response?.['Error'] === 'string'
+              ? response['Error']
+              : `CDP service worker command "${type}" failed.`;
+        throw new Error(msg);
+      }
+      return (response['Result'] ?? response) as TResult;
+    };
+
+    return {
+      Attach: async (tabId: number): Promise<void> => {
+        if (attachedTabs.has(tabId)) {
+          return;
+        }
+        await sendRuntimeCdp('MJ_EXT_CDP_ATTACH', { TabId: tabId });
+        attachedTabs.add(tabId);
+      },
+      Detach: async (tabId: number): Promise<void> => {
+        if (!attachedTabs.has(tabId)) {
+          return;
+        }
+        try {
+          await sendRuntimeCdp('MJ_EXT_CDP_DETACH', { TabId: tabId });
+        } finally {
+          attachedTabs.delete(tabId);
+        }
+      },
+      IsAttached: (tabId: number): boolean => attachedTabs.has(tabId),
+      SendCommand: async <TResult = Record<string, unknown>>(
+        tabId: number,
+        method: string,
+        params?: Record<string, unknown>
+      ): Promise<TResult> => {
+        return sendRuntimeCdp<TResult>('MJ_EXT_CDP_SEND_COMMAND', {
+          TabId: tabId,
+          Method: method,
+          Params: params,
+        });
+      },
+    };
+  }
+
+  private hasServiceWorkerCdpTransport(): boolean {
+    const chromeApi = this.getChromeApi();
+    return Boolean(chromeApi?.runtime?.sendMessage) && this.AllowDebuggerCDP;
+  }
+
+  private createContentScriptDomBridge(): IContentScriptDomBridge {
+    return {
+      GetPageState: async () => {
+        const res = await this.sendToActiveTab<BrowserPageStateSnapshot>('MJ_CS_GET_PAGE_STATE', {});
+        if (!res || !res.Url) {
+          throw new Error('No active tab content script response for GetPageState.');
+        }
+        return this.sensitivePageGuard.SanitizePageSnapshot(res);
+      },
+      ClickElement: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_CLICK_ELEMENT',
+          { Index: req.Index, Selector: req.Selector },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      FillInput: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_FILL_INPUT',
+          {
+            Selector: req.Selector,
+            Index: req.Index,
+            Value: req.Value,
+            ClearFirst: req.ClearFirst,
+            PressEnter: req.PressEnter,
+          },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      Scroll: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { ScrollX?: number; ScrollY?: number };
+        }>(
+          'MJ_CS_SCROLL',
+          { Direction: req.Direction, AmountPx: req.AmountPx, Selector: req.Selector },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: { ScrollX: res?.Data?.ScrollX ?? 0, ScrollY: res?.Data?.ScrollY ?? 0 },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      HighlightElement: async (req) => {
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { HighlightId?: string };
+        }>(
+          'MJ_CS_HIGHLIGHT_ELEMENT',
+          { Index: req.Index, Selector: req.Selector, StepBadge: req.StepBadge, Label: req.Label },
+          req.ExecutionGuard
+        );
+        return {
+          Success: Boolean(res?.Success),
+          ErrorCode: res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data: res?.Success ? { HighlightId: res.Data?.HighlightId ?? 'active-spotlight' } : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      ClearHighlights: async (highlightId) => {
+        await this.sendToActiveTab<{ Success?: boolean }>('MJ_CS_CLEAR_HIGHLIGHTS', {
+          HighlightId: highlightId,
+        });
+        return {
+          Success: true,
+          Data: { ClearedCount: 1 },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      WaitForUserAction: async () => ({
+        Success: true,
+        Data: { Completed: true, TriggeredBy: 'user' },
+        BackendUsed: 'content-script',
+        EscalatedToDebugger: false,
+      }),
+      ExtractSecretValue: async (selector: string): Promise<string | null> => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return null;
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          SecretValue?: string | null;
+        }>('MJ_CS_EXTRACT_SECRET_VALUE', { Selector: selector });
+        return typeof res?.SecretValue === 'string' && res.SecretValue.trim().length > 0
+          ? res.SecretValue.trim()
+          : null;
+      },
+    };
+  }
+
+  private createVaultWriter(): IMJCredentialVaultWriter {
+    return {
+      WriteSecretToVault: async (params) => {
+        if (!this.GraphQLProvider || !this.IsProviderReady) {
+          return {
+            Success: false,
+            ErrorMessage: 'Sign in and connect to the workspace server before vaulting credentials.',
+          };
+        }
+        try {
+          const rv = new RunView(this.GraphQLProvider);
+          const typeFilter = params.CredentialTypeName
+            ? `Name='${EscapeSQLString(params.CredentialTypeName)}'`
+            : '';
+          const typeRes = await rv.RunView<MJCredentialTypeEntity>(
+            {
+              EntityName: 'MJ: Credential Types',
+              ExtraFilter: typeFilter,
+              MaxRows: 1,
+              ResultType: 'entity_object',
+            },
+            this.CurrentUser ?? undefined
+          );
+          const credTypeId =
+            typeRes.Success && typeRes.Results.length > 0 ? typeRes.Results[0].ID : '';
+          if (!credTypeId) {
+            return {
+              Success: false,
+              ErrorMessage: 'Unable to resolve Credential Type in workspace metadata.',
+            };
+          }
+          const cred = await this.GraphQLProvider.GetEntityObject<MJCredentialEntity>(
+            'MJ: Credentials',
+            this.CurrentUser ?? undefined
+          );
+          cred.Name = params.CredentialName;
+          cred.CredentialTypeID = credTypeId;
+          cred.Values = JSON.stringify({
+            [params.TargetFieldName]: params.PlaintextSecretValue,
+          });
+          cred.IsActive = true;
+          const saved = await cred.Save();
+          if (!saved) {
+            return {
+              Success: false,
+              ErrorMessage: cred.LatestResult?.Message ?? 'Failed to save credential to vault.',
+            };
+          }
+          return { Success: true, CredentialID: cred.ID };
+        } catch (err) {
+          return {
+            Success: false,
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+          };
+        }
+      },
+    };
+  }
+
+  private configureBrowserChannelAdapter(): void {
+    const domBridge = this.createContentScriptDomBridge();
+    const resolveTabId = async (): Promise<number> => {
+      if (this.ActiveTabId !== null) {
+        return this.ActiveTabId;
+      }
+      const resolved = await this.resolveCurrentWindowActiveWebTabTarget();
+      if (!resolved) {
+        throw new Error('No active web tab available.');
+      }
+      this.ActiveTabId = resolved.TabId;
+      return resolved.TabId;
+    };
+    const resolveTabMeta = async (tabId: number): Promise<{ Url: string; Title: string }> => {
+      const chromeApi = this.getChromeApi();
+      if (chromeApi?.tabs?.get) {
+        const tab = await chromeApi.tabs.get(tabId);
+        if (tab?.url) {
+          return { Url: tab.url, Title: tab.title ?? '' };
+        }
+      }
+      const target = await this.resolveCurrentWindowActiveWebTabTarget();
+      return {
+        Url: target?.TabUrl ?? this.getCurrentPageIdentityUrl() ?? '',
+        Title: this.PageSnapshot?.Title ?? '',
+      };
+    };
+
+    const mode1Adapter: IBrowserControlAdapter = {
+      BackendMode: 'content-script',
+      EnforcesLivePageSafetyOnDispatch: true,
+      Navigate: async (url, executionGuard) => {
+        if (!IsAllowedNavigationUrlScheme(url)) {
+          return {
+            Success: false,
+            ErrorCode: 'disallowed_url_scheme',
+            ErrorMessage: 'Navigate rejected: only http:// and https:// URLs are permitted.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.sensitivePageGuard.IsDomainBlocked(url)) {
+          return {
+            Success: false,
+            ErrorCode: 'blocked_domain',
+            ErrorMessage: 'Navigate rejected: destination domain is blocked by SensitivePageGuard.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.isDispatchGuardBlocked(null, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Navigate was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const chromeApi = this.getChromeApi();
+        if (!chromeApi?.tabs) {
+          return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: 'content-script', EscalatedToDebugger: false };
+        }
+        let targetTabId = this.ActiveTabId;
+        let targetTabUrl: string | undefined;
+        if (!targetTabId) {
+          const resolved = await this.resolveCurrentWindowActiveWebTabTarget();
+          targetTabId = resolved?.TabId ?? null;
+          targetTabUrl = resolved?.TabUrl;
+        } else if (typeof chromeApi.tabs.get === 'function') {
+          const liveTab = await chromeApi.tabs.get(targetTabId);
+          if (
+            !liveTab ||
+            liveTab.id !== targetTabId ||
+            liveTab.active === false ||
+            (this.activeWindowId !== null &&
+              typeof liveTab.windowId === 'number' &&
+              liveTab.windowId !== this.activeWindowId)
+          ) {
+            targetTabId = null;
+          } else {
+            targetTabUrl = liveTab.url;
+          }
+        }
+        if (this.isDispatchGuardBlocked(targetTabId, executionGuard, targetTabUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Navigate was superseded or tab changed before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (targetTabId) {
+          executionGuard?.OnNavigationDispatched?.(url);
+          await chromeApi.tabs.update(targetTabId, { url });
+          const completionCancelled = executionGuard?.IsCompletionCancelled
+            ? executionGuard.IsCompletionCancelled()
+            : executionGuard?.IsCancelled?.();
+          if (completionCancelled) {
+            return {
+              Success: false,
+              ErrorCode: 'operation_superseded',
+              ErrorMessage: 'Navigate was superseded or cancelled before completion.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          return { Success: true, Data: { Url: url }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+        }
+        return { Success: false, ErrorMessage: 'No active tab available', BackendUsed: 'content-script', EscalatedToDebugger: false };
+      },
+      GetPageState: async (readOpts) => {
+        const scanSeq = ++this.activeScanSeq;
+        if (this.isPerceptionSuppressed()) {
+          return {
+            Success: false,
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
+            ErrorMessage:
+              this.SupportPermissionLevel === 'Disabled'
+                ? 'Browser tab perception is suppressed while SupportPermissionLevel is Disabled.'
+                : 'Browser tab perception is paused (Exposure: none).',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const outcome = await this.readActiveTabPageSnapshot(scanSeq, {
+          channelReadSeq: readOpts?.ChannelReadSeq,
+        });
+        if (outcome.Status === 'ok') {
+          this.rebuildAgentAppContext();
+          this.cdr.markForCheck();
+          return { Success: true, Data: outcome.Snapshot, BackendUsed: 'content-script', EscalatedToDebugger: false };
+        }
+        if (outcome.Status === 'blocked') {
+          return {
+            Success: false,
+            ErrorCode: 'blocked_domain',
+            ErrorMessage: 'Browser tab perception is blocked on this sensitive domain.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (outcome.Status === 'suppressed') {
+          return {
+            Success: false,
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
+            ErrorMessage: 'Browser tab perception was paused or restricted while reading page state.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (outcome.Status === 'superseded') {
+          return {
+            Success: false,
+            ErrorCode: 'stale_page_state_read',
+            ErrorMessage: 'Browser tab perception was superseded by a newer page-state read.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        return { Success: false, ErrorMessage: 'No active tab response', BackendUsed: 'content-script', EscalatedToDebugger: false };
+      },
+      ClickElement: async (req) => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: 'ClickElement rejected on blocked domain.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'ClickElement was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_CLICK_ELEMENT',
+          {
+            Index: req.Index,
+            Selector: req.Selector,
+          },
+          req.ExecutionGuard
+        );
+        const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
+        return {
+          Success: !blockedAfterDispatch && Boolean(res?.Success),
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
+          ErrorMessage: blockedAfterDispatch
+            ? 'ClickElement was superseded or cancelled before completion.'
+            : res?.ErrorMessage,
+          Data:
+            !blockedAfterDispatch && res?.Success
+              ? { ClickedIndex: req.Index, Selector: req.Selector, Healed: false }
+              : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      FillInput: async (req) => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: 'FillInput rejected on blocked domain.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'FillInput was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+        }>(
+          'MJ_CS_FILL_INPUT',
+          {
+            Selector: req.Selector,
+            Index: req.Index,
+            Value: req.Value,
+            ClearFirst: req.ClearFirst,
+            PressEnter: req.PressEnter,
+          },
+          req.ExecutionGuard
+        );
+        const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
+        return {
+          Success: !blockedAfterDispatch && Boolean(res?.Success),
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
+          ErrorMessage: blockedAfterDispatch
+            ? 'FillInput was superseded or cancelled before completion.'
+            : res?.ErrorMessage,
+          Data:
+            !blockedAfterDispatch && res?.Success
+              ? { FilledIndex: req.Index, Selector: req.Selector, Healed: false }
+              : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      Scroll: async (req) => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: 'Scroll rejected on blocked domain.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'Scroll was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { ScrollX?: number; ScrollY?: number };
+        }>(
+          'MJ_CS_SCROLL',
+          {
+            Direction: req.Direction,
+            AmountPx: req.AmountPx,
+            Selector: req.Selector,
+          },
+          req.ExecutionGuard
+        );
+        const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
+        return {
+          Success: !blockedAfterDispatch && Boolean(res?.Success),
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
+          ErrorMessage: blockedAfterDispatch
+            ? 'Scroll was superseded or cancelled before completion.'
+            : res?.ErrorMessage,
+          Data: { ScrollX: res?.Data?.ScrollX ?? 0, ScrollY: res?.Data?.ScrollY ?? 0 },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      HighlightElement: async (req) => {
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: 'HighlightElement rejected on blocked domain.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'HighlightElement was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const res = await this.sendToActiveTab<{
+          Success?: boolean;
+          ErrorCode?: string;
+          ErrorMessage?: string;
+          Data?: { HighlightId?: string };
+        }>(
+          'MJ_CS_HIGHLIGHT_ELEMENT',
+          {
+            Index: req.Index,
+            Selector: req.Selector,
+            StepBadge: req.StepBadge,
+            Label: req.Label,
+          },
+          req.ExecutionGuard
+        );
+        const blockedAfterDispatch = this.isDispatchGuardBlocked(this.ActiveTabId, req.ExecutionGuard);
+        return {
+          Success: !blockedAfterDispatch && Boolean(res?.Success),
+          ErrorCode: blockedAfterDispatch ? 'operation_superseded' : res?.ErrorCode,
+          ErrorMessage: res?.ErrorMessage,
+          Data:
+            !blockedAfterDispatch && res?.Success
+              ? { HighlightId: res.Data?.HighlightId ?? 'active-spotlight' }
+              : undefined,
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      ClearHighlights: async (highlightId, executionGuard) => {
+        if (this.isDispatchGuardBlocked(null, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'ClearHighlights was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        await this.sendToActiveTab<{ Success?: boolean }>(
+          'MJ_CS_CLEAR_HIGHLIGHTS',
+          { HighlightId: highlightId },
+          executionGuard
+        );
+        if (this.isDispatchGuardBlocked(this.ActiveTabId, executionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'ClearHighlights was superseded or cancelled before dispatch.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        return { Success: true, Data: { ClearedCount: 1 }, BackendUsed: 'content-script', EscalatedToDebugger: false };
+      },
+      WaitForUserAction: async (req) => {
+        if (this.isDispatchGuardBlocked(null, req.ExecutionGuard)) {
+          return {
+            Success: false,
+            ErrorCode: 'operation_superseded',
+            ErrorMessage: 'WaitForUserAction was superseded or cancelled.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        return {
+          Success: true,
+          Data: { Completed: true, TriggeredBy: 'user' },
+          BackendUsed: 'content-script',
+          EscalatedToDebugger: false,
+        };
+      },
+      CaptureScreenshot: async () => {
+        if (this.isPerceptionSuppressed()) {
+          return {
+            Success: false,
+            ErrorCode: this.SupportPermissionLevel === 'Disabled' ? 'support_permission_disabled' : 'exposure_restricted',
+            ErrorMessage: 'Screenshot capture is suppressed by current perception/support policy.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const chromeApi = this.getChromeApi();
+        if (!chromeApi?.tabs?.captureVisibleTab) {
+          return {
+            Success: false,
+            ErrorCode: 'screenshot_unavailable',
+            ErrorMessage: 'chrome.tabs.captureVisibleTab is unavailable in this runtime.',
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (currentUrl && this.sensitivePageGuard.IsDomainBlocked(currentUrl)) {
+          return {
+            Success: false,
+            ErrorCode: 'domain_blocked',
+            ErrorMessage: `Screenshot capture on "${currentUrl}" is blocked by SensitivePageGuard policy.`,
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+        try {
+          const liveState = await this.sendToActiveTab<BrowserPageStateSnapshot>(
+            'MJ_CS_GET_PAGE_STATE',
+            {}
+          );
+          if (!liveState || !liveState.Url) {
+            return {
+              Success: false,
+              ErrorCode: 'domain_blocked',
+              ErrorMessage: 'Screenshot capture blocked: unable to verify active tab safety.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          if (this.sensitivePageGuard.IsDomainBlocked(liveState.Url)) {
+            return {
+              Success: false,
+              ErrorCode: 'domain_blocked',
+              ErrorMessage: `Screenshot capture on "${liveState.Url}" is blocked by SensitivePageGuard policy.`,
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          if (
+            liveState.IsAuthOrMfaScreen ||
+            this.sensitivePageGuard.DetectAuthOrMfaScreen({
+              Url: liveState.Url,
+              Title: liveState.Title,
+              VisibleText: '',
+              HasPasswordInput: false,
+              HasOtpInput: false,
+            })
+          ) {
+            return {
+              Success: false,
+              ErrorCode: 'auth_screen_paused',
+              ErrorMessage: 'Screenshot capture is paused on login/MFA screens.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          const dataUrl = await chromeApi.tabs.captureVisibleTab(
+            this.activeWindowId ?? undefined,
+            { format: 'jpeg', quality: 80 }
+          );
+          const cleaned =
+            typeof dataUrl === 'string' && dataUrl.startsWith('data:') && dataUrl.includes(',')
+              ? dataUrl.slice(dataUrl.indexOf(',') + 1)
+              : dataUrl;
+          if (!cleaned) {
+            return {
+              Success: false,
+              ErrorCode: 'screenshot_empty',
+              ErrorMessage: 'Active tab screenshot returned empty data.',
+              BackendUsed: 'content-script',
+              EscalatedToDebugger: false,
+            };
+          }
+          return {
+            Success: true,
+            Data: { Base64Jpeg: cleaned },
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        } catch (err) {
+          return {
+            Success: false,
+            ErrorCode: 'screenshot_failed',
+            ErrorMessage: err instanceof Error ? err.message : String(err),
+            BackendUsed: 'content-script',
+            EscalatedToDebugger: false,
+          };
+        }
+      },
+      DetachDebugger: async () => {},
+    };
+
+    const debuggerAdapter = new ChromeDebuggerBrowserAdapter({
+      DebuggerTransport: this.createServiceWorkerDebuggerTransport(),
+      GetActiveTabId: resolveTabId,
+      GetActiveTabMetadata: resolveTabMeta,
+      DomBridge: domBridge,
+      Guard: this.sensitivePageGuard,
+    });
+
+    const unifiedAdapter = new ExtensionBrowserAdapter({
+      ContentScriptAdapter: mode1Adapter,
+      DebuggerAdapter: debuggerAdapter,
+      Cascade: this.cascade,
+      GetCascadeInput: () => ({
+        BrandDefaultBackend: this.defaultControlBackendMode,
+        UserRuntimeOverride: this.ControlBackendMode,
+        AgentAllowDebuggerCDP: this.AllowDebuggerCDP,
+        RuntimeSupportsDebuggerCDP: this.hasServiceWorkerCdpTransport(),
+        ManagedPolicy: this.ManagedPolicy,
+        BrandDefaultExposure: this.defaultExposureMode,
+        UserRequestedExposure: this.ExposureMode,
+        BrandDefaultSupportPermission: this.defaultSupportPermissionLevel,
+        UserRequestedSupportPermission: this.SupportPermissionLevel,
+        BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+        RequestedServerUrl: this.ConnectedServerUrl,
+      }),
+    });
+
+    this.activeBrowserAdapter = unifiedAdapter;
+    this.secretVaultPipe = new ModelBlindSecretVaultPipe({
+      DomBridge: domBridge,
+      VaultWriter: this.createVaultWriter(),
+      Guard: this.sensitivePageGuard,
+      GetActiveTabId: resolveTabId,
+      GetActiveTabMetadata: resolveTabMeta,
+    });
+
+    this.browserChannel.SetAdapter(unifiedAdapter);
+    this.playbookRunner = new GuidedPlaybookRunner({
+      Adapter: unifiedAdapter,
+      SecretVaultPipe: this.secretVaultPipe,
+      Playbooks: [],
+      AutoApproveDomMutations: false,
+      ConfirmationGate: async (playbook, step) =>
+        this.approvedPlaybookStepKey === `${playbook.Id}:${step.StepId}`,
+    });
+    this.browserChannel.SetPlaybookExecutor(this.playbookRunner);
+  }
+
+  private createFailClosedManagedPolicy(): EnterpriseManagedPolicy {
+    return {
+      LockedSupportPermissionCeiling: 'Disabled',
+      LockedExposureCeiling: 'none',
+      AllowedServerUrls: [],
+    };
+  }
+
+  private sanitizeManagedPolicy(rawItems: unknown): EnterpriseManagedPolicy | null {
+    if (rawItems === null || rawItems === undefined) {
+      return null;
+    }
+    if (!this.isPlainRecord(rawItems)) {
+      return this.createFailClosedManagedPolicy();
+    }
+    if (Object.keys(rawItems).length === 0) {
+      return null;
+    }
+
+    const sanitized: EnterpriseManagedPolicy = {};
+    let hasMalformedField = false;
+
+    if (
+      Object.prototype.hasOwnProperty.call(rawItems, 'LockedServerUrl') &&
+      rawItems['LockedServerUrl'] !== undefined &&
+      rawItems['LockedServerUrl'] !== null
+    ) {
+      const val = rawItems['LockedServerUrl'];
+      if (typeof val !== 'string' || !this.isValidHttpUrl(val)) {
+        hasMalformedField = true;
+      } else {
+        sanitized.LockedServerUrl = val.trim();
+      }
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(rawItems, 'AllowedServerUrls') &&
+      rawItems['AllowedServerUrls'] !== undefined &&
+      rawItems['AllowedServerUrls'] !== null
+    ) {
+      const val = rawItems['AllowedServerUrls'];
+      if (!Array.isArray(val)) {
+        hasMalformedField = true;
+        sanitized.AllowedServerUrls = [];
+      } else {
+        const cleaned: string[] = [];
+        for (const entry of val) {
+          if (typeof entry !== 'string' || !this.isValidHttpUrl(entry)) {
+            hasMalformedField = true;
+          } else {
+            cleaned.push(entry.trim());
+          }
+        }
+        sanitized.AllowedServerUrls = hasMalformedField ? [] : cleaned;
+      }
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(rawItems, 'TenantOrganizationID') &&
+      rawItems['TenantOrganizationID'] !== undefined &&
+      rawItems['TenantOrganizationID'] !== null
+    ) {
+      const val = rawItems['TenantOrganizationID'];
+      if (typeof val !== 'string') {
+        hasMalformedField = true;
+      } else {
+        const trimmed = val.trim();
+        if (trimmed) {
+          sanitized.TenantOrganizationID = trimmed;
+        }
+      }
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(rawItems, 'LockedSupportPermissionCeiling') &&
+      rawItems['LockedSupportPermissionCeiling'] !== undefined &&
+      rawItems['LockedSupportPermissionCeiling'] !== null
+    ) {
+      sanitized.LockedSupportPermissionCeiling = SupportPermissionLadder.NormalizeLevel(
+        rawItems['LockedSupportPermissionCeiling'],
+        'Disabled'
+      );
+    }
+
+    if (
+      Object.prototype.hasOwnProperty.call(rawItems, 'LockedExposureCeiling') &&
+      rawItems['LockedExposureCeiling'] !== undefined &&
+      rawItems['LockedExposureCeiling'] !== null
+    ) {
+      sanitized.LockedExposureCeiling = ControlModeCascade.NormalizeExposure(
+        rawItems['LockedExposureCeiling'],
+        'none'
+      );
+    }
+
+    if (hasMalformedField) {
+      return {
+        ...sanitized,
+        LockedSupportPermissionCeiling: 'Disabled',
+        LockedExposureCeiling: 'none',
+        ...(sanitized.LockedServerUrl ? {} : { AllowedServerUrls: [] }),
+      };
+    }
+
+    return sanitized;
+  }
+
+  private async loadManagedPolicyFromChromeStorage(): Promise<boolean> {
+    const loadSeq = ++this.managedPolicyLoadSeq;
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.storage?.managed) {
+      return true;
+    }
+    try {
+      const policy = await new Promise<EnterpriseManagedPolicy | null>((resolve, reject) => {
+        chromeApi.storage!.managed!.get(null, (items) => {
+          if (chromeApi.runtime?.lastError?.message) {
+            reject(new Error(chromeApi.runtime.lastError.message));
+            return;
+          }
+          resolve(this.sanitizeManagedPolicy(items));
+        });
+      });
+      if (loadSeq !== this.managedPolicyLoadSeq) {
+        return false;
+      }
+      this.ManagedPolicy = policy;
+      return true;
+    } catch {
+      if (loadSeq !== this.managedPolicyLoadSeq) {
+        return false;
+      }
+      this.ManagedPolicy = this.createFailClosedManagedPolicy();
+      return true;
+    }
+  }
+
+  private exposureRank(exposure: RealtimeChannelExposure): number {
+    switch (exposure) {
+      case 'none':
+        return 0;
+      case 'state':
+        return 1;
+      case 'pixels':
+        return 2;
+    }
+  }
+
+  private resolveEffectiveSavedDomainPreferences(
+    hostname: string,
+    savedDomain: ReturnType<DomainPolicyPreferencesStore['GetDomainPolicy']>
+  ): {
+    ControlBackend: BrowserControlBackendMode | undefined;
+    Exposure: RealtimeChannelExposure | undefined;
+    SupportPermissionLevel: SupportPermissionLevel | undefined;
+  } {
+    let effectiveControlBackend = savedDomain?.ControlBackend;
+    const pendingBackend = this.pendingDomainPreferences.ControlBackend;
+    if (
+      pendingBackend &&
+      pendingBackend.Seq === this.domainPreferenceWriteSeqByField.ControlBackend &&
+      pendingBackend.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      pendingBackend.StartDomainHostname === hostname
+    ) {
+      effectiveControlBackend = pendingBackend.Value;
+    }
+
+    let effectiveExposure = savedDomain?.Exposure;
+    const pendingExposure = this.pendingDomainPreferences.Exposure;
+    if (
+      pendingExposure &&
+      pendingExposure.Seq === this.domainPreferenceWriteSeqByField.Exposure &&
+      pendingExposure.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      pendingExposure.StartDomainHostname === hostname
+    ) {
+      const baselineExposure = effectiveExposure ?? this.defaultExposureMode;
+      if (this.exposureRank(pendingExposure.Value) <= this.exposureRank(baselineExposure)) {
+        effectiveExposure = pendingExposure.Value;
+      }
+    }
+
+    let effectiveSupport = savedDomain?.SupportPermissionLevel;
+    const pendingSupport = this.pendingDomainPreferences.SupportPermissionLevel;
+    if (
+      pendingSupport &&
+      pendingSupport.Seq === this.domainPreferenceWriteSeqByField.SupportPermissionLevel &&
+      pendingSupport.StartTabActivatedEpoch === this.tabActivatedEpoch &&
+      pendingSupport.StartDomainHostname === hostname
+    ) {
+      const baselineSupport = effectiveSupport ?? this.defaultSupportPermissionLevel;
+      if (
+        SupportPermissionLadder.RankOf(pendingSupport.Value) <=
+        SupportPermissionLadder.RankOf(baselineSupport)
+      ) {
+        effectiveSupport = pendingSupport.Value;
+      }
+    }
+
+    return {
+      ControlBackend: effectiveControlBackend,
+      Exposure: effectiveExposure,
+      SupportPermissionLevel: effectiveSupport,
+    };
+  }
+
+  private applyMdmPolicyPrecedence(options?: { invalidateInFlightScans?: boolean }): void {
+    const hostname = this.resolveCurrentDomainHostname() || '';
+    const normalizedHostKey = hostname || null;
+    if (normalizedHostKey !== this.domainRequestedContextHostname) {
+      this.resetDomainRequestedPreferences(normalizedHostKey);
+    }
+    const savedDomain = hostname
+      ? DomainPolicyPreferencesStore.Instance.GetDomainPolicy(hostname, this.Provider, this.CurrentUser)
+      : null;
+    const effectiveSaved = hostname
+      ? this.resolveEffectiveSavedDomainPreferences(hostname, savedDomain)
+      : null;
+
+    const resolution = this.cascade.Resolve({
+      BrandDefaultBackend: this.defaultControlBackendMode,
+      DomainRuleBackend: effectiveSaved?.ControlBackend,
+      UserRuntimeOverride: effectiveSaved?.ControlBackend ?? this.requestedControlBackendMode ?? undefined,
+      AgentAllowDebuggerCDP: this.BrandProfile.IncludeDebuggerPermission !== false,
+      RuntimeSupportsDebuggerCDP: ControlModeCascade.DetectRuntimeDebuggerSupport(),
+      ManagedPolicy: this.ManagedPolicy,
+      BrandDefaultExposure: this.defaultExposureMode,
+      UserRequestedExposure: effectiveSaved?.Exposure ?? this.requestedExposureMode ?? undefined,
+      BrandDefaultSupportPermission: this.defaultSupportPermissionLevel,
+      UserRequestedSupportPermission:
+        effectiveSaved?.SupportPermissionLevel ?? this.requestedSupportPermissionLevel ?? undefined,
+      BrandDefaultServerUrl: this.BrandProfile.DefaultServerUrl,
+      RequestedServerUrl: this.ConnectedServerUrl,
+    });
+
+    const hadActiveAuthSession =
+      this.IsSignedIn ||
+      this.IsProviderReady ||
+      this.IsConnectingProvider ||
+      Boolean(this.ApiTokenInput);
+    const serverInvalidatedByMdm = Boolean(this.ConnectedServerUrl) && !resolution.ServerUrlAllowed;
+
+    this.ManagedPolicyActive = resolution.ManagedPolicyActive;
+    this.IsServerUrlLocked = resolution.ServerUrlLockedByManagedPolicy;
+    const nextSupportCeiling =
+      this.ManagedPolicy?.LockedSupportPermissionCeiling !== undefined &&
+      this.ManagedPolicy.LockedSupportPermissionCeiling !== null
+        ? SupportPermissionLadder.NormalizeLevel(this.ManagedPolicy.LockedSupportPermissionCeiling, 'Disabled')
+        : null;
+    const nextExposureCeiling =
+      this.ManagedPolicy?.LockedExposureCeiling !== undefined &&
+      this.ManagedPolicy.LockedExposureCeiling !== null
+        ? ControlModeCascade.NormalizeExposure(this.ManagedPolicy.LockedExposureCeiling, 'none')
+        : null;
+    if (
+      nextSupportCeiling !== this.SupportPermissionCeiling ||
+      nextExposureCeiling !== this.ExposureCeiling ||
+      resolution.EffectiveExposure !== this.ExposureMode ||
+      resolution.EffectiveSupportPermission !== this.SupportPermissionLevel
+    ) {
+      this.policyChangeEpoch += 1;
+    }
+    this.SupportPermissionCeiling = nextSupportCeiling;
+    this.ExposureCeiling = nextExposureCeiling;
+    this.AllowDebuggerCDP = resolution.DebuggerPermitted;
+    this.ControlBackendMode = resolution.EffectiveMode;
+    this.ExposureMode = resolution.EffectiveExposure;
+    this.SupportPermissionLevel = resolution.EffectiveSupportPermission;
+
+    if (resolution.EffectiveServerUrl) {
+      this.ConnectedServerUrl = resolution.EffectiveServerUrl;
+    } else if (!resolution.ServerUrlAllowed) {
+      this.ConnectedServerUrl = '';
+    }
+
+    if (serverInvalidatedByMdm && hadActiveAuthSession) {
+      this.lastSignedOutAuthToken = this.ApiTokenInput || null;
+      this.clearLocalSessionState({ skipRescan: true });
+      const chromeApi = this.getChromeApi();
+      chromeApi?.storage?.local?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+      chromeApi?.storage?.session?.remove(['mj_ext_auth_session', 'mj_ext_handoff_session']);
+      if (resolution.EffectiveServerUrl) {
+        this.ConnectedServerUrl = resolution.EffectiveServerUrl;
+      } else {
+        this.ConnectedServerUrl = '';
+      }
+      this.showToast('Disconnected previous session because enterprise MDM server policy changed.');
+    }
+
+    const nextDiscoveryKey = this.getEffectiveServerDiscoveryKey();
+    if (this.lastAppliedDiscoveryKey && this.lastAppliedDiscoveryKey !== nextDiscoveryKey) {
+      this.authDiscoverySeq += 1;
+      this.DiscoveredProviders = [];
+    }
+    this.lastAppliedDiscoveryKey = nextDiscoveryKey;
+
+    this.browserChannel.SetManagedPolicy(this.ManagedPolicy);
+    this.browserChannel.ApplyExposure({
+      User: this.ExposureMode,
+    });
+    this.browserChannel.SetSupportPermissionPolicy({
+      UserRequestedLevel: this.SupportPermissionLevel,
+      OrgCeilingLevel: this.SupportPermissionCeiling,
+    });
+    if (this.isPerceptionSuppressed()) {
+      if (options?.invalidateInFlightScans !== false) {
+        this.activeScanSeq += 1;
+      }
+      this.invalidatePendingPlaybookExecutions();
+      this.clearPagePerceptionState({ keepDomainHostname: true });
+    }
+    this.rebuildAgentAppContext();
+    this.cdr.markForCheck();
+  }
+
+  private async persistDomainPreferences(
+    update: {
+      ControlBackend?: BrowserControlBackendMode;
+      Exposure?: RealtimeChannelExposure;
+      SupportPermissionLevel?: SupportPermissionLevel;
+    },
+    previousRequested?: {
+      ControlBackend?: BrowserControlBackendMode | null;
+      Exposure?: RealtimeChannelExposure | null;
+      SupportPermissionLevel?: SupportPermissionLevel | null;
+    }
+  ): Promise<boolean> {
+    const fieldTokens: {
+      Exposure?: number;
+      ControlBackend?: number;
+      SupportPermissionLevel?: number;
+    } = {};
+    const startTabActivatedEpoch = this.tabActivatedEpoch;
+    const startActiveTabId = this.ActiveTabId;
+    const startDomainHostname = this.activeDomainHostname;
+
+    if (update.Exposure !== undefined) {
+      fieldTokens.Exposure = ++this.domainPreferenceWriteSeqByField.Exposure;
+      this.pendingDomainPreferences.Exposure = {
+        Seq: fieldTokens.Exposure,
+        Value: update.Exposure,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+    if (update.ControlBackend !== undefined) {
+      fieldTokens.ControlBackend = ++this.domainPreferenceWriteSeqByField.ControlBackend;
+      this.pendingDomainPreferences.ControlBackend = {
+        Seq: fieldTokens.ControlBackend,
+        Value: update.ControlBackend,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+    if (update.SupportPermissionLevel !== undefined) {
+      fieldTokens.SupportPermissionLevel = ++this.domainPreferenceWriteSeqByField.SupportPermissionLevel;
+      this.pendingDomainPreferences.SupportPermissionLevel = {
+        Seq: fieldTokens.SupportPermissionLevel,
+        Value: update.SupportPermissionLevel,
+        StartTabActivatedEpoch: startTabActivatedEpoch,
+        StartActiveTabId: startActiveTabId,
+        StartDomainHostname: startDomainHostname,
+      };
+    }
+
+    try {
+      const target = await this.resolveCurrentWindowActiveWebTabTarget();
+      const resolvedHostname = target ? this.extractHostnameSafe(target.TabUrl) : null;
+      if (startTabActivatedEpoch !== this.tabActivatedEpoch || !target || !resolvedHostname) {
+        if (
+          (!target || !resolvedHostname) &&
+          startTabActivatedEpoch === this.tabActivatedEpoch &&
+          this.activeDomainHostname === startDomainHostname
+        ) {
+          if (
+            previousRequested?.Exposure !== undefined &&
+            fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+          ) {
+            this.requestedExposureMode = previousRequested.Exposure;
+          }
+          if (
+            previousRequested?.ControlBackend !== undefined &&
+            fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
+          ) {
+            this.requestedControlBackendMode = previousRequested.ControlBackend;
+          }
+          if (
+            previousRequested?.SupportPermissionLevel !== undefined &&
+            fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+          ) {
+            this.requestedSupportPermissionLevel = previousRequested.SupportPermissionLevel;
+          }
+          if (
+            fieldTokens.Exposure !== undefined &&
+            this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+          ) {
+            delete this.pendingDomainPreferences.Exposure;
+          }
+          if (
+            fieldTokens.ControlBackend !== undefined &&
+            this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+          ) {
+            delete this.pendingDomainPreferences.ControlBackend;
+          }
+          if (
+            fieldTokens.SupportPermissionLevel !== undefined &&
+            this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+          ) {
+            delete this.pendingDomainPreferences.SupportPermissionLevel;
+          }
+          if (this.resolveCurrentDomainHostname()) {
+            this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+          }
+        }
+        return false;
+      }
+      if (
+        (this.ActiveTabId !== null &&
+          this.ActiveTabId !== startActiveTabId &&
+          this.ActiveTabId !== target.TabId) ||
+        (this.activeDomainHostname !== null &&
+          this.activeDomainHostname !== startDomainHostname &&
+          this.activeDomainHostname !== resolvedHostname)
+      ) {
+        return false;
+      }
+
+      const filteredUpdate: {
+        ControlBackend?: BrowserControlBackendMode;
+        Exposure?: RealtimeChannelExposure;
+        SupportPermissionLevel?: SupportPermissionLevel;
+      } = {};
+      if (
+        update.Exposure !== undefined &&
+        fieldTokens.Exposure === this.domainPreferenceWriteSeqByField.Exposure
+      ) {
+        filteredUpdate.Exposure = update.Exposure;
+      }
+      if (
+        update.ControlBackend !== undefined &&
+        fieldTokens.ControlBackend === this.domainPreferenceWriteSeqByField.ControlBackend
+      ) {
+        filteredUpdate.ControlBackend = update.ControlBackend;
+      }
+      if (
+        update.SupportPermissionLevel !== undefined &&
+        fieldTokens.SupportPermissionLevel === this.domainPreferenceWriteSeqByField.SupportPermissionLevel
+      ) {
+        filteredUpdate.SupportPermissionLevel = update.SupportPermissionLevel;
+      }
+
+      if (
+        filteredUpdate.Exposure === undefined &&
+        filteredUpdate.ControlBackend === undefined &&
+        filteredUpdate.SupportPermissionLevel === undefined
+      ) {
+        return false;
+      }
+
+      DomainPolicyPreferencesStore.Instance.SetDomainPolicy(
+        resolvedHostname,
+        filteredUpdate,
+        this.Provider,
+        this.CurrentUser
+      );
+      if (
+        fieldTokens.Exposure !== undefined &&
+        this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+      ) {
+        delete this.pendingDomainPreferences.Exposure;
+      }
+      if (
+        fieldTokens.ControlBackend !== undefined &&
+        this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+      ) {
+        delete this.pendingDomainPreferences.ControlBackend;
+      }
+      if (
+        fieldTokens.SupportPermissionLevel !== undefined &&
+        this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+      ) {
+        delete this.pendingDomainPreferences.SupportPermissionLevel;
+      }
+      if (this.resolveCurrentDomainHostname() === resolvedHostname) {
+        this.applyMdmPolicyPrecedence({
+          invalidateInFlightScans:
+            filteredUpdate.Exposure === 'none' || filteredUpdate.SupportPermissionLevel === 'Disabled',
+        });
+      }
+      return true;
+    } finally {
+      if (
+        fieldTokens.Exposure !== undefined &&
+        this.pendingDomainPreferences.Exposure?.Seq === fieldTokens.Exposure
+      ) {
+        delete this.pendingDomainPreferences.Exposure;
+      }
+      if (
+        fieldTokens.ControlBackend !== undefined &&
+        this.pendingDomainPreferences.ControlBackend?.Seq === fieldTokens.ControlBackend
+      ) {
+        delete this.pendingDomainPreferences.ControlBackend;
+      }
+      if (
+        fieldTokens.SupportPermissionLevel !== undefined &&
+        this.pendingDomainPreferences.SupportPermissionLevel?.Seq === fieldTokens.SupportPermissionLevel
+      ) {
+        delete this.pendingDomainPreferences.SupportPermissionLevel;
+      }
+    }
+  }
+
+  /**
+   * Assembles the canonical `AppContextSnapshot` (via `BuildAppContextSnapshot` from `@memberjunction/ai-core-plus`)
+   * consumed by `BaseAgent.buildAppContextSection` + `BaseAgent.resolveClientToolsForRun` on text runs
+   * AND streamed live to `RealtimeSessionService` (`ClientContextChannel` + `ContextTool`) on voice runs.
+   * Also refreshes contextual quick actions and metadata-configured playbooks for the active tab.
+   */
+  private rebuildAgentAppContext(): void {
+    this.refreshContextualQuickActionsAndPlaybooks();
+
+    let resolvedEntityId: string | null = null;
+    if (this.IsProviderReady && this.PageDossier?.MatchedInMJ && this.PageDossier.MatchedEntityName) {
+      try {
+        const md = this.ProviderToUse;
+        const foundEntity =
+          typeof md.EntityByName === 'function'
+            ? md.EntityByName(this.PageDossier.MatchedEntityName)
+            : undefined;
+        resolvedEntityId = foundEntity?.ID ?? null;
+      } catch {
+        resolvedEntityId = null;
+      }
+    }
+    this.MatchedEntityId = resolvedEntityId;
+
+    const perceptionSuppressed = this.isPerceptionSuppressed();
+    const snap = perceptionSuppressed ? null : this.PageSnapshot;
+    const dossier = perceptionSuppressed ? null : this.PageDossier;
+    const platformKeyToken = this.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace';
+    const matchedRecordContextKey = `Matched${platformKeyToken}Record`;
+    const isEphemeralPrivacy = this.RunPrivacyMode === 'EphemeralPayload';
+    const sanitizedSnapUrl = snap?.Url ? this.sanitizeUrlForPrivacy(snap.Url) : '';
+    const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
+
+    const basePromptInstructions = perceptionSuppressed
+      ? [
+          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel.`,
+          this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+            ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
+            : 'Browser tab perception and tools are currently paused by the user (Exposure: none).',
+          ...this.dynamicAgentPromptInstructions,
+        ].join(' ')
+      : [
+          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
+          `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and ${matchedRecordContextKey} below directly without asking the user what URL or page they are looking at.`,
+          'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
+          ...this.dynamicAgentPromptInstructions,
+        ].join(' ');
+
+    const additionalContext: Record<string, unknown> = {
+      Surface: 'BrowserExtensionSidePanel',
+      ExposureMode: this.ExposureMode,
+      BrowserControlMode: this.ControlBackendMode,
+      SupportPermissionLevel: this.SupportPermissionLevel,
+      RunPrivacyMode: this.RunPrivacyMode,
+      EphemeralPayloadOnly: isEphemeralPrivacy,
+      TenantOrganizationID: this.ManagedPolicy?.TenantOrganizationID ?? null,
+      SpecialAgentInstructions: basePromptInstructions,
+    };
+
+    if (snap) {
+      additionalContext['ActiveBrowserTab'] = {
+        Url: sanitizedSnapUrl,
+        Title: snap.Title,
+        Hostname: snap.Hostname,
+        IsAuthOrMfaScreen: snap.IsAuthOrMfaScreen,
+        GroundedElementCount: snap.InteractiveElements?.length ?? 0,
+        MetaDescription: snap.OpenGraph?.['description'] || snap.MetaTags?.['description'] || null,
+      };
+      additionalContext['VisiblePageExcerpt'] = snap.IsAuthOrMfaScreen
+        ? ''
+        : (snap.VisibleTextExcerpt || '').slice(0, 2500);
+      additionalContext['TopGroundedElements'] = (snap.InteractiveElements ?? []).slice(0, 20).map((el) => ({
+        Index: el.Index,
+        Role: el.Role,
+        Name: (el.Name || el.Value || '').slice(0, 80),
+        Selector: el.Selector,
+        Disabled: Boolean(el.Disabled),
+      }));
+    }
+
+    if (dossier) {
+      additionalContext['ExtractedPageSignals'] = dossier.Fields;
+      additionalContext[matchedRecordContextKey] = dossier.MatchedInMJ
+        ? {
+            MatchedInMJ: true,
+            EntityName: dossier.MatchedEntityName,
+            RecordID: dossier.MatchedRecordID,
+            DisplayName: dossier.DisplayName,
+            RelatedFacets: dossier.Facets.map((f) => ({
+              App: f.App,
+              Header: f.Header,
+              Badge: f.Badge,
+              Items: f.Items.slice(0, 5).map((item) => ({
+                RecordID: item.RecordID,
+                Title: item.Title,
+                Subtitle: item.Subtitle,
+              })),
+            })),
+          }
+        : {
+            MatchedInMJ: false,
+            CandidateTargetEntity: dossier.TargetEntityName,
+            DisplayName: dossier.DisplayName,
+            ProposedFields: dossier.Fields,
+          };
+    }
+
+    const visibleEntities: string[] = [];
+    if (dossier?.MatchedEntityName) {
+      visibleEntities.push(dossier.MatchedEntityName);
+    } else if (dossier?.TargetEntityName) {
+      visibleEntities.push(dossier.TargetEntityName);
+    }
+
+    this.AgentAppContext = BuildAppContextSnapshot({
+      App: {
+        Name: this.BrandProfile.BrandName,
+        Description:
+          `${this.BrandProfile.BrandName} Side Panel running alongside the user's live web browser tab with grounded DOM perception, Coach-Mark Spotlights, and multi-app ${this.PlatformDisplayName} context braiding.`,
+      },
+      ActiveNavItem: {
+        Name:
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Support Permission Disabled'
+              : 'Page Context Paused'
+            : dossier
+              ? `${dossier.DisplayName} (${this.ActiveHostLabel})`
+              : this.ActiveHostLabel,
+        Description:
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Support permission is Disabled; browser perception is suppressed.'
+              : 'User paused browser tab perception (Exposure: none).'
+            : snap?.Title
+              ? `${snap.Title} — ${sanitizedSnapUrl}`
+              : sanitizedActiveUrl || 'Browser Extension Side Panel',
+        ResourceType: 'Active Browser Tab',
+      },
+      OtherNavItems: [
+        { Name: 'Context', Description: `360° ${this.PlatformDisplayName} entity resolution and Open App facets for active tab` },
+        { Name: this.AgentTabLabel, Description: 'AI Agent chat, artifacts, and realtime voice' },
+        { Name: 'Actions', Description: 'Live grounded DOM elements and metadata-driven playbooks' },
+      ],
+      NavigableApps: this.installedAppNames.map((Name) => ({ Name })),
+      User: {
+        Name: this.CurrentUser?.Name || this.SignedInUserDisplay || '',
+        Roles: this.CurrentUser?.UserRoles?.map((r) => r.Role) ?? [],
+      },
+      View: {
+        VisibleEntities: visibleEntities,
+        Selection:
+          dossier?.MatchedInMJ && dossier.MatchedRecordID && dossier.MatchedEntityName
+            ? { EntityName: dossier.MatchedEntityName, RecordIDs: [dossier.MatchedRecordID] }
+            : null,
+        FreeText:
+          perceptionSuppressed
+            ? this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
+              ? 'Browser tab perception is disabled by Support Permission policy.'
+              : 'Browser tab perception is paused by the user.'
+            : sanitizedSnapUrl
+              ? `Active browser tab: "${snap?.Title || this.ActiveHostLabel}" (${sanitizedSnapUrl}) with ${this.GroundedElementCount} grounded interactive elements.`
+              : 'No http/https browser tab currently focused.',
+      },
+      AdditionalContext: additionalContext,
+      Capabilities: {
+        Tools: perceptionSuppressed ? [] : BROWSER_EXTENSION_TOOL_MANIFEST,
+      },
+    });
+
+    this.realtimeSession.UpdateAppContext(this.AgentAppContext);
+  }
+
+  private refreshContextualQuickActionsAndPlaybooks(): void {
+    if (this.isPerceptionSuppressed()) {
+      this.hasTemporarySnapshotInvalidation = false;
+      this.expectedPlaybookNavigation = null;
+      this.invalidatePendingPlaybookExecutions();
+      this.ContextualQuickActions = [];
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      return;
+    }
+    if (!this.PageSnapshot && !this.ActiveTabUrl) {
+      this.ContextualQuickActions = [];
+      if (this.hasTemporarySnapshotInvalidation) {
+        return;
+      }
+      this.AvailablePlaybooks = [];
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+      return;
+    }
+    const actions: ContextualQuickActionItem[] = [];
+    const pageLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel;
+    const safeTabUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
+    const urlContext = safeTabUrl ? ` (${safeTabUrl})` : '';
+
+    actions.push({
+      Id: 'summarize-page',
+      Label: 'Summarize This Page',
+      IconClass: 'fa-solid fa-wand-magic-sparkles',
+      Kind: 'agent-prompt',
+      Prompt: `Summarize the active page "${pageLabel}"${urlContext}, highlighting the key facts and any relevant ${this.PlatformDisplayName} context.`,
+    });
+
+    actions.push({
+      Id: 'extract-action-items',
+      Label: 'Extract Key Signals & Next Steps',
+      IconClass: 'fa-solid fa-list-check',
+      Kind: 'agent-prompt',
+      Prompt: `Extract the structured facts, key entities, and recommended action items from "${pageLabel}"${urlContext}.`,
+    });
+
+    if (this.PageDossier?.MatchedInMJ && this.PageDossier.MatchedRecordID) {
+      actions.push({
+        Id: 'mj-360-briefing',
+        Label: `360° Briefing: ${this.PageDossier.DisplayName}`,
+        IconClass: 'fa-solid fa-layer-group',
+        Kind: 'agent-prompt',
+        Prompt: `Prepare a 360° ${this.PlatformDisplayName} briefing for "${this.PageDossier.DisplayName}" (${this.PageDossier.MatchedEntityName} ID: ${this.PageDossier.MatchedRecordID}), combining live page signals with ${this.PlatformDisplayName} records.`,
+      });
+      actions.push({
+        Id: 'open-matched-in-explorer',
+        Label: `Open Record in ${this.PortalDisplayName}`,
+        IconClass: 'fa-solid fa-arrow-up-right-from-square',
+        Kind: 'open-in-explorer',
+      });
+    } else if (this.PageDossier) {
+      const capturePrompt =
+        this.RunPrivacyMode === 'EphemeralPayload'
+          ? `Create or enrich a ${this.PageDossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${this.PageDossier.DisplayName}" using the ephemeral live page context fields (${this.PageDossier.FieldEntries.map((e) => e.Key).join(', ') || 'active tab metadata'}) without persisting raw DOM text.`
+          : `Create or enrich a ${this.PageDossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${this.PageDossier.DisplayName}" using these live page details: ${this.PageDossier.FieldEntries.map((e) => `${e.Key}: ${e.Value}`).join(', ')}`;
+      actions.push({
+        Id: 'capture-candidate-to-mj',
+        Label: `Create ${this.PageDossier.TargetEntityName} in ${this.PlatformDisplayName}`,
+        IconClass: 'fa-solid fa-plus',
+        Kind: 'agent-prompt',
+        Prompt: capturePrompt,
+      });
+    }
+
+    // Append any metadata-configured QuickActions from matching Open App EntityFacets
+    if (this.PageDossier) {
+      const anchor = this.PageDossier.MatchedEntityName || this.PageDossier.TargetEntityName;
+      for (const facet of this.dynamicEntityFacets) {
+        const parent = facet.AnchorEntityName || facet.ParentEntityName || '';
+        if ((parent === anchor || parent === this.PageDossier.TargetEntityName) && Array.isArray(facet.QuickActions)) {
+          facet.QuickActions.forEach((qa, qaIdx) => {
+            if (!qa.Label || !qa.Target) {
+              return;
+            }
+            const interpolated = qa.Target.replace(
+              /\{\{?AnchorRecordID\}?\}/g,
+              () => this.PageDossier?.MatchedRecordID || ''
+            )
+              .replace(/\{\{?DisplayName\}?\}/g, () => this.PageDossier?.DisplayName || '')
+              .replace(/\{\{?Url\}?\}/g, () => safeTabUrl || '');
+            actions.push({
+              Id: `facet-qa-${facet.Title || 'app'}-${qaIdx}`,
+              Label: qa.Label,
+              IconClass: qa.IconClass || 'fa-solid fa-bolt',
+              Kind: qa.Kind === 'open-in-explorer' ? 'open-in-explorer' : 'agent-prompt',
+              Prompt: interpolated,
+            });
+          });
+        }
+      }
+    }
+
+    this.ContextualQuickActions = actions;
+
+    // Filter / prioritize metadata-configured playbooks for the active URL (ZERO hardcoded playbooks!)
+    const activeUrlLower = (this.ActiveTabUrl || '').toLowerCase();
+    const matchingPlaybooks = this.allConfiguredPlaybooks.filter((pb) => {
+      if (Array.isArray(pb.UrlPatterns) && pb.UrlPatterns.length > 0) {
+        return pb.UrlPatterns.some((pat) => {
+          const clean = pat.replace(/\*/g, '').trim().toLowerCase();
+          return !clean || activeUrlLower.includes(clean);
+        });
+      }
+      return true;
+    });
+    const preserveAcrossExpectedNav =
+      this.SelectedPlaybook !== null &&
+      !matchingPlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id) &&
+      this.isExpectedPlaybookNavigation(this.ActiveTabId, this.ActiveTabUrl);
+    const effectivePlaybooks = preserveAcrossExpectedNav
+      ? [this.SelectedPlaybook!, ...matchingPlaybooks]
+      : matchingPlaybooks;
+
+    this.AvailablePlaybooks = effectivePlaybooks;
+    if (effectivePlaybooks.length === 0) {
+      if (this.SelectedPlaybook !== null) {
+        this.invalidatePendingPlaybookExecutions();
+      }
+      this.expectedPlaybookNavigation = null;
+      this.SelectedPlaybook = null;
+      this.ActivePlaybookStepIndex = 0;
+    } else if (!this.SelectedPlaybook || !effectivePlaybooks.some((p) => p.Id === this.SelectedPlaybook?.Id)) {
+      this.expectedPlaybookNavigation = null;
+      this.invalidatePendingPlaybookExecutions();
+      this.SelectedPlaybook = effectivePlaybooks[0];
+      this.ActivePlaybookStepIndex = 0;
+    }
+  }
+
+  /**
+   * Routes `MJ_EXT_FORWARD_TO_ACTIVE_TAB` CustomEvents emitted by
+   * `ConversationsRuntimeBootstrap` (`GetActiveTabPageState`, `HighlightElementOnPage`,
+   * `ClearPageHighlights`, `ClickElementOnPage`, `FillInputOnPage`) directly to the
+   * active tab's content script (`frameId: 0`) in-process!
+   */
+  private wireInProcessBrowserToolBridge(): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    this.boundForwardListener = (ev: Event): void => {
+      const customEv = ev as CustomEvent<{
+        RequestId?: string;
+        Type?: string;
+        Payload?: {
+          CommandType?: string;
+          CommandPayload?: Record<string, string | number | boolean | undefined>;
+        };
+      }>;
+      const detail = customEv.detail;
+      if (!detail || detail.Type !== 'MJ_EXT_FORWARD_TO_ACTIVE_TAB' || !detail.RequestId) {
+        return;
+      }
+      const reqId = detail.RequestId;
+      if (this.isPerceptionSuppressed()) {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: {
+                Success: false,
+                ErrorCode:
+                  this.SupportPermissionLevel === 'Disabled'
+                    ? 'support_permission_disabled'
+                    : 'exposure_restricted',
+                ErrorMessage:
+                  this.SupportPermissionLevel === 'Disabled'
+                    ? 'Browser tab perception is disabled (SupportPermissionLevel: Disabled).'
+                    : 'Browser tab perception is paused by the user (Exposure: none).',
+              },
+            },
+          })
+        );
+        return;
+      }
+      const commandType = detail.Payload?.CommandType || 'MJ_CS_GET_PAGE_STATE';
+      const commandPayload = detail.Payload?.CommandPayload ?? {};
+      const commandVerbMap: Readonly<Record<string, string>> = {
+        MJ_CS_GET_PAGE_STATE: 'GetPageContext',
+        MJ_CS_HIGHLIGHT_ELEMENT: 'HighlightElement',
+        MJ_CS_CLEAR_HIGHLIGHTS: 'ClearHighlights',
+        MJ_CS_CLICK_ELEMENT: 'ClickElement',
+        MJ_CS_FILL_INPUT: 'FillInput',
+        MJ_CS_NAVIGATE: 'Navigate',
+      };
+      const isScrollCommand = commandType === 'MJ_CS_SCROLL';
+      const mappedVerb = commandVerbMap[commandType];
+      if (!mappedVerb && !isScrollCommand) {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: {
+                Success: false,
+                ErrorCode: 'disallowed_tool_command',
+                ErrorMessage: `Unsupported or disallowed browser tool command "${commandType}".`,
+              },
+            },
+          })
+        );
+        return;
+      }
+
+      const isReadOnlyCommand = mappedVerb === 'GetPageContext';
+      const preCheckVerb = mappedVerb ?? 'Scroll';
+      const preCheckDecision = SupportPermissionLadder.EvaluateVerb(
+        preCheckVerb,
+        this.SupportPermissionLevel,
+        { EnterpriseCeiling: this.SupportPermissionCeiling }
+      );
+      if (!preCheckDecision.Allowed) {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: {
+                Success: false,
+                ErrorCode: preCheckDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                ErrorMessage: preCheckDecision.Reason,
+              },
+            },
+          })
+        );
+        return;
+      }
+
+      const isDomMutationCommand =
+        mappedVerb === 'ClickElement' ||
+        mappedVerb === 'FillInput' ||
+        isScrollCommand;
+      const hasValidSnapshot =
+        !this.hasTemporarySnapshotInvalidation &&
+        Boolean(this.getCurrentPageIdentityUrl()) &&
+        this.ActiveTabId !== null;
+      const hasScannedPageState =
+        this.PageSnapshot !== null || this.browserChannel.GetLastPageState() !== null;
+      if (!isReadOnlyCommand && (!hasValidSnapshot || (isDomMutationCommand && !hasScannedPageState))) {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: {
+                Success: false,
+                ErrorCode: 'snapshot_unavailable',
+                ErrorMessage:
+                  'A valid scanned page snapshot is required before executing browser actions.',
+              },
+            },
+          })
+        );
+        return;
+      }
+
+      const intentionalNavGuard =
+        mappedVerb === 'Navigate'
+          ? this.createIntentionalNavigationGuard({
+              ExpectedDestinationUrl:
+                typeof commandPayload['Url'] === 'string' ? commandPayload['Url'].trim() : null,
+              Verb: 'Navigate',
+            })
+          : null;
+      const executionGuard = intentionalNavGuard
+        ? intentionalNavGuard.Guard
+        : this.createOriginatingTabAndPageGuard(undefined, {
+            requireValidSnapshot: !isReadOnlyCommand,
+          });
+      const dispatchResponse = (resultPayload: Record<string, unknown>): void => {
+        document.dispatchEvent(
+          new CustomEvent('mj-ext-response', {
+            detail: {
+              RequestId: reqId,
+              Result: resultPayload,
+            },
+          })
+        );
+      };
+      void (async () => {
+        try {
+          if (executionGuard.IsCancelled?.()) {
+            dispatchResponse({
+              Success: false,
+              ErrorCode: 'operation_superseded',
+              ErrorMessage: 'Tool command was superseded or cancelled before evaluation.',
+            });
+            return;
+          }
+          if (mappedVerb) {
+            const ladderDecision = SupportPermissionLadder.EvaluateVerb(
+              mappedVerb,
+              this.SupportPermissionLevel,
+              { EnterpriseCeiling: this.SupportPermissionCeiling }
+            );
+            if (!ladderDecision.Allowed) {
+              dispatchResponse({
+                Success: false,
+                ErrorCode: ladderDecision.ErrorCode ?? 'support_permission_mutating_blocked',
+                ErrorMessage: ladderDecision.Reason,
+              });
+              return;
+            }
+            const verbArgs: Record<string, string | number | boolean | null> = {
+              selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+              index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+              label: typeof commandPayload['Label'] === 'string' ? commandPayload['Label'] : null,
+              stepBadge: typeof commandPayload['StepBadge'] === 'string' ? commandPayload['StepBadge'] : null,
+              value: typeof commandPayload['Value'] === 'string' ? commandPayload['Value'] : null,
+              url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+              pressEnter: commandPayload['PressEnter'] === true,
+              clearFirst: typeof commandPayload['ClearFirst'] === 'boolean' ? commandPayload['ClearFirst'] : null,
+            };
+            const verbResult = await this.browserChannel.ApplyVerb(
+              mappedVerb,
+              verbArgs,
+              'agent',
+              undefined,
+              () => Boolean(executionGuard.IsCancelled?.()),
+              executionGuard
+            );
+            if (
+              (intentionalNavGuard
+                ? !intentionalNavGuard.IsNavigationCompletionValid()
+                : executionGuard.IsCancelled?.()) ||
+              verbResult.ErrorCode === 'operation_superseded'
+            ) {
+              dispatchResponse({
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                ErrorMessage: verbResult.Error || 'Operation superseded before completion.',
+              });
+              return;
+            }
+            if (verbResult.Success && mappedVerb === 'GetPageContext') {
+              const rawState = this.browserChannel.GetLastPageState() ?? this.PageSnapshot;
+              if (rawState) {
+                const blockedDomain = this.sensitivePageGuard.IsDomainBlocked(rawState.Url);
+                if (blockedDomain) {
+                  dispatchResponse({
+                    Success: false,
+                    ErrorCode: 'blocked_domain',
+                    IsDomainBlocked: true,
+                    VisibleTextExcerpt: '',
+                    ErrorMessage: 'Active page domain is blocked by SensitivePageGuard.',
+                  });
+                  return;
+                }
+                const safeState: BrowserPageStateSnapshot = {
+                  ...rawState,
+                  VisibleTextExcerpt: rawState.IsAuthOrMfaScreen ? '' : rawState.VisibleTextExcerpt,
+                };
+                dispatchResponse(safeState as unknown as Record<string, unknown>);
+                return;
+              }
+              dispatchResponse(
+                (verbResult.Result as Record<string, unknown> | undefined) ?? { Success: true }
+              );
+              return;
+            }
+            dispatchResponse(
+              verbResult.Success
+                ? ((verbResult.Result as Record<string, unknown> | undefined) ?? { Success: true })
+                : { Success: false, ErrorCode: verbResult.ErrorCode, ErrorMessage: verbResult.Error }
+            );
+            return;
+          }
+          // Explicitly allowlisted MJ_CS_SCROLL path
+          const policyArgs: Record<string, string | number | boolean | null> = {
+            selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : null,
+            index: typeof commandPayload['Index'] === 'number' ? commandPayload['Index'] : null,
+            url: typeof commandPayload['Url'] === 'string' ? commandPayload['Url'] : null,
+          };
+          const policyDenial = await this.browserChannel.EvaluatePreActPolicy('Scroll', policyArgs, 'agent');
+          if (policyDenial) {
+            dispatchResponse({
+              Success: false,
+              ErrorCode: policyDenial.ErrorCode ?? 'support_permission_mutating_blocked',
+              ErrorMessage: policyDenial.Error,
+            });
+            return;
+          }
+          if (executionGuard.IsCancelled?.()) {
+            dispatchResponse({
+              Success: false,
+              ErrorCode: 'operation_superseded',
+              ErrorMessage: 'Tool command was superseded during supervision.',
+            });
+            return;
+          }
+          const rawDir = typeof commandPayload['Direction'] === 'string' ? commandPayload['Direction'].toLowerCase() : 'down';
+          const direction: 'up' | 'down' | 'left' | 'right' =
+            rawDir === 'up' || rawDir === 'left' || rawDir === 'right' ? rawDir : 'down';
+          const scrollResult = this.activeBrowserAdapter
+            ? await this.activeBrowserAdapter.Scroll({
+                Direction: direction,
+                AmountPx: typeof commandPayload['AmountPx'] === 'number' ? commandPayload['AmountPx'] : undefined,
+                Selector: typeof commandPayload['Selector'] === 'string' ? commandPayload['Selector'] : undefined,
+                ExecutionGuard: executionGuard,
+              })
+            : null;
+          const finalResult = executionGuard.IsCancelled?.()
+            ? {
+                Success: false,
+                ErrorCode: 'operation_superseded',
+                ErrorMessage: 'Tool command was superseded before completion.',
+              }
+            : scrollResult
+              ? {
+                  Success: scrollResult.Success,
+                  ErrorCode: scrollResult.ErrorCode,
+                  ErrorMessage: scrollResult.ErrorMessage,
+                  Data: scrollResult.Data,
+                  BackendUsed: scrollResult.BackendUsed,
+                }
+              : { Success: false, ErrorMessage: 'No active tab content script response' };
+          dispatchResponse(finalResult);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          dispatchResponse({
+            Success: false,
+            ErrorCode: 'tool_execution_error',
+            ErrorMessage: `Browser tool execution failed closed: ${msg}`,
+          });
+        } finally {
+          intentionalNavGuard?.Dispose();
+        }
+      })();
+    };
+    document.addEventListener('mj-ext-command', this.boundForwardListener);
+  }
+
+  private wireChromeExtensionListeners(): void {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi) {
+      return;
+    }
+    chromeApi.storage?.onChanged?.addListener((changes, areaName) => {
+      if (areaName === 'managed') {
+        const prevSuppressed = this.isPerceptionSuppressed();
+        void this.loadManagedPolicyFromChromeStorage().then((applied) => {
+          if (!applied) {
+            return;
+          }
+          this.applyMdmPolicyPrecedence();
+          if (prevSuppressed && !this.isPerceptionSuppressed()) {
+            void this.ScanActiveTab();
+          }
+        });
+      } else if (areaName === 'local' || areaName === 'session') {
+        const hasAuthChange = Boolean(
+          changes && Object.prototype.hasOwnProperty.call(changes, 'mj_ext_auth_session')
+        );
+        const hasHandoffChange = Boolean(
+          changes && Object.prototype.hasOwnProperty.call(changes, 'mj_ext_handoff_session')
+        );
+        const authChange = changes?.['mj_ext_auth_session'];
+        const handoffChange = changes?.['mj_ext_handoff_session'];
+        const authRemoved =
+          hasAuthChange &&
+          (authChange?.newValue === undefined || authChange?.newValue === null) &&
+          authChange?.oldValue !== undefined;
+        const handoffRemoved =
+          hasHandoffChange &&
+          (handoffChange?.newValue === undefined || handoffChange?.newValue === null) &&
+          handoffChange?.oldValue !== undefined;
+        const oldAuthToken = (authChange?.oldValue as PersistedAuthSession | undefined)?.IdToken;
+        const isSelfExpiredAuthCleanup =
+          authRemoved &&
+          !handoffRemoved &&
+          typeof oldAuthToken === 'string' &&
+          this.suppressedExpiredAuthToken === oldAuthToken;
+        const oldHandoff = handoffChange?.oldValue as PersistedHandoffSession | undefined;
+        const oldHandoffGen =
+          typeof oldHandoff?.HandoffGeneration === 'number' &&
+          Number.isFinite(oldHandoff.HandoffGeneration)
+            ? oldHandoff.HandoffGeneration
+            : null;
+        const isRollbackCleanup =
+          !authRemoved &&
+          handoffRemoved &&
+          ((oldHandoffGen !== null && this.rolledBackHandoffGenerations.has(oldHandoffGen)) ||
+            (oldHandoff?.AuthoritativeEventChannel === 'MJ_EXT_HANDOFF_COMMITTED' &&
+              oldHandoffGen !== null &&
+              oldHandoffGen > this.lastCommittedHandoffGeneration));
+        const isStaleAuthRemoval =
+          authRemoved &&
+          typeof oldAuthToken === 'string' &&
+          ((Boolean(this.ApiTokenInput) && oldAuthToken !== this.ApiTokenInput) ||
+            (this.lastSignedOutAuthToken === oldAuthToken && !this.IsSignedIn));
+        const isStaleHandoffRemoval =
+          handoffRemoved &&
+          ((oldHandoffGen !== null &&
+            this.lastCommittedHandoffGeneration > 0 &&
+            oldHandoffGen < this.lastCommittedHandoffGeneration) ||
+            (typeof oldHandoff?.IdToken === 'string' &&
+              Boolean(this.ApiTokenInput) &&
+              oldHandoff.IdToken !== this.ApiTokenInput) ||
+            (this.IsSignedIn &&
+              oldHandoffGen !== null &&
+              this.manualAuthSessionSeq > this.lastHandoffManualAuthSeq &&
+              oldHandoffGen <= this.lastCommittedHandoffGeneration &&
+              !authRemoved));
+        const effectiveAuthRemoved = authRemoved && !isSelfExpiredAuthCleanup && !isStaleAuthRemoval;
+        const effectiveHandoffRemoved = handoffRemoved && !isRollbackCleanup && !isStaleHandoffRemoval;
+        if (isSelfExpiredAuthCleanup) {
+          this.suppressedExpiredAuthToken = null;
+        } else if (isRollbackCleanup) {
+          if (oldHandoffGen !== null) {
+            this.rolledBackHandoffGenerations.delete(oldHandoffGen);
+          }
+        } else if (effectiveAuthRemoved || effectiveHandoffRemoved) {
+          this.clearLocalSessionState();
+          return;
+        }
+        const nextHandoff = handoffChange?.newValue as PersistedHandoffSession | undefined;
+        if (
+          nextHandoff &&
+          nextHandoff.Committed !== false &&
+          nextHandoff.AuthoritativeEventChannel !== 'MJ_EXT_HANDOFF_COMMITTED' &&
+          this.acceptHandoffIfGenerationCurrent(nextHandoff, { source: 'storage' })
+        ) {
+          void this.applyHandoffSessionPayload(nextHandoff);
+        }
+      }
+    });
+    chromeApi.tabs?.onActivated?.addListener((activeInfo) => {
+      if (
+        this.activeWindowId !== null &&
+        typeof activeInfo?.windowId === 'number' &&
+        activeInfo.windowId !== this.activeWindowId
+      ) {
+        return;
+      }
+      if (typeof activeInfo?.windowId === 'number' && this.activeWindowId === null) {
+        this.activeWindowId = activeInfo.windowId;
+      }
+      this.tabActivatedEpoch += 1;
+      void this.ScanActiveTab();
+    });
+    chromeApi.tabs?.onUpdated?.addListener((tabId, changeInfo, tab) => {
+      const candidateUrl = changeInfo.url || tab.url;
+      if (candidateUrl && this.pendingOAuthFlow) {
+        const expectedWinId = this.pendingOAuthFlow.windowId;
+        if (
+          expectedWinId === null ||
+          (typeof tab.windowId === 'number' && tab.windowId === expectedWinId)
+        ) {
+          void this.handleOAuthRedirectUrl(
+            candidateUrl,
+            typeof tab.windowId === 'number' ? tab.windowId : null
+          );
+        }
+      }
+      if (
+        this.activeWindowId !== null &&
+        typeof tab.windowId === 'number' &&
+        tab.windowId !== this.activeWindowId
+      ) {
+        return;
+      }
+      const isActiveTargetTab =
+        this.ActiveTabId !== null ? tabId === this.ActiveTabId && tab.active !== false : Boolean(tab.active);
+      if (!isActiveTargetTab) {
+        return;
+      }
+      const currentUrl = this.getCurrentPageIdentityUrl();
+      const nextUrl = this.normalizeUrlForNavigation(candidateUrl);
+      if (
+        changeInfo.status === 'loading' ||
+        Boolean(changeInfo.url) ||
+        (changeInfo.status === 'complete' && Boolean(currentUrl && nextUrl && currentUrl !== nextUrl))
+      ) {
+        this.pageNavigationEpoch += 1;
+        this.notifyActiveTabNavigation(tabId, nextUrl);
+      }
+      if (changeInfo.status === 'complete' && tab.active !== false) {
+        void this.ScanActiveTab();
+      }
+    });
+    chromeApi.runtime?.onMessage?.addListener((message, _sender, _sendResponse) => {
+      if (message?.Type === 'MJ_EXT_ACTIVE_TAB_UPDATED') {
+        if (
+          this.activeWindowId !== null &&
+          typeof message.WindowId === 'number' &&
+          message.WindowId !== this.activeWindowId
+        ) {
+          return;
+        }
+        const msgTabId = typeof message.TabId === 'number' ? message.TabId : null;
+        const msgUrl = this.normalizeUrlForNavigation(
+          typeof message.Url === 'string' ? message.Url : undefined
+        );
+        if (message.Reason === 'activated') {
+          if (this.ActiveTabId === null || msgTabId === null || msgTabId !== this.ActiveTabId) {
+            this.tabActivatedEpoch += 1;
+          }
+          void this.ScanActiveTab();
+          return;
+        }
+        if (message.Active === false) {
+          return;
+        }
+        if (this.ActiveTabId !== null && msgTabId !== null && msgTabId !== this.ActiveTabId) {
+          return;
+        }
+        const currentUrl = this.getCurrentPageIdentityUrl();
+        if (
+          message.Status === 'loading' ||
+          (msgUrl !== null && currentUrl !== null && msgUrl !== currentUrl)
+        ) {
+          this.pageNavigationEpoch += 1;
+          this.notifyActiveTabNavigation(msgTabId, msgUrl);
+        }
+        void this.ScanActiveTab();
+        return;
+      }
+      if (message?.Type === 'MJ_EXT_SIGN_OUT') {
+        this.clearLocalSessionState();
+        return;
+      }
+      if (message?.Type === 'MJ_EXT_HANDOFF_ROLLED_BACK') {
+        const rolledBackGen = (message.Payload as { HandoffGeneration?: unknown } | undefined)
+          ?.HandoffGeneration;
+        if (typeof rolledBackGen === 'number' && Number.isFinite(rolledBackGen)) {
+          this.rolledBackHandoffGenerations.add(rolledBackGen);
+          if (
+            this.lastCommittedHandoffGeneration === rolledBackGen &&
+            this.manualAuthSessionSeq === this.lastHandoffManualAuthSeq
+          ) {
+            this.clearLocalSessionState();
+          }
+        }
+        return;
+      }
+      if (message?.Type === 'MJ_EXT_HANDOFF_COMMITTED' && message.Payload) {
+        const handoffPayload = message.Payload as PersistedHandoffSession;
+        if (!this.acceptHandoffIfGenerationCurrent(handoffPayload, { source: 'live' })) {
+          return;
+        }
+        void this.applyHandoffSessionPayload(handoffPayload);
+      }
+    });
+  }
+
+  private buildConversationLoadKey(authSeq: number, convSeq: number, conversationId: string): string {
+    return `${authSeq}:${convSeq}:${conversationId.toLowerCase()}`;
+  }
+
+  private isSameConversationLoadInFlight(
+    authSeq: number,
+    convSeq: number,
+    conversationId: string
+  ): boolean {
+    return (
+      this.inFlightConversationLoad !== null &&
+      this.inFlightConversationLoad.AuthSeq === authSeq &&
+      this.inFlightConversationLoad.Seq === convSeq &&
+      UUIDsEqual(this.inFlightConversationLoad.ConversationID, conversationId)
+    );
+  }
+
+  private clearInFlightConversationLoadIfMatch(
+    authSeq: number,
+    convSeq: number,
+    conversationId: string
+  ): void {
+    if (this.isSameConversationLoadInFlight(authSeq, convSeq, conversationId)) {
+      this.inFlightConversationLoad = null;
+    }
+  }
+
+  private async loadProviderConversation(
+    conversationId: string,
+    authSeq: number,
+    convSeq: number
+  ): Promise<void> {
+    const isStale = (): boolean =>
+      authSeq !== this.sessionHydrationSeq ||
+      convSeq !== this.conversationLoadSeq ||
+      !this.ActiveConversationId ||
+      !UUIDsEqual(this.ActiveConversationId, conversationId);
+
+    if (isStale()) {
+      return;
+    }
+
+    this.inFlightConversationLoad = {
+      AuthSeq: authSeq,
+      ConversationID: conversationId,
+      Seq: convSeq,
+    };
+    try {
+      await ConversationEngine.Instance.Config(true, this.CurrentUser ?? undefined, this.ProviderToUse);
+      if (isStale()) {
+        return;
+      }
+      if (this.CurrentUser && typeof ConversationEngine.Instance.LoadConversations === 'function') {
+        await ConversationEngine.Instance.LoadConversations(this.EnvironmentId, this.CurrentUser, true);
+        if (isStale()) {
+          return;
+        }
+      }
+      const found = ConversationEngine.Instance.Conversations.find((c) =>
+        UUIDsEqual(c.ID, conversationId)
+      );
+      if (found) {
+        this.ActiveConversation = found;
+        this.ActiveConversationName = found.Name;
+        this.loadedConversationKey = this.buildConversationLoadKey(authSeq, convSeq, conversationId);
+      }
+      this.cdr.markForCheck();
+    } catch {
+      // Keep loadedConversationKey unset on failure so subsequent retries can reload
+    } finally {
+      this.clearInFlightConversationLoadIfMatch(authSeq, convSeq, conversationId);
+    }
+  }
+
+  private invalidateConversationDisplayState(): void {
+    this.ActiveConversation = null;
+    this.ActiveConversationName = null;
+    this.SyncedLightweightMessages = [];
+    this.conversationLoadSeq += 1;
+    this.inFlightConversationLoad = null;
+    this.loadedConversationKey = null;
+  }
+
+  private setActiveConversationSelection(
+    conversationId: string | null,
+    options?: { forceInvalidate?: boolean }
+  ): boolean {
+    const normalized = conversationId?.trim() || null;
+    if (!normalized) {
+      const changed =
+        this.ActiveConversationId !== null ||
+        this.ActiveConversation !== null ||
+        this.ActiveConversationName !== null ||
+        this.SyncedLightweightMessages.length > 0;
+      this.ActiveConversationId = null;
+      this.ActiveConversation = null;
+      this.ActiveConversationName = null;
+      this.SyncedLightweightMessages = [];
+      this.IsNewConversation = true;
+      if (changed || options?.forceInvalidate) {
+        this.conversationLoadSeq += 1;
+        this.inFlightConversationLoad = null;
+        this.loadedConversationKey = null;
+      }
+      return changed;
+    }
+    if (!options?.forceInvalidate && UUIDsEqual(normalized, this.ActiveConversationId)) {
+      this.IsNewConversation = false;
+      return false;
+    }
+    this.ActiveConversationId = normalized;
+    this.ActiveConversation = null;
+    this.ActiveConversationName = null;
+    this.SyncedLightweightMessages = [];
+    this.IsNewConversation = false;
+    this.conversationLoadSeq += 1;
+    this.inFlightConversationLoad = null;
+    this.loadedConversationKey = null;
+    return true;
+  }
+
+  private resolveTrustedHandoffOrigin(p: PersistedHandoffSession | null | undefined): string | null {
+    if (!p) {
+      return null;
+    }
+    const incomingOrigin = (p.Origin || p.HostOrigin || '').trim();
+    if (!incomingOrigin) {
+      return null;
+    }
+    const parsedOrigin = this.extractOriginSafe(incomingOrigin);
+    if (!parsedOrigin || !this.isTrustedPortalTabUrl(incomingOrigin)) {
+      return null;
+    }
+    if (p.GraphQLUrl && !this.isAutomatedSyncServerUrlAllowed(p.GraphQLUrl, parsedOrigin)) {
+      return null;
+    }
+    return parsedOrigin;
+  }
+
+  private async applyHandoffSessionPayload(
+    p: PersistedHandoffSession,
+    options?: { fromBootstrap?: boolean; expectedHydrationSeq?: number }
+  ): Promise<void> {
+    const parsedOrigin = this.resolveTrustedHandoffOrigin(p);
+    if (!parsedOrigin) {
+      return;
+    }
+    if (!options?.fromBootstrap) {
+      this.handoffMetadataSeq += 1;
+    }
+    let runPrivacyUpdated = false;
+    if (p.RunPrivacyMode === 'Standard' || p.RunPrivacyMode === 'EphemeralPayload') {
+      if (this.RunPrivacyMode !== p.RunPrivacyMode) {
+        runPrivacyUpdated = true;
+      }
+      this.RunPrivacyMode = p.RunPrivacyMode;
+      this.browserChannel.SetRunPrivacyMode(p.RunPrivacyMode);
+    }
+    this.ExplorerOrigin = parsedOrigin;
+    const serverUrlChanged =
+      Boolean(p.GraphQLUrl) &&
+      this.isAutomatedSyncServerUrlAllowed(p.GraphQLUrl!, parsedOrigin) &&
+      p.GraphQLUrl !== this.ConnectedServerUrl;
+    const shouldAcceptToken =
+      Boolean(p.IdToken) &&
+      !this.isJwtExpired(p.IdToken!) &&
+      (!this.IsSignedIn ||
+        (!this.IsProviderReady && !this.IsConnectingProvider) ||
+        p.IdToken !== this.ApiTokenInput ||
+        serverUrlChanged);
+    if (shouldAcceptToken && p.IdToken) {
+      const hydrationSeq = options?.fromBootstrap
+        ? (options.expectedHydrationSeq ?? this.sessionHydrationSeq)
+        : ++this.sessionHydrationSeq;
+      const claims = this.decodeJwtClaims(p.IdToken);
+      await this.applyAuthenticatedSession(
+        {
+          Provider: this.PortalDisplayName,
+          IdToken: p.IdToken,
+          UserName: claims.name || claims.preferred_username || claims.nickname || 'Signed-In User',
+          Email: claims.email || claims.preferred_username || '',
+          GraphQLUrl: p.GraphQLUrl || this.ConnectedServerUrl,
+          ExplorerOrigin: this.ExplorerOrigin,
+          ActiveConversationId: p.ConversationID,
+        },
+        { expectedHydrationSeq: hydrationSeq }
+      );
+      return;
+    }
+    const authSeq = this.sessionHydrationSeq;
+    if (p.ConversationID) {
+      const targetConvId = p.ConversationID;
+      const convChanged = this.setActiveConversationSelection(targetConvId);
+      const convSeq = this.conversationLoadSeq;
+      const expectedKey = this.buildConversationLoadKey(authSeq, convSeq, targetConvId);
+      const alreadyLoadingSame = this.isSameConversationLoadInFlight(authSeq, convSeq, targetConvId);
+      const alreadyLoadedSame = this.loadedConversationKey === expectedKey;
+
+      if (this.IsProviderReady) {
+        if (!alreadyLoadingSame && !alreadyLoadedSame && (convChanged || !this.ActiveConversation)) {
+          void this.loadProviderConversation(targetConvId, authSeq, convSeq);
+        }
+      } else if (this.IsSignedIn && !alreadyLoadingSame && !alreadyLoadedSame) {
+        void this.loadLightweightConversationMessages(targetConvId, authSeq, convSeq).then(() => {
+          if (
+            authSeq !== this.sessionHydrationSeq ||
+            convSeq !== this.conversationLoadSeq ||
+            !UUIDsEqual(this.ActiveConversationId, targetConvId)
+          ) {
+            return;
+          }
+          this.cdr.markForCheck();
+        });
+      }
+      if (convChanged) {
+        this.cdr.markForCheck();
+      }
+    }
+    if (runPrivacyUpdated) {
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+    }
+  }
+
+  private acceptHandoffIfGenerationCurrent(
+    handoff: PersistedHandoffSession | null | undefined,
+    options: {
+      source: 'bootstrap' | 'live' | 'storage';
+      expectedMetadataSeq?: number;
+      startSignOutEpoch?: number;
+      startUnversionedSeq?: number;
+    }
+  ): boolean {
+    if (!handoff || handoff.Committed === false) {
+      return false;
+    }
+    const incomingGen =
+      typeof handoff.HandoffGeneration === 'number' && Number.isFinite(handoff.HandoffGeneration)
+        ? handoff.HandoffGeneration
+        : null;
+    if (incomingGen !== null && this.rolledBackHandoffGenerations.has(incomingGen)) {
+      return false;
+    }
+    if (options.source === 'bootstrap') {
+      if (
+        options.startSignOutEpoch !== undefined &&
+        options.startSignOutEpoch !== this.signOutEpoch
+      ) {
+        return false;
+      }
+      if (
+        options.startUnversionedSeq !== undefined &&
+        options.startUnversionedSeq !== this.unversionedHandoffSeq
+      ) {
+        return false;
+      }
+      if (incomingGen !== null) {
+        if (incomingGen <= this.lastCommittedHandoffGeneration) {
+          return false;
+        }
+        this.lastCommittedHandoffGeneration = incomingGen;
+        this.lastHandoffManualAuthSeq = this.manualAuthSessionSeq;
+        return true;
+      }
+      if (
+        options.expectedMetadataSeq !== undefined &&
+        options.expectedMetadataSeq !== this.handoffMetadataSeq
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (incomingGen !== null) {
+      if (incomingGen <= this.lastCommittedHandoffGeneration) {
+        return false;
+      }
+      this.lastCommittedHandoffGeneration = incomingGen;
+      this.lastHandoffManualAuthSeq = this.manualAuthSessionSeq;
+      return true;
+    }
+    this.unversionedHandoffSeq += 1;
+    return true;
+  }
+
+  private async initializeSessionAndScan(expectedSeq?: number): Promise<void> {
+    const hydrationSeq = expectedSeq ?? ++this.sessionHydrationSeq;
+    const metadataSeq = ++this.handoffMetadataSeq;
+    const startSignOutEpoch = this.signOutEpoch;
+    const startManualAuthSeq = this.manualAuthSessionSeq;
+    const startUnversionedSeq = this.unversionedHandoffSeq;
+    let appliedBootstrapHandoffSeq: number | null = null;
+    try {
+      if (
+        hydrationSeq !== this.sessionHydrationSeq ||
+        startSignOutEpoch !== this.signOutEpoch ||
+        startManualAuthSeq !== this.manualAuthSessionSeq
+      ) {
+        return;
+      }
+      // 1. Always check open MemberJunction Explorer tabs FIRST so a signed-in MJ Explorer
+      //    user connects immediately with a fresh token (including MSAL v5 encrypted sessions)
+      //    and never sees a stale expired cached token or a redundant sign-in prompt.
+      const syncedFromLiveTab = await this.syncWithOpenMjExplorerTab(true, hydrationSeq);
+      if (
+        hydrationSeq !== this.sessionHydrationSeq ||
+        startSignOutEpoch !== this.signOutEpoch ||
+        startManualAuthSeq !== this.manualAuthSessionSeq
+      ) {
+        return;
+      }
+
+      const chromeApi = this.getChromeApi();
+      const readArea = async (
+        area: { get(keys: string[], cb: (items: { mj_ext_auth_session?: PersistedAuthSession; mj_ext_handoff_session?: PersistedHandoffSession }) => void): void } | undefined
+      ): Promise<{ auth?: PersistedAuthSession; handoff?: PersistedHandoffSession }> => {
+        if (!area) {
+          return {};
+        }
+        return new Promise((resolve) => {
+          area.get(['mj_ext_auth_session', 'mj_ext_handoff_session'], (items) => {
+            resolve({
+              auth: items?.mj_ext_auth_session,
+              handoff: items?.mj_ext_handoff_session,
+            });
+          });
+        });
+      };
+
+      if (chromeApi?.storage?.session || chromeApi?.storage?.local) {
+        const sessionItems = await readArea(chromeApi.storage?.session);
+        const localItems = await readArea(chromeApi.storage?.local);
+        const storedItems: {
+          auth?: PersistedAuthSession;
+          handoff?: PersistedHandoffSession;
+        } = {
+          auth: sessionItems.auth ?? localItems.auth,
+          handoff: sessionItems.handoff ?? localItems.handoff,
+        };
+
+        if (
+          startSignOutEpoch !== this.signOutEpoch ||
+          startManualAuthSeq !== this.manualAuthSessionSeq
+        ) {
+          return;
+        }
+
+        // 2. Restore cached authentication first (when no open MJ Explorer tab provided a live session
+        //    and no persisted handoff carries a fresher token), keeping conversation selection separate
+        //    so any authoritative persisted or live handoff ConversationID is preserved.
+        const persistedHandoff = storedItems.handoff;
+        const handoffTrusted = this.resolveTrustedHandoffOrigin(persistedHandoff) !== null;
+        const handoffActive =
+          handoffTrusted &&
+          this.acceptHandoffIfGenerationCurrent(persistedHandoff, {
+            source: 'bootstrap',
+            expectedMetadataSeq: metadataSeq,
+            startSignOutEpoch,
+            startUnversionedSeq,
+          });
+        if (!handoffActive && hydrationSeq !== this.sessionHydrationSeq) {
+          return;
+        }
+
+        const effectiveHydrationSeq =
+          handoffActive && hydrationSeq !== this.sessionHydrationSeq
+            ? ++this.sessionHydrationSeq
+            : hydrationSeq;
+        if (handoffActive) {
+          appliedBootstrapHandoffSeq = effectiveHydrationSeq;
+        }
+
+        const handoffHasFreshToken = Boolean(
+          handoffActive && persistedHandoff?.IdToken && !this.isJwtExpired(persistedHandoff.IdToken)
+        );
+        const handoffHasConversation = Boolean(
+          handoffActive && persistedHandoff?.ConversationID?.trim()
+        );
+
+        if (
+          handoffActive &&
+          (persistedHandoff?.RunPrivacyMode === 'Standard' ||
+            persistedHandoff?.RunPrivacyMode === 'EphemeralPayload')
+        ) {
+          this.RunPrivacyMode = persistedHandoff.RunPrivacyMode;
+          this.browserChannel.SetRunPrivacyMode(persistedHandoff.RunPrivacyMode);
+        }
+
+        if (
+          !syncedFromLiveTab &&
+          !handoffHasFreshToken &&
+          hydrationSeq === this.sessionHydrationSeq &&
+          storedItems.auth?.IdToken
+        ) {
+          if (!this.isJwtExpired(storedItems.auth.IdToken)) {
+            const authToApply: PersistedAuthSession =
+              metadataSeq === this.handoffMetadataSeq && !handoffHasConversation
+                ? storedItems.auth
+                : { ...storedItems.auth, ActiveConversationId: undefined };
+            await this.applyAuthenticatedSession(authToApply, {
+              expectedHydrationSeq: hydrationSeq,
+            });
+            if (
+              hydrationSeq !== this.sessionHydrationSeq ||
+              startSignOutEpoch !== this.signOutEpoch ||
+              startManualAuthSeq !== this.manualAuthSessionSeq
+            ) {
+              return;
+            }
+          } else {
+            this.suppressedExpiredAuthToken = storedItems.auth.IdToken;
+            chromeApi.storage?.local?.remove('mj_ext_auth_session');
+            chromeApi.storage?.session?.remove('mj_ext_auth_session');
+          }
+        }
+
+        // 3. Apply authoritative persisted handoff metadata & conversation afterward,
+        //    only when bootstrap handoff won the shared generation-aware acceptance check.
+        if (persistedHandoff && handoffActive) {
+          await this.applyHandoffSessionPayload(persistedHandoff, {
+            fromBootstrap: true,
+            expectedHydrationSeq: effectiveHydrationSeq,
+          });
+          if (
+            effectiveHydrationSeq !== this.sessionHydrationSeq ||
+            startSignOutEpoch !== this.signOutEpoch ||
+            startManualAuthSeq !== this.manualAuthSessionSeq
+          ) {
+            return;
+          }
+        }
+      }
+
+      await this.ScanActiveTab();
+    } finally {
+      if (
+        hydrationSeq === this.sessionHydrationSeq ||
+        (appliedBootstrapHandoffSeq !== null &&
+          appliedBootstrapHandoffSeq === this.sessionHydrationSeq)
+      ) {
+        this.AuthDrawerOpen = !this.IsSignedIn;
+      }
+      this.IsBootstrapped = true;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Reads the live authenticated `GraphQLDataProvider` directly from an open MJ Explorer tab's
+   * `MAIN` world (`window['___SINGLETON__GraphQLDataProvider']`), automatically invoking its
+   * `RefreshTokenFunction` when near expiry. This works across every auth provider (including
+   * `@azure/msal-browser` v5 AES-GCM encrypted `localStorage`, Auth0, Okta, Cognito, WorkOS,
+   * and Local Dev). Falls back to `content-script.js` (`MJ_CS_GET_MJ_HOST_SESSION`) if needed.
+   */
+  private extractOriginSafe(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+      return parsed.origin.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  private getMdmAllowedServerOrigins(): { Enforced: boolean; Origins: string[] } {
+    const hasLocked =
+      this.ManagedPolicy?.LockedServerUrl !== undefined && this.ManagedPolicy.LockedServerUrl !== null;
+    const hasAllowed =
+      this.ManagedPolicy?.AllowedServerUrls !== undefined && this.ManagedPolicy.AllowedServerUrls !== null;
+    if (!hasLocked && !hasAllowed) {
+      return { Enforced: false, Origins: [] };
+    }
+    const origins: string[] = [];
+    if (hasLocked) {
+      const lockedOrigin = this.extractOriginSafe(this.ManagedPolicy?.LockedServerUrl);
+      if (lockedOrigin) {
+        origins.push(lockedOrigin);
+      }
+      return { Enforced: true, Origins: origins };
+    }
+    if (Array.isArray(this.ManagedPolicy?.AllowedServerUrls)) {
+      for (const entry of this.ManagedPolicy.AllowedServerUrls) {
+        const origin = this.extractOriginSafe(entry);
+        if (origin && !origins.includes(origin)) {
+          origins.push(origin);
+        }
+      }
+    }
+    return { Enforced: true, Origins: origins };
+  }
+
+  private extractHostnameFromUrlSafe(rawUrl: string | null | undefined): string | null {
+    if (!rawUrl || !rawUrl.trim()) {
+      return null;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return null;
+      }
+      return parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Validates a `GraphQLUrl` received from automated tab/portal synchronization
+   * (`MJ_CS_GET_MJ_HOST_SESSION`, `MJ_EXT_HOST_SYNC`, `MJ_EXT_HANDOFF_SESSION`).
+   *
+   * - Under MDM `LockedServerUrl` / `AllowedServerUrls`, strictly enforces MDM policy.
+   * - When unmanaged, prevents a localhost dev tab or any tab from redirecting
+   *   `ConnectedServerUrl` to an arbitrary third-party origin not declared in the Brand Profile.
+   */
+  private isAutomatedSyncServerUrlAllowed(
+    candidateGraphQLUrl: string,
+    sourceOrigin?: string | null
+  ): boolean {
+    if (!this.isValidHttpUrl(candidateGraphQLUrl) || !this.isServerUrlAllowedByMdm(candidateGraphQLUrl)) {
+      return false;
+    }
+    const mdmOrigins = this.getMdmAllowedServerOrigins();
+    if (mdmOrigins.Enforced) {
+      return true;
+    }
+
+    const candidateOrigin = this.extractOriginSafe(candidateGraphQLUrl);
+    const candidateHost = this.extractHostnameFromUrlSafe(candidateGraphQLUrl);
+    if (!candidateOrigin || !candidateHost) {
+      return false;
+    }
+
+    const defaultServerOrigin = this.extractOriginSafe(this.BrandProfile.DefaultServerUrl);
+    if (defaultServerOrigin !== null && candidateOrigin === defaultServerOrigin) {
+      return true;
+    }
+
+    const configuredServerOrigin = this.extractOriginSafe(this.ConnectedServerUrl);
+    if (configuredServerOrigin !== null && candidateOrigin === configuredServerOrigin) {
+      return true;
+    }
+
+    const sourceHost = this.extractHostnameFromUrlSafe(sourceOrigin);
+    if (
+      this.isLoopbackHostname(candidateHost) ||
+      (sourceHost !== null && this.isLoopbackHostname(sourceHost))
+    ) {
+      return false;
+    }
+
+    if (
+      MatchesExternallyConnectable(
+        candidateGraphQLUrl,
+        this.BrandProfile.ExternallyConnectableMatches ?? []
+      )
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
+  private isTrustedPortalTabUrl(rawUrl: string): boolean {
+    const candidateOrigin = this.extractOriginSafe(rawUrl);
+    if (!candidateOrigin) {
+      return false;
+    }
+    const defaultPortalOrigin = this.extractOriginSafe(this.BrandProfile.DefaultPortalUrl);
+    const matchesDefaultPortal = defaultPortalOrigin !== null && candidateOrigin === defaultPortalOrigin;
+    const matchesConnectable = MatchesExternallyConnectable(
+      rawUrl,
+      this.BrandProfile.ExternallyConnectableMatches ?? []
+    );
+    if (!matchesDefaultPortal && !matchesConnectable) {
+      return false;
+    }
+    // Fail closed if MDM specifies a malformed/empty server policy (e.g., AllowedServerUrls: []),
+    // but allow split-origin BrandProfile portal URLs when MDM locks the GraphQL API to a valid origin.
+    const mdmOrigins = this.getMdmAllowedServerOrigins();
+    if (mdmOrigins.Enforced && mdmOrigins.Origins.length === 0) {
+      return false;
+    }
+    return true;
+  }
+
+  private async extractHostSessionFromTab(
+    tabId: number,
+    tabUrl: string
+  ): Promise<MjHostSessionExtractResult | null> {
+    if (!this.isTrustedPortalTabUrl(tabUrl)) {
+      return null;
+    }
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi) {
+      return null;
+    }
+
+    if (chromeApi.scripting) {
+      try {
+        const results = await chromeApi.scripting.executeScript<MjHostSessionExtractResult | null>({
+          target: { tabId },
+          world: 'MAIN',
+          func: async (): Promise<MjHostSessionExtractResult | null> => {
+            interface InPageGlobalStore {
+              ___SINGLETON__GraphQLDataProvider?: {
+                ConfigData?: {
+                  Token?: string;
+                  URL?: string;
+                  WSURL?: string;
+                  RefreshTokenFunction?: () => Promise<string>;
+                };
+                CurrentUser?: {
+                  Name?: string;
+                  Email?: string;
+                };
+              };
+            }
+            const win: Window & InPageGlobalStore = window;
+            const gql = win.___SINGLETON__GraphQLDataProvider;
+            if (!gql?.ConfigData) {
+              return null;
+            }
+            let token = gql.ConfigData.Token || '';
+            if (token) {
+              try {
+                const segs = token.split('.');
+                if (segs.length >= 2) {
+                  const payloadJson = atob(segs[1].replace(/-/g, '+').replace(/_/g, '/'));
+                  const parsed = JSON.parse(payloadJson) as { exp?: number };
+                  if (
+                    parsed.exp &&
+                    parsed.exp * 1000 < Date.now() + 120_000 &&
+                    typeof gql.ConfigData.RefreshTokenFunction === 'function'
+                  ) {
+                    const refreshed = await gql.ConfigData.RefreshTokenFunction();
+                    if (refreshed) {
+                      token = refreshed;
+                    }
+                  }
+                }
+              } catch {
+                // Keep existing in-memory token if decode/refresh fails
+              }
+            }
+            if (!token) {
+              return null;
+            }
+            let convId =
+              (document.documentElement &&
+                document.documentElement.getAttribute('data-mj-active-conversation-id')) ||
+              '';
+            if (!convId) {
+              try {
+                const u = new URL(window.location.href);
+                convId = u.searchParams.get('conversationId') || u.searchParams.get('ConversationID') || '';
+              } catch {
+                convId = '';
+              }
+            }
+            return {
+              Success: true,
+              HasHostSession: true,
+              IdToken: token,
+              GraphQLUrl: gql.ConfigData.URL || null,
+              ConversationID: convId || null,
+              LastSessionID: null,
+              Origin: window.location.origin,
+              Url: window.location.href,
+              UserName: gql.CurrentUser?.Name || null,
+              UserEmail: gql.CurrentUser?.Email || null,
+            };
+          },
+        });
+        const mainResult = results?.[0]?.result ?? null;
+        if (mainResult?.Success && mainResult.IdToken) {
+          return mainResult;
+        }
+      } catch {
+        // Fall through to isolated content-script inspection
+      }
+    }
+
+    if (chromeApi.tabs) {
+      try {
+        return await chromeApi.tabs.sendMessage<MjHostSessionExtractResult>(
+          tabId,
+          { Type: 'MJ_CS_GET_MJ_HOST_SESSION' },
+          { frameId: 0 }
+        );
+      } catch {
+        if (this.isTrustedPortalTabUrl(tabUrl) && chromeApi.scripting) {
+          try {
+            await chromeApi.scripting.executeScript({
+              target: { tabId },
+              files: ['content-script.js'],
+            });
+            return await chromeApi.tabs.sendMessage<MjHostSessionExtractResult>(
+              tabId,
+              { Type: 'MJ_CS_GET_MJ_HOST_SESSION' },
+              { frameId: 0 }
+            );
+          } catch {
+            return null;
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private async syncWithOpenMjExplorerTab(
+    silent: boolean,
+    expectedHydrationSeq?: number
+  ): Promise<boolean> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const chromeApi = this.getChromeApi();
+    if (chromeApi?.tabs) {
+      try {
+        const allTabs = await chromeApi.tabs.query({});
+        if (hydrationSeq !== this.sessionHydrationSeq) {
+          return false;
+        }
+        const defaultPortalOrigin = this.extractOriginSafe(this.BrandProfile.DefaultPortalUrl);
+        const trustedTabs = allTabs.filter(
+          (tab) =>
+            typeof tab.id === 'number' &&
+            typeof tab.url === 'string' &&
+            this.isTrustedPortalTabUrl(tab.url)
+        );
+        const sortedTabs = [...trustedTabs].sort((a, b) => {
+          const score = (u: string | undefined): number => {
+            const origin = this.extractOriginSafe(u);
+            if (!origin) return 0;
+            if (defaultPortalOrigin !== null && origin === defaultPortalOrigin) return 2;
+            return 1;
+          };
+          return score(b.url) - score(a.url);
+        });
+
+        let fallbackExplorerTabId: number | null = null;
+        for (const tab of sortedTabs) {
+          if (!tab.id || !tab.url) {
+            continue;
+          }
+
+          const hostSession = await this.extractHostSessionFromTab(tab.id, tab.url);
+          if (hydrationSeq !== this.sessionHydrationSeq) {
+            return false;
+          }
+
+          const tabOrigin = this.extractOriginSafe(tab.url);
+          const isDefaultPortalTab = defaultPortalOrigin !== null && tabOrigin === defaultPortalOrigin;
+
+          if (hostSession?.Success && (hostSession.HasHostSession || isDefaultPortalTab)) {
+            if (isDefaultPortalTab && fallbackExplorerTabId === null) {
+              fallbackExplorerTabId = tab.id;
+            }
+            if (hostSession.Origin) {
+              const reportedOrigin = this.extractOriginSafe(hostSession.Origin);
+              if (
+                !reportedOrigin ||
+                !this.isTrustedPortalTabUrl(hostSession.Origin) ||
+                (tabOrigin && reportedOrigin !== tabOrigin)
+              ) {
+                continue;
+              }
+            }
+            const syncSourceOrigin = tabOrigin || this.extractOriginSafe(hostSession.Origin);
+            if (!syncSourceOrigin || !this.isTrustedPortalTabUrl(syncSourceOrigin)) {
+              continue;
+            }
+            if (
+              hostSession.GraphQLUrl &&
+              !this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+            ) {
+              continue;
+            }
+            if (!hostSession.IdToken || this.isJwtExpired(hostSession.IdToken)) {
+              continue;
+            }
+            const resolvedOrigin = syncSourceOrigin || this.ExplorerOrigin;
+            const resolvedGraphQLUrl =
+              hostSession.GraphQLUrl &&
+              this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+                ? hostSession.GraphQLUrl
+                : this.ConnectedServerUrl;
+            this.ExplorerTabId = tab.id;
+            if (resolvedOrigin && this.isTrustedPortalTabUrl(resolvedOrigin)) {
+              this.ExplorerOrigin = resolvedOrigin;
+            }
+            this.ConnectedServerUrl = resolvedGraphQLUrl;
+            if (hostSession.ConversationID) {
+              this.setActiveConversationSelection(hostSession.ConversationID);
+            }
+            const claims = this.decodeJwtClaims(hostSession.IdToken);
+            await this.applyAuthenticatedSession(
+              {
+                Provider: this.PortalDisplayName,
+                IdToken: hostSession.IdToken,
+                UserName:
+                  hostSession.UserName ||
+                  claims.name ||
+                  claims.preferred_username ||
+                  claims.nickname ||
+                  'Signed-In User',
+                Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
+                GraphQLUrl: resolvedGraphQLUrl,
+                ExplorerOrigin: resolvedOrigin,
+                ActiveConversationId: hostSession.ConversationID ?? undefined,
+              },
+              { expectedHydrationSeq: hydrationSeq }
+            );
+            if (hydrationSeq !== this.sessionHydrationSeq) {
+              return false;
+            }
+            if (!silent) {
+              this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
+            }
+            return true;
+          }
+        }
+
+        if (!silent && fallbackExplorerTabId) {
+          await chromeApi.tabs.update(fallbackExplorerTabId, { active: true });
+          this.showToast(`Focused ${this.PortalDisplayName} — finish signing in there to connect.`);
+          return false;
+        }
+      } catch {
+        // Ignore tab enumeration errors
+      }
+    }
+
+    if (!silent) {
+      const candidateUrls = [
+        this.BrandProfile.DefaultPortalUrl,
+        'http://localhost:4215',
+        'http://localhost:4201',
+        'http://localhost:4203',
+      ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+      let targetUrl = this.ExplorerOrigin || this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
+      for (const candidate of candidateUrls) {
+        try {
+          const resp = await fetch(candidate, { method: 'HEAD' });
+          if (resp.ok) {
+            targetUrl = candidate;
+            this.ExplorerOrigin = candidate;
+            break;
+          }
+        } catch {
+          // Try next port
+        }
+      }
+      if (chromeApi?.tabs) {
+        await chromeApi.tabs.create({ url: targetUrl });
+      }
+      this.showToast(`Opening ${this.PortalDisplayName} (${targetUrl}) — sign in there to connect.`);
+    }
+    return false;
+  }
+
+  private async refreshTokenFromExplorerTab(expectedHydrationSeq?: number): Promise<string> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return '';
+    }
+    if (this.ExplorerTabId) {
+      const refreshed = await this.extractHostSessionFromTab(this.ExplorerTabId, this.ExplorerOrigin);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return '';
+      }
+      if (refreshed?.IdToken) {
+        this.ApiTokenInput = refreshed.IdToken;
+        return refreshed.IdToken;
+      }
+    }
+    return hydrationSeq === this.sessionHydrationSeq ? this.ApiTokenInput : '';
+  }
+
+  private resetProviderConnectionState(): void {
+    this.IsProviderReady = false;
+    this.GraphQLProvider = null;
+    this.Provider = null;
+    this.CurrentUser = null;
+  }
+
+  private async applyAuthenticatedSession(
+    session: PersistedAuthSession,
+    options?: { expectedHydrationSeq?: number }
+  ): Promise<void> {
+    const hydrationSeq = options?.expectedHydrationSeq ?? ++this.sessionHydrationSeq;
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
+    const requestedServer = session.GraphQLUrl || this.ConnectedServerUrl;
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      requestedServer,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    if (!serverPolicy.ServerUrlAllowed && !serverPolicy.EffectiveServerUrl) {
+      this.clearLocalSessionState({ skipRescan: true });
+      this.showToast('Sign-in blocked: server URL is not permitted by enterprise MDM policy.');
+      return;
+    }
+    if (typeof ConversationEngine.Instance?.ClearCache === 'function') {
+      ConversationEngine.Instance.ClearCache();
+    }
+    this.IsSignedIn = true;
+    this.resetProviderConnectionState();
+    this.ProviderConnectionError = null;
+    this.ApiTokenInput = session.IdToken;
+    this.AuthProviderLabel = session.Provider || this.PortalDisplayName;
+    this.SignedInUserDisplay = session.UserName || session.Email || 'Authenticated User';
+    this.SignedInUserEmail = session.Email || '';
+    if (serverPolicy.EffectiveServerUrl) {
+      this.ConnectedServerUrl = serverPolicy.EffectiveServerUrl;
+    }
+    if (session.ExplorerOrigin && this.isTrustedPortalTabUrl(session.ExplorerOrigin)) {
+      this.ExplorerOrigin = session.ExplorerOrigin;
+    }
+    if (session.ActiveConversationId) {
+      this.setActiveConversationSelection(session.ActiveConversationId, { forceInvalidate: true });
+    } else {
+      this.invalidateConversationDisplayState();
+    }
+    this.AuthDrawerOpen = false;
+    this.SettingsDrawerOpen = false;
+
+    const sanitizedSessionToPersist: PersistedAuthSession = {
+      ...session,
+      GraphQLUrl: serverPolicy.EffectiveServerUrl || this.ConnectedServerUrl,
+      ExplorerOrigin: this.ExplorerOrigin,
+    };
+    const chromeApi = this.getChromeApi();
+    if (this.RunPrivacyMode === 'EphemeralPayload' && chromeApi?.storage?.session) {
+      chromeApi.storage.session.set({ mj_ext_auth_session: sanitizedSessionToPersist });
+    } else {
+      chromeApi?.storage?.local?.set({ mj_ext_auth_session: sanitizedSessionToPersist });
+    }
+
+    this.IsConnectingProvider = true;
+    this.cdr.markForCheck();
+
+    try {
+      await this.connectMjGraphQLProvider(session.IdToken, this.ConnectedServerUrl, hydrationSeq);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+
+      if (this.CurrentUser) {
+        this.SignedInUserDisplay = this.CurrentUser.Name || this.SignedInUserDisplay;
+        this.SignedInUserEmail = this.CurrentUser.Email || this.SignedInUserEmail;
+      }
+
+      this.IsConnectingProvider = false;
+      await this.loadInstalledOpenAppMetadata(hydrationSeq);
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+      if (!this.IsProviderReady && this.ActiveConversationId) {
+        const convIdToLoad = this.ActiveConversationId;
+        const convSeqToLoad = this.conversationLoadSeq;
+        const expectedKey = this.buildConversationLoadKey(hydrationSeq, convSeqToLoad, convIdToLoad);
+        const alreadyLoadingSame = this.isSameConversationLoadInFlight(
+          hydrationSeq,
+          convSeqToLoad,
+          convIdToLoad
+        );
+        if (!alreadyLoadingSame && this.loadedConversationKey !== expectedKey) {
+          await this.loadLightweightConversationMessages(convIdToLoad, hydrationSeq, convSeqToLoad);
+        }
+        if (hydrationSeq !== this.sessionHydrationSeq) {
+          return;
+        }
+      }
+      await this.ScanActiveTab();
+      if (hydrationSeq !== this.sessionHydrationSeq) {
+        return;
+      }
+      this.cdr.markForCheck();
+    } finally {
+      if (hydrationSeq === this.sessionHydrationSeq) {
+        this.IsConnectingProvider = false;
+      }
+    }
+  }
+
+  /**
+   * Connects `@memberjunction/graphql-dataprovider` directly to `MJAPI` so
+   * `<mj-conversation-chat-area>` runs natively inside the Side Panel.
+   * Gracefully falls back to lightweight `RunViews` mode if connected to a test mock
+   * that does not implement full `GetAllMetadata`.
+   */
+  private async connectMjGraphQLProvider(
+    idToken: string,
+    preferredUrl: string,
+    expectedHydrationSeq?: number
+  ): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const isStale = (): boolean => hydrationSeq !== this.sessionHydrationSeq;
+
+    const resolvedUrl = await this.probeLiveGraphQLEndpoint(idToken, preferredUrl);
+    if (isStale()) {
+      return;
+    }
+    this.ConnectedServerUrl = resolvedUrl;
+    const wsUrl = resolvedUrl.replace(/^http:/i, 'ws:').replace(/^https:/i, 'wss:');
+
+    try {
+      if (isStale()) {
+        return;
+      }
+      const config = new GraphQLProviderConfigData(
+        idToken,
+        resolvedUrl,
+        wsUrl,
+        async () => this.refreshTokenFromExplorerTab(hydrationSeq)
+      );
+      const provider = await SetupGraphQLClient(config);
+      if (isStale()) {
+        if (this.Provider && this.Provider !== provider) {
+          SetProvider(this.Provider);
+        }
+        return;
+      }
+      this.GraphQLProvider = provider;
+      this.Provider = provider;
+      if (provider.sessionId) {
+        this.agentClient.StartSession(provider.sessionId);
+      }
+
+      const md = this.ProviderToUse;
+      this.CurrentUser = md.CurrentUser;
+      this.EnvironmentId = MJEnvironmentEntityExtended.DefaultEnvironmentID;
+
+      const contextUser = this.CurrentUser ?? undefined;
+      await Promise.allSettled([
+        AIEngineBase.Instance.Config(false, contextUser, md),
+        ArtifactMetadataEngine.Instance.Config(false, contextUser, md),
+        UserInfoEngine.Instance.Config(true, contextUser, md),
+        ConversationEngine.Instance.Config(true, contextUser, md),
+      ]);
+      if (isStale()) {
+        return;
+      }
+      if (this.CurrentUser && typeof ConversationEngine.Instance.LoadConversations === 'function') {
+        try {
+          await ConversationEngine.Instance.LoadConversations(
+            this.EnvironmentId,
+            this.CurrentUser,
+            true
+          );
+        } catch {
+          // Graceful fallback when connected to a minimal mock provider without full RunView
+        }
+        if (isStale()) {
+          return;
+        }
+      }
+      DomainPolicyPreferencesStore.Instance.ReconcileFromEngine(this.ProviderToUse, this.CurrentUser);
+      this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
+
+      if (this.ActiveConversationId) {
+        const targetConvId = this.ActiveConversationId;
+        const convSeq = this.conversationLoadSeq;
+        const existing = ConversationEngine.Instance.Conversations.find((c) =>
+          UUIDsEqual(c.ID, targetConvId)
+        );
+        if (
+          existing &&
+          convSeq === this.conversationLoadSeq &&
+          UUIDsEqual(this.ActiveConversationId, targetConvId)
+        ) {
+          this.ActiveConversation = existing;
+          this.ActiveConversationName = existing.Name;
+          this.IsNewConversation = false;
+          this.loadedConversationKey = this.buildConversationLoadKey(
+            hydrationSeq,
+            convSeq,
+            targetConvId
+          );
+        }
+      }
+
+      this.IsProviderReady = Boolean(this.CurrentUser);
+      this.ProviderConnectionError = null;
+    } catch (err) {
+      if (isStale()) {
+        return;
+      }
+      // Lightweight RunViews-only mode (e.g. synthetic test route without GetAllMetadata) or expired token
+      this.IsProviderReady = false;
+      this.ProviderConnectionError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  private async probeLiveGraphQLEndpoint(idToken: string, preferredUrl: string): Promise<string> {
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      preferredUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const rawCandidates = [
+      serverPolicy.EffectiveServerUrl || '',
+      preferredUrl,
+      ...(mdmEnforcingServerUrl
+        ? (this.ManagedPolicy?.AllowedServerUrls ?? [])
+        : [
+            'http://localhost:4115/',
+            'http://localhost:4115/graphql',
+            'http://localhost:4000/graphql',
+            'http://localhost:4000/',
+            'http://localhost:4103/',
+          ]),
+    ];
+    const candidates = rawCandidates
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+      .filter((candidate) => this.isServerUrlAllowedByMdm(candidate));
+
+    const authHeader = idToken.startsWith('Bearer ') ? idToken : `Bearer ${idToken}`;
+    let firstReachableEndpoint: string | null = null;
+
+    for (const endpoint of candidates) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authHeader,
+          },
+          body: JSON.stringify({ query: 'query { __typename }' }),
+        });
+        if (resp.ok) {
+          if (!firstReachableEndpoint) {
+            firstReachableEndpoint = endpoint;
+          }
+          const payload = (await resp.json()) as {
+            data?: { __typename?: string };
+            errors?: Array<{ message?: string }>;
+          };
+          if (payload?.data && (!payload.errors || payload.errors.length === 0)) {
+            return endpoint;
+          }
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+    return (
+      firstReachableEndpoint ||
+      serverPolicy.EffectiveServerUrl ||
+      (this.isServerUrlAllowedByMdm(preferredUrl) ? preferredUrl : '') ||
+      'http://localhost:4115/'
+    );
+  }
+
+  private async executeRawGraphQL<TData>(
+    query: string,
+    variables: Record<string, object | string | number | boolean | null>,
+    expectedHydrationSeq?: number
+  ): Promise<TData | null> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const mdmEnforcingServerUrl = Boolean(
+      this.ManagedPolicy?.LockedServerUrl?.trim() ||
+        (this.ManagedPolicy?.AllowedServerUrls && this.ManagedPolicy.AllowedServerUrls.length > 0)
+    );
+    const rawCandidates = [
+      serverPolicy.EffectiveServerUrl || '',
+      this.ConnectedServerUrl,
+      ...(mdmEnforcingServerUrl
+        ? (this.ManagedPolicy?.AllowedServerUrls ?? [])
+        : ['http://localhost:4115/', 'http://localhost:4000/graphql', 'http://localhost:4000/']),
+    ];
+    const candidates = rawCandidates
+      .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+      .filter((candidate) => this.isServerUrlAllowedByMdm(candidate));
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.ApiTokenInput) {
+      headers['Authorization'] = this.ApiTokenInput.startsWith('Bearer ')
+        ? this.ApiTokenInput
+        : `Bearer ${this.ApiTokenInput}`;
+    }
+
+    for (const endpoint of candidates) {
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ query, variables }),
+        });
+        if (resp.ok) {
+          const payload = (await resp.json()) as { data?: TData; errors?: object[] };
+          if (payload?.data && !payload.errors) {
+            if (hydrationSeq === this.sessionHydrationSeq) {
+              this.ConnectedServerUrl = endpoint;
+            }
+            return payload.data;
+          }
+        }
+      } catch {
+        // Try next candidate
+      }
+    }
+    return null;
+  }
+
+  private async runViewsViaGraphQL(
+    inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }>,
+    expectedHydrationSeq?: number
+  ): Promise<GraphQLRunViewBatchItem[] | null> {
+    const query = `
+      query RunViewsQuery($input: [RunViewGenericInput!]!) {
+        RunViews(input: $input) {
+          Results {
+            PrimaryKey { FieldName Value }
+            EntityID
+            Data
+          }
+          RowCount
+          TotalRowCount
+          Success
+          ErrorMessage
+        }
+      }
+    `;
+    const formatted = inputs.map((v) => ({
+      EntityName: v.EntityName,
+      ExtraFilter: v.ExtraFilter || '',
+      OrderBy: v.OrderBy || '',
+      UserSearchString: '',
+      IgnoreMaxRows: false,
+      MaxRows: v.MaxRows || 10,
+      ForceAuditLog: false,
+      ResultType: 'simple',
+    }));
+
+    interface RawRunViewsResponse {
+      RunViews?: Array<{
+        Success?: boolean;
+        TotalRowCount?: number;
+        ErrorMessage?: string;
+        Results?: Array<
+          | { Data?: string | Record<string, string | number | boolean | null | undefined> }
+          | Record<string, string | number | boolean | null | undefined>
+        >;
+      }>;
+    }
+
+    const data = await this.executeRawGraphQL<RawRunViewsResponse>(
+      query,
+      { input: formatted },
+      expectedHydrationSeq
+    );
+    if (!data || !Array.isArray(data.RunViews)) {
+      return null;
+    }
+
+    return data.RunViews.map((rv) => ({
+      Success: Boolean(rv?.Success),
+      TotalRowCount: rv?.TotalRowCount ?? 0,
+      ErrorMessage: rv?.ErrorMessage,
+      Results: Array.isArray(rv?.Results)
+        ? rv.Results.map((row) => {
+            if (row && typeof row === 'object' && 'Data' in row && row.Data !== undefined) {
+              if (typeof row.Data === 'string') {
+                try {
+                  return JSON.parse(row.Data) as Record<string, string | number | boolean | null | undefined>;
+                } catch {
+                  return {};
+                }
+              }
+              if (row.Data && typeof row.Data === 'object') {
+                return row.Data;
+              }
+            }
+            return row as Record<string, string | number | boolean | null | undefined>;
+          })
+        : [],
+    }));
+  }
+
+  private async loadInstalledOpenAppMetadata(expectedHydrationSeq?: number): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    if (!this.IsSignedIn || hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
+    const res = await this.runViewsViaGraphQL(
+      [{ EntityName: 'MJ: Applications', ExtraFilter: '', MaxRows: 50 }],
+      hydrationSeq
+    );
+    if (!res || !res[0]?.Success || hydrationSeq !== this.sessionHydrationSeq) {
+      return;
+    }
+
+    const rules: DynamicContextRuleEntry[] = [];
+    const facets: DynamicEntityFacetEntry[] = [];
+    const promptInstructions: string[] = [];
+    const playbooks: DynamicPlaybookEntry[] = [];
+    const names: string[] = [];
+
+    for (const app of res[0].Results) {
+      const appName = String(app['Name'] ?? '');
+      if (appName) {
+        names.push(appName);
+      }
+      const rawSettings = app['AgentSettings'];
+      if (!rawSettings) {
+        continue;
+      }
+      const serialized = typeof rawSettings === 'string' ? rawSettings : JSON.stringify(rawSettings);
+      const parsed = ParseAgentSettings(serialized);
+      const ext = parsed?.BrowserExtension;
+      if (!ext) {
+        continue;
+      }
+      if (typeof ext.AgentPromptInstructions === 'string' && ext.AgentPromptInstructions.trim().length > 0) {
+        promptInstructions.push(`[${appName || `${this.PlatformDisplayName} App`}]: ${ext.AgentPromptInstructions.trim()}`);
+      }
+      const rawRules = ext.ContextRules as Array<DynamicContextRuleEntry & { Key?: string; Name?: string }> | null | undefined;
+      if (Array.isArray(rawRules)) {
+        for (const r of rawRules) {
+          rules.push({
+            ...r,
+            RuleName: r.RuleName || r.Key || r.Name,
+            EntityName: r.EntityName || r.EntityResolution?.EntityName,
+          });
+        }
+      }
+      const rawFacets = ext.EntityFacets as DynamicEntityFacetEntry[] | null | undefined;
+      if (Array.isArray(rawFacets)) {
+        for (const f of rawFacets) {
+          facets.push({
+            ...f,
+            SourceApp: appName || `${this.PlatformDisplayName} App`,
+          });
+        }
+      }
+      if (Array.isArray(ext.Playbooks)) {
+        for (const pb of ext.Playbooks) {
+          if (pb && pb.Id && pb.Name && Array.isArray(pb.Steps) && pb.Steps.length > 0) {
+            playbooks.push({
+              Id: pb.Id,
+              Name: pb.Name,
+              Description: pb.Description || '',
+              StartUrl: pb.StartUrl,
+              UrlPatterns: pb.UrlPatterns,
+              PreferredBackend: pb.PreferredBackend,
+              Steps: pb.Steps,
+              SourceApp: appName || `${this.PlatformDisplayName} App`,
+            });
+          }
+        }
+      }
+    }
+
+    this.installedAppNames = names;
+    this.dynamicContextRules = rules;
+    this.dynamicEntityFacets = facets;
+    this.dynamicAgentPromptInstructions = promptInstructions;
+    this.allConfiguredPlaybooks = playbooks;
+    this.rebuildAgentAppContext();
+  }
+
+  private async loadLightweightConversationMessages(
+    conversationId: string,
+    expectedHydrationSeq?: number,
+    expectedConversationSeq?: number
+  ): Promise<void> {
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const conversationSeq = expectedConversationSeq ?? this.conversationLoadSeq;
+    const isStale = (): boolean =>
+      hydrationSeq !== this.sessionHydrationSeq ||
+      conversationSeq !== this.conversationLoadSeq ||
+      !this.ActiveConversationId ||
+      !UUIDsEqual(this.ActiveConversationId, conversationId);
+
+    if (isStale()) {
+      return;
+    }
+
+    this.inFlightConversationLoad = {
+      AuthSeq: hydrationSeq,
+      ConversationID: conversationId,
+      Seq: conversationSeq,
+    };
+    const safeId = EscapeSQLString(conversationId);
+    try {
+      const res = await this.runViewsViaGraphQL(
+        [
+          { EntityName: 'MJ: Conversations', ExtraFilter: `ID = '${safeId}'`, MaxRows: 1 },
+          {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: `ConversationID = '${safeId}'`,
+            OrderBy: '__mj_CreatedAt ASC',
+            MaxRows: 20,
+          },
+        ],
+        hydrationSeq
+      );
+      if (!res || !res[0]?.Success || !res[1]?.Success || isStale()) {
+        return;
+      }
+      const convRow = res[0].Results?.[0];
+      if (!convRow) {
+        return;
+      }
+      const rawConvRowId = convRow['ID'];
+      const convRowId = typeof rawConvRowId === 'string' ? rawConvRowId.trim() : '';
+      if (!convRowId || !UUIDsEqual(convRowId, conversationId)) {
+        return;
+      }
+      this.ActiveConversationName = typeof convRow['Name'] === 'string' ? convRow['Name'] : null;
+      const details = res[1].Results ?? [];
+      this.SyncedLightweightMessages = details.map((d, idx) => ({
+        ID: String(d['ID'] ?? `msg-${idx}`),
+        Role: String(d['Role'] ?? 'AI'),
+        Message: String(d['Message'] ?? ''),
+      }));
+      this.loadedConversationKey = this.buildConversationLoadKey(
+        hydrationSeq,
+        conversationSeq,
+        conversationId
+      );
+    } finally {
+      this.clearInFlightConversationLoadIfMatch(hydrationSeq, conversationSeq, conversationId);
+    }
+  }
+
+  private escapeSqlLikeLiteral(value: string): string {
+    return EscapeSQLString(value)
+      .replace(/\\/g, '\\\\')
+      .replace(/%/g, '\\%')
+      .replace(/_/g, '\\_')
+      .replace(/\[/g, '\\[');
+  }
+
+  private extractLivePageSignals(snap: BrowserPageStateSnapshot): LivePageContextDossier {
+    const url = snap.Url || '';
+    const host = snap.Hostname || '';
+    const signals = snap.CapturedSignals || {};
+    const og = snap.OpenGraph || {};
+    const meta = snap.MetaTags || {};
+
+    const isLinkedInProfile = host.includes('linkedin.com') && url.includes('/in/');
+    const isLinkedInCompany = host.includes('linkedin.com') && url.includes('/company/');
+
+    if (isLinkedInProfile) {
+      let rawTitle = (snap.Title || '').split('|')[0].trim();
+      if (rawTitle.startsWith('(') && rawTitle.indexOf(')') > 0) {
+        rawTitle = rawTitle.slice(rawTitle.indexOf(')') + 1).trim();
+      }
+      const parts = rawTitle.split(' - ');
+      const fullName = signals['PrimaryHeading'] || parts[0] || 'LinkedIn Profile';
+      const headline = signals['Headline'] || parts.slice(1).join(' - ') || meta['description'] || '';
+      const location = signals['Location'] || '';
+      const handleMatch = url.split('/in/')[1] ? url.split('/in/')[1].split('/')[0].split('?')[0] : 'profile';
+      const safeName = this.escapeSqlLikeLiteral(fullName);
+      const safeHandle = this.escapeSqlLikeLiteral(handleMatch);
+
+      const fields: Record<string, string> = {
+        FullName: fullName,
+        LinkedInURL: `https://www.linkedin.com/in/${handleMatch}`,
+        SourceDomain: 'linkedin.com',
+      };
+      if (headline) {
+        fields['Title'] = headline;
+      }
+      if (location) {
+        fields['Location'] = location;
+      }
+
+      return {
+        EntityType: 'Person Candidate',
+        RuleName: 'common.person.linkedin',
+        TargetEntityName: 'People',
+        LookupFilter: `LinkedInURL LIKE '%${safeHandle}%' ESCAPE '\\' OR Name LIKE '%${safeName}%' ESCAPE '\\'`,
+        SearchQuery: `${fullName} ${handleMatch}`,
+        DisplayName: fullName,
+        Subtitle: headline || `linkedin.com/in/${handleMatch}`,
+        BadgeText: `LinkedIn /in/${handleMatch}`,
+        MatchedInMJ: false,
+        MatchedRecordID: null,
+        MatchedEntityName: null,
+        Fields: fields,
+        FieldEntries: Object.entries(fields).map(([Key, Value]) => ({ Key, Value })),
+        Facets: [],
+      };
+    }
+
+    const orgName =
+      (isLinkedInCompany ? signals['PrimaryHeading'] : '') ||
+      og['site_name'] ||
+      og['og:site_name'] ||
+      (snap.Title ? snap.Title.split(' - ')[0].split('|')[0].trim() : '') ||
+      signals['HostnameRoot'] ||
+      host ||
+      'Active Web Page';
+
+    const description =
+      og['description'] ||
+      meta['description'] ||
+      signals['Headline'] ||
+      (snap.VisibleTextExcerpt ? snap.VisibleTextExcerpt.slice(0, 160) : '');
+
+    const cleanDomainRaw = (signals['HostnameRoot'] || host || '').replace(/^www\./, '');
+    const cleanDomain = this.escapeSqlLikeLiteral(cleanDomainRaw);
+    const safeOrg = this.escapeSqlLikeLiteral(orgName);
+
+    const fields: Record<string, string> = {
+      Name: orgName,
+      Website: url,
+      Domain: signals['HostnameRoot'] || host,
+    };
+    if (description) {
+      fields['Description'] = description.slice(0, 200);
+    }
+
+    return {
+      EntityType: 'Web Domain',
+      RuleName: 'common.organization.by-domain',
+      TargetEntityName: 'Organizations',
+      LookupFilter: cleanDomain
+        ? `Website LIKE '%${cleanDomain}%' ESCAPE '\\' OR Name LIKE '%${safeOrg}%' ESCAPE '\\'`
+        : `Name LIKE '%${safeOrg}%' ESCAPE '\\'`,
+      SearchQuery: `${orgName} ${cleanDomainRaw}`,
+      DisplayName: orgName,
+      Subtitle: signals['HostnameRoot'] || host,
+      BadgeText: signals['HostnameRoot'] || 'Web Domain',
+      MatchedInMJ: false,
+      MatchedRecordID: null,
+      MatchedEntityName: null,
+      Fields: fields,
+      FieldEntries: Object.entries(fields).map(([Key, Value]) => ({ Key, Value })),
+      Facets: [],
+    };
+  }
+
+  private async resolveLiveMjBraiding(
+    dossier: LivePageContextDossier,
+    expectedScanSeq?: number,
+    expectedHydrationSeq?: number
+  ): Promise<LivePageContextDossier> {
+    const scanSeq = expectedScanSeq ?? this.activeScanSeq;
+    const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
+    const startSignOutEpoch = this.signOutEpoch;
+    const startConvLoadSeq = this.conversationLoadSeq;
+    const isBraidingStale = (): boolean =>
+      scanSeq !== this.activeScanSeq ||
+      hydrationSeq !== this.sessionHydrationSeq ||
+      startSignOutEpoch !== this.signOutEpoch ||
+      !this.IsSignedIn;
+
+    if (isBraidingStale()) {
+      return dossier;
+    }
+    if (this.installedAppNames.length === 0) {
+      await this.loadInstalledOpenAppMetadata(hydrationSeq);
+      if (isBraidingStale()) {
+        return dossier;
+      }
+    }
+
+    const matchingRule = this.dynamicContextRules.find((r) => {
+      const ruleEntity = r.EntityName || r.EntityResolution?.EntityName || '';
+      return (
+        r.RuleName === dossier.RuleName ||
+        ruleEntity.toLowerCase().includes(dossier.TargetEntityName.toLowerCase())
+      );
+    });
+    const candidateRuleEntity = matchingRule?.EntityName || matchingRule?.EntityResolution?.EntityName || '';
+    const anchorEntity =
+      (candidateRuleEntity && !candidateRuleEntity.startsWith('MJ:') ? candidateRuleEntity : '') ||
+      dossier.TargetEntityName ||
+      'Organizations';
+
+    const stage1Inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }> = [
+      {
+        EntityName: anchorEntity,
+        ExtraFilter: dossier.LookupFilter,
+        MaxRows: 5,
+      },
+    ];
+    if (!this.IsProviderReady) {
+      stage1Inputs.push({
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: '',
+        OrderBy: '__mj_UpdatedAt DESC',
+        MaxRows: 5,
+      });
+    }
+
+    const stage1Res = await this.runViewsViaGraphQL(stage1Inputs, hydrationSeq);
+    if (!stage1Res || isBraidingStale()) {
+      return dossier;
+    }
+
+    const anchorRes = stage1Res[0];
+    const convsRes = stage1Res[1];
+
+    if (
+      !this.IsProviderReady &&
+      convsRes?.Success &&
+      convsRes.Results.length > 0 &&
+      !this.ActiveConversationId &&
+      startConvLoadSeq === this.conversationLoadSeq &&
+      !isBraidingStale()
+    ) {
+      const latestConv = convsRes.Results[0];
+      if (latestConv['ID']) {
+        const nextConvId = String(latestConv['ID']);
+        this.setActiveConversationSelection(nextConvId);
+        const convSeq = this.conversationLoadSeq;
+        this.ActiveConversationName = String(latestConv['Name'] ?? 'Active Conversation');
+        await this.loadLightweightConversationMessages(nextConvId, hydrationSeq, convSeq);
+        if (isBraidingStale()) {
+          return dossier;
+        }
+      }
+    }
+
+    if (anchorRes?.Success && anchorRes.Results.length > 0) {
+      const matched = anchorRes.Results[0];
+      const matchedId = String(matched['ID'] ?? '');
+      dossier.MatchedInMJ = true;
+      dossier.MatchedRecordID = matchedId || null;
+      dossier.MatchedEntityName = anchorEntity;
+      const recordName = matched['Name'] || matched['FullName'];
+      if (recordName) {
+        dossier.DisplayName = String(recordName);
+      }
+      dossier.EntityType = anchorEntity;
+
+      const matchingFacets = this.dynamicEntityFacets.filter((f) => {
+        const parent = f.AnchorEntityName || f.ParentEntityName || '';
+        return parent === anchorEntity || parent === dossier.TargetEntityName;
+      });
+
+      if (matchingFacets.length > 0 && matchedId) {
+        const safeId = EscapeSQLString(matchedId);
+        const stage2Inputs = matchingFacets.map((f) => {
+          const rawTemplate = f.Query?.FilterTemplate || f.ForeignKeyFilterTemplate || '';
+          const filter = rawTemplate
+            ? rawTemplate.replace(/\{\{?AnchorRecordID\}?\}/g, () => safeId)
+            : f.ForeignKeyField
+              ? `${f.ForeignKeyField} = '${safeId}'`
+              : '';
+          return {
+            EntityName: f.Query?.EntityName || f.FacetEntityName || f.RelatedEntityName || 'People',
+            ExtraFilter: filter,
+            OrderBy: f.Query?.OrderBy || f.OrderBy || '',
+            MaxRows: f.Query?.MaxRows || f.MaxRecords || 5,
+          };
+        });
+
+        const stage2Res = await this.runViewsViaGraphQL(stage2Inputs, hydrationSeq);
+        if (stage2Res && !isBraidingStale()) {
+          const facetGroups: LiveBraidedFacetGroup[] = [];
+          stage2Res.forEach((rv, idx) => {
+            const spec = matchingFacets[idx];
+            if (rv?.Success && rv.Results.length > 0) {
+              const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
+              facetGroups.push({
+                App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
+                Header: spec.HeaderLabel || spec.Title || facetEntity,
+                Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
+                Items: rv.Results.map((row) => ({
+                  RecordID: String(row['ID'] ?? ''),
+                  EntityName: facetEntity,
+                  Title: String(
+                    (spec.TitleField ? row[spec.TitleField] : undefined) ??
+                      row['Name'] ??
+                      row['FullName'] ??
+                      row['Title'] ??
+                      row['ID'] ??
+                      'Record'
+                  ),
+                  Subtitle: String(
+                    (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??
+                      row['Status'] ??
+                      row['Title'] ??
+                      facetEntity
+                  ),
+                  Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? `${this.PlatformDisplayName} Live`),
+                })),
+              });
+            }
+          });
+          dossier.Facets = facetGroups;
+        }
+      }
+    }
+
+    return dossier;
+  }
+
+  private matchesOAuthRedirectTarget(rawUrl: string, expectedRedirectUri: string): boolean {
+    try {
+      const actual = new URL(rawUrl);
+      const expected = new URL(expectedRedirectUri);
+      const normalizePath = (p: string): string => p.replace(/\/+$/, '') || '/';
+      return (
+        actual.origin.toLowerCase() === expected.origin.toLowerCase() &&
+        normalizePath(actual.pathname) === normalizePath(expected.pathname)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleOAuthRedirectUrl(rawUrl: string, sourceWindowId: number | null = null): Promise<void> {
+    if (!this.pendingOAuthFlow || !this.matchesOAuthRedirectTarget(rawUrl, this.pendingOAuthFlow.redirectUri)) {
+      return;
+    }
+    if (
+      this.pendingOAuthFlow.windowId !== null &&
+      sourceWindowId !== null &&
+      sourceWindowId !== this.pendingOAuthFlow.windowId
+    ) {
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return;
+    }
+
+    const queryParams = new URLSearchParams(parsed.search);
+    const hashParams = new URLSearchParams(parsed.hash.startsWith('#') ? parsed.hash.slice(1) : parsed.hash);
+    const code = queryParams.get('code') || hashParams.get('code');
+    const oauthErr = queryParams.get('error') || hashParams.get('error');
+    const returnedState = queryParams.get('state') || hashParams.get('state');
+
+    if (!code && !oauthErr) {
+      return;
+    }
+
+    const flow = this.pendingOAuthFlow;
+    if (!returnedState || returnedState !== flow.state) {
+      this.showToast('OAuth Sign-In rejected: state parameter mismatch.');
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const startSignOutEpoch = this.signOutEpoch;
+    if (flow.signOutEpoch !== startSignOutEpoch) {
+      this.pendingOAuthFlow = null;
+      return;
+    }
+
+    this.pendingOAuthFlow = null;
+
+    const chromeApi = this.getChromeApi();
+    if (flow.windowId && chromeApi?.windows?.remove) {
+      void chromeApi.windows.remove(flow.windowId).catch(() => {});
+    }
+
+    if (oauthErr) {
+      this.showToast(`OAuth Sign-In error: ${oauthErr}`);
+      return;
+    }
+
+    if (code) {
+      try {
+        const body = new URLSearchParams({
+          client_id: flow.clientId,
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: flow.redirectUri,
+          code_verifier: flow.codeVerifier,
+        });
+        const resp = await fetch(flow.tokenEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        if (startSignOutEpoch !== this.signOutEpoch) {
+          return;
+        }
+        const tokenData = (await resp.json()) as {
+          id_token?: string;
+          access_token?: string;
+          error?: string;
+          error_description?: string;
+        };
+        if (startSignOutEpoch !== this.signOutEpoch) {
+          return;
+        }
+        const jwt = tokenData.id_token || tokenData.access_token;
+        if (jwt) {
+          this.manualAuthSessionSeq += 1;
+          const claims = this.decodeJwtClaims(jwt);
+          await this.applyAuthenticatedSession({
+            Provider: flow.provider,
+            IdToken: jwt,
+            AccessToken: tokenData.access_token,
+            UserName: claims.name || claims.preferred_username || 'Signed-In User',
+            Email: claims.email || '',
+          });
+          if (startSignOutEpoch === this.signOutEpoch) {
+            this.showToast(`Signed in via ${flow.provider.toUpperCase()}!`);
+          }
+        } else {
+          this.showToast(`Token exchange error: ${tokenData.error_description || tokenData.error || 'No token'}`);
+        }
+      } catch (err) {
+        if (startSignOutEpoch !== this.signOutEpoch) {
+          return;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        this.showToast(`PKCE token exchange failed: ${msg}`);
+      }
+    }
+  }
+
+  private async captureCurrentWindowId(): Promise<void> {
+    if (this.activeWindowId !== null) {
+      return;
+    }
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi) {
+      return;
+    }
+    if (typeof chromeApi.windows?.getCurrent === 'function') {
+      try {
+        const currentWin = await chromeApi.windows.getCurrent();
+        if (typeof currentWin?.id === 'number' && this.activeWindowId === null) {
+          this.activeWindowId = currentWin.id;
+          return;
+        }
+      } catch {
+        // Fall through to tabs.query
+      }
+    }
+    if (typeof chromeApi.tabs?.query === 'function') {
+      try {
+        const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+        if (typeof tabs[0]?.windowId === 'number' && this.activeWindowId === null) {
+          this.activeWindowId = tabs[0].windowId;
+        }
+      } catch {
+        // Ignore window lookup errors
+      }
+    }
+  }
+
+  /**
+   * Resolves the active HTTP(S) web tab strictly within the current browser window.
+   * Keeps preference persistence isolated from background-tab fallbacks so switching to a
+   * non-web internal page (e.g. `chrome://newtab/`) never mutates a background domain's policy.
+   */
+  private async resolveCurrentWindowActiveWebTabTarget(): Promise<{
+    TabId: number;
+    TabUrl: string;
+  } | null> {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.tabs) {
+      return null;
+    }
+
+    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    if (typeof tabs[0]?.windowId === 'number' && this.activeWindowId === null) {
+      this.activeWindowId = tabs[0].windowId;
+    }
+    const targetTab = tabs.find(
+      (t) =>
+        typeof t.id === 'number' &&
+        typeof t.url === 'string' &&
+        (t.url.startsWith('http://') || t.url.startsWith('https://')) &&
+        Boolean(this.extractHostnameSafe(t.url))
+    );
+    if (!targetTab?.id || !targetTab.url) {
+      if (this.activeWindowId === null) {
+        await this.captureCurrentWindowId();
+      }
+      return null;
+    }
+    if (typeof targetTab.windowId === 'number') {
+      this.activeWindowId = targetTab.windowId;
+    }
+    return { TabId: targetTab.id, TabUrl: targetTab.url };
+  }
+
+  private notifyActiveTabNavigation(tabId: number | null, normalizedUrl: string | null): void {
+    for (const observer of this.activeTabNavObservers) {
+      observer({ TabId: tabId, Url: normalizedUrl });
+    }
+  }
+
+  private isDispatchGuardBlocked(
+    tabId: number | null,
+    executionGuard?: BrowserExecutionGuard,
+    targetUrl?: string | null
+  ): boolean {
+    if (!executionGuard) {
+      return false;
+    }
+    if (executionGuard.IsCancelled?.()) {
+      return true;
+    }
+    if (
+      executionGuard.ExpectedTabId !== undefined &&
+      ((tabId !== null && tabId !== executionGuard.ExpectedTabId) ||
+        (this.ActiveTabId !== null && this.ActiveTabId !== executionGuard.ExpectedTabId))
+    ) {
+      return true;
+    }
+    if (executionGuard.ExpectedUrl) {
+      const normalizedTargetUrl = this.normalizeUrlForNavigation(targetUrl);
+      if (normalizedTargetUrl && normalizedTargetUrl !== executionGuard.ExpectedUrl) {
+        return true;
+      }
+      const currentKnownUrl = this.getCurrentPageIdentityUrl();
+      if (currentKnownUrl && currentKnownUrl !== executionGuard.ExpectedUrl) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async sendMessageToTab<TResponse>(
+    tabId: number,
+    tabUrl: string | undefined,
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
+  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+    const chromeApi = this.getChromeApi();
+    if (!chromeApi?.tabs || this.isDispatchGuardBlocked(tabId, executionGuard, tabUrl)) {
+      return { TabId: null, TabUrl: null, Response: null };
+    }
+
+    try {
+      const response = await chromeApi.tabs.sendMessage<TResponse>(
+        tabId,
+        { Type: type, Payload: payload },
+        { frameId: 0 }
+      );
+      return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
+    } catch {
+      if (
+        !this.isDispatchGuardBlocked(tabId, executionGuard, tabUrl) &&
+        chromeApi.scripting &&
+        tabUrl &&
+        /^https?:\/\//.test(tabUrl)
+      ) {
+        try {
+          await chromeApi.scripting.executeScript({
+            target: { tabId },
+            files: ['content-script.js'],
+          });
+          // Recheck cancellation, tab identity, and page identity after async content-script reinjection
+          if (this.isDispatchGuardBlocked(tabId, executionGuard, tabUrl)) {
+            return { TabId: null, TabUrl: null, Response: null };
+          }
+          if (executionGuard) {
+            const expectedDispatchUrl =
+              executionGuard.ExpectedUrl ?? this.normalizeUrlForNavigation(tabUrl);
+            if (typeof chromeApi.tabs.get === 'function') {
+              const liveTab = await chromeApi.tabs.get(tabId);
+              const liveUrl = this.normalizeUrlForNavigation(liveTab?.url);
+              if (
+                !liveTab ||
+                liveTab.id !== tabId ||
+                liveTab.active === false ||
+                (this.activeWindowId !== null &&
+                  typeof liveTab.windowId === 'number' &&
+                  liveTab.windowId !== this.activeWindowId) ||
+                (expectedDispatchUrl && (!liveUrl || liveUrl !== expectedDispatchUrl)) ||
+                this.isDispatchGuardBlocked(tabId, executionGuard, liveTab.url ?? tabUrl)
+              ) {
+                return { TabId: null, TabUrl: null, Response: null };
+              }
+            } else if (typeof chromeApi.tabs.query === 'function') {
+              const liveTarget = await this.resolveCurrentWindowActiveWebTabTarget();
+              if (
+                !liveTarget ||
+                liveTarget.TabId !== tabId ||
+                (expectedDispatchUrl &&
+                  this.normalizeUrlForNavigation(liveTarget.TabUrl) !== expectedDispatchUrl) ||
+                this.isDispatchGuardBlocked(liveTarget.TabId, executionGuard, liveTarget.TabUrl)
+              ) {
+                return { TabId: null, TabUrl: null, Response: null };
+              }
+            } else {
+              return { TabId: null, TabUrl: null, Response: null };
+            }
+          }
+          const response = await chromeApi.tabs.sendMessage<TResponse>(
+            tabId,
+            { Type: type, Payload: payload },
+            { frameId: 0 }
+          );
+          return { TabId: tabId, TabUrl: tabUrl ?? null, Response: response };
+        } catch {
+          return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
+        }
+      }
+      return { TabId: tabId, TabUrl: tabUrl ?? null, Response: null };
+    }
+  }
+
+  private async sendToActiveTabWithMeta<TResponse>(
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
+  ): Promise<{ TabId: number | null; TabUrl: string | null; Response: TResponse | null }> {
+    if (this.isDispatchGuardBlocked(null, executionGuard)) {
+      return { TabId: null, TabUrl: null, Response: null };
+    }
+    const target = await this.resolveCurrentWindowActiveWebTabTarget();
+    if (!target || this.isDispatchGuardBlocked(target.TabId, executionGuard, target.TabUrl)) {
+      return { TabId: null, TabUrl: null, Response: null };
+    }
+    return this.sendMessageToTab<TResponse>(target.TabId, target.TabUrl, type, payload, executionGuard);
+  }
+
+  private async sendToActiveTab<TResponse>(
+    type: string,
+    payload: Record<string, string | number | boolean | undefined>,
+    executionGuard?: BrowserExecutionGuard
+  ): Promise<TResponse | null> {
+    const result = await this.sendToActiveTabWithMeta<TResponse>(type, payload, executionGuard);
+    if (result.TabId !== null && !this.isDispatchGuardBlocked(result.TabId, executionGuard, result.TabUrl)) {
+      this.ActiveTabId = result.TabId;
+    }
+    return result.Response;
+  }
+
+  private isServerUrlAllowedByMdm(candidateUrl: string): boolean {
+    if (!candidateUrl || !candidateUrl.trim()) {
+      return false;
+    }
+    return ControlModeCascade.ResolveManagedServerUrlPolicy(
+      candidateUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    ).ServerUrlAllowed;
+  }
+
+  private isValidHttpUrl(rawUrl: string): boolean {
+    if (!rawUrl || !rawUrl.trim()) {
+      return false;
+    }
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }
+
+  private getChromeApi(): ChromeExtensionNamespace | undefined {
+    const win = (typeof window !== 'undefined' ? window : undefined) as SidePanelWindowGlobals | undefined;
+    return win?.chrome ?? win?.browser;
+  }
+
+  private showToast(message: string): void {
+    this.ToastMessage = message;
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = setTimeout(() => {
+      this.ToastMessage = '';
+      this.cdr.markForCheck();
+    }, 3800);
+    this.cdr.markForCheck();
+  }
+
+  private base64UrlEncode(bytes: Uint8Array): string {
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  private async generatePkcePair(): Promise<{ codeVerifier: string; codeChallenge: string }> {
+    const randomBytes = new Uint8Array(32);
+    crypto.getRandomValues(randomBytes);
+    const codeVerifier = this.base64UrlEncode(randomBytes);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(codeVerifier));
+    const codeChallenge = this.base64UrlEncode(new Uint8Array(digest));
+    return { codeVerifier, codeChallenge };
+  }
+
+  private isJwtExpired(jwt: string, bufferSeconds = 30): boolean {
+    const claims = this.decodeJwtClaims(jwt);
+    if (typeof claims.exp === 'number' && claims.exp > 0) {
+      return claims.exp * 1000 < Date.now() + bufferSeconds * 1000;
+    }
+    return false;
+  }
+
+  private decodeJwtClaims(jwt: string): {
+    name?: string;
+    preferred_username?: string;
+    nickname?: string;
+    email?: string;
+    exp?: number;
+  } {
+    try {
+      const parts = jwt.split('.');
+      if (parts.length < 2) {
+        return {};
+      }
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const json = decodeURIComponent(
+        atob(base64)
+          .split('')
+          .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+          .join('')
+      );
+      return JSON.parse(json) as {
+        name?: string;
+        preferred_username?: string;
+        nickname?: string;
+        email?: string;
+        exp?: number;
+      };
+    } catch {
+      return {};
+    }
+  }
+}
