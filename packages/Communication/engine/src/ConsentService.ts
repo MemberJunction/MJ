@@ -75,6 +75,7 @@ export interface InitiateDoubleOptInResult {
   ConfirmationURL?: string;
   State?: MJCommunicationPrincipalPreferenceEntity['State'];
   AlreadyConfirmed?: boolean;
+  SkippedAsStale?: boolean;
   AuditLogID?: string;
   NotifiedBridgeKeys?: string[];
   ErrorMessage?: string;
@@ -568,14 +569,28 @@ export async function InitiateDoubleOptIn(
     contextUser,
   );
 
-  if (existing && existing.State === 'Opted In' && existing.OptInMethod === 'Double' && existing.ConfirmedAt && !params.Force) {
-    return {
-      Success: true,
-      PrincipalPreferenceID: existing.ID,
-      ConfirmationToken: existing.ConfirmationToken ?? undefined,
-      State: existing.State,
-      AlreadyConfirmed: true,
-    };
+  if (existing && !params.Force) {
+    if (existing.State === 'Opted In') {
+      return {
+        Success: true,
+        PrincipalPreferenceID: existing.ID,
+        ConfirmationToken: existing.ConfirmationToken ?? undefined,
+        State: existing.State,
+        AlreadyConfirmed: true,
+        NotifiedBridgeKeys: [],
+      };
+    }
+    const existingEffectiveAt = effectivePreferenceTimestamp(existing);
+    if (isStrictlyNewer(existingEffectiveAt, now)) {
+      return {
+        Success: true,
+        PrincipalPreferenceID: existing.ID,
+        ConfirmationToken: existing.ConfirmationToken ?? undefined,
+        State: existing.State,
+        SkippedAsStale: true,
+        NotifiedBridgeKeys: [],
+      };
+    }
   }
 
   const token = randomUUID();
@@ -714,6 +729,7 @@ export async function RecordPublicConsent(
         UserAgent: params.UserAgent,
         ConsentAt: consentAt,
         ConfirmationBaseURL: params.ConfirmationBaseURL,
+        Force: params.Force,
         OriginBridgeKey: params.OriginBridgeKey,
         Provider: params.Provider,
       },
@@ -726,6 +742,7 @@ export async function RecordPublicConsent(
       ConfirmationToken: doi.ConfirmationToken,
       ConfirmationURL: doi.ConfirmationURL,
       AuditLogID: doi.AuditLogID,
+      SkippedAsStale: doi.SkippedAsStale,
       NotifiedBridgeKeys: doi.NotifiedBridgeKeys,
       ErrorMessage: doi.ErrorMessage,
     };

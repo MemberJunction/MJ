@@ -365,5 +365,107 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
       expect(audits[0].Action).toBe('Created');
       expect(audits[0].Source).toBe('Signup Form');
     });
+
+    it('leaves existing Single or Double Opted In unchanged and enforces recency unless Force is true', async () => {
+      const engine = CommunicationEngine.Instance;
+      const t1 = new Date('2026-10-01T00:00:00Z');
+      const t2 = new Date('2026-11-01T00:00:00Z');
+      const t3 = new Date('2026-12-01T00:00:00Z');
+
+      // 1. Existing Single Opted In MUST NOT be downgraded to Pending unless Force is true
+      const singleOptIn = await engine.RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-single-opted-in' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          OptInMethod: 'Single',
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(singleOptIn.Success).toBe(true);
+
+      const noDowngrade = await engine.InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-single-opted-in' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: t2,
+        },
+        users.CallerUser,
+      );
+      expect(noDowngrade.Success).toBe(true);
+      expect(noDowngrade.State).toBe('Opted In');
+      expect(noDowngrade.AlreadyConfirmed).toBe(true);
+      expect(noDowngrade.AuditLogID).toBeUndefined();
+
+      const prefSingle = db
+        .Rows(ENTITY.PrincipalPreferences)
+        .find((r) => r.RecordID === 'contact-single-opted-in');
+      expect(prefSingle?.State).toBe('Opted In');
+      expect(prefSingle?.OptInMethod).toBe('Single');
+
+      // With Force: true, re-initiation is explicitly allowed
+      const forced = await engine.InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-single-opted-in' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: t3,
+          Force: true,
+        },
+        users.CallerUser,
+      );
+      expect(forced.Success).toBe(true);
+      expect(forced.State).toBe('Pending');
+      expect(forced.ConfirmationToken).toMatch(UUID_V4_REGEX);
+
+      // 2. Stale InitiateDoubleOptIn MUST NOT overwrite a strictly newer Opted Out unless Force is true
+      await engine.RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-newer-optout' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: t2,
+        },
+        users.CallerUser,
+      );
+
+      const staleDoi = await engine.InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-newer-optout' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(staleDoi.Success).toBe(true);
+      expect(staleDoi.SkippedAsStale).toBe(true);
+      expect(staleDoi.State).toBe('Opted Out');
+      expect(staleDoi.AuditLogID).toBeUndefined();
+
+      const prefOptOut = db
+        .Rows(ENTITY.PrincipalPreferences)
+        .find((r) => r.RecordID === 'contact-newer-optout');
+      expect(prefOptOut?.State).toBe('Opted Out');
+
+      // Newer InitiateDoubleOptIn (t3 > t2) succeeds cleanly
+      const newerDoi = await engine.InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'contact-newer-optout' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: t3,
+        },
+        users.CallerUser,
+      );
+      expect(newerDoi.Success).toBe(true);
+      expect(newerDoi.SkippedAsStale).toBeUndefined();
+      expect(newerDoi.State).toBe('Pending');
+      expect(newerDoi.ConfirmationToken).toMatch(UUID_V4_REGEX);
+    });
   });
 });
