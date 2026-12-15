@@ -117,6 +117,91 @@ describe('MJNotificationService.HandlePushStatusMessage', () => {
     expect(richToasts()[0].textContent).toContain('Sage completed your request');
   });
 
+  describe('agent replies announced by both chat and push', () => {
+    const chat = 'ABCDEF12-3456-4789-ABCD-EF1234567890';
+    const reply = 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB';
+
+    function complete(service: MJNotificationService, messageId = reply) {
+      service.CreateRichNotification({
+        title: 'Sage finished',
+        hideAfter: 5000,
+        dedupeKey: `agent-completion:${chat.toLowerCase()}`,
+        dedupeWindowMs: 8000,
+        context: { conversationId: chat.toLowerCase(), messageId: messageId.toLowerCase() },
+      });
+      frame();
+    }
+
+    function push(service: MJNotificationService, messageId = reply) {
+      service.HandlePushStatusMessage(JSON.stringify({
+        type: 'notification', action: 'create', notificationId: `notice-${messageId}`,
+        title: 'Sage completed your request',
+        resourceConfiguration: { type: 'conversation', conversationId: chat, messageId },
+      }));
+    }
+
+    it('does not queue a second toast when the server echo arrives just after auto-hide', () => {
+      const service = createService();
+      complete(service);
+      expect(richToasts()).toHaveLength(1);
+      vi.advanceTimersByTime(5400);
+      expect(richToasts()).toHaveLength(0);
+      push(service);
+      vi.advanceTimersByTime(1700);
+      expect(richToasts()).toHaveLength(0);
+      expect(refreshSpy).toHaveBeenCalledWith(true);
+    });
+
+    it('does not stack a client echo over a server toast sliding out after dismissal', () => {
+      const service = createService();
+      push(service);
+      vi.advanceTimersByTime(1550);
+      expect(richToasts()).toHaveLength(1);
+      richToasts()[0].querySelector<HTMLButtonElement>('.mj-toast-close')!.click();
+      complete(service);
+      expect(richToasts()).toHaveLength(1);
+      vi.advanceTimersByTime(400);
+      expect(richToasts()).toHaveLength(0);
+    });
+
+    it('does not stack an echo even if hover kept the original visible past the push window', () => {
+      const service = createService();
+      complete(service);
+      const original = richToasts()[0];
+      original.dispatchEvent(new MouseEvent('mouseenter'));
+      vi.advanceTimersByTime(12000);
+      push(service);
+      vi.advanceTimersByTime(1600);
+      expect(richToasts()).toEqual([original]);
+    });
+
+    it('expires a closed reply receipt so a later run can reuse the detail', () => {
+      const service = createService();
+      complete(service);
+      vi.advanceTimersByTime(12000);
+      complete(service);
+      expect(richToasts()).toHaveLength(1);
+    });
+
+    it('lets the client take over a pending push, with one click target per distinct reply', () => {
+      const service = createService();
+      const navigate = vi.fn();
+      service.OnPushNotificationClick = navigate;
+      const second = 'CCCCCCCC-CCCC-4CCC-8CCC-CCCCCCCCCCCC';
+      push(service);
+      complete(service);
+      complete(service, second);
+      push(service, second);
+      vi.advanceTimersByTime(1700);
+      expect(richToasts()).toHaveLength(2);
+      for (const toast of richToasts()) {
+        expect(toast.textContent).toContain('Sage finished');
+        (toast as HTMLElement).click();
+      }
+      expect(navigate.mock.calls.map(([event]) => event.messageId)).toEqual([reply.toLowerCase(), second.toLowerCase()]);
+    });
+  });
+
   it('still refreshes notifications when ShouldSuppressToast returns true', () => {
     const service = createService();
     service.ShouldSuppressToast = () => true;

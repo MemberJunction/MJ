@@ -745,13 +745,11 @@ export class ExplorerStateService {
    * Toggle an application group's expanded/collapsed state
    */
   ToggleAppGroupExpanded(appId: string): void {
-    const expanded = [...this.state$.value.expandedAppGroups];
-    const index = expanded.indexOf(appId);
-    if (index >= 0) {
-      expanded.splice(index, 1);
-    } else {
-      expanded.push(appId);
-    }
+    const current = this.state$.value.expandedAppGroups;
+    const isCurrentlyExpanded = current.some(id => UUIDsEqual(id, appId));
+    const expanded = isCurrentlyExpanded
+      ? current.filter(id => !UUIDsEqual(id, appId))
+      : [...current, appId];
     this.UpdateState({ expandedAppGroups: expanded });
   }
 

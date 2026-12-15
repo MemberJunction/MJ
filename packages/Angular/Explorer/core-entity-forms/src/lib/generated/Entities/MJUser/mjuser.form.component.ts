@@ -185,6 +185,10 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
             { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
             { sectionKey: 'mJUserWorkSurfacePreferencesAdminOptedInByUserID', sectionName: 'User Work Surface Preferences (Admin Opted In By User ID)', isExpanded: false },
+            { sectionKey: 'mJBrandKitVersions', sectionName: 'Brand Kit Versions', isExpanded: false },
+            { sectionKey: 'mJPublicEndpoints', sectionName: 'Public Endpoints', isExpanded: false },
+            { sectionKey: 'mJSplitTestGroups', sectionName: 'Split Test Groups', isExpanded: false },
+            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false }
         ]);
     }

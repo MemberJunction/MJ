@@ -359,6 +359,10 @@ export interface AppOperationResult {
     Summary?: string;
     /** Entity names mutated by post-migration tasks or uninstall override restoration (for peer cache fan-out). */
     MutatedEntityNames?: string[];
+    /** Final persisted app status when the operation settled (e.g. 'Active' or 'Disabled'). */
+    Status?: AppStatus;
+    /** True when package installation failed after package.json was updated, leaving the app Disabled. */
+    PackageInstallFailed?: boolean;
 }
 
 /**

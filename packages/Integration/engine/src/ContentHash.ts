@@ -18,6 +18,9 @@ import { Canonicalize } from '@memberjunction/global';
  */
 export const CONTENT_HASH_COLUMN = '__mj_integration_ContentHash';
 
+/** Standard column recording which CompanyIntegration instance owns a row. */
+export const INSTANCE_CODE_COLUMN = '__mj_integration_InstanceCode';
+
 /**
  * Deterministic content hash of a mapped-field record. Canonicalizes by SORTING keys
  * (so field-order variation between fetches never produces a spurious "changed"), then
@@ -35,7 +38,21 @@ export const CONTENT_HASH_COLUMN = '__mj_integration_ContentHash';
  * row; every other row's hash, and therefore its skip-write, is unaffected.
  */
 export function ComputeContentHash(fields: Record<string, unknown>): string {
-    const canonical = Canonicalize(fields);
+    // Exclude __mj_integration_InstanceCode so backfilling a legacy table's instance code
+    // never invalidates stored content hashes or forces a full re-sync.
+    let hashInput = fields;
+    for (const key of Object.keys(fields)) {
+        if (key.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()) {
+            hashInput = {};
+            for (const [k, v] of Object.entries(fields)) {
+                if (k.toLowerCase() !== INSTANCE_CODE_COLUMN.toLowerCase()) {
+                    hashInput[k] = v;
+                }
+            }
+            break;
+        }
+    }
+    const canonical = Canonicalize(hashInput);
     return createHash('sha256').update(canonical).digest('hex');
 }
 
