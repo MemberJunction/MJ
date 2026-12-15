@@ -1333,7 +1333,7 @@ async function upsertPrincipalPreferenceAndAudit(
     },
     systemUser: UserInfo,
     provider?: IMetadataProvider,
-): Promise<void> {
+): Promise<Date> {
     const md = getCommsProvider(provider);
     const rv = RunView.FromMetadataProvider(md);
     const senderClause = params.SenderID
@@ -1363,9 +1363,10 @@ async function upsertPrincipalPreferenceAndAudit(
         pp.CommunicationPreferenceID = params.PreferenceID;
         pp.CommunicationSenderID = params.SenderID;
     }
+    const consentAt = new Date();
     pp.State = params.State;
     pp.ConsentSource = 'Preference Center';
-    pp.ConsentAt = new Date();
+    pp.ConsentAt = consentAt;
     pp.CommunicationLogID = params.LogID;
     pp.IPAddress = params.IPAddress ?? null;
     pp.UserAgent = params.UserAgent ?? null;
@@ -1385,6 +1386,7 @@ async function upsertPrincipalPreferenceAndAudit(
     if (!(await audit.Save())) {
         throw new Error(`Failed to save consent audit log: ${audit.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
+    return consentAt;
 }
 
 /**
@@ -1425,7 +1427,16 @@ async function defaultSavePreferenceCenterChoices(
         };
     }
 
-    const context: PreferenceSaveContext = { Input: input, Data: data, Found: found, Principal: principal, SystemUser: systemUser, Provider: md };
+    const bridgeEvents: ConsentChangeEvent[] = [];
+    const context: PreferenceSaveContext = {
+        Input: input,
+        Data: data,
+        Found: found,
+        Principal: principal,
+        SystemUser: systemUser,
+        Provider: md,
+        BridgeEvents: bridgeEvents,
+    };
     try {
         // All-or-nothing: the suppression, every choice and every audit row commit together, so a
         // failure part-way never leaves the recipient half unsubscribed behind a 500.
@@ -1441,6 +1452,10 @@ async function defaultSavePreferenceCenterChoices(
             return { Found: true, Success: false, UnsubscribedAll: false, Preferences: data.Preferences, ErrorMessage: ex.message };
         }
         throw ex;
+    }
+
+    for (const event of bridgeEvents) {
+        await safeNotifyConsentBridges(event, systemUser, md);
     }
 
     const updated = await defaultResolvePreferenceCenterData(input.Token, md);
@@ -1460,12 +1475,14 @@ interface PreferenceSaveContext {
     Principal: { EntityID: string; RecordID: string } | null;
     SystemUser: UserInfo;
     Provider: IMetadataProvider;
+    BridgeEvents: ConsentChangeEvent[];
 }
 
 /** Unsubscribe All: a sender-scoped suppression (once) plus an opt-out of every offered topic. */
 async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
     const { Found: found, Principal: principal, Provider: md, SystemUser: systemUser } = ctx;
     const senderId = found.sender?.ID ?? null;
+    const unsubAt = new Date();
     if (!(await hasActiveUnsubscribeSuppression(ctx))) {
         const supp = await md.GetEntityObject<MJCommunicationSuppressionEntity>('MJ: Communication Suppressions', systemUser);
         supp.CommunicationEndpointID = found.log.CommunicationEndpointID;
@@ -1476,7 +1493,7 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
         supp.Reason = 'User Unsubscribe';
         supp.Source = 'Preference Center';
         supp.Status = 'Active';
-        supp.EffectiveAt = new Date();
+        supp.EffectiveAt = unsubAt;
         supp.CommunicationLogID = found.log.ID;
         if (!(await supp.Save())) {
             throw new PreferenceSaveRefusedError(supp.LatestResult?.CompleteMessage || 'Failed to save unsubscribe suppression');
@@ -1485,8 +1502,19 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
     }
 
     if (!principal) return;
+    ctx.BridgeEvents.push({
+        Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+        PreferenceID: null,
+        SenderID: senderId,
+        State: 'Opted Out',
+        ConsentAt: unsubAt,
+        Source: 'Preference Center',
+        CommunicationLogID: found.log.ID,
+        IPAddress: ctx.Input.IPAddress ?? null,
+        UserAgent: ctx.Input.UserAgent ?? null,
+    });
     for (const pref of ctx.Data.Preferences) {
-        await upsertPrincipalPreferenceAndAudit(
+        const consentAt = await upsertPrincipalPreferenceAndAudit(
             {
                 EntityID: principal.EntityID,
                 RecordID: principal.RecordID,
@@ -1500,6 +1528,17 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
             systemUser,
             md,
         );
+        ctx.BridgeEvents.push({
+            Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+            PreferenceID: pref.ID,
+            SenderID: senderId,
+            State: 'Opted Out',
+            ConsentAt: consentAt,
+            Source: 'Preference Center',
+            CommunicationLogID: found.log.ID,
+            IPAddress: ctx.Input.IPAddress ?? null,
+            UserAgent: ctx.Input.UserAgent ?? null,
+        });
     }
 }
 
@@ -1547,12 +1586,13 @@ async function saveTopicChoices(ctx: PreferenceSaveContext): Promise<void> {
     for (const choice of ctx.Input.Preferences) {
         const key = choice.PreferenceID.toLowerCase();
         if (!visibleIds.has(key) || choice.State === currentByPrefId.get(key)) continue;
-        await upsertPrincipalPreferenceAndAudit(
+        const senderId = ctx.Found.sender?.ID ?? null;
+        const consentAt = await upsertPrincipalPreferenceAndAudit(
             {
                 EntityID: principal.EntityID,
                 RecordID: principal.RecordID,
                 PreferenceID: choice.PreferenceID,
-                SenderID: ctx.Found.sender?.ID ?? null,
+                SenderID: senderId,
                 State: choice.State,
                 LogID: ctx.Found.log.ID,
                 IPAddress: ctx.Input.IPAddress,
@@ -1561,6 +1601,17 @@ async function saveTopicChoices(ctx: PreferenceSaveContext): Promise<void> {
             ctx.SystemUser,
             ctx.Provider,
         );
+        ctx.BridgeEvents.push({
+            Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+            PreferenceID: choice.PreferenceID,
+            SenderID: senderId,
+            State: choice.State,
+            ConsentAt: consentAt,
+            Source: 'Preference Center',
+            CommunicationLogID: ctx.Found.log.ID,
+            IPAddress: ctx.Input.IPAddress ?? null,
+            UserAgent: ctx.Input.UserAgent ?? null,
+        });
     }
 }
 

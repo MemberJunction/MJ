@@ -1783,6 +1783,74 @@ describe('POST /preferences/:token with the default save', () => {
       });
     });
   });
+
+  describe('consent bridge notifications', () => {
+    it('notifies registered consent bridges for each changed per-topic preference after commit, and not on rollback', async () => {
+      state.bridgeEnabled = true;
+
+      await withDefaults(async (baseUrl) => {
+        // pref-news defaults to Opted In -> Opted Out changes; pref-offers defaults to Opted Out -> Opted Out is unchanged
+        const { status, result } = await save(baseUrl, {
+          Preferences: [choice('pref-news', 'Opted Out'), choice('pref-offers', 'Opted Out')],
+        });
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        expect(state.bridgeEvents).toHaveLength(1);
+        expect(state.bridgeEvents[0]).toMatchObject({
+          Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+          PreferenceID: 'pref-news',
+          SenderID: 'sender-1',
+          State: 'Opted Out',
+          Source: 'Preference Center',
+          CommunicationLogID: 'log-1',
+        });
+        expect(state.bridgeEvents[0].ConsentAt).toBeInstanceOf(Date);
+      });
+
+      // When audit fails and the transaction rolls back, bridges must NOT be notified
+      state.bridgeEvents = [];
+      db.NewRowBehaviour.set('MJ: Communication Consent Audit Logs', { SaveSucceeds: false, SaveError: 'audit rollback' });
+
+      await withDefaults(async (baseUrl) => {
+        const res = await postJson(`${baseUrl}/preferences/${UNSUB_TOKEN}`, {
+          Preferences: [choice('pref-offers', 'Opted In')],
+        });
+        expect(res.status).toBe(500);
+        expect(state.bridgeEvents).toHaveLength(0);
+      });
+    });
+
+    it('notifies registered consent bridges on Unsubscribe All with one global event (PreferenceID: null) plus each offered preference', async () => {
+      state.bridgeEnabled = true;
+
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { UnsubscribeAll: true });
+
+        expect(status).toBe(200);
+        expect(result.Success).toBe(true);
+        expect(result.UnsubscribedAll).toBe(true);
+
+        const globalEvent = state.bridgeEvents.find((e) => e.PreferenceID === null);
+        expect(globalEvent).toBeDefined();
+        expect(globalEvent).toMatchObject({
+          Principal: { EntityID: CONTACTS_ENTITY_ID, RecordID: 'contact-7' },
+          PreferenceID: null,
+          SenderID: 'sender-1',
+          State: 'Opted Out',
+          Source: 'Preference Center',
+          CommunicationLogID: 'log-1',
+        });
+
+        const topicIds = state.bridgeEvents
+          .filter((e) => e.PreferenceID !== null)
+          .map((e) => e.PreferenceID)
+          .sort();
+        expect(topicIds).toEqual(['pref-news', 'pref-offers']);
+        expect(state.bridgeEvents.every((e) => e.State === 'Opted Out' && e.Source === 'Preference Center')).toBe(true);
+      });
+    });
+  });
 });
 
 // ─── Double opt-in confirmation ──────────────────────────────────────────────
