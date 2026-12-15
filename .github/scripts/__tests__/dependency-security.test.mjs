@@ -594,7 +594,27 @@ describe('dependency security in this repository', () => {
             expect(existsSync(npmrc) && hasReleaseAgeWait(readFileSync(npmrc, 'utf8'), npmrc), `${lock} needs min-release-age in an .npmrc beside it`).toBe(true);
         }
         // npm before 11.10 ignores `min-release-age`, so the gate would pass on a wait nobody enforced.
-        expect(config.constraints?.npm).toBe('>=11.10.0');
+        // The constraint is one exact version, never a range: to resolve a range Renovate downloads
+        // every release of the npm package, that request timed out on the runner, and Renovate ends
+        // the whole run on a registry error. It installs an exact version as written.
+        const npm = /^(\d+)\.(\d+)\.(\d+)$/.exec(config.constraints?.npm ?? '');
+        expect(npm, 'constraints.npm must be an exact version such as 11.21.3').not.toBeNull();
+        const [major, minor] = [Number(npm[1]), Number(npm[2])];
+        expect(major > 11 || (major === 11 && minor >= 10), 'constraints.npm must be 11.10.0 or later').toBe(true);
+        // Nothing raises an exact version on its own, so a custom manager reads this line and
+        // takes new versions from npm/cli's GitHub releases. Its pattern has to keep matching the
+        // file as it is written, or the version silently stops being tracked.
+        const tracker = (config.customManagers ?? []).find((manager) => manager.packageNameTemplate === 'npm/cli');
+        expect(tracker, 'renovate.json needs the custom manager that tracks npm/cli').toBeDefined();
+        expect(tracker.datasourceTemplate).toBe('github-releases');
+        expect(tracker.managerFilePatterns).toEqual(['/^renovate\\.json$/']);
+        const text = readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8');
+        const found = tracker.matchStrings.map((pattern) => new RegExp(pattern).exec(text)).find(Boolean);
+        expect(found?.groups?.currentValue).toBe(config.constraints.npm);
+        // npm/cli also tags its sub-packages and pre-releases; only vX.Y.Z is an npm release.
+        const version = new RegExp(tracker.extractVersionTemplate);
+        expect(version.exec('v11.21.3')?.groups?.version).toBe('11.21.3');
+        for (const tag of ['arborist-v9.1.6', 'libnpmexec-v10.3.5', 'v12.0.0-pre.1']) expect(version.test(tag), tag).toBe(false);
     });
 
     it('runs the tool from both workflows, by the path that exists', () => {
