@@ -761,6 +761,98 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
         assert.equal(afterSweepLookup.Results[0]?.Status, 'Complete');
         record(`live-db-correlation-and-portable-deferral-sweep-${platform}`);
 
+        // 1b. Live DB atomic stale-log reclaim (tryAtomicClaimLog) using DB clock SQL on SQL Server & PostgreSQL
+        if (typeof provider.ExecuteSQL === 'function') {
+            const staleAddr = `mj-it-comms-v2-stale-${tag}@example.invalid`;
+            const staleEp = await provider.GetEntityObject('MJ: Communication Endpoints', systemUser);
+            staleEp.NewRecord();
+            staleEp.BaseMessageTypeID = channel.ID;
+            staleEp.NormalizedValue = staleAddr;
+            staleEp.ValueHash = ComputeEndpointHash(staleAddr);
+            staleEp.Domain = 'example.invalid';
+            staleEp.Status = 'Active';
+            assert.equal(await staleEp.Save(), true, staleEp.LatestResult?.CompleteMessage);
+            track('MJ: Communication Endpoints', staleEp.ID);
+
+            const staleRun = await provider.GetEntityObject('MJ: Communication Runs', systemUser);
+            staleRun.NewRecord();
+            staleRun.Direction = 'Sending';
+            staleRun.Status = 'In-Progress';
+            staleRun.StartedAt = new Date();
+            staleRun.UserID = systemUser.ID;
+            assert.equal(await staleRun.Save(), true, staleRun.LatestResult?.CompleteMessage);
+            track('MJ: Communication Runs', staleRun.ID);
+
+            const pmtRes = await rv.RunView(
+                {
+                    EntityName: 'MJ: Communication Provider Message Types',
+                    ExtraFilter: `CommunicationProviderID='${EscapeSQLString(commProvider.ID)}' AND CommunicationBaseMessageTypeID='${EscapeSQLString(channel.ID)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                systemUser,
+            );
+            const pmtId = pmtRes.Results[0]?.ID ?? null;
+            if (pmtId) {
+                const staleLog = await provider.GetEntityObject('MJ: Communication Logs', systemUser);
+                staleLog.NewRecord();
+                staleLog.CommunicationRunID = staleRun.ID;
+                staleLog.CommunicationProviderID = commProvider.ID;
+                staleLog.CommunicationProviderMessageTypeID = pmtId;
+                staleLog.CommunicationSenderID = sender.ID;
+                staleLog.CommunicationEndpointID = staleEp.ID;
+                staleLog.RecipientAddress = staleAddr;
+                staleLog.MessageClass = 'Operational';
+                staleLog.Direction = 'Sending';
+                staleLog.Status = 'In-Progress';
+                staleLog.ProviderMessageID = null;
+                staleLog.MessageDate = new Date(Date.now() - 30 * 60_000);
+                staleLog.IsDryRun = false;
+                assert.equal(await staleLog.Save(), true, staleLog.LatestResult?.CompleteMessage);
+                track('MJ: Communication Logs', staleLog.ID);
+
+                // Backdate __mj_UpdatedAt directly so the DB-clock stale reclaim predicate (>15m) triggers cleanly
+                const schema = (process.env.MJ_CORE_SCHEMA ?? '__mj').trim() || '__mj';
+                if (platform === 'postgresql') {
+                    await provider.ExecuteSQL(
+                        `UPDATE "${schema}"."CommunicationLog" SET "__mj_UpdatedAt" = CURRENT_TIMESTAMP - INTERVAL '30 minutes' WHERE "ID" = $1`,
+                        [staleLog.ID],
+                        { isMutation: true, description: 'comms-v2-consent-bridge: backdate stale log on PG' },
+                        systemUser,
+                    );
+                } else {
+                    await provider.ExecuteSQL(
+                        `UPDATE [${schema}].[CommunicationLog] SET __mj_UpdatedAt = DATEADD(MINUTE, -30, SYSDATETIMEOFFSET()) WHERE ID = @p0`,
+                        [staleLog.ID],
+                        { isMutation: true, description: 'comms-v2-consent-bridge: backdate stale log on SQL Server' },
+                        systemUser,
+                    );
+                }
+
+                const beforeStaleDeliveries = deliveredMessages.length;
+                const reclaimSend = await sendService.Send(
+                    {
+                        Envelope: {
+                            SenderID: sender.ID,
+                            ProviderID: commProvider.ID,
+                            ChannelID: channel.ID,
+                            MessageClass: 'Operational',
+                            DeliveryGuarantee: 'At Least Once',
+                        },
+                        Payload: { Subject: `Reclaimed ${tag}`, Body: `Reclaimed body ${tag}` },
+                        Recipients: [{ Endpoint: { CommunicationEndpointID: staleEp.ID } }],
+                        CommunicationRunID: staleRun.ID,
+                    },
+                    systemUser,
+                    () => mockSendingProvider,
+                );
+                assert.equal(reclaimSend.Success, true, reclaimSend.ErrorMessage);
+                assert.equal(reclaimSend.QueuedCount, 1, `Expected stale In-Progress log to be atomically reclaimed on ${platform}`);
+                assert.equal(deliveredMessages.length, beforeStaleDeliveries + 1);
+                record(`live-db-atomic-stale-claim-${platform}`);
+            }
+        }
+
         // 2. Live DB InitiateDoubleOptIn, BulkImportConsent, RecordPublicConsent & SyncExternalConsent loop prevention
         const pref = await provider.GetEntityObject('MJ: Communication Preferences', systemUser);
         pref.NewRecord();

@@ -447,11 +447,24 @@ function createCommsV2WorldProvider(platformKey) {
         },
         async ExecuteSQL(sql, parameters = [], opts = {}) {
             recordedSql.push({ sql, params: parameters, description: opts?.description });
+            if (opts?.description?.includes('backdate stale log')) {
+                const logId = String(parameters[0] ?? '').toLowerCase();
+                const row = (tables['MJ: Communication Logs'] ?? []).find(
+                    (l) => String(l.ID).toLowerCase() === logId,
+                );
+                if (row) {
+                    row.__mj_UpdatedAt = new Date(Date.now() - 30 * 60_000);
+                }
+                return [];
+            }
             if (opts?.description === 'CommunicationSendService.tryAtomicClaimLog') {
                 const logId = String(parameters[0] ?? '').toLowerCase();
                 const reclaimStale = Number(parameters[1]) === 1;
-                const nowUtc = parameters[2] ? new Date(String(parameters[2])) : new Date();
-                const staleCutoff = parameters[3] ? new Date(String(parameters[3])) : new Date(0);
+                const nowUtc = typeof parameters[2] === 'string' ? new Date(parameters[2]) : new Date();
+                const staleCutoff =
+                    typeof parameters[3] === 'string'
+                        ? new Date(parameters[3])
+                        : new Date(Date.now() - Number(parameters[2] ?? 15) * 60_000);
                 const row = (tables['MJ: Communication Logs'] ?? []).find(
                     (l) => String(l.ID).toLowerCase() === logId,
                 );
@@ -595,10 +608,14 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
         const report = await runCommsV2ConsentBridgeDbCheck(pgProvider);
         assert.equal(report.passed, true);
         assert.equal(report.platform, 'postgresql');
-        assert.equal(report.assertionsPassed, 5);
+        assert.equal(report.assertionsPassed, 6);
         const claimSql = pgProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
         assert.ok(claimSql, 'PostgreSQL claimDueDeferredLogs SQL must execute');
         assert.equal(claimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
         assert.ok(claimSql.sql.includes('$2::timestamptz'), 'PostgreSQL deferral sweep must use $2::timestamptz');
+        const staleClaimSql = pgProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.tryAtomicClaimLog');
+        assert.ok(staleClaimSql, 'PostgreSQL tryAtomicClaimLog SQL must execute');
+        assert.equal(staleClaimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
+        assert.ok(staleClaimSql.sql.includes('CURRENT_TIMESTAMP'), 'PostgreSQL stale claim must use DB clock CURRENT_TIMESTAMP');
     });
 });
