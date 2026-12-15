@@ -206,6 +206,7 @@ export * from './custom/github';
 export * from './custom/search/search.action';
 export * from './custom/search/scoped-search.action';
 export * from './custom/search/search-query.util';
+export * from './custom/search/document-outline-hint.helper';
 
 // Governed Artifact Actions
 export * from './custom/artifacts';

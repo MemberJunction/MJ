@@ -47,7 +47,7 @@ cd packages/TestingFramework/integration-test-suite && pnpm run build && node di
 `src/__tests__/document-structure-world.test.ts` in that package fails while the committed PDF and its spec
 disagree.
 
-`IT239 - Document Structure: Pages, Outlines and Sections` (bundle `document-structure`, checks DS1 to DS6)
+`IT240 - Document Structure: Pages, Outlines and Sections` (bundle `document-structure`, checks DS1 to DS6)
 builds the same PDF from the spec, serves it from an in-memory test source and runs it through the real
 pipeline. It checks the pages, the outline, both outline actions, the `Document Structure` graph, the
 section summaries (with the model call stubbed) and the 12 questions, and runs the document retrieval

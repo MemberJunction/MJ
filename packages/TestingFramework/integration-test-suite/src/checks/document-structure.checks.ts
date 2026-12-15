@@ -63,7 +63,12 @@ import {
     RunDocumentRetrievalBenchmark,
     type RetrievalCorpusChunk,
 } from '@memberjunction/content-pipeline';
-import { LoadDocumentOutlineActions, type OutlineSectionOutput } from '@memberjunction/core-actions';
+import {
+    FormatOutlineAdvisoryMessage,
+    LoadDocumentOutlineActions,
+    ResolveDocumentOutlineHints,
+    type OutlineSectionOutput,
+} from '@memberjunction/core-actions';
 import { GraphEngine, KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
 import type {
     MJContentFileTypeEntity,
@@ -114,6 +119,8 @@ interface BundleState {
     FileTypeID: string;
     SourceID: string;
     ItemID: string;
+    OptOutSourceID: string;
+    OptOutItemID: string;
     Created: { entity: string; id: string }[];
     OriginalSummarize?: typeof ManagedPromptSectionSummarizer.prototype.Summarize;
     SummaryRequests: SectionSummaryRequest[];
@@ -291,7 +298,39 @@ export const DocumentStructureChecks: NamedCheck[] = [
             AssertEqual(byTitle('Animal Handling').ParentChunkID, null, 'a top-level section has no parent');
             AssertEqual(chunks[0].SummaryStatus, null, 'the untitled cover chunk is not queued for Section Summary');
             Assert(chunks.slice(1).every((c) => c.SummaryStatus === 'Pending'), 'Segment queued all 15 headed chunks with SummaryStatus = Pending');
-            console.log(`      → DS1: ${chunks.length} chunks over 11 pages, 15 headed sections (SummaryStatus=Pending), parents set`);
+
+            // OFF path: PreserveStructure = false and SectionSummaries omitted -> flat text without form feeds/headings, no PageNumber, and SummaryStatus stays NULL.
+            const optOutSource = await create<MJContentSourceEntity>(ctx, 'MJ: Content Sources', (e) => {
+                e.Name = `${S.Prefix}-optout-src ${MARKER}`;
+                e.ContentTypeID = S.ContentTypeID;
+                e.ContentSourceTypeID = S.SourceTypeID;
+                e.ContentFileTypeID = S.FileTypeID;
+                e.URL = 'it-docstruct://cwrs-optout';
+                e.ForceDiscovery = true;
+                e.Configuration = JSON.stringify({ ExtractorOptions: { Pdf: { PreserveStructure: false } } });
+            });
+            S.OptOutSourceID = optOutSource.ID;
+            await KnowledgeHubMetadataEngine.Instance.Config(true, ctx.User, ctx.Provider);
+            await run(ctx, ['Discover'], [S.OptOutSourceID]);
+            const optOutItems = await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ContentSourceID='${S.OptOutSourceID}'`);
+            AssertEqual(optOutItems.length, 1, 'the opt-out walk found the handbook');
+            S.OptOutItemID = optOutItems[0].ID;
+            await run(ctx, ['Extract'], [S.OptOutItemID]);
+            await run(ctx, ['Segment'], [S.OptOutItemID]);
+
+            const optOutItem = (await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ID='${S.OptOutItemID}'`))[0];
+            Assert(!(optOutItem.Text ?? '').includes('\f'), 'PreserveStructure=false emits flat text with no form-feed page breaks');
+            Assert(!(optOutItem.Text ?? '').includes('# Emergency Contacts'), 'PreserveStructure=false does not inject bookmark headings');
+            const optOutChunks = await rows<MJContentItemChunkEntity>(
+                ctx,
+                'MJ: Content Item Chunks',
+                `ContentItemID='${S.OptOutItemID}' AND DeleteStatus IS NULL`,
+                'Sequence',
+            );
+            Assert(optOutChunks.length > 0, 'opt-out item still produces chunks');
+            Assert(optOutChunks.every((c) => c.PageNumber === null), 'PreserveStructure=false leaves PageNumber NULL');
+            Assert(optOutChunks.every((c) => c.SummaryStatus === null), 'opt-out source leaves SummaryStatus NULL on every chunk');
+            console.log(`      → DS1: ${chunks.length} chunks over 11 pages (ON) + ${optOutChunks.length} flat chunks with NULL PageNumber/SummaryStatus (OFF)`);
         },
     },
     {
@@ -315,7 +354,83 @@ export const DocumentStructureChecks: NamedCheck[] = [
 
             const missing = await runAction(ctx, 'Get Document Outline', { ContentItemID: '00000000-0000-0000-0000-000000000000' });
             AssertEqual(missing.Result.ResultCode, 'ITEM_NOT_FOUND', 'an item that does not exist reads as not found');
-            console.log(`      → DS2: ${sections.length} sections, Volunteer Onboarding spans pages 2-3`);
+
+            // Q3 ON vs OFF: automatic advisory outline hints fire for the 16-section handbook (both Content Item hit and
+            // explicit-metadata Chunk hit with no RawMetadata.ContentItemID) and stay silent for a 1-chunk short item.
+            const shortItem = await create<MJContentItemEntity>(ctx, 'MJ: Content Items', (e) => {
+                e.ContentSourceID = S.SourceID;
+                e.ContentTypeID = S.ContentTypeID;
+                e.ContentSourceTypeID = S.SourceTypeID;
+                e.ContentFileTypeID = S.FileTypeID;
+                e.Name = `${S.Prefix}-short-memo ${MARKER}`;
+                e.URL = 'it-docstruct://cwrs/short-memo.md';
+                e.Text = 'Short one-line announcement.';
+                e.Checksum = `${S.Prefix}-short-checksum`;
+            });
+            const shortChunk = await create<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', (e) => {
+                e.ContentItemID = shortItem.ID;
+                e.Sequence = 0;
+                e.Text = 'Short one-line announcement.';
+            });
+            const handbookChunks = await liveChunks(ctx);
+            const sampleChunk = handbookChunks[1];
+            const searchHits: Parameters<typeof ResolveDocumentOutlineHints>[0] = [
+                {
+                    ID: S.ItemID,
+                    EntityName: 'MJ: Content Items',
+                    RecordID: S.ItemID,
+                    Title: 'CWRS Volunteer and Facility Handbook',
+                    Snippet: 'Orientation schedule',
+                    Score: 0.95,
+                    ScoreBreakdown: {},
+                    Tags: [],
+                    ResultType: 'content-item',
+                    SourceType: 'entity',
+                    ProviderId: 'it',
+                    ProviderLabel: 'IT',
+                    MatchedAt: new Date(),
+                },
+                {
+                    ID: sampleChunk.ID,
+                    EntityName: 'MJ: Content Item Chunks',
+                    RecordID: sampleChunk.ID,
+                    Title: sampleChunk.SegmentTitle ?? 'Welcome',
+                    Snippet: 'Welcome to CWRS',
+                    Score: 0.91,
+                    ScoreBreakdown: {},
+                    Tags: [],
+                    ResultType: 'content-item',
+                    SourceType: 'vector',
+                    ProviderId: 'it',
+                    ProviderLabel: 'IT',
+                    MatchedAt: new Date(),
+                    RawMetadata: JSON.stringify({ ContentSourceID: S.SourceID }), // explicit vector metadata without ContentItemID
+                },
+                {
+                    ID: shortChunk.ID,
+                    EntityName: 'MJ: Content Item Chunks',
+                    RecordID: shortChunk.ID,
+                    Title: shortItem.Name ?? 'Short Memo',
+                    Snippet: 'Short one-line announcement.',
+                    Score: 0.8,
+                    ScoreBreakdown: {},
+                    Tags: [],
+                    ResultType: 'content-item',
+                    SourceType: 'vector',
+                    ProviderId: 'it',
+                    ProviderLabel: 'IT',
+                    MatchedAt: new Date(),
+                    RawMetadata: JSON.stringify({ ContentSourceID: S.SourceID }),
+                },
+            ];
+            const outlineHints = await ResolveDocumentOutlineHints(searchHits, ctx.User, ctx.Provider);
+            AssertEqual(outlineHints.get(0)?.SectionCount, 16, 'Q3 ON: Content Item hit receives 16-section outline hint');
+            AssertEqual(outlineHints.get(0)?.PageCount, 11, 'Q3 ON: outline hint reports 11 pages');
+            Assert(UUIDsEqual(outlineHints.get(1)?.ContentItemID ?? '', S.ItemID), 'Q3 ON: explicit-metadata chunk hit resolves parent ContentItemID');
+            AssertEqual(outlineHints.get(2), undefined, 'Q3 OFF: 1-chunk short item receives no outline hint');
+            const advisory = FormatOutlineAdvisoryMessage(outlineHints);
+            Assert(advisory != null && advisory.includes('1 long document'), `Q3 advisory message deduplicates unique long docs: ${advisory}`);
+            console.log(`      → DS2: ${sections.length} sections, Volunteer Onboarding spans pages 2-3; Q3 outline hints verified ON and OFF`);
         },
     },
     {
@@ -476,6 +591,13 @@ export const DocumentStructureChecks: NamedCheck[] = [
             const selected = () => rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `(${process.ScopeFilter}) AND ContentItemID='${S.ItemID}'`, 'Sequence');
             const before = await selected();
             AssertEqual(before.length, 15, "the process's own filter selects the item's 15 titled chunks (not the cover text)");
+            const optOutSelected = await rows<MJContentItemChunkEntity>(
+                ctx,
+                'MJ: Content Item Chunks',
+                `(${process.ScopeFilter}) AND ContentItemID='${S.OptOutItemID}'`,
+                'Sequence',
+            );
+            AssertEqual(optOutSelected.length, 0, 'SectionSummaries OFF: opt-out source chunks are excluded by the shipped Record Process filter');
 
             const options = { MinSectionCharacters: 0 };
             await run(ctx, ['SectionSummary'], before.map((c) => c.ID), options);
@@ -536,7 +658,7 @@ for (const check of DocumentStructureChecks) {
 
 IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
-        S = { Skip: false, SkipReason: '', ModelID: '', Prefix: `mj-ds-${Date.now()}`, ContentTypeID: '', SourceTypeID: '', FileTypeID: '', SourceID: '', ItemID: '', Created: [], SummaryRequests: [] };
+        S = { Skip: false, SkipReason: '', ModelID: '', Prefix: `mj-ds-${Date.now()}`, ContentTypeID: '', SourceTypeID: '', FileTypeID: '', SourceID: '', ItemID: '', OptOutSourceID: '', OptOutItemID: '', Created: [], SummaryRequests: [] };
         LoadContentPipelineStages();
         LoadContentPipelineExtractors();
         LoadDocumentOutlineActions();
@@ -556,8 +678,8 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         if (S.OriginalSummarize) {
             ManagedPromptSectionSummarizer.prototype.Summarize = S.OriginalSummarize;
         }
-        if (S.SourceID) {
-            const items = await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ContentSourceID='${S.SourceID}'`).catch(() => []);
+        for (const sourceId of [S.SourceID, S.OptOutSourceID].filter(Boolean)) {
+            const items = await rows<MJContentItemEntity>(ctx, 'MJ: Content Items', `ContentSourceID='${sourceId}'`).catch(() => []);
             for (const item of items) {
                 // Subsections before their sections: ParentChunkID is a foreign key to the same table.
                 for (const chunk of await rows<MJContentItemChunkEntity>(ctx, 'MJ: Content Item Chunks', `ContentItemID='${item.ID}'`, 'Sequence DESC').catch(() => [])) {

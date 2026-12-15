@@ -3129,7 +3129,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT239 - Document Structure: Pages, Outlines and Sections",
+            "TestID": "@lookup:MJ: Tests.Name=IT240 - Document Structure: Pages, Outlines and Sections",
             "Sequence": 89,
             "Status": "Active"
           },

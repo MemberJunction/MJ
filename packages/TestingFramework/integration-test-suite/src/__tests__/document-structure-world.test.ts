@@ -2,7 +2,7 @@
  * The CWRS world's document-structure fixtures stay consistent: the committed handbook PDF is exactly
  * what its spec builds, the outline is well formed, and every question points at a section the spec
  * has, on pages it covers, with the answer phrase printed there. No database: the live checks
- * (`document-structure.DS1`–`DS6`, IT239) run the same handbook through the real pipeline.
+ * (`document-structure.DS1`–`DS6`, IT240) run the same handbook through the real pipeline.
  */
 import { describe, expect, it } from 'vitest';
 import {

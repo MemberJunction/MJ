@@ -4294,7 +4294,7 @@ importers:
         specifier: 6.3.0-edge.5
         version: link:../../ContentAutotagging
       '@memberjunction/content-pipeline-base':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../ContentPipeline/base
       '@memberjunction/core':
         specifier: 6.3.0-edge.5
@@ -12200,7 +12200,7 @@ importers:
         version: 6.0.0
     devDependencies:
       '@memberjunction/unit-testing':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../../UnitTesting
       '@types/node':
         specifier: 24.10.11
@@ -12574,7 +12574,7 @@ importers:
         version: 1.1.4
     devDependencies:
       '@memberjunction/unit-testing':
-        specifier: 6.3.0-edge.4
+        specifier: 6.3.0-edge.5
         version: link:../UnitTesting
       '@types/node':
         specifier: 24.10.11

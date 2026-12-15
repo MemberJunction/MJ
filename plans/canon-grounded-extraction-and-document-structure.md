@@ -159,7 +159,7 @@ Build the benchmark before tuning anything:
 - **Harness**: `packages/ContentPipeline/engine/src/evaluation/document-retrieval/` (see its README). Any retriever implementing `IDocumentRetriever` returns `k` hits per question; the scorer reports `SectionHitAt1`, `SectionHitAtK`, `SectionMRR`, `PageHitAtK` and `AnswerFoundAtK`.
 - **Baselines**: `PassageSearchRetriever` (BM25 over chunks) and `OutlineRetriever` (BM25 over heading paths, summaries and previews), plus a headings-only variant.
 - **World model**: the CWRS Volunteer and Facility Handbook, an 11-page PDF with a 15-entry outline, built from a committed spec (`metadata-optional/canon-eval-demo/documents/`), with 12 questions in `document-structure-questions-v1.json` and a fifth CWRS content source with `SectionSummaries.Enabled`.
-- **Integration**: `IT239 - Document Structure: Pages, Outlines and Sections` (checks DS1 to DS6) runs the handbook through the real pipeline and the benchmark over its chunks. At `k` = 3: `Search` and `Outline` both score 100% on every measure; `Outline (headings only)` scores 67% section@1, 83% section@3, 0.74 MRR, 83% page@3 and 83% answer@3.
+- **Integration**: `IT240 - Document Structure: Pages, Outlines and Sections` (checks DS1 to DS6) runs the handbook through the real pipeline and the benchmark over its chunks. At `k` = 3: `Search` and `Outline` both score 100% on every measure; `Outline (headings only)` scores 67% section@1, 83% section@3, 0.74 MRR, 83% page@3 and 83% answer@3.
 
 **Deviations:**
 
