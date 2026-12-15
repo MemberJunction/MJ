@@ -209,20 +209,28 @@ export interface ConsentBridgeDiscoveryResult {
  */
 export class ConsentBridgeDiscoveryCache {
   private readonly allBridges: BaseCommunicationConsentBridge[];
+  private readonly instantiationErrors: Array<{ BridgeKey: string; Message: string }>;
   private readonly byEntity = new Map<string, ConsentBridgeDiscoveryResult>();
 
   constructor() {
-    this.allBridges = instantiateAllConsentBridges();
+    const instantiated = instantiateAllConsentBridgesSafe();
+    this.allBridges = instantiated.Bridges;
+    this.instantiationErrors = instantiated.Errors;
   }
 
-  /** Returns applicable bridges and any `AppliesToEntity` errors for `(entityID, entityName)`, cached per entity. */
+  /** Returns applicable bridges and any instantiation or `AppliesToEntity` errors for `(entityID, entityName)`, cached per entity. */
   public GetForEntity(entityID: string, entityName?: string): ConsentBridgeDiscoveryResult {
     const cacheKey = entityID.trim().toLowerCase();
     const cached = this.byEntity.get(cacheKey);
     if (cached) {
       return cached;
     }
-    const resolved = filterBridgesForEntitySafe(this.allBridges, entityID, entityName);
+    const resolved = filterBridgesForEntitySafe(
+      this.allBridges,
+      entityID,
+      entityName,
+      this.instantiationErrors,
+    );
     this.byEntity.set(cacheKey, resolved);
     return resolved;
   }
@@ -248,17 +256,17 @@ export function DiscoverConsentBridges(
   entityID?: string,
   entityName?: string,
 ): BaseCommunicationConsentBridge[] {
-  const allBridges = instantiateAllConsentBridges();
+  const instantiated = instantiateAllConsentBridgesSafe();
   if (!entityID) {
-    return allBridges;
+    return instantiated.Bridges;
   }
-  return filterBridgesForEntitySafe(allBridges, entityID, entityName).Bridges;
+  return filterBridgesForEntitySafe(instantiated.Bridges, entityID, entityName, instantiated.Errors).Bridges;
 }
 
 /**
  * Evaluates all applicable ClassFactory-registered consent bridges for a principal.
- * Fails closed (`State: 'Opted Out'`) if an applicable bridge throws in either
- * `AppliesToEntity` or `EvaluateExternalConsent`, or exceeds `timeoutMs`.
+ * Fails closed (`State: 'Opted Out'`) if an applicable bridge throws during instantiation,
+ * `BridgeKey` access, `AppliesToEntity`, or `EvaluateExternalConsent`, or exceeds `timeoutMs`.
  */
 export async function EvaluateConsentBridges(
   ctx: ExternalConsentEvalContext,
@@ -267,9 +275,18 @@ export async function EvaluateConsentBridges(
   timeoutMs: number = DEFAULT_BRIDGE_EVAL_TIMEOUT_MS,
 ): Promise<ExternalConsentBridgeDecision[]> {
   const entityName = ctx.EntityName ?? resolveEntityName(ctx.Principal.EntityID, ctx.Provider);
-  const discovery = discoveryCache
-    ? discoveryCache.GetForEntity(ctx.Principal.EntityID, entityName)
-    : filterBridgesForEntitySafe(instantiateAllConsentBridges(), ctx.Principal.EntityID, entityName);
+  let discovery: ConsentBridgeDiscoveryResult;
+  if (discoveryCache) {
+    discovery = discoveryCache.GetForEntity(ctx.Principal.EntityID, entityName);
+  } else {
+    const instantiated = instantiateAllConsentBridgesSafe();
+    discovery = filterBridgesForEntitySafe(
+      instantiated.Bridges,
+      ctx.Principal.EntityID,
+      entityName,
+      instantiated.Errors,
+    );
+  }
 
   const decisions: ExternalConsentBridgeDecision[] = [];
   for (const err of discovery.Errors) {
@@ -279,7 +296,7 @@ export async function EvaluateConsentBridges(
       Decision: {
         State: 'Opted Out',
         ConsentAt: ctx.Now,
-        Reason: `Consent bridge '${err.BridgeKey}' AppliesToEntity error: ${err.Message}`,
+        Reason: `Consent bridge '${err.BridgeKey}' discovery error: ${err.Message}`,
         Source: err.BridgeKey,
       },
     });
@@ -362,10 +379,12 @@ export async function NotifyConsentBridges(
   provider?: IMetadataProvider,
 ): Promise<ConsentBridgeNotificationResult> {
   const entityName = event.EntityName ?? resolveEntityName(event.Principal.EntityID, provider);
+  const instantiated = instantiateAllConsentBridgesSafe();
   const discovery = filterBridgesForEntitySafe(
-    instantiateAllConsentBridges(),
+    instantiated.Bridges,
     event.Principal.EntityID,
     entityName,
+    instantiated.Errors,
   );
   const originKey = event.OriginBridgeKey?.trim().toLowerCase();
   const notified: string[] = [];
@@ -1200,17 +1219,18 @@ interface PreferenceSnapshot {
   ChangedByUserID: string | null;
 }
 
-function instantiateAllConsentBridges(): BaseCommunicationConsentBridge[] {
+function instantiateAllConsentBridgesSafe(): ConsentBridgeDiscoveryResult {
   const registrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(
     BaseCommunicationConsentBridge,
   );
   if (!registrations || registrations.length === 0) {
-    return [];
+    return { Bridges: [], Errors: [] };
   }
 
   const seenRegKeys = new Set<string>();
   const seenBridgeKeys = new Set<string>();
   const bridges: BaseCommunicationConsentBridge[] = [];
+  const errors: Array<{ BridgeKey: string; Message: string }> = [];
   for (const reg of registrations) {
     const regKey = reg.Key?.trim();
     if (!regKey) continue;
@@ -1218,30 +1238,50 @@ function instantiateAllConsentBridges(): BaseCommunicationConsentBridge[] {
     if (seenRegKeys.has(normalizedRegKey)) continue;
     seenRegKeys.add(normalizedRegKey);
 
-    const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
-      BaseCommunicationConsentBridge,
-      regKey,
-    );
+    let instance: BaseCommunicationConsentBridge | null;
+    try {
+      instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationConsentBridge>(
+        BaseCommunicationConsentBridge,
+        regKey,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`ConsentBridge registration '${regKey}' CreateInstance threw: ${msg}`);
+      errors.push({ BridgeKey: regKey, Message: `CreateInstance failed: ${msg}` });
+      continue;
+    }
+
     if (!instance || instance.constructor === BaseCommunicationConsentBridge) {
       continue;
     }
-    const bridgeKey = instance.BridgeKey?.trim();
+
+    let bridgeKey: string | undefined;
+    try {
+      bridgeKey = instance.BridgeKey?.trim();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      LogError(`ConsentBridge registration '${regKey}' BridgeKey getter threw: ${msg}`);
+      errors.push({ BridgeKey: regKey, Message: `BridgeKey getter failed: ${msg}` });
+      continue;
+    }
+
     if (!bridgeKey) continue;
     const normalizedBridgeKey = bridgeKey.toLowerCase();
     if (seenBridgeKeys.has(normalizedBridgeKey)) continue;
     seenBridgeKeys.add(normalizedBridgeKey);
     bridges.push(instance);
   }
-  return bridges;
+  return { Bridges: bridges, Errors: errors };
 }
 
 function filterBridgesForEntitySafe(
   allBridges: ReadonlyArray<BaseCommunicationConsentBridge>,
   entityID: string,
   entityName?: string,
+  instantiationErrors: ReadonlyArray<{ BridgeKey: string; Message: string }> = [],
 ): ConsentBridgeDiscoveryResult {
   const applicable: BaseCommunicationConsentBridge[] = [];
-  const errors: Array<{ BridgeKey: string; Message: string }> = [];
+  const errors: Array<{ BridgeKey: string; Message: string }> = [...instantiationErrors];
   for (const bridge of allBridges) {
     try {
       if (bridge.AppliesToEntity(entityID, entityName)) {
@@ -1250,7 +1290,7 @@ function filterBridgesForEntitySafe(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       LogError(`ConsentBridge '${bridge.BridgeKey}' AppliesToEntity threw for entity '${entityID}': ${msg}`);
-      errors.push({ BridgeKey: bridge.BridgeKey, Message: msg });
+      errors.push({ BridgeKey: bridge.BridgeKey, Message: `AppliesToEntity failed: ${msg}` });
     }
   }
   return { Bridges: applicable, Errors: errors };

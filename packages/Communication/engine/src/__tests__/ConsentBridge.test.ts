@@ -50,6 +50,7 @@ interface MockBridgeState {
   BridgeAHangForever: boolean;
   BridgeAInFlightEvals: number;
   BridgeAMaxConcurrentEvals: number;
+  BrokenBridgeMode: 'none' | 'ctor' | 'key';
 }
 
 const BRIDGE_STATE: MockBridgeState = {
@@ -63,6 +64,7 @@ const BRIDGE_STATE: MockBridgeState = {
   BridgeAHangForever: false,
   BridgeAInFlightEvals: 0,
   BridgeAMaxConcurrentEvals: 0,
+  BrokenBridgeMode: 'none',
 };
 
 @RegisterClass(BaseCommunicationConsentBridge, 'mock-external-bridge-a')
@@ -144,9 +146,39 @@ class MockExternalConsentBridgeB extends BaseCommunicationConsentBridge {
   }
 }
 
-// Reference both classes so bundlers/TS never drop decorator registration.
+@RegisterClass(BaseCommunicationConsentBridge, 'mock-broken-bridge')
+class MockBrokenConsentBridge extends BaseCommunicationConsentBridge {
+  constructor() {
+    super();
+    if (BRIDGE_STATE.BrokenBridgeMode === 'ctor') {
+      throw new Error('Simulated constructor crash');
+    }
+  }
+
+  public get BridgeKey(): string {
+    if (BRIDGE_STATE.BrokenBridgeMode === 'key') {
+      throw new Error('Simulated BridgeKey getter crash');
+    }
+    return 'mock-broken-bridge';
+  }
+
+  public AppliesToEntity(): boolean {
+    return false;
+  }
+
+  public async EvaluateExternalConsent(): Promise<ExternalConsentDecision> {
+    return { State: 'Unknown' };
+  }
+
+  public async OnConsentChanged(): Promise<void> {
+    // no-op when inactive
+  }
+}
+
+// Reference all mock classes so bundlers/TS never drop decorator registration.
 void MockExternalConsentBridgeA;
 void MockExternalConsentBridgeB;
+void MockBrokenConsentBridge;
 
 function resetBridgeState(): void {
   BRIDGE_STATE.BridgeAExternalDecisions.clear();
@@ -159,6 +191,7 @@ function resetBridgeState(): void {
   BRIDGE_STATE.BridgeAHangForever = false;
   BRIDGE_STATE.BridgeAInFlightEvals = 0;
   BRIDGE_STATE.BridgeAMaxConcurrentEvals = 0;
+  BRIDGE_STATE.BrokenBridgeMode = 'none';
 }
 
 describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop prevention (REQ-2.2.5)', () => {
@@ -724,6 +757,59 @@ describe('BaseCommunicationConsentBridge ClassFactory discovery, recency & loop 
     expect(eligRes.Blocked).toHaveLength(1);
     expect(eligRes.Blocked[0].Reason).toBe('ExternalOptOut');
     expect(eligRes.Blocked[0].Detail).toMatch(/timed out after 40ms/i);
+  });
+
+  it('catches CreateInstance and BridgeKey exceptions without aborting discovery, evaluation, or notifications', async () => {
+    for (const mode of ['ctor', 'key'] as const) {
+      resetBridgeState();
+      BRIDGE_STATE.BrokenBridgeMode = mode;
+
+      // 1. DiscoverConsentBridges never throws and still returns healthy bridges
+      const discovered = DiscoverConsentBridges(IDS.ContactsEntity);
+      expect(discovered.map((b) => b.BridgeKey)).toContain('mock-external-bridge-a');
+      expect(discovered.map((b) => b.BridgeKey)).toContain('mock-external-bridge-b');
+      expect(discovered.map((b) => b.BridgeKey)).not.toContain('mock-broken-bridge');
+
+      // 2. EvaluateConsentBridges records the broken registration fail-closed as Opted Out and still evaluates healthy bridges
+      const evalDecisions = await EvaluateConsentBridges(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: `broken-${mode}-rec` },
+          ChannelID: IDS.ChannelEmail,
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          MessageClass: 'Marketing',
+          Now: new Date('2026-12-10T00:00:00Z'),
+        },
+        users.CallerUser,
+      );
+      const brokenDecision = evalDecisions.find((d) => d.BridgeKey === 'mock-broken-bridge');
+      expect(brokenDecision).toBeDefined();
+      expect(brokenDecision?.Decision.State).toBe('Opted Out');
+      expect(brokenDecision?.Principal).toEqual({
+        EntityID: IDS.ContactsEntity,
+        RecordID: `broken-${mode}-rec`,
+      });
+      expect(brokenDecision?.Decision.Reason).toContain(
+        mode === 'ctor' ? 'CreateInstance failed' : 'BridgeKey getter failed',
+      );
+      expect(evalDecisions.some((d) => d.BridgeKey === 'mock-external-bridge-a')).toBe(true);
+
+      // 3. NotifyConsentBridges reports the broken registration in Errors and still notifies healthy bridges
+      const notifyRes = await NotifyConsentBridges(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: `broken-${mode}-rec` },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted Out',
+          ConsentAt: new Date('2026-12-10T00:00:00Z'),
+          Source: 'API',
+        },
+        users.CallerUser,
+      );
+      expect(notifyRes.NotifiedBridgeKeys).toContain('mock-external-bridge-a');
+      expect(notifyRes.NotifiedBridgeKeys).toContain('mock-external-bridge-b');
+      expect(notifyRes.Errors.some((e) => e.BridgeKey === 'mock-broken-bridge')).toBe(true);
+    }
   });
 });
 
