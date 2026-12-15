@@ -479,7 +479,11 @@ describe('Step 9 v2 Converged — Stage 2B/3 Mechanical Sanitizer, Generator-Set
                             Confidence: 0.96,
                         },
                     ],
-                    ProposedEdges: [{ EdgeType: 'Related To', FromLabel: 'dbo.Order', ToLabel: 'dbo.Customer', PlainEnglishRationale: '100% FK match', SupportingProbeIds: ['q0.p1.S1.P1'] }],
+                    ProposedEdges: [
+                        { EdgeType: 'Related To', FromLabel: 'dbo.Order', ToLabel: 'dbo.Customer', PlainEnglishRationale: '100% FK match', SupportingProbeIds: ['q0.p1.S1.P1'] },
+                        // Self-loop A -> A must be mechanically dropped!
+                        { EdgeType: 'Preferred Over', FromLabel: 'dbo.Order', ToLabel: 'dbo.Order', PlainEnglishRationale: 'Invalid self-loop', SupportingProbeIds: ['q0.p1.S1.P1'] },
+                    ],
                     BusinessUnknownsUKLocal: [],
                     MissingWorldsUKValley: [],
                     DataHygieneTrackE: [],
@@ -489,6 +493,7 @@ describe('Step 9 v2 Converged — Stage 2B/3 Mechanical Sanitizer, Generator-Set
 
         expect(out.Stage2.SweepsRun).toBe(1); // Tiny 1-part org naturally skips Sweep 2!
         expect(out.Bundle.proposedConcepts).toHaveLength(1);
+        expect(out.Bundle.proposedEdges).toHaveLength(1); // Self-loop dropped!
         expect(out.Bundle.proposedConcepts[0].verifiedSubRules[0].VerificationReceipt).toContain('0 orphan orders');
         expect(out.Bundle.compilationMetrics.zeroPiiVerified).toBe(true);
     });

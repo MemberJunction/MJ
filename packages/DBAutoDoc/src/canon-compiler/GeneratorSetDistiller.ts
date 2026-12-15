@@ -635,11 +635,14 @@ export function DistillLosslessCanonBundle(params: {
         });
     }
 
-    // Sanitize Edges
+    // Sanitize Edges (drop invalid edge types, unverified edges, and A -> A self-loops!)
     const allowedEdgeTypes = new Set<ProposedCanonEdge['edgeType']>(['Preferred Over', 'Related To', 'Describes', 'Measures']);
     const sanEdges: ProposedCanonEdge[] = [];
     for (const e of LlmGrouping.ProposedEdges ?? []) {
         if (!allowedEdgeTypes.has(e.EdgeType)) continue;
+        const fromNorm = normalizeUnitKey(String(e.FromLabel ?? ''));
+        const toNorm = normalizeUnitKey(String(e.ToLabel ?? ''));
+        if (!fromNorm || !toNorm || fromNorm === toNorm) continue;
         const vp = [...new Set((e.SupportingProbeIds ?? []).map(String).filter((p) => validKProbes.has(p)))];
         const pk = `${String(e.FromLabel ?? '').toLowerCase()}|${String(e.ToLabel ?? '').toLowerCase()}`;
         if (vp.length === 0 && !validEdgePairs.has(pk)) continue;
