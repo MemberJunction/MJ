@@ -180,8 +180,10 @@ export class RemoteEMeansClusterDriver extends BaseClusterAlgorithm {
   }
 
   /**
-   * Returns `true` only when a valid service URL is configured via `config.DriverOptions.ServiceUrl`,
-   * constructor defaults, or `MJ_EMEANS_SERVICE_URL`. When `false`, {@link ClusteringEngine.ResolveDriver}
+   * Returns `true` only when a valid service URL resolves within the server-trusted boundary
+   * (`MJ_EMEANS_SERVICE_URL`, constructor `ServiceUrl`, server `AllowedHosts`, or constructor
+   * `AllowServiceUrlOverride`). Caller-supplied `config.DriverOptions.ServiceUrl` alone fails
+   * closed when the server has not opted in. When `false`, {@link ClusteringEngine.ResolveDriver}
    * skips automatic large-scale routing to this driver and falls back cleanly to `'InProcess'`.
    */
   public override IsConfigured(config?: ClusterConfig): boolean {

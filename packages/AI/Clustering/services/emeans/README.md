@@ -35,6 +35,7 @@ To enable GPU acceleration on CUDA hosts, install a CUDA-enabled PyTorch wheel a
 | `EMEANS_HOST` | `127.0.0.1` | Bind address when running `python app.py` (non-loopback requires `EMEANS_API_KEY`) |
 | `EMEANS_PORT` | `8090` | Listen port when running `python app.py` |
 | `EMEANS_API_KEY` | *(unset)* | Optional bearer / `X-API-Key` shared secret enforced on all clustering/session endpoints |
+| `EMEANS_ALLOW_UNAUTHENTICATED_REMOTE` | `false` | Explicit opt-in allowing non-loopback `EMEANS_HOST` binds without `EMEANS_API_KEY` (default refuses startup) |
 | `EMEANS_USE_GPU` | `false` | Enable PyTorch CUDA `faiss.contrib.e_means.Emeans` when CUDA is available |
 | `EMEANS_MAX_VECTORS_PER_SESSION` | `2000000` | Maximum vectors accepted in a single session or `/cluster` request |
 | `EMEANS_MAX_CONCURRENT_SESSIONS` | `32` | Maximum simultaneous active streaming sessions |
@@ -52,7 +53,7 @@ export MJ_EMEANS_API_KEY=your-shared-secret
 export MJ_EMEANS_ALLOWED_HOSTS=emeans-service.internal:8090
 ```
 
-When `MJ_EMEANS_SERVICE_URL` is configured, `ClusteringEngine.ResolveDriver()` automatically routes K-Means runs exceeding `LargeScaleThreshold` (`50,000` by default) to `RemoteEMeansClusterDriver`. When `MJ_EMEANS_SERVICE_URL` is unset (and no `ClusterConfig.DriverOptions.ServiceUrl` is supplied), `ClusteringEngine` falls back seamlessly to `InProcessClusterDriver`.
+When `MJ_EMEANS_SERVICE_URL` (or server constructor `ServiceUrl` / `AllowedHosts` / `AllowServiceUrlOverride`) is configured, `ClusteringEngine.ResolveDriver()` automatically routes K-Means runs exceeding `LargeScaleThreshold` (`50,000` by default) to `RemoteEMeansClusterDriver`. When no server-side URL/allowlist/override is configured, `IsConfigured()` returns `false` (caller-supplied `ClusterConfig.DriverOptions.ServiceUrl` fails closed) and `ClusteringEngine` falls back seamlessly to `InProcessClusterDriver`.
 
 ## HTTP API Reference
 

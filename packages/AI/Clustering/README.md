@@ -89,7 +89,7 @@ Configure the external Python Faiss e-means service (`services/emeans/app.py`) v
 | `DriverOptions.BatchSize` | `2_000` | Vectors per HTTP streaming chunk (`POST /v1/sessions/:id/chunks`). |
 | `DriverOptions.BinaryUpload` | `true` | Sends compact little-endian Float32 frames (`application/octet-stream`) instead of JSON. |
 | `DriverOptions.Epochs` / `BatchLaw` | `5` / `'auto'` | Forwarded to Faiss `NumpyEmeans` / `Emeans` (`'auto' | 'quality' | 'throughput'`). |
-| `DriverOptions.TimeoutMs` / `MaxRetries` | `120_000` / `2` | Per-request timeout (covers headers + body read) and bounded retries for session setup / chunk uploads (`/finalize` is not retried on timeout/network errors). |
+| `DriverOptions.TimeoutMs` / `MaxRetries` | `120_000` / `2` | Per-request timeout (covers headers + body read) and bounded retries for session setup / chunk uploads (`/finalize` is never retried, including on `429`, `5xx`, timeout, or network errors). |
 
 See the [Faiss E-Means Service README](./services/emeans/README.md) for Python installation, GPU acceleration (`EMEANS_USE_GPU=true`), and HTTP endpoint details.
 
