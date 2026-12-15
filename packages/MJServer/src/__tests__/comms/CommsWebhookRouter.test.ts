@@ -4,7 +4,10 @@
 import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommunicationEngine } from '@memberjunction/communication-engine';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { UserCache } from '@memberjunction/generic-database-provider';
 
 const mockConfig = vi.hoisted(() => ({
     configInfo: {
@@ -324,5 +327,113 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                 expect(published).toHaveLength(0);
             },
         );
+    });
+
+    describe('dynamic provider credential binding and ID-based lookup', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
+        it('rejects a credentialId belonging to another provider before CredentialEngine.GetCredential is called and resolves matching credentials strictly by ID', async () => {
+            const TWILIO_PROV_ID = '11111111-1111-4111-8111-111111111111';
+            const OPENAI_CRED_ID = '22222222-2222-4222-8222-222222222222';
+            const TWILIO_CRED_ID = '33333333-3333-4333-8333-333333333333';
+            const MISSING_CRED_ID = '44444444-4444-4444-8444-444444444444';
+            const systemUser = { ID: 'sys-1', Name: 'System', Email: 'sys@example.test', UserRoles: [] };
+
+            const parseSpy = vi.fn(async (_req: unknown, creds?: { authToken?: string; disableEnvironmentFallback?: boolean }) => ({
+                Success: true,
+                SignatureValid: creds?.authToken === 'twilio-secret-token' && creds?.disableEnvironmentFallback === true,
+                Notifications: [
+                    {
+                        Kind: 'activity' as const,
+                        ActivityEvents: [
+                            {
+                                CommunicationProviderID: '',
+                                NormalizedAddress: 'sms@example.test',
+                                EventType: 'Delivered' as const,
+                                OccurredAt: new Date('2026-12-01T00:00:00Z'),
+                                IsMachineEvent: false,
+                            },
+                        ],
+                    },
+                ],
+            }));
+
+            vi.spyOn(CommunicationEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([
+                { ID: TWILIO_PROV_ID, Name: 'Twilio', DefaultCredentialID: null },
+            ] as never);
+            vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({
+                ParseNotification: parseSpy,
+            } as never);
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser as never);
+            vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(CredentialEngine.Instance, 'GetCredentialById').mockImplementation((id: string) => {
+                if (id === OPENAI_CRED_ID) {
+                    return {
+                        ID: OPENAI_CRED_ID,
+                        Name: 'Production OpenAI',
+                        CredentialTypeID: 'ct-openai',
+                        CredentialType: 'OpenAI API Key',
+                    } as never;
+                }
+                if (id === TWILIO_CRED_ID) {
+                    return {
+                        ID: TWILIO_CRED_ID,
+                        Name: 'Renamed Account Secret',
+                        CredentialTypeID: 'ct-twilio',
+                        CredentialType: 'Twilio API',
+                    } as never;
+                }
+                return undefined;
+            });
+            const getCredentialSpy = vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+                values: { authToken: 'twilio-secret-token' },
+            } as never);
+
+            await withMountedApp(
+                (app) => {
+                    MountCommsWebhookRouter(app, {
+                        PublishActivity: async (payload) => { published.push(payload); },
+                    });
+                },
+                async (baseUrl) => {
+                    // Credential belonging to another provider (OpenAI) MUST be rejected before GetCredential is called
+                    const crossProvider = await fetch(`${baseUrl}/comms/webhooks/twilio/${OPENAI_CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ event: 'delivered' }),
+                    });
+                    expect(crossProvider.status).toBe(401);
+                    expect(getCredentialSpy).not.toHaveBeenCalled();
+                    expect(parseSpy).not.toHaveBeenCalled();
+
+                    // Unknown credential ID returns 404 before GetCredential is called
+                    const unknownCred = await fetch(`${baseUrl}/comms/webhooks/twilio/${MISSING_CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ event: 'delivered' }),
+                    });
+                    expect(unknownCred.status).toBe(404);
+                    expect(getCredentialSpy).not.toHaveBeenCalled();
+
+                    // Matching Twilio credential resolves strictly by credentialId (not by Name) and succeeds
+                    const validCred = await fetch(`${baseUrl}/comms/webhooks/twilio/${TWILIO_CRED_ID}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ event: 'delivered' }),
+                    });
+                    expect(validCred.status).toBe(202);
+                    expect(getCredentialSpy).toHaveBeenCalledTimes(1);
+                    expect(getCredentialSpy).toHaveBeenCalledWith('', {
+                        credentialId: TWILIO_CRED_ID,
+                        contextUser: systemUser,
+                        subsystem: 'CommsWebhook',
+                    });
+                    expect(published).toHaveLength(1);
+                },
+            );
+        });
     });
 });

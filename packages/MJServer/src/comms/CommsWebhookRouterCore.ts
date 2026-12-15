@@ -10,6 +10,8 @@
 import express, { type Router } from 'express';
 import BodyParser from 'body-parser';
 import { LogError } from '@memberjunction/core';
+import type { MJCommunicationProviderEntity, MJCredentialEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import {
     BaseCommunicationProvider,
     type NormalizedActivityEvent,
@@ -77,6 +79,8 @@ export interface DynamicWebhookProviderResolution {
     CommunicationProviderID?: string;
     ProviderInstance: BaseCommunicationProvider;
     Credentials?: ProviderCredentialsBase;
+    /** Optional rejection returned when credential ownership or existence checks fail prior to parsing. */
+    Rejected?: { Status: 401 | 404; Error: string };
 }
 
 /** Configuration options for {@link CommsWebhookRouterCore} and {@link CreateCommsWebhookRouter}. */
@@ -208,6 +212,10 @@ export class CommsWebhookRouterCore {
         } catch (ex) {
             LogError(`[CommsWebhookRouter] Failed resolving provider '${ctx.ProviderKey}': ${ex instanceof Error ? ex.message : String(ex)}`);
             return { Status: 503, Body: { error: 'Failed to resolve webhook provider' } };
+        }
+
+        if (resolved?.Rejected) {
+            return { Status: resolved.Rejected.Status, Body: { error: resolved.Rejected.Error } };
         }
 
         if (!resolved || !resolved.ProviderInstance?.ParseNotification) {
@@ -377,8 +385,8 @@ async function defaultResolveDynamicProvider(
         return null;
     }
     const matchedEntity = CommunicationEngine.Instance.Providers.find((p) => {
-        const slug = p.Name.toLowerCase().replace(/[^a-z0-9]+/g, '');
-        return slug === providerKey.replace(/[^a-z0-9]+/g, '') || p.Name.toLowerCase() === providerKey;
+        const slug = normalizeProviderToken(p.Name);
+        return slug === normalizeProviderToken(providerKey) || p.Name.toLowerCase() === providerKey;
     });
     if (!matchedEntity) {
         return null;
@@ -388,23 +396,64 @@ async function defaultResolveDynamicProvider(
     let credentials: ProviderCredentialsBase | undefined;
     if (credentialId) {
         const systemUser = getSystemUser();
-        if (systemUser) {
-            await CredentialEngine.Instance.Config(false, systemUser);
-            const cred = CredentialEngine.Instance.getCredentialById(credentialId);
-            if (cred) {
-                const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>(cred.Name, {
-                    contextUser: systemUser,
-                    subsystem: 'CommsWebhook',
-                });
-                credentials = { ...resolved.values, disableEnvironmentFallback: true };
-            }
+        if (!systemUser) {
+            return {
+                CommunicationProviderID: matchedEntity.ID,
+                ProviderInstance: providerInstance,
+                Rejected: { Status: 401, Error: 'Unable to authorize webhook credential' },
+            };
         }
+        await CredentialEngine.Instance.Config(false, systemUser);
+        const cred = CredentialEngine.Instance.GetCredentialById(credentialId);
+        if (!cred) {
+            return {
+                CommunicationProviderID: matchedEntity.ID,
+                ProviderInstance: providerInstance,
+                Rejected: { Status: 404, Error: 'Unknown webhook credential' },
+            };
+        }
+        if (!credentialMatchesCommunicationProvider(cred, matchedEntity)) {
+            return {
+                CommunicationProviderID: matchedEntity.ID,
+                ProviderInstance: providerInstance,
+                Rejected: { Status: 401, Error: `Credential does not belong to webhook provider '${matchedEntity.Name}'` },
+            };
+        }
+        const resolved = await CredentialEngine.Instance.GetCredential<Record<string, string>>('', {
+            credentialId: cred.ID,
+            contextUser: systemUser,
+            subsystem: 'CommsWebhook',
+        });
+        credentials = { ...resolved.values, disableEnvironmentFallback: true };
     }
     return {
         CommunicationProviderID: matchedEntity.ID,
         ProviderInstance: providerInstance,
         Credentials: credentials,
     };
+}
+
+function normalizeProviderToken(raw: string): string {
+    return raw.toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function credentialMatchesCommunicationProvider(
+    cred: MJCredentialEntity,
+    providerEntity: Pick<MJCommunicationProviderEntity, 'ID' | 'Name' | 'DefaultCredentialID'>,
+): boolean {
+    if (providerEntity.DefaultCredentialID && UUIDsEqual(providerEntity.DefaultCredentialID, cred.ID)) {
+        return true;
+    }
+    const providerToken = normalizeProviderToken(providerEntity.Name);
+    if (providerToken.length < 2) {
+        return false;
+    }
+    const credTypeName =
+        cred.CredentialType ??
+        CredentialEngine.Instance.CredentialTypes?.find((t) => UUIDsEqual(t.ID, cred.CredentialTypeID))?.Name ??
+        '';
+    const typeToken = normalizeProviderToken(credTypeName);
+    return typeToken.length >= 2 && typeToken.includes(providerToken);
 }
 
 function getSystemUser() {
