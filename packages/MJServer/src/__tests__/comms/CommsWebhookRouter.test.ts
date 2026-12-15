@@ -436,4 +436,42 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             );
         });
     });
+
+    it('falls back to req.rawBody Buffer when an upstream JSON body parser already parsed req.body', async () => {
+        const nowSec = 1_700_000_000;
+        const rawBody = JSON.stringify([{ event: 'delivered', email: 'rawbody@example.test', sg_event_id: 'sg-raw-1' }]);
+        const { signature, timestamp } = signSendGridBody(rawBody, nowSec);
+
+        await withMountedApp(
+            (app) => {
+                // Simulate a host app that mounts express.json() globally with a verify hook storing req.rawBody
+                app.use(
+                    express.json({
+                        verify: (req, _res, buf) => {
+                            (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+                        },
+                    }),
+                );
+                MountCommsWebhookRouter(app, {
+                    ResolveWebhookKey: async () => publicKeyPem,
+                    PublishActivity: async (payload) => { published.push(payload); },
+                    NowSeconds: () => nowSec,
+                });
+            },
+            async (baseUrl) => {
+                const res = await fetch(`${baseUrl}/comms/webhooks/sendgrid`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-twilio-email-event-webhook-signature': signature,
+                        'x-twilio-email-event-webhook-timestamp': timestamp,
+                    },
+                    body: rawBody,
+                });
+                expect(res.status).toBe(202);
+                expect(published).toHaveLength(1);
+                expect(published[0].Source).toBe('sendgrid-webhook');
+            },
+        );
+    });
 });

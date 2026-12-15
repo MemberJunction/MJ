@@ -2,6 +2,11 @@
  * @fileoverview Import-safe Express router core for pluggable communication webhooks
  * (`POST /:provider` and `POST /:provider/:credentialId`).
  *
+ * Mount `/comms` (or `/comms/webhooks`) BEFORE any global JSON/urlencoded body parser so the
+ * router's raw body parser captures exact wire bytes for cryptographic signature verification.
+ * When an upstream body parser must run first, preserve the raw buffer on `req.rawBody` via the
+ * parser's `verify` hook — {@link extractRawBodyBuffer} falls back to `req.rawBody` when present.
+ *
  * Kept free of `config.ts` / `apiRoot.ts` imports so `CommsWebhookHandler` and unit tests
  * can instantiate the router without triggering eager `mj.config.cjs` database validation.
  * For top-level mounting on an Express app via `ApiRoute()`, use `CommsWebhookRouter` /
@@ -478,8 +483,13 @@ function extractParam(value: string | string[] | undefined): string {
     return value ?? '';
 }
 
-function extractRawBodyBuffer(req: express.Request): Buffer | null {
+interface RawBodyAugmentedRequest extends express.Request {
+    rawBody?: Buffer;
+}
+
+function extractRawBodyBuffer(req: RawBodyAugmentedRequest): Buffer | null {
     if (Buffer.isBuffer(req.body)) return req.body;
+    if (Buffer.isBuffer(req.rawBody)) return req.rawBody;
     if (typeof req.body === 'string') return Buffer.from(req.body, 'utf8');
     return null;
 }

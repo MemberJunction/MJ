@@ -584,28 +584,6 @@ function isSafeHttpUrl(rawUrl: string): boolean {
     }
 }
 
-function extractRawBodyBuffer(req: express.Request): Buffer | undefined {
-    if (Buffer.isBuffer(req.body)) {
-        return req.body;
-    }
-    const augmented = (req as { rawBody?: Buffer }).rawBody;
-    if (Buffer.isBuffer(augmented)) {
-        return augmented;
-    }
-    if (typeof req.body === 'string') {
-        return Buffer.from(req.body, 'utf8');
-    }
-    return undefined;
-}
-
-function isJsonArrayPayload(rawBody: string): boolean {
-    try {
-        return Array.isArray(JSON.parse(rawBody));
-    } catch {
-        return false;
-    }
-}
-
 function extractUnsubscribeToken(req: express.Request): string | undefined {
     const routeToken = extractRouteToken(req);
     if (routeToken) {
@@ -622,25 +600,6 @@ function extractUnsubscribeToken(req: express.Request): string | undefined {
         }
     }
     return undefined;
-}
-
-function getHeaderString(req: express.Request, name: string): string | undefined {
-    const val = req.headers[name.toLowerCase()];
-    if (typeof val === 'string') return val;
-    if (Array.isArray(val) && val.length > 0) return val[0];
-    return undefined;
-}
-
-function normalizeHeaders(headers: express.Request['headers']): Record<string, string> {
-    const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(headers)) {
-        if (typeof value === 'string') {
-            out[key] = value;
-        } else if (Array.isArray(value)) {
-            out[key] = value.join(', ');
-        }
-    }
-    return out;
 }
 
 function resolveSecretAccessor(hmacSecret?: string | (() => string | undefined)): () => string | undefined {
