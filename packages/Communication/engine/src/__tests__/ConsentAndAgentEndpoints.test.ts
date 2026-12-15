@@ -9,6 +9,7 @@ import {
   FakeSendProvider,
   IDS,
   InstallCommsEngine,
+  MarketingCompliance,
   SeedEndpoint,
   SeedSender,
   SeedSuppression,
@@ -522,6 +523,97 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(delivered.Headers?.['X-MJ-Agent-Schema']).toBe('https://memberjunction.org/schemas/agent-message/v1');
       expect(delivered.ProcessedHTMLBody).toContain('ext-corr-42');
       expect(delivered.ProcessedHTMLBody).not.toContain('internal-only-123');
+    });
+
+    it('preserves required compliance footer and embeds unsubscribe URL + postal address in Agent standalone mode (PreferDualFormat = false)', async () => {
+      const complianceDb = new FakeCommsDb();
+      const complianceUsers = InstallCommsEngine(complianceDb, { Compliance: MarketingCompliance() });
+      const complianceProvider = new FakeSendProvider();
+      const complianceSendService = new CommunicationSendService();
+      complianceSendService.Configure({
+        BaseTrackingURL: 'https://app.example.test',
+        TrackingHMACSecret: 'agent-standalone-footer-secret',
+      });
+      SeedSender(complianceDb, { PostalAddress: '42 Agent Way, Austin TX 78701' });
+      complianceDb.Seed(ENTITY.Preferences, {
+        ID: IDS.Preference,
+        Name: 'Newsletter',
+        Status: 'Active',
+        MessageClass: 'Marketing',
+        DefaultState: 'Opted Out',
+        CommunicationSenderID: null,
+      });
+
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-standalone-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          Provider: complianceUsers.Provider,
+        },
+        complianceUsers.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(complianceDb, 'standalone@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-standalone-1',
+        AgentMetadataJSON: JSON.stringify({
+          AgentCardURL: 'https://agent.example.test/.well-known/agent.json',
+          SupportedSchemas: ['https://example.test/schemas/offer/v1'],
+          PreferDualFormat: false,
+        }),
+      });
+
+      const sendResult = await complianceSendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Payload: {
+            Subject: 'Standalone Agent Offer',
+            Body: 'Plain text agent notification.',
+            AgentPayload: {
+              Action: 'sync-offer',
+              Data: { OfferId: 'OFF-99' },
+            },
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(agentEp.ID) } }],
+        },
+        complianceUsers.CallerUser,
+        () => complianceProvider.AsProvider(),
+      );
+
+      expect(sendResult.Success).toBe(true);
+      expect(sendResult.QueuedCount).toBe(1);
+      expect(sendResult.BlockedCount).toBe(0);
+      expect(complianceProvider.Delivered).toHaveLength(1);
+
+      const delivered = complianceProvider.Delivered[0];
+      const log = complianceDb.Rows(ENTITY.Logs)[0];
+      const expectedUnsubUrl = `https://app.example.test/comms/unsubscribe/${String(log.UnsubscribeToken)}`;
+
+      // Compliance footer preserved verbatim in plain-text body after JSON envelope
+      expect(delivered.ProcessedBody).toContain('42 Agent Way, Austin TX 78701');
+      expect(delivered.ProcessedBody).toContain(`Unsubscribe: ${expectedUnsubUrl}`);
+      expect(delivered.ProcessedBody).toContain('"action":"sync-offer"');
+
+      // Structured envelope also includes compliance metadata (unsubscribeUrl + senderPostalAddress)
+      const ctxData = delivered.ContextData as {
+        AgentPayload?: {
+          compliance?: { unsubscribeUrl?: string; senderPostalAddress?: string };
+        };
+      };
+      expect(ctxData?.AgentPayload?.compliance).toEqual({
+        unsubscribeUrl: expectedUnsubUrl,
+        senderPostalAddress: '42 Agent Way, Austin TX 78701',
+      });
     });
   });
 });

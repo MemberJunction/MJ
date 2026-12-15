@@ -1260,6 +1260,7 @@ export class CommunicationSendService {
         finalPayload,
         target.Endpoint.EndpointEntity,
         payload.AgentPayload,
+        { Obligations: obligations, FooterText: snapshot.FooterText },
       );
       const dispatchPayload = agentFormatResult.Payload;
 
@@ -4041,6 +4042,7 @@ function applyAgentEndpointDualFormat(
   payload: MessagePayload,
   endpoint: MJCommunicationEndpointEntity | undefined,
   agentPayload: StructuredAgentPayload | undefined,
+  compliance?: { Obligations: ComplianceObligations; FooterText?: string },
 ): { Payload: MessagePayload; AgentContext?: Record<string, unknown> } {
   if (!endpoint || endpoint.EndpointKind !== 'Agent') {
     return { Payload: payload };
@@ -4058,6 +4060,14 @@ function applyAgentEndpointDualFormat(
     DEFAULT_AGENT_MESSAGE_SCHEMA_URI,
   );
 
+  const complianceEnvelope: Record<string, string> = {};
+  if (compliance?.Obligations.RequireFooterUnsubscribe && compliance.Obligations.UnsubscribeURL) {
+    complianceEnvelope.unsubscribeUrl = compliance.Obligations.UnsubscribeURL;
+  }
+  if (compliance?.Obligations.RequireSenderPostalAddress && compliance.Obligations.SenderPostalAddress) {
+    complianceEnvelope.senderPostalAddress = compliance.Obligations.SenderPostalAddress;
+  }
+
   const structuredEnvelope: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Message',
@@ -4067,6 +4077,7 @@ function applyAgentEndpointDualFormat(
     subject: payload.Subject ?? '',
     text: payload.Body ?? '',
     data: agentPayload?.Data ?? {},
+    ...(Object.keys(complianceEnvelope).length > 0 ? { compliance: complianceEnvelope } : {}),
     ...(agentPayload?.CorrelationData ? { correlationData: agentPayload.CorrelationData } : {}),
     ...(metadata?.AgentCardURL ? { agentCardUrl: metadata.AgentCardURL } : {}),
   };
@@ -4089,7 +4100,10 @@ function applyAgentEndpointDualFormat(
       ? htmlBody.replace(/<\/body>/i, () => `${scriptTag}</body>`)
       : `${htmlBody}${scriptTag}`;
   } else if (!htmlBody && (!textBody || !preferDualFormat)) {
-    textBody = JSON.stringify(structuredEnvelope);
+    const serializedEnvelope = JSON.stringify(structuredEnvelope);
+    textBody = compliance?.FooterText
+      ? `${serializedEnvelope}${compliance.FooterText}`
+      : serializedEnvelope;
   }
 
   return {
