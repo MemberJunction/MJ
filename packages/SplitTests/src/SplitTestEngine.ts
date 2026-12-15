@@ -4136,11 +4136,16 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     event: EngagementEventProjection,
     config: MJSplitTestEntity_ISplitTestGoalConfiguration | null,
   ): boolean {
-    if (!config) {
-      return event.EventType === 'Split Test Goal';
-    }
-    if (config.EventType && event.EventType !== config.EventType) {
+    const explicitEventType = config?.EventType?.trim() || null;
+    if (event.EventType === 'Split Test Expose' && explicitEventType !== 'Split Test Expose') {
       return false;
+    }
+    const requiredEventType = explicitEventType ?? 'Split Test Goal';
+    if (event.EventType !== requiredEventType) {
+      return false;
+    }
+    if (!config) {
+      return true;
     }
     if (config.Channel && event.Channel !== config.Channel) {
       return false;

@@ -2376,3 +2376,163 @@ describe('ComputeSnapshots row-cap safety', () => {
     }
   });
 });
+
+describe('Engagement Event goal without EventType', () => {
+  it('does not count Split Test Expose events as conversions or auto-kill on them', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: new Date('2026-12-14T10:00:00Z') };
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Probe',
+        Slug: 'probe-expose-not-conversion',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 3,
+        Configuration: { AutoKillOnGuardrailBreach: true },
+        Variants: [
+          { VariantKey: 'control', Name: 'C', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Rev',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { ValuePropertyPath: 'Amount' },
+          },
+          {
+            Name: 'Bounce',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.25,
+            Configuration: { Channel: 'Web' },
+          },
+        ],
+      },
+      opts,
+    );
+    for (let i = 0; i < 12; i++) {
+      await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: `51000000-0000-0000-0000-0000000000${10 + i}` },
+          RecordExposureImmediately: true,
+        },
+        opts,
+      );
+    }
+    // No conversion events were ever recorded.
+    const res = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ...opts, Now: new Date('2026-12-14T11:00:00Z') },
+    );
+    expect(res.Snapshots.every((s) => s.ConversionsCount === 0)).toBe(true);
+    expect(res.Killed).toBe(false);
+    expect(res.Status).toBe('Running');
+  });
+
+  it('defaults omitted or blank EventType to Split Test Goal while still narrowing by Channel and ValuePropertyPath, and honors explicit Split Test Expose when requested', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const t0 = new Date('2026-12-14T10:00:00Z');
+    const t1 = new Date('2026-12-14T10:30:00Z');
+    const opts = { ContextUser: CreateTestContextUser(), Provider: provider, Now: t0 };
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Default EventType Narrowing',
+        Slug: 'default-event-type-narrowing',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 2,
+        Configuration: { AutoKillOnGuardrailBreach: false },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 100 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 0 },
+        ],
+        Goals: [
+          {
+            Name: 'Revenue Default EventType',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { Channel: 'Web', ValuePropertyPath: 'Amount' },
+          },
+          {
+            Name: 'Explicit Expose Count',
+            GoalRole: 'Secondary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Split Test Expose' },
+          },
+        ],
+      },
+      opts,
+    );
+
+    const v1 = '51000001-0000-0000-0000-000000000001';
+    const v2 = '51000001-0000-0000-0000-000000000002';
+    for (const visitorId of [v1, v2]) {
+      await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+          RecordExposureImmediately: true,
+          ExposureChannel: 'Web',
+        },
+        opts,
+      );
+    }
+
+    const controlId = created.VariantIDsByKey['control'];
+    // Unrelated event type on Web must NOT match the default 'Split Test Goal'
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      VisitorID: v1,
+      EventType: 'Page View',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Amount: 500 }),
+      OccurredAt: t1,
+    });
+    // 'Split Test Goal' on wrong channel ('Email') must NOT match Channel: 'Web'
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      VisitorID: v2,
+      EventType: 'Split Test Goal',
+      Channel: 'Email',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Amount: 250 }),
+      OccurredAt: t1,
+    });
+    // 'Split Test Goal' on matching channel ('Web') MUST count and sum Amount
+    provider.InsertRow('MJ: Engagement Events', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: controlId,
+      VisitorID: v1,
+      EventType: 'Split Test Goal',
+      Channel: 'Web',
+      IsMachineEvent: false,
+      Properties: JSON.stringify({ Amount: 120 }),
+      OccurredAt: t1,
+    });
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ...opts, Now: t1 },
+    );
+
+    const revControl = snap.Snapshots.find(
+      (s) => s.GoalName === 'Revenue Default EventType' && s.VariantKey === 'control',
+    )!;
+    expect(revControl.ExposedCount).toBe(2);
+    expect(revControl.ConversionsCount).toBe(1);
+    expect(revControl.ValueSum).toBe(120);
+
+    const exposeControl = snap.Snapshots.find(
+      (s) => s.GoalName === 'Explicit Expose Count' && s.VariantKey === 'control',
+    )!;
+    expect(exposeControl.ConversionsCount).toBe(2);
+  });
+});
