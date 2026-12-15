@@ -85,3 +85,42 @@ describe('bounded SQL image pulls', () => {
         }
     });
 });
+
+describe('SQL Server startup during setup', () => {
+    it('requires readiness before provisioning on every deterministic worker', () => {
+        const sql = workflow.split('\n  integration-sqlserver:\n')[1].split('\n  integration-sqlserver-gate:\n')[0];
+        expect(sql).toMatch(/integration-sql-images\.sh start --boot[\s\S]*?mj-setup[\s\S]*?npx turbo build[\s\S]*?integration-sql-images\.sh wait[\s\S]*?CREATE DATABASE/);
+    });
+
+    it.each([
+        ['retry', 0, 2, 2],
+        ['startup-failure', 1, 3, 0],
+        ['never-ready', 1, 1, 30],
+    ])('joins the background process and propagates %s', (mode, expected, starts, probes) => {
+        const dir = mkdtempSync(join(tmpdir(), 'integration-boot-'));
+        const script = fileURLToPath(new URL('../integration-sql-images.sh', import.meta.url));
+        const env = { ...process.env, PATH: dir + ':' + process.env.PATH, RUNNER_TEMP: dir, MODE: mode };
+        try {
+            const stub = (name, body) => writeFileSync(join(dir, name), '#!/bin/bash\n' + body, { mode: 0o755 });
+            stub('sleep', 'exec /bin/sleep 0.01');
+            stub('docker', `
+                if [[ "$1" == image || "$1" == rm ]]; then exit 0; fi
+                if [[ "$*" == *"--name sql"* ]]; then
+                    echo start >> "$RUNNER_TEMP/events"
+                    [[ "$MODE" != startup-failure && ( "$MODE" != retry || $(grep -c start "$RUNNER_TEMP/events") -gt 1 ) ]]
+                elif [[ "$*" == *"SELECT 1"* ]]; then
+                    echo probe >> "$RUNNER_TEMP/events"
+                    [[ "$MODE" == retry && $(grep -c probe "$RUNNER_TEMP/events") -gt 1 ]]
+                else
+                    exit 2
+                fi
+            `);
+            const run = (...args) => spawnSync('bash', [script, ...args], { env, timeout: 5000 }).status;
+            expect(run('start', '--boot')).toBe(0);
+            expect(run('wait')).toBe(expected);
+            expect(readFileSync(join(dir, 'events'), 'utf8')).toBe('start\n'.repeat(starts) + 'probe\n'.repeat(probes));
+        } finally {
+            rmSync(dir, { recursive: true });
+        }
+    });
+});
