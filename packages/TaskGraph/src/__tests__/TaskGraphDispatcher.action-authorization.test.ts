@@ -4,6 +4,7 @@
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { AuthorizationRoleType, RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { TaskGraphDispatcher } from '../TaskGraphDispatcher';
@@ -200,7 +201,79 @@ describe('TaskGraphDispatcher action run checks', () => {
         const result = await dispatcher(runner, DISPATCHER_USER)(actionTask(BOUND), providerWithParent(submittedBy()), {}, new Map());
 
         expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask.mock.calls[0][0].ContextUser).toBe(REGULAR_USER);
+    });
+
+    it('runs an action that checks its caller itself as the graph submitter', async () => {
+        stubReads();
+        vi.spyOn(MJGlobal.Instance.ClassFactory, 'GetRegistration').mockImplementation(((_base: unknown, key?: string) =>
+            key === 'Unbound' ? { SubClass: class { static readonly AuthorizesCaller = true; } } : null) as never);
+        const runner = actionRunner();
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(actionTask(UNBOUND), providerWithParent(submittedBy()), {}, new Map());
+
+        expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(1);
+        expect(runner.RunActionForTask.mock.calls[0][0].ContextUser).toBe(REGULAR_USER);
+    });
+
+    it('runs loop body actions as the graph submitter', async () => {
+        stubReads(() => [{ ActionID: BOUND, AuthorizationID: GRANTED_AUTH }]);
+        const runner = actionRunner();
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(
+            loopTask({ forEach: { collectionPath: 'payload.items', action: { name: 'Bound', params: {} } } }, BOUND),
+            providerWithParent(submittedBy()),
+            { items: [1, 2] },
+            new Map(),
+        );
+
+        expect(result.Success).toBe(true);
+        expect(runner.RunActionForTask).toHaveBeenCalledTimes(2);
+        expect(runner.RunActionForTask.mock.calls.every((call) => call[0].ContextUser === REGULAR_USER)).toBe(true);
+    });
+
+    it('runs a graph submitted by the dispatcher user as that user without a user cache', async () => {
+        stubReads();
+        const runner = actionRunner();
+        const run = dispatcher(runner, DISPATCHER_USER);
+        delete (globalThis as Record<string, unknown>).___SINGLETON__UserCache;
+
+        const result = await run(actionTask(UNBOUND), providerWithParent(submittedBy({ submittedByUserID: DISPATCHER_USER.ID })), {}, new Map());
+
+        expect(result.Success).toBe(true);
         expect(runner.RunActionForTask.mock.calls[0][0].ContextUser).toBe(DISPATCHER_USER);
+    });
+
+    it('returns a failed result and runs nothing when the graph record cannot be loaded', async () => {
+        stubReads();
+        const runner = actionRunner();
+        const provider = providerWithParent(submittedBy());
+        const parent = await provider.GetEntityObject('MJ: Tasks');
+        vi.mocked(parent.Load).mockResolvedValue(false);
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(actionTask(BOUND), provider, {}, new Map());
+
+        expect(runner.RunActionForTask).not.toHaveBeenCalled();
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain(BOUND);
+    });
+
+    it('returns a failed result and runs nothing when reading the graph record throws', async () => {
+        stubReads();
+        const runner = actionRunner();
+        const provider = providerWithParent(submittedBy());
+        vi.mocked(provider.GetEntityObject).mockRejectedValue(new Error('connection reset'));
+
+        const result = await dispatcher(runner, DISPATCHER_USER)(
+            loopTask({ forEach: { collectionPath: 'payload.items', action: { name: 'Bound', params: {} } } }, BOUND),
+            provider,
+            { items: [1] },
+            new Map(),
+        );
+
+        expect(runner.RunActionForTask).not.toHaveBeenCalled();
+        expect(result.Success).toBe(false);
     });
 
     it('returns a failed result for a loop body action without an authorization', async () => {

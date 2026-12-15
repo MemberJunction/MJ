@@ -259,6 +259,9 @@ const actionRefusalsByAuthorizer = new WeakMap<
     Map<string, Promise<Awaited<ReturnType<ActionRunAuthorizer['Refusal']>>>>
 >();
 
+/** The checker for a graph's actions, and the user they run as (the graph's submitter). */
+type GraphActionRunner = { Authorizer: ActionRunAuthorizer; Submitter: UserInfo };
+
 /** What a task's position in its graph tells the runner: how deep, and who submitted it. */
 type GraphContext = {
     Depth: number;
@@ -267,6 +270,8 @@ type GraphContext = {
     SubmittedByUserID: string | null;
     /** The durable entity-action binding that submitted the graph, when one did. */
     EntityActionID: string | null;
+    /** True when the task has a graph record that could not be read, so its submitter is unknown. */
+    ParentReadFailed: boolean;
     /**
      * The submitting invocation's `data` / `context` — an input mapping's roots of the same names,
      * as in the in-run walker (R3-3). Empty when the graph was submitted without one.
@@ -1788,13 +1793,14 @@ export class TaskGraphDispatcher implements IShutdownable {
      * — recurses without bound while the cap it should be hitting compares against a permanent zero.
      */
     private async graphContext(provider: IMetadataProvider, task: MJTaskEntity): Promise<GraphContext> {
-        const none: GraphContext = { Depth: 0, SubmittingAgentRunID: null, SubmittedByUserID: null, EntityActionID: null, Invocation: {} };
+        const none: GraphContext = { Depth: 0, SubmittingAgentRunID: null, SubmittedByUserID: null, EntityActionID: null, ParentReadFailed: false, Invocation: {} };
+        const unreadable: GraphContext = { ...none, ParentReadFailed: true };
         if (!task.ParentID) return none;
         try {
             const parent = await provider.GetEntityObject<MJTaskEntity>('MJ: Tasks', this.contextUser);
             if (!(await parent.Load(task.ParentID))) {
-                LogError(`[TaskGraphDispatcher] Task ${task.ID}: parent ${task.ParentID} could not be loaded; running at depth 0 with no invocation data/context.`);
-                return none;
+                LogError(`[TaskGraphDispatcher] Task ${task.ID}: parent ${task.ParentID} could not be loaded; running at depth 0 with no invocation data/context, and no action runs.`);
+                return unreadable;
             }
             const meta = ParseTaskGraphParentMetadata(parent.InputPayload);
             return {
@@ -1804,36 +1810,41 @@ export class TaskGraphDispatcher implements IShutdownable {
                 SubmittingAgentRunID: parent.AgentRunID,
                 SubmittedByUserID: meta.submittedByUserID ?? null,
                 EntityActionID: meta.submittedByEntityActionID ?? null,
+                ParentReadFailed: false,
                 Invocation: { data: meta.invocation?.data, context: meta.invocation?.context },
             };
         } catch (e) {
             // An unreadable parent must not stop the work; depth zero is the safe reading, and the
             // submit-time cap still guards the next hop. Logged, because it also blanks `data.*`.
-            LogError(`[TaskGraphDispatcher] Task ${task.ID}: reading parent ${task.ParentID} failed; running at depth 0 with no invocation data/context: ${e instanceof Error ? e.message : String(e)}`);
-            return none;
+            LogError(`[TaskGraphDispatcher] Task ${task.ID}: reading parent ${task.ParentID} failed; running at depth 0 with no invocation data/context, and no action runs: ${e instanceof Error ? e.message : String(e)}`);
+            return unreadable;
         }
     }
 
     /**
-     * The checker for the actions a graph runs, or null when the graph's recorded submitter cannot be
-     * found active in the server's user cache (then no action runs). It checks the user who submitted
-     * the graph; a graph with no recorded submitter is checked as the dispatcher's user.
+     * The checker for the actions a graph runs and the user they run as, or null (then no action runs)
+     * when the graph's record could not be read or its recorded submitter cannot be found active in the
+     * server's user cache. It checks, and runs actions as, the user who submitted the graph; a graph
+     * with no recorded submitter is checked and run as the dispatcher's user.
      */
-    private actionAuthorizer(provider: IMetadataProvider, context: GraphContext): ActionRunAuthorizer | null {
+    private actionAuthorizer(provider: IMetadataProvider, context: GraphContext): GraphActionRunner | null {
+        if (context.ParentReadFailed) return null;
         const submitter = this.resolveSubmitter(context.SubmittedByUserID);
         if (!submitter) return null;
-        return new ActionRunAuthorizer(
+        const authorizer = new ActionRunAuthorizer(
             { AgentRunID: context.SubmittingAgentRunID, EntityActionID: context.EntityActionID },
             submitter,
             provider,
             this.contextUser,
         );
+        return { Authorizer: authorizer, Submitter: submitter };
     }
 
     /** The graph submitter's active `UserInfo` from the user cache, the dispatcher's user when none is recorded, else null. */
     private resolveSubmitter(submittedByUserID: string | null): UserInfo | null {
         const targetUserID = submittedByUserID?.trim();
         if (!targetUserID) return this.contextUser;
+        if (this.contextUser?.ID && UUIDsEqual(this.contextUser.ID, targetUserID)) return this.contextUser;
         const store = GetGlobalObjectStore() as { ___SINGLETON__UserCache?: GlobalUserCacheLookup } | null;
         const users = store?.___SINGLETON__UserCache?.Users;
         const user = Array.isArray(users) ? users.find((u) => UUIDsEqual(u.ID, targetUserID)) : undefined;
@@ -1846,19 +1857,19 @@ export class TaskGraphDispatcher implements IShutdownable {
      * Runs one action through the action runner when `authorizer` allows it; otherwise returns a
      * failed result and runs nothing. Every action step and loop body runs through here.
      */
-    private async runAuthorizedAction(params: TaskActionRunParams, authorizer: ActionRunAuthorizer | null): Promise<TaskActionRunResult> {
-        if (!authorizer) {
+    private async runAuthorizedAction(params: Omit<TaskActionRunParams, 'ContextUser'>, runner: GraphActionRunner | null): Promise<TaskActionRunResult> {
+        if (!runner) {
             const message = `Action ${params.ActionID} was not run: the graph's submitting user could not be resolved.`;
             LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
-        const refusal = await this.checkAuthorizedAction(authorizer, params.ActionID);
+        const refusal = await this.checkAuthorizedAction(runner.Authorizer, params.ActionID);
         if (refusal) {
             const message = `Action ${refusal.ActionID} was not run: ${refusal.Reason}`;
             LogError(`[TaskGraphDispatcher] Task ${params.TaskID}: ${message}`);
             return { Success: false, ErrorMessage: message };
         }
-        return this.actionRunner!.RunActionForTask(params);
+        return this.actionRunner!.RunActionForTask({ ...params, ContextUser: runner.Submitter });
     }
 
     /** Resolves and memoizes the authorization refusal for `actionID` within a single `authorizer` instance. */
@@ -3512,7 +3523,6 @@ export class TaskGraphDispatcher implements IShutdownable {
                 InputPayload: effectiveInput,
                 DependencyOutputs: dependencyOutputs,
                 Provider: provider,
-                ContextUser: this.contextUser,
                 OnProgress: onProgress,
             }, this.actionAuthorizer(provider, await this.graphContext(provider, task))), AgentRunID: null }
             : await this.runAgentNode(task, provider, effectiveInput, dependencyOutputs, onProgress);
@@ -3674,7 +3684,6 @@ export class TaskGraphDispatcher implements IShutdownable {
                     InputPayload: resolved,
                     DependencyOutputs: dependencyOutputs,
                     Provider: provider,
-                    ContextUser: this.contextUser,
                 }, actionAuthorizer), resolved);
             }
 
