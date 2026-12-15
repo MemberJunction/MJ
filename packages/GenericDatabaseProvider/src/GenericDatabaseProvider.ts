@@ -4141,6 +4141,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     /**************************************************************************/
 
     /**
+     * The UUID text of a UUID key value, trimmed and without surrounding braces. Throws when the
+     * value is not a well-formed UUID, so no SQL is built from it.
+     */
+    protected ValidatedUUIDKeyValue(value: unknown, fieldName: string, entityName: string): string {
+        const text = typeof value === 'string' ? value.trim() : '';
+        const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
+        if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
+            throw new Error(`Invalid UUID value provided for key field ${fieldName} on entity ${entityName}`);
+        }
+        return unbraced;
+    }
+
+    /**
      * Loads a single entity record by composite key, with optional relationship loading.
      * Uses dialect-neutral quoting for all SQL construction.
      */
@@ -4330,12 +4343,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected RenderPrimaryKeyLiteral(field: EntityFieldInfo | undefined, value: unknown, entityName: string): string {
         if (field?.IsUniqueIdentifier) {
-            const text = typeof value === 'string' ? value.trim() : '';
-            const unbraced = text.startsWith('{') && text.endsWith('}') ? text.slice(1, -1) : text;
-            if (!IsValidUUID(unbraced) || unbraced !== unbraced.trim()) {
-                throw new Error(`Invalid UUID value provided for key field ${field.Name} on entity ${entityName}`);
-            }
-            return `'${unbraced}'`;
+            return `'${this.ValidatedUUIDKeyValue(value, field.Name, entityName)}'`;
         }
         if (field?.NeedsQuotes) {
             return `'${String(value).replace(/'/g, "''")}'`;
