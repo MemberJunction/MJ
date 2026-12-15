@@ -800,9 +800,7 @@ export async function RecordPublicConsent(
     params.State === 'Opted In'
       ? (params.ConfirmedAt ?? (optInMethod === 'Double' ? effectiveConsentAt : null))
       : null;
-  if (params.State === 'Opted Out') {
-    pref.ConfirmationToken = null;
-  }
+  pref.ConfirmationToken = null;
   pref.ConsentSource = source;
   pref.ConsentAt = effectiveConsentAt;
   pref.ConsentText = params.ConsentText ?? null;
@@ -1057,6 +1055,9 @@ export async function SyncExternalConsent(
   pref.State = event.State;
   pref.OptInMethod = event.OptInMethod ?? (event.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
   pref.ConfirmedAt = event.State === 'Opted In' && pref.OptInMethod === 'Double' ? consentAt : null;
+  if (event.State !== 'Pending') {
+    pref.ConfirmationToken = null;
+  }
   pref.ConsentSource = prefSource;
   pref.ConsentAt = consentAt;
   pref.ConsentText = event.ConsentText ?? pref.ConsentText ?? null;
@@ -1316,6 +1317,9 @@ async function applyBulkImportEntry(
   pref.State = item.State;
   pref.OptInMethod = item.OptInMethod ?? (item.State === 'Opted In' ? 'Single' : pref.OptInMethod ?? null);
   pref.ConfirmedAt = confirmedAt;
+  if (item.State !== 'Pending') {
+    pref.ConfirmationToken = null;
+  }
   pref.ConsentSource = source;
   pref.ConsentAt = consentAt;
   pref.ConsentText = item.ConsentText ?? null;

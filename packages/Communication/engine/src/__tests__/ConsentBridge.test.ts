@@ -1405,4 +1405,55 @@ describe('agent owner external opt-out inheritance', () => {
     expect(gateRes.Decision).toBe('Blocked');
     expect(gateRes.Reason).toBe('ExternalOptOut');
   });
+
+  it('clears stale ConfirmationToken when SyncExternalConsent transitions a Pending preference to Opted In or Opted Out', async () => {
+    resetBridgeState();
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'Newsletter',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted Out',
+      CommunicationSenderID: null,
+    });
+    const t1 = new Date('2026-11-01T00:00:00Z');
+    const t2 = new Date('2026-11-02T00:00:00Z');
+
+    for (const targetState of ['Opted In', 'Opted Out'] as const) {
+      const recId = `sync-clear-token-${targetState.replace(/\s+/g, '-').toLowerCase()}`;
+      const pending = await CommunicationEngine.Instance.InitiateDoubleOptIn(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: recId },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(pending.Success).toBe(true);
+      expect(pending.ConfirmationToken).toBeTruthy();
+
+      const synced = await SyncExternalConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: recId },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: targetState,
+          ConsentAt: t2,
+          Source: 'API',
+          OriginBridgeKey: 'mock-external-bridge-a',
+        },
+        users.CallerUser,
+      );
+      expect(synced.Success).toBe(true);
+      expect(synced.Applied).toBe(true);
+
+      const prefRow = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.RecordID === recId);
+      expect(prefRow?.State).toBe(targetState);
+      expect(prefRow?.ConfirmationToken).toBeNull();
+    }
+  });
 });

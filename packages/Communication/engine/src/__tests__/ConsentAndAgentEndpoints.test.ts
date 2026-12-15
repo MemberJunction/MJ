@@ -302,6 +302,106 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(prefs).toHaveLength(1);
       expect(prefs[0].State).toBe('Opted Out');
     });
+
+    it('clears stale ConfirmationToken when transitioning a Pending preference to Opted In via RecordPublicConsent or non-Pending via BulkImportConsent', async () => {
+      const t1 = new Date('2026-11-01T10:00:00Z');
+      const t2 = new Date('2026-11-02T10:00:00Z');
+
+      // 1. Pending -> Opted In via RecordPublicConsent clears ConfirmationToken
+      const pendingPub = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-clear-token' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          RequireDoubleOptIn: true,
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(pendingPub.State).toBe('Pending');
+      expect(pendingPub.ConfirmationToken).toBeTruthy();
+
+      const optedInPub = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'pub-clear-token' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          ConsentAt: t2,
+        },
+        users.CallerUser,
+      );
+      expect(optedInPub.Success).toBe(true);
+      expect(optedInPub.State).toBe('Opted In');
+      const pubRow = db
+        .Rows(ENTITY.PrincipalPreferences)
+        .find((r) => r.RecordID === 'pub-clear-token');
+      expect(pubRow?.ConfirmationToken).toBeNull();
+
+      // 2. Pending -> Opted In / Opted Out via BulkImportConsent clears ConfirmationToken
+      const pendingBulkIn = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bulk-clear-in' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          RequireDoubleOptIn: true,
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(pendingBulkIn.ConfirmationToken).toBeTruthy();
+
+      const pendingBulkOut = await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bulk-clear-out' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          RequireDoubleOptIn: true,
+          ConsentAt: t1,
+        },
+        users.CallerUser,
+      );
+      expect(pendingBulkOut.ConfirmationToken).toBeTruthy();
+
+      const bulkRes = await BulkImportConsent(
+        {
+          Items: [
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bulk-clear-in' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted In',
+              ConsentAt: t2,
+              ConfirmedAt: t2,
+              OptInMethod: 'Double',
+            },
+            {
+              Principal: { EntityID: IDS.ContactsEntity, RecordID: 'bulk-clear-out' },
+              PreferenceID: IDS.Preference,
+              SenderID: IDS.Sender,
+              State: 'Opted Out',
+              ConsentAt: t2,
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+      expect(bulkRes.Success).toBe(true);
+
+      const bulkInRow = db
+        .Rows(ENTITY.PrincipalPreferences)
+        .find((r) => r.RecordID === 'bulk-clear-in');
+      const bulkOutRow = db
+        .Rows(ENTITY.PrincipalPreferences)
+        .find((r) => r.RecordID === 'bulk-clear-out');
+      expect(bulkInRow?.State).toBe('Opted In');
+      expect(bulkInRow?.ConfirmationToken).toBeNull();
+      expect(bulkOutRow?.State).toBe('Opted Out');
+      expect(bulkOutRow?.ConfirmationToken).toBeNull();
+    });
   });
 
   describe("Agent Endpoints (EndpointKind = 'Agent') opt-out inheritance & dual-format dispatch", () => {
