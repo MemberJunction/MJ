@@ -104,7 +104,8 @@ export function SplitSegmentAtPageBreaks(segment: RawSegment, sourceText: string
         firstContent++;
     }
     const startPage = firstPageNumber + breaksBefore(sourceText, firstContent);
-    const parts = segment.Text.split(PAGE_BREAK_CHAR);
+    const body = segment.Text.trimStart();
+    const parts = body.split(PAGE_BREAK_CHAR);
     if (parts.length === 1) {
         return [{ ...segment, PageNumber: startPage }];
     }

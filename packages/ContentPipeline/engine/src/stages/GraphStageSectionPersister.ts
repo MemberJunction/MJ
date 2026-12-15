@@ -47,6 +47,7 @@ import type { GraphExtractionCostTracker } from './GraphExtractionCostTracker.js
 import type { IGraphOverlayStore } from './GraphStage.js';
 import { PersistSectionResults } from './GraphStageConceptWriter.js';
 import { type ExtractionRunState, FailSection } from './GraphStageRunState.js';
+import { ResolveLayeredGraphStageSetting } from './MultiPassGraphExtractor.js';
 import type { MJGraphConceptEntity } from '@memberjunction/core-entities';
 
 interface GraphCommitObserver {
@@ -184,6 +185,10 @@ export interface SectionPersistenceContext {
     readonly SpendKey: string;
     /** Optional per-target minimum similarity threshold override from `GraphOverlayTargetConfig.ConceptMatchThreshold`. */
     readonly ConceptMatchMinScoreOverride?: number;
+    /** Optional Content Source Type configuration layer used for source-scoped stage options. */
+    readonly TypeConfig?: StageContext['Configuration'];
+    /** Optional Content Source configuration layer used for source-scoped stage options. */
+    readonly SourceConfig?: StageContext['Configuration'];
     /** Populated ONLY for non-DB legacy in-memory test stores without `LookupConceptsByNames`. */
     readonly LegacyInMemoryConcepts?: ExistingGraphConceptSeed[];
 }
@@ -227,19 +232,26 @@ export async function FilterReadableConcepts(
 }
 
 /**
- * Reads `GraphRejectUngroundedEvidence` from the stage configuration. When true, a concept or edge whose evidence
- * quote was supplied but cannot be found in the section text is rejected instead of being kept at reduced
- * confidence. Defaults to false, because rejecting lowers recall and a paraphrased quote is not always invented.
+ * Reads `GraphRejectUngroundedEvidence` across ordered configuration layers (`typeConfig → sourceConfig → stageConfig`),
+ * honoring both `ContentSource.Configuration` (`GraphRejectUngroundedEvidence` or `GraphOverlay.GraphRejectUngroundedEvidence`)
+ * and run/stage overrides. When true, a concept or edge whose evidence quote was supplied but cannot be found in the
+ * section text is rejected instead of being kept at reduced confidence. Defaults to false, because rejecting lowers
+ * recall and a paraphrased quote is not always invented.
  */
-export function ResolveRejectUngroundedEvidence(configuration: StageContext['Configuration']): boolean {
-    const raw = configuration['GraphRejectUngroundedEvidence'];
-    if (raw === undefined) {
-        return false;
-    }
-    if (typeof raw !== 'boolean') {
-        throw new Error(`Invalid GraphRejectUngroundedEvidence '${String(raw)}': must be true or false.`);
-    }
-    return raw;
+export function ResolveRejectUngroundedEvidence(
+    ...configurations: Array<StageContext['Configuration'] | undefined>
+): boolean {
+    return ResolveLayeredGraphStageSetting(
+        'GraphRejectUngroundedEvidence',
+        false,
+        (raw) => {
+            if (typeof raw !== 'boolean') {
+                throw new Error(`Invalid GraphRejectUngroundedEvidence '${String(raw)}': must be true or false.`);
+            }
+            return raw;
+        },
+        ...configurations,
+    );
 }
 
 /**
@@ -284,7 +296,11 @@ export async function ValidateAndPersistSection(
                 EdgeTypeRules: shared.EdgeTypeRules,
                 SectionText: section.Text,
                 SectionTextIsChunkText: !(section.MediaChunkRanges && section.MediaChunkRanges.length > 0),
-                RejectUngroundedEvidence: ResolveRejectUngroundedEvidence(context.Configuration),
+                RejectUngroundedEvidence: ResolveRejectUngroundedEvidence(
+                    persistence.TypeConfig,
+                    persistence.SourceConfig,
+                    context.Configuration,
+                ),
             },
         );
     const nameKey = (name: string): string => name.trim().toLowerCase();

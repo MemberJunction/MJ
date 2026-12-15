@@ -220,9 +220,11 @@ export function MediaSkipTagForSection(section: GraphExtractionSectionInput): st
 export function ResolveGraphModelExtractor(
     overlayConfig: ResolvedGraphOverlayConfig,
     configuration: StageContext['Configuration'],
+    sourceConfig?: StageContext['Configuration'],
+    typeConfig?: StageContext['Configuration'],
 ): IGraphModelExtractor | null {
     const extractor = resolveSingleGraphModelExtractor(overlayConfig, configuration);
-    const passes = ResolveGraphExtractionPasses(configuration);
+    const passes = ResolveGraphExtractionPasses(typeConfig, sourceConfig, configuration);
     return extractor && passes > 1 ? new MultiPassGraphExtractor(extractor, passes) : extractor;
 }
 

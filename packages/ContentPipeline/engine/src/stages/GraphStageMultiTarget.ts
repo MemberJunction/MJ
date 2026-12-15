@@ -86,6 +86,8 @@ export interface MultiTargetExtractionParams {
     readonly VectorAdapter: ICanonVectorPipelineAdapter | null;
     readonly Extractor: IGraphModelExtractor;
     readonly SourceID: string | null;
+    readonly TypeConfig?: StageContext['Configuration'];
+    readonly SourceConfig?: StageContext['Configuration'];
     readonly SourceSnapshot?: GraphSourceConfigSnapshot | null;
     readonly ItemState: GraphItemState;
     readonly Context: StageContext;
@@ -124,6 +126,8 @@ interface MultiTargetSectionLoopState {
     SkippedOverLimitCount: number;
     LastSkipReason: string | null;
     SharedModelCallCount: number;
+    readonly TypeConfig?: StageContext['Configuration'];
+    readonly SourceConfig?: StageContext['Configuration'];
     readonly Context: StageContext;
 }
 
@@ -143,6 +147,8 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         VectorAdapter: vectorAdapter,
         Extractor: extractor,
         SourceID: sourceID,
+        TypeConfig: typeConfig,
+        SourceConfig: sourceConfig,
         SourceSnapshot: sourceSnapshot,
         ItemState: itemState,
         Context: context,
@@ -165,7 +171,7 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
                 context,
                 AugmentPromptFingerprintWithModels,
             ),
-            ResolveGraphExtractionPasses(context.Configuration),
+            ResolveGraphExtractionPasses(typeConfig, sourceConfig, context.Configuration),
         );
         buckets = await loadTargetBuckets(
             itemID,
@@ -236,6 +242,8 @@ export async function ExecuteMultiTargetExtraction(params: MultiTargetExtraction
         SkippedOverLimitCount: 0,
         LastSkipReason: null,
         SharedModelCallCount: 0,
+        TypeConfig: typeConfig,
+        SourceConfig: sourceConfig,
         Context: context,
     };
 
@@ -676,6 +684,8 @@ async function fanOutSectionToTargets(
                     CostTracker: state.CostTracker,
                     SpendKey: state.SpendKey,
                     ConceptMatchMinScoreOverride: b.ConceptMatchMinScoreOverride,
+                    TypeConfig: state.TypeConfig,
+                    SourceConfig: state.SourceConfig,
                     LegacyInMemoryConcepts: b.LegacyInMemoryConcepts,
                 },
             );

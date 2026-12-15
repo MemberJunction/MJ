@@ -15,6 +15,7 @@ import {
     MultiPassGraphExtractor,
     ResolveGraphExtractionPasses,
 } from '../../stages/MultiPassGraphExtractor.js';
+import { ResolveRejectUngroundedEvidence } from '../../stages/GraphStageSectionPersister.js';
 
 function concept(name: string): SynthesizedGraphConcept {
     return {
@@ -144,6 +145,31 @@ describe('ResolveGraphExtractionPasses', () => {
         expect(() => ResolveGraphExtractionPasses({ GraphExtractionPasses: 2.5 })).toThrow();
         expect(() => ResolveGraphExtractionPasses({ GraphExtractionPasses: MAX_GRAPH_EXTRACTION_PASSES + 1 })).toThrow();
         expect(() => ResolveGraphExtractionPasses({ GraphExtractionPasses: '2' })).toThrow();
+    });
+
+    it('reads from ContentSource configuration (top-level and GraphOverlay) and lets run config override', () => {
+        expect(ResolveGraphExtractionPasses(undefined, { GraphOverlay: { GraphExtractionPasses: 2 } }, {})).toBe(2);
+        expect(ResolveGraphExtractionPasses(undefined, { GraphExtractionPasses: 3 }, {})).toBe(3);
+        expect(
+            ResolveGraphExtractionPasses(
+                { GraphOverlay: { GraphExtractionPasses: 3 } },
+                { GraphOverlay: { GraphExtractionPasses: 2 } },
+                { GraphExtractionPasses: 1 },
+            ),
+        ).toBe(1);
+        expect(() => ResolveGraphExtractionPasses(undefined, { GraphOverlay: { GraphExtractionPasses: '2' } }, {})).toThrow();
+    });
+});
+
+describe('ResolveRejectUngroundedEvidence', () => {
+    it('defaults to false and reads ContentSource configuration with run override', () => {
+        expect(ResolveRejectUngroundedEvidence({})).toBe(false);
+        expect(ResolveRejectUngroundedEvidence(undefined, { GraphOverlay: { GraphRejectUngroundedEvidence: true } }, {})).toBe(true);
+        expect(ResolveRejectUngroundedEvidence(undefined, { GraphRejectUngroundedEvidence: true }, {})).toBe(true);
+        expect(
+            ResolveRejectUngroundedEvidence(undefined, { GraphRejectUngroundedEvidence: true }, { GraphRejectUngroundedEvidence: false }),
+        ).toBe(false);
+        expect(() => ResolveRejectUngroundedEvidence(undefined, { GraphRejectUngroundedEvidence: 'yes' }, {})).toThrow();
     });
 });
 

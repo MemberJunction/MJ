@@ -169,7 +169,7 @@ Build the benchmark before tuning anything:
 
 ## Order of work
 
-All five parts shipped together in MJ 7595, with no schema change. Before turning on `GraphExtractionPasses` or `GraphRejectUngroundedEvidence`, run the gold-set baseline.
+All five parts shipped together in MJ 7595 (Part 4 adds the opt-in `SummaryStatus` and `LastSummarizedAt` columns on `MJ: Content Item Chunks` for the status-driven `SectionSummary` stage). Before turning on `GraphExtractionPasses` or `GraphRejectUngroundedEvidence`, run the gold-set baseline.
 
 ## Not built
 

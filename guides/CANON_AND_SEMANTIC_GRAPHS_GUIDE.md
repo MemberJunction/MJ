@@ -459,10 +459,10 @@ Because `GraphStage` and `GraphEvidenceRetractor` execute under the pipeline cal
    - **Effect on confidence**:
      - A quote that is not found caps the item's confidence at `0.5`.
      - When the model gives no confidence, the default follows the evidence: `0.85` verbatim, `0.7` fuzzy, `0.4` not found.
-     - To reject ungrounded items instead, set `GraphRejectUngroundedEvidence: true` in the stage configuration (default `false`, because rejection lowers recall).
+     - To reject ungrounded items instead, set `GraphRejectUngroundedEvidence: true` on the Content Source (`Configuration` or `Configuration.GraphOverlay`) or in the stage configuration (default `false`, because rejection lowers recall).
    - **Where reviewers see it**: the Steward Review Queue shows the supporting passage with the quote highlighted, and the graph explorer shows it for each `SourcedFrom` chunk.
    - **Tested by** the `AlignEvidenceQuote` unit tests (`graph/EvidenceAligner.test.ts`) and integration check `W1B_24` in `IT201` (`canon-wave1b-extraction`): a real quote is stored with offsets that slice the chunk back to the passage; a made-up quote is stored as `NotFound` with confidence at most `0.5`.
-5. **Multi-Pass Extraction (`MultiPassGraphExtractor`)**: set `GraphExtractionPasses` in the stage configuration (integer `1`–`3`, default `1`) to read each text section more than once. This is LangExtract's `extraction_passes`, extended so that each later pass is shown what earlier passes found and asked only for what they missed.
+5. **Multi-Pass Extraction (`MultiPassGraphExtractor`)**: set `GraphExtractionPasses` (integer `1`–`3`, default `1`) on the Content Source (`Configuration` or `Configuration.GraphOverlay`) or in the stage configuration to read each text section more than once. This is LangExtract's `extraction_passes`, extended so that each later pass is shown what earlier passes found and asked only for what they missed.
    - Passes are merged with earlier items winning. Passes stop as soon as one adds nothing new.
    - A failed later pass keeps what the earlier passes found.
    - Media sections are extracted once.

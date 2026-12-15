@@ -19,6 +19,7 @@
  */
 
 import { LogStatus } from '@memberjunction/core';
+import { IsPlainObject } from '@memberjunction/global';
 import type {
     ExtractSectionConceptsRequest,
     ExtractSectionConceptsResult,
@@ -38,18 +39,51 @@ export const DEFAULT_GRAPH_EXTRACTION_PASSES = 1; // Off by default; multi-pass 
 export const MAX_GRAPH_EXTRACTION_PASSES = 3; // LangExtract's documented long-text setting; returns diminish after that
 
 /**
- * Reads `GraphExtractionPasses` from the stage configuration: an integer from 1 to {@link MAX_GRAPH_EXTRACTION_PASSES}.
+ * Reads an option across ordered configuration layers (`ContentSourceType` → `ContentSource` → run/stage),
+ * checking both `cfg.GraphOverlay[key]` and top-level `cfg[key]` on each layer. Every defined value is
+ * validated so an invalid entry in any layer throws immediately rather than silently falling back.
+ */
+export function ResolveLayeredGraphStageSetting<T>(
+    key: string,
+    defaultValue: T,
+    validate: (raw: unknown) => T,
+    ...configurations: Array<StageContext['Configuration'] | undefined>
+): T {
+    let resolved = defaultValue;
+    for (const cfg of configurations) {
+        if (!IsPlainObject(cfg)) {
+            continue;
+        }
+        const overlay = IsPlainObject(cfg['GraphOverlay']) ? cfg['GraphOverlay'] : undefined;
+        for (const candidate of [overlay?.[key], cfg[key]]) {
+            if (candidate !== undefined) {
+                resolved = validate(candidate);
+            }
+        }
+    }
+    return resolved;
+}
+
+/**
+ * Reads `GraphExtractionPasses` across ordered configuration layers (`typeConfig → sourceConfig → stageConfig`),
+ * honoring both `ContentSource.Configuration` (`GraphExtractionPasses` or `GraphOverlay.GraphExtractionPasses`)
+ * and run/stage overrides: an integer from 1 to {@link MAX_GRAPH_EXTRACTION_PASSES}.
  * Throws on any other value so a typo cannot silently triple a run's spend or silently do nothing.
  */
-export function ResolveGraphExtractionPasses(configuration: StageContext['Configuration']): number {
-    const raw = configuration['GraphExtractionPasses'];
-    if (raw === undefined) {
-        return DEFAULT_GRAPH_EXTRACTION_PASSES;
-    }
-    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > MAX_GRAPH_EXTRACTION_PASSES) {
-        throw new Error(`Invalid GraphExtractionPasses '${String(raw)}': must be an integer between 1 and ${MAX_GRAPH_EXTRACTION_PASSES}.`);
-    }
-    return raw;
+export function ResolveGraphExtractionPasses(
+    ...configurations: Array<StageContext['Configuration'] | undefined>
+): number {
+    return ResolveLayeredGraphStageSetting(
+        'GraphExtractionPasses',
+        DEFAULT_GRAPH_EXTRACTION_PASSES,
+        (raw) => {
+            if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > MAX_GRAPH_EXTRACTION_PASSES) {
+                throw new Error(`Invalid GraphExtractionPasses '${String(raw)}': must be an integer between 1 and ${MAX_GRAPH_EXTRACTION_PASSES}.`);
+            }
+            return raw;
+        },
+        ...configurations,
+    );
 }
 
 /**

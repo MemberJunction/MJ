@@ -66,6 +66,13 @@ describe('SplitSegmentAtPageBreaks', () => {
         expect(pieces.map((p) => [p.PageNumber, p.Text])).toEqual([[1, 'one'], [3, 'three']]);
     });
 
+    it('skips blank pages without double-counting leading page breaks', () => {
+        const text = `\n\f\n\f${pages('one', '', 'three')}`;
+        const pieces = SplitSegmentAtPageBreaks({ Modality: 'text', Text: text, StartOffset: 0, EndOffset: text.length }, text);
+        expect(pieces.map((p) => [p.PageNumber, p.Text])).toEqual([[3, 'one'], [5, 'three']]);
+        expect(text.slice(pieces[1].StartOffset, pieces[1].EndOffset).trim()).toBe('three');
+    });
+
     it('leaves a segment that already has a page number alone, and strips breaks from one it cannot place', () => {
         const placed: RawSegment = { Modality: 'text', Text: 'x', PageNumber: 4 };
         expect(SplitSegmentAtPageBreaks(placed, 'x')).toEqual([placed]);
