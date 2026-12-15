@@ -5355,6 +5355,9 @@ export class SpreadsheetArtifactViewerComponent
   private liveSyncUnavailable = false;
 
   public get HasUnsavedChanges(): boolean {
+    if (this.IsHistoricalVersion) {
+      return false;
+    }
     if (!this.lastSavedComparableJson) {
       return false;
     }
@@ -5614,7 +5617,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   private get hasPermissionToEdit(): boolean {
-    if (this.readonly || this.FallbackXlsxBytes !== null) {
+    if (this.IsHistoricalVersion || this.readonly || this.FallbackXlsxBytes !== null) {
       return false;
     }
     if (this.ConnectionStatus === 'revoked') {
@@ -5890,6 +5893,8 @@ export class SpreadsheetArtifactViewerComponent
     this.teardownSession();
     this.FallbackXlsxBytes = null;
     this.Permissions = null;
+    this.Collaborators = [];
+    this.CellSuggestions = [];
     this.artifactOwnerUserId = null;
     this.localObjectsPaneHeightPx = null;
     this.EditingLiveTableID = null;
@@ -5959,20 +5964,20 @@ export class SpreadsheetArtifactViewerComponent
       this.onNavigationAnchorChanged(this.NavigationAnchor);
     }
 
-    const artifactId = this.artifactVersion?.ArtifactID || this.Workbook.WorkbookID;
     const provider = this.getSafeProvider();
     const currentUser = this.resolveCurrentUser();
 
     if (!this.isGuestSnapshotMode && this.artifactVersion?.ArtifactID) {
       if (provider && currentUser) {
         try {
-          this.Permissions = await this.collaborationService.ResolvePermissionsFromServer(
+          const permissions = await this.collaborationService.ResolvePermissionsFromServer(
             this.artifactVersion.ArtifactID,
             provider,
           );
           if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
             return;
           }
+          this.Permissions = permissions;
           if (this.Permissions?.Source === 'Owner') {
             this.artifactOwnerUserId = currentUser.ID;
           } else if (this.Permissions?.CanRead) {
@@ -6057,6 +6062,47 @@ export class SpreadsheetArtifactViewerComponent
       this.onNavigationAnchorChanged(this.NavigationAnchor);
     }
 
+    if (this.IsHistoricalVersion) {
+      // Yjs rooms track the artifact's working copy, even when the viewer is read-only.
+      this.ConnectionStatus = this.AccessRevoked ? 'revoked' : 'readonly';
+      this.syncSuggestionsFromSession();
+    } else {
+      this.setupCollaborationSession(serialized, provider, currentUser, gen);
+    }
+
+    if (!this.isGuestSnapshotMode) {
+      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
+        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
+        if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+          return;
+        }
+      }
+      await this.RefreshAllLiveData(false);
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+    }
+    this.lastSavedComparableJson = this.getComparableWorkbookJson(this.Workbook);
+    if (!this.isGuestSnapshotMode) {
+      await this.hydrateEmbeddedArtifactVersions();
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+      await this.loadPersistedSheetRangeComments();
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+        return;
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private setupCollaborationSession(
+    serialized: string,
+    provider: IMetadataProvider | null,
+    currentUser: UserInfo | undefined,
+    gen: number,
+  ): void {
+    const artifactId = this.artifactVersion?.ArtifactID || this.Workbook.WorkbookID;
     const hasRemoteBackend =
       !this.isGuestSnapshotMode &&
       this.collaborationService.HasCollaborationBackend(
@@ -6229,31 +6275,6 @@ export class SpreadsheetArtifactViewerComponent
     if (hasRemoteBackend) {
       void session.Connect(this.CollaborationWsUrl, provider);
     }
-
-    if (!this.isGuestSnapshotMode) {
-      if (this.workbookHasFrozenLiveTablesWithSnapshot(this.Workbook)) {
-        await this.verifyFrozenLiveTablesOnServer(this.Workbook);
-        if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-          return;
-        }
-      }
-      await this.RefreshAllLiveData(false);
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-    }
-    this.lastSavedComparableJson = this.getComparableWorkbookJson(this.Workbook);
-    if (!this.isGuestSnapshotMode) {
-      await this.hydrateEmbeddedArtifactVersions();
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-      await this.loadPersistedSheetRangeComments();
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-    }
-    this.cdr.markForCheck();
   }
 
   private workbookHasLiveDataOrMjFunctions(wb: WorkbookSpec): boolean {
@@ -6295,13 +6316,14 @@ export class SpreadsheetArtifactViewerComponent
     const user = this.resolveCurrentUser();
     if (!provider || !user || !this.artifactVersion?.ArtifactID) return;
     try {
-      this.Permissions = await this.collaborationService.ResolvePermissionsFromServer(
+      const permissions = await this.collaborationService.ResolvePermissionsFromServer(
         this.artifactVersion.ArtifactID,
         provider,
       );
       if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
         return;
       }
+      this.Permissions = permissions;
       if (this.Permissions?.Source === 'Owner') {
         this.artifactOwnerUserId = user.ID;
       } else if (this.Permissions?.CanRead) {
@@ -12898,6 +12920,7 @@ export class SpreadsheetArtifactViewerComponent
   }
 
   public RetryLiveCollaboration(): void {
+    if (this.IsHistoricalVersion) return;
     const artifactId = this.CollaborationSession?.ArtifactID || this.artifactVersion?.ArtifactID;
     if (!artifactId) {
       return;
