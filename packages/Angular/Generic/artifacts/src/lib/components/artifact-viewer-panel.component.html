@@ -247,6 +247,7 @@
             <div class="plugin-container" [class.plugin-hidden]="IsCompareMode || activeTab !== 'display'">
               <mj-artifact-type-plugin-viewer
                 [Provider]="Provider"
+                [IsHistoricalVersion]="IsHistoricalVersion"
                 [artifactVersion]="artifactVersion"
                 [artifactTypeName]="artifactTypeName"
                 [DriverClass]="DriverClass"
