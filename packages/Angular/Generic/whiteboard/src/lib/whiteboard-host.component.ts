@@ -268,6 +268,11 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
     return this.undoRefused;
   }
 
+  /** Whether {@link ItemProtection} refuses the next Redo — see {@link UndoRefused}. */
+  public get RedoRefused(): boolean {
+    return this.redoRefused;
+  }
+
   /** Whether the USER may undo now: there is a step, and protection does not refuse it. */
   public get CanUserUndo(): boolean {
     return !!this.State?.CanUndo && !this.undoRefused;
@@ -292,6 +297,11 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    * Re-decide whether the next Undo / Redo would touch a protected item. Runs on every engine
    * change and policy change, and only does work when a policy is set — so the toolbar and the
    * toast read two booleans per change-detection pass rather than diffing the board.
+   *
+   * Known edge, in the safe direction: a batch whose every mutation was vetoed pushes an undo
+   * snapshot but records nothing, so no change fires and a stale "refused" can hold until the
+   * next change. That can only over-refuse (the new top snapshot equals the board), never let a
+   * protected item change.
    */
   private refreshStepGates(): void {
     if (this._itemProtection === null || !this.State) {

@@ -63,8 +63,13 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
     return this._itemProtection;
   }
   private _itemProtection: WhiteboardItemProtection = null;
-  /** Pages holding an undeletable item, memoized per engine sequence (the strip re-reads every CD pass). */
-  private undeletableCache: { Seq: number; PageIDs: ReadonlySet<string> } | null = null;
+  /**
+   * Pages holding an undeletable item, memoized per (engine, sequence) for RENDERING only — the
+   * strip re-reads every CD pass. The delete itself re-checks uncached ({@link OnDeletePage}),
+   * because a sequence number can repeat (`LoadFromJSON` restores a saved one) and a stale "may
+   * delete" must never reach `RemovePage`.
+   */
+  private undeletableCache: { State: WhiteboardState; Seq: number; PageIDs: ReadonlySet<string> } | null = null;
 
   /**
    * A page chip was right-clicked (never fires in ReadOnly). The hosting board renders
@@ -104,14 +109,14 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
 
   private undeletablePageIds(): ReadonlySet<string> {
     const seq = this.State.CurrentSeq;
-    if (this.undeletableCache?.Seq !== seq) {
+    if (this.undeletableCache?.Seq !== seq || this.undeletableCache.State !== this.State) {
       const ids = new Set<string>();
       for (const page of this.State.Pages) {
         if (HoldsUndeletableItem(this._itemProtection, this.State.GetPageItems(page.ID))) {
           ids.add(page.ID);
         }
       }
-      this.undeletableCache = { Seq: seq, PageIDs: ids };
+      this.undeletableCache = { State: this.State, Seq: seq, PageIDs: ids };
     }
     return this.undeletableCache.PageIDs;
   }
@@ -196,7 +201,8 @@ export class RealtimeWhiteboardPagesComponent implements AfterViewChecked {
   /** The per-chip "×" → remove the page (the engine guards the last page). */
   public OnDeletePage(event: Event, page: WhiteboardPageInfo): void {
     event.stopPropagation();
-    if (this.CanDeletePage(page)) {
+    // Uncached re-check at the action (see undeletableCache).
+    if (this.CanDelete && !HoldsUndeletableItem(this._itemProtection, this.State.GetPageItems(page.ID))) {
       this.State.RemovePage(page.ID, 'user');
     }
   }

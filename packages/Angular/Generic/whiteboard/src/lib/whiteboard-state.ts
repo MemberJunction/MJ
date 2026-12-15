@@ -1628,14 +1628,24 @@ export class WhiteboardState {
    * Returns how many items actually moved (0 when nothing is selected or the delta is 0).
    */
   public MoveSelectedBy(dx: number, dy: number, author: WhiteboardAuthor): number {
-    const ids = this.selectedIds.filter((id) => this.items.has(id));
-    if (ids.length === 0 || (dx === 0 && dy === 0)) {
+    return this.MoveItemsBy(this.selectedIds, dx, dy, author);
+  }
+
+  /**
+   * Move the given ACTIVE-page items by the same delta as ONE undo step — the engine behind
+   * {@link MoveSelectedBy}, for callers that move a subset of the selection (the board's item
+   * protection keeps members that may not move in place). Unknown ids are skipped. Each member
+   * raises its own cancelable `'move'` BEFORE event. Returns how many items actually moved.
+   */
+  public MoveItemsBy(ids: readonly string[], dx: number, dy: number, author: WhiteboardAuthor): number {
+    const present = ids.filter((id) => this.items.has(id));
+    if (present.length === 0 || (dx === 0 && dy === 0)) {
       return 0;
     }
     return this.RunBatch(() => {
       // capture every member's bounds BEFORE any member moves, so anchored-connector
       // bounds (which follow their endpoints) don't skew later members' targets
-      const targets = ids
+      const targets = present
         .map((id) => {
           const item = this.items.get(id);
           return item ? { id, bounds: this.ItemBounds(item) } : null;

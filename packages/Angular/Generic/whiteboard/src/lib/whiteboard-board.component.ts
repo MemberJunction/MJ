@@ -322,7 +322,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
    * May the USER apply `op` to `item` here: the board is not read-only AND the host's
    * {@link ItemProtection} allows it. The board's single gesture gate — every door reads it.
    */
-  public UserMay(item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
+  public CanUser(item: WhiteboardItem, op: WhiteboardItemOperation): boolean {
     return !this.ReadOnly && CanUserApply(this._itemProtection, item, op);
   }
 
@@ -759,8 +759,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (i?.Type !== 'move' || !i.Moved) {
       return false;
     }
-    return UUIDsEqual(i.ItemID, item.ID)
-      || (i.Group && this.State.IsItemSelected(item.ID) && CanUserApply(this._itemProtection, item, 'move'));
+    return this.previewsMove(i, item.ID);
   }
 
   /**
@@ -869,7 +868,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   public ApplyTextStyleToSelection(style: WhiteboardTextStyleEvent): void {
     const id = this.State.SelectedID;
     const item = id ? this.State.GetItem(id) : undefined;
-    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text') || !this.UserMay(item, 'restyle')) {
+    if (!id || !item || (item.Kind !== 'sticky' && item.Kind !== 'text') || !this.CanUser(item, 'restyle')) {
       return;
     }
     const patch: WhiteboardItemPatch = {};
@@ -1068,7 +1067,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
         // A protected item whose rules forbid `move` still selects, but never starts a drag. In
         // a group the grabbed item may be the immovable one while the others can move, so the
         // group drag still starts and the commit moves only the movable members.
-        if (!group && !this.UserMay(item, 'move')) {
+        if (!group && !this.CanUser(item, 'move')) {
           break;
         }
         const p = this.toBoard(event);
@@ -1078,7 +1077,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       }
       case 'eraser':
         event.stopPropagation();
-        if (this.UserMay(item, 'delete')) {
+        if (this.CanUser(item, 'delete')) {
           this.State.RemoveItem(item.ID, 'user');
         }
         break;
@@ -1097,7 +1096,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     if (this.ReadOnly) {
       return;
     }
-    if (event.button !== 0 || this.Tool !== 'select' || !this.UserMay(item, 'resize')) {
+    if (event.button !== 0 || this.Tool !== 'select' || !this.CanUser(item, 'resize')) {
       return;
     }
     event.stopPropagation();
@@ -1122,7 +1121,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   /** Click on a highlight region dismisses it (mockup: "click dismisses"). */
   public OnHighlightClick(event: MouseEvent, item: WhiteboardHighlightItem): void {
     event.stopPropagation();
-    if (!this.UserMay(item, 'delete')) {
+    if (!this.CanUser(item, 'delete')) {
       return;
     }
     this.State.RemoveItem(item.ID, 'user');
@@ -1200,7 +1199,11 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
             this.commitGroupMove(i.DX, i.DY);
           }
           else {
-            this.State.MoveItem(i.ItemID, i.OrigBounds.X + i.DX, i.OrigBounds.Y + i.DY, 'user');
+            // re-check at commit: the policy may have changed mid-gesture
+            const moving = this.State.GetItem(i.ItemID);
+            if (moving && this.CanUser(moving, 'move')) {
+              this.State.MoveItem(i.ItemID, i.OrigBounds.X + i.DX, i.OrigBounds.Y + i.DY, 'user');
+            }
           }
         }
         else if (i.Group) {
@@ -1233,6 +1236,9 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
           break;
         }
         const item = this.State.GetItem(i.ItemID);
+        if (!item || !this.CanUser(item, 'resize')) {
+          break; // re-check at commit: the policy may have changed mid-gesture
+        }
         // per-kind commit: full-box kinds and markdown take X/Y/W/H; content-driven-height
         // kinds (sticky/text/image) take X/Y/W only — see BuildResizeCommitPatch. A markdown
         // panel's H is its max-height cap, and the gesture starts from the rendered height, so H
@@ -1288,15 +1294,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       this.State.MoveSelectedBy(dx, dy, 'user');
       return;
     }
-    if (movable.length === 0) {
-      return;
-    }
-    this.State.RunBatch(() => {
-      for (const it of movable) {
-        const b = this.State.ItemBounds(it);
-        this.State.MoveItem(it.ID, b.X + dx, b.Y + dy, 'user');
-      }
-    });
+    // the engine's capture-bounds-first group move, over the movable subset
+    this.State.MoveItemsBy(movable.map((it) => it.ID), dx, dy, 'user');
   }
 
   public OnWheel(event: WheelEvent): void {
@@ -1349,8 +1348,8 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   // ────────────────────────────────────────────── inline editing
 
   public BeginItemEdit(event: Event, item: WhiteboardItem): void {
-    // `UserMay` folds in ReadOnly too: a read-only board used to open this editor on dblclick.
-    if ((item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') || !this.UserMay(item, 'edit')) {
+    // `CanUser` folds in ReadOnly too: a read-only board used to open this editor on dblclick.
+    if ((item.Kind !== 'sticky' && item.Kind !== 'text' && item.Kind !== 'shape') || !this.CanUser(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1399,7 +1398,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     // before the host set (or widened) `ItemProtection` must not write through it. The inline
     // edit that completes PLACING a new item is part of creating it, which is never gated.
     const target = this.State.GetItem(itemId);
-    if (!creating && (!target || !this.UserMay(target, 'edit'))) {
+    if (!creating && (!target || !this.CanUser(target, 'edit'))) {
       return;
     }
     const applying: WhiteboardContentApplyingEventArgs = { ItemID: itemId, Kind: kind, Content: content, Title: title, Cancel: false };
@@ -1759,7 +1758,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Open the rich editor for a markdown panel / HTML widget (dblclick or header edit). */
   public BeginRichEdit(event: Event, item: WhiteboardItem): void {
-    if ((item.Kind !== 'markdown' && item.Kind !== 'html') || !this.UserMay(item, 'edit')) {
+    if ((item.Kind !== 'markdown' && item.Kind !== 'html') || !this.CanUser(item, 'edit')) {
       return;
     }
     event.stopPropagation();
@@ -1768,7 +1767,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   /** Delete affordance on the HTML widget header (the user removing their own widget). */
   public RemoveItemClick(event: Event, item: WhiteboardItem): void {
-    if (!this.UserMay(item, 'delete')) {
+    if (!this.CanUser(item, 'delete')) {
       return;
     }
     event.stopPropagation();
@@ -1856,7 +1855,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
     const actions = this.itemMenuActions(item);
     if (actions.length === 0) {
-      // Every action is protected away: no board menu (the browser's own stays available).
+      // Every action is protected away: no board menu. Stop the event here, or it bubbles to
+      // the canvas and opens the empty-canvas "add … here" menu over the item instead. The
+      // browser's own menu stays available (no preventDefault), as on a read-only board.
+      event.stopPropagation();
       return;
     }
     event.preventDefault();
@@ -1878,7 +1880,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     // Re-check the protection predicate at dispatch: a menu opened before the host changed
     // `ItemProtection` must not act. `undefined` here makes every item case a no-op.
     const op = RealtimeWhiteboardBoardComponent.menuOperation(actionId);
-    const item = target && (op === null || this.UserMay(target, op)) ? target : undefined;
+    const item = target && (op === null || this.CanUser(target, op)) ? target : undefined;
     switch (actionId) {
       case 'edit':
         // same paths as dblclick: inline edit for sticky/text/shape, rich editor for md/html
@@ -2226,13 +2228,13 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
 
   private transientBounds(itemId: string): WhiteboardBounds | null {
     const i = this.Interaction;
-    if (i?.Type === 'move' && i.Moved) {
-      if (i.ItemID === itemId) {
+    if (i?.Type === 'move' && i.Moved && this.previewsMove(i, itemId)) {
+      if (UUIDsEqual(i.ItemID, itemId)) {
         return { X: i.OrigBounds.X + i.DX, Y: i.OrigBounds.Y + i.DY, W: i.OrigBounds.W, H: i.OrigBounds.H };
       }
       // GROUP drag: every other selected member previews at the same live delta
       // (state is untouched mid-drag, so ItemBounds still reports the original spot)
-      if (i.Group && this.State.IsItemSelected(itemId)) {
+      if (i.Group) {
         const item = this.State.GetItem(itemId);
         if (item) {
           const b = this.State.ItemBounds(item);
@@ -2244,6 +2246,20 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
       return i.CurBounds;
     }
     return null;
+  }
+
+  /**
+   * Whether `itemId` travels with the in-flight move gesture: the grabbed item, or (group drag)
+   * any selected member — in both cases only when its {@link ItemProtection} allows `move`, so the
+   * live preview matches what the commit will do instead of snapping a protected member back.
+   */
+  private previewsMove(i: Extract<BoardInteraction, { Type: 'move' }>, itemId: string): boolean {
+    const isMember = UUIDsEqual(i.ItemID, itemId) || (i.Group && this.State.IsItemSelected(itemId));
+    if (!isMember) {
+      return false;
+    }
+    const item = this.State.GetItem(itemId);
+    return !!item && CanUserApply(this._itemProtection, item, 'move');
   }
 
   private placeSticky(p: WhiteboardPoint): void {

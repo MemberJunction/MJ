@@ -2,11 +2,15 @@ import { NormalizeWhiteboardTag, WhiteboardAuthor, WhiteboardItem } from './whit
 
 /**
  * Every item kind the board knows — the runtime companion to `WhiteboardItem['Kind']`, so a
- * rule's `Kind` can be told apart from a typo once the union has been erased.
+ * rule's `Kind` can be told apart from a typo once the union has been erased. A `Record` over the
+ * union, so adding a kind to `WhiteboardItem` without listing it here fails to compile (a missing
+ * kind would otherwise make rules naming it drop silently).
  */
-const WHITEBOARD_ITEM_KINDS: readonly WhiteboardItem['Kind'][] = [
-  'sticky', 'shape', 'text', 'image', 'ink', 'connector', 'highlight', 'markdown', 'html'
-];
+const KNOWN_KINDS: Record<WhiteboardItem['Kind'], true> = {
+  sticky: true, shape: true, text: true, image: true, ink: true,
+  connector: true, highlight: true, markdown: true, html: true
+};
+const WHITEBOARD_ITEM_KINDS = Object.keys(KNOWN_KINDS) as WhiteboardItem['Kind'][];
 
 /**
  * Something a USER can do to an EXISTING item through a board gesture.
@@ -82,7 +86,11 @@ interface NormalizedRule {
   Allow: ReadonlySet<WhiteboardItemOperation>;
 }
 
-/** Cache of normalized rule lists, keyed by the (frozen) policy array the host holds. */
+/**
+ * Cache of normalized rule lists, keyed by the policy array. Only FROZEN arrays are cached (what
+ * {@link NormalizeWhiteboardItemProtection} returns and the components hold): a caller passing its
+ * own mutable array to an exported predicate gets a fresh answer every time, never a stale one.
+ */
 const normalizedCache = new WeakMap<readonly WhiteboardItemProtectionRule[], NormalizedRule[]>();
 
 /**
@@ -151,7 +159,8 @@ function normalizeRule(entry: unknown): WhiteboardItemProtectionRule | null {
 }
 
 function normalizedRules(rules: readonly WhiteboardItemProtectionRule[]): NormalizedRule[] {
-  const hit = normalizedCache.get(rules);
+  const cacheable = Object.isFrozen(rules);
+  const hit = cacheable ? normalizedCache.get(rules) : undefined;
   if (hit) {
     return hit;
   }
@@ -161,7 +170,9 @@ function normalizedRules(rules: readonly WhiteboardItemProtectionRule[]): Normal
     Tag: r.Tag === undefined ? null : r.Tag.trim(),
     Allow: new Set(r.Allow ?? WHITEBOARD_PROTECTED_DEFAULT_ALLOW)
   }));
-  normalizedCache.set(rules, built);
+  if (cacheable) {
+    normalizedCache.set(rules, built);
+  }
   return built;
 }
 
@@ -250,7 +261,7 @@ function sameFieldValue(a: unknown, b: unknown): boolean {
  * The operations that turning `from` into `to` amounts to (two versions of the same item).
  * Exported for tests and for hosts that want to explain a refusal.
  */
-export function WhiteboardItemChangeOperations(from: WhiteboardItem, to: WhiteboardItem): Set<WhiteboardItemOperation> {
+export function ClassifyWhiteboardItemChange(from: WhiteboardItem, to: WhiteboardItem): Set<WhiteboardItemOperation> {
   const ops = new Set<WhiteboardItemOperation>();
   // Items are plain persisted records; compare them field by field without knowing the kind.
   const fromFields = new Map<string, unknown>(Object.entries(from));
@@ -262,7 +273,17 @@ export function WhiteboardItemChangeOperations(from: WhiteboardItem, to: Whitebo
       ops.add(op);
     }
   }
+  // A resize from a top or left handle moves X / Y with W / H. That is one resize, not a resize
+  // plus a move — otherwise `Allow: ['resize']` would permit the gesture but refuse its Undo.
+  if (ops.has('resize') && ops.has('move') && !pointsChanged(fromFields, toFields)) {
+    ops.delete('move');
+  }
   return ops;
+}
+
+/** Whether a POINT-based position (ink points, connector ends) changed — a real move, never a resize. */
+function pointsChanged(from: Map<string, unknown>, to: Map<string, unknown>): boolean {
+  return ['Points', 'FromPoint', 'ToPoint'].some((f) => !sameFieldValue(from.get(f), to.get(f)));
 }
 
 /**
@@ -270,7 +291,7 @@ export function WhiteboardItemChangeOperations(from: WhiteboardItem, to: Whitebo
  * `current` (every page) into the items in `target` (every page)?
  *
  * A step is refused when it would DELETE a currently protected item whose rules forbid
- * `delete`, or CHANGE one in a way its rules forbid (see {@link WhiteboardItemChangeOperations}).
+ * `delete`, or CHANGE one in a way its rules forbid (see {@link ClassifyWhiteboardItemChange}).
  * Restoring an item that does not exist now is never refused: that adds, and protection is
  * about what already exists. Only protected items are compared, so the cost is proportional to
  * them, not to the board.
@@ -300,7 +321,7 @@ export function CanUserApplyStateStep(
       }
       continue;
     }
-    for (const op of WhiteboardItemChangeOperations(item, after)) {
+    for (const op of ClassifyWhiteboardItemChange(item, after)) {
       if (!CanUserApply(rules, item, op)) {
         return false;
       }

@@ -2,8 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { WhiteboardItem, WhiteboardState } from '../lib/whiteboard-state';
 import {
   CanUserApply, CanUserApplyStateStep, HoldsUndeletableItem, IsItemProtected,
-  NormalizeWhiteboardItemProtection, WHITEBOARD_ITEM_OPERATIONS, WhiteboardItemChangeOperations,
-  WhiteboardItemOperation, WhiteboardItemProtection
+  NormalizeWhiteboardItemProtection, WHITEBOARD_ITEM_OPERATIONS, ClassifyWhiteboardItemChange,
+  WhiteboardItemOperation, WhiteboardItemProtection, WhiteboardItemProtectionRule
 } from '../lib/whiteboard-item-protection';
 import { BuildWhiteboardContextMenu, WhiteboardContextMenuActionID } from '../lib/whiteboard-context-menu';
 
@@ -145,14 +145,14 @@ describe('NormalizeWhiteboardItemProtection — host / JSON input', () => {
   });
 });
 
-describe('WhiteboardItemChangeOperations — classifying a change', () => {
+describe('ClassifyWhiteboardItemChange — classifying a change', () => {
   let state: WhiteboardState;
   beforeEach(() => {
     state = new WhiteboardState();
   });
 
   const opsOf = (from: WhiteboardItem, patch: Partial<Record<string, unknown>>): WhiteboardItemOperation[] =>
-    [...WhiteboardItemChangeOperations(from, { ...from, ...patch } as WhiteboardItem)].sort();
+    [...ClassifyWhiteboardItemChange(from, { ...from, ...patch } as WhiteboardItem)].sort();
 
   it('X/Y/Points are move, Z is reorder, W/H resize, font/colour/tint restyle, content edit', () => {
     const w = makeItem(state, 'html', 'agent');
@@ -225,6 +225,58 @@ describe('CanUserApplyStateStep — Undo / Redo over protected items', () => {
   });
 });
 
+describe('protection edges found in review', () => {
+  it('refuses an Undo that would delete a protected item on a NON-active page (peeks span pages)', () => {
+    const state = new WhiteboardState();
+    const first = state.ActivePageID;
+    state.AddPage('Two', 'user');
+    state.SwitchPage(first, 'user');
+    const w = makeItem(state, 'html', 'agent'); // the top undo step: adding the widget
+    state.SwitchPage('Two', 'user'); // a page switch is not an undo step
+    expect(state.Items.some((i) => i.ID === w.ID)).toBe(false); // not on the active page
+    expect(CanUserApplyStateStep(AGENT_WIDGETS, state.AllItems, state.PeekUndoItems())).toBe(false);
+    // control: judged against the ACTIVE page only, the step would wrongly look harmless
+    expect(CanUserApplyStateStep(AGENT_WIDGETS, state.Items, state.PeekUndoItems())).toBe(true);
+  });
+
+  it('a top/left-handle resize (X/Y + W/H) classifies as resize only; an ink move stays a move', () => {
+    const state = new WhiteboardState();
+    const w = makeItem(state, 'html', 'agent');
+    expect([...ClassifyWhiteboardItemChange(w, { ...w, X: w.X - 20, W: (w as { W: number }).W + 20 } as WhiteboardItem)]).toEqual(['resize']);
+    expect(CanUserApplyStateStep([{ Kind: 'html', Allow: ['resize'] }], [w], [{ ...w, X: 0, W: 999 } as WhiteboardItem])).toBe(true);
+    const ink = makeItem(state, 'ink', 'agent');
+    expect([...ClassifyWhiteboardItemChange(ink, { ...ink, Points: [{ X: 1, Y: 1 }, { X: 11, Y: 6 }] } as WhiteboardItem)]).toEqual(['move']);
+  });
+
+  it('a caller\'s MUTABLE policy array is never answered from a stale cache', () => {
+    const state = new WhiteboardState();
+    const w = makeItem(state, 'html', 'agent');
+    const mine: WhiteboardItemProtectionRule[] = [{ Kind: 'html' }];
+    expect(CanUserApply(mine, w, 'delete')).toBe(false);
+    mine[0] = { Kind: 'sticky' };
+    expect(CanUserApply(mine, w, 'delete')).toBe(true);
+  });
+
+  it('WhiteboardState.MoveItemsBy over a subset moves exactly as the engine group move does (bounds captured first)', () => {
+    const build = (): { state: WhiteboardState; ids: string[]; connId: string; widgetId: string } => {
+      const state = new WhiteboardState();
+      const sticky = makeItem(state, 'sticky', 'user');
+      const widget = makeItem(state, 'html', 'agent');
+      const conn = state.AddItem({ Kind: 'connector', FromItemID: sticky.ID, ToPoint: { X: 500, Y: 500 } }, 'user')!;
+      return { state, ids: [sticky.ID, conn.ID], connId: conn.ID, widgetId: widget.ID };
+    };
+    const viaEngine = build();
+    viaEngine.state.SelectMany(viaEngine.ids);
+    viaEngine.state.MoveSelectedBy(40, 30, 'user');
+    const viaSubset = build();
+    expect(viaSubset.state.MoveItemsBy(viaSubset.ids, 40, 30, 'user')).toBe(2);
+    expect(viaSubset.state.GetItem(viaSubset.connId)).toEqual(viaEngine.state.GetItem(viaEngine.connId));
+    expect((viaSubset.state.GetItem(viaSubset.widgetId) as { X: number }).X).toBe(0);
+    viaSubset.state.Undo(); // one undo step reverts the whole subset move
+    expect((viaSubset.state.GetItem(viaSubset.connId) as { ToPoint: { X: number } }).ToPoint.X).toBe(500);
+  });
+});
+
 describe('HoldsUndeletableItem + engine page reads', () => {
   it('a page holding the agent widget is undeletable; a page without one is not', () => {
     const state = new WhiteboardState();
@@ -261,6 +313,15 @@ describe('BuildWhiteboardContextMenu — under ItemProtection', () => {
 
   it('control: the USER\'s own widget under the same policy keeps the full menu', () => {
     expect(ids(makeItem(state, 'html', 'user'), AGENT_WIDGETS)).toEqual(['edit', 'duplicate', 'bring-front', 'send-back', 'delete']);
+  });
+
+  it('a null policy gives today\'s exact menus (pinned, not compared with itself)', () => {
+    const shape = (k: WhiteboardItem['Kind']) => BuildWhiteboardContextMenu(makeItem(state, k, 'agent'), null, null)
+      .map((a) => `${a.SeparatorBefore ? '|' : ''}${a.ID}`);
+    expect(shape('sticky')).toEqual(['edit', 'restyle', 'duplicate', '|bring-front', 'send-back', '|delete']);
+    expect(shape('html')).toEqual(['edit', 'duplicate', '|bring-front', 'send-back', '|delete']);
+    expect(shape('connector')).toEqual(['bring-front', 'send-back', '|delete']);
+    expect(shape('highlight')).toEqual(['delete']);
   });
 
   it('a null policy leaves every kind\'s menu identical to today (the 2-argument call)', () => {

@@ -126,7 +126,7 @@ What the roster does **not** do: it is not a content policy. It does not restric
 
 | Input | `false` removes | Still reachable |
 |---|---|---|
-| `ShowHeader` | the whole header row: title, saved label, legend, "What [Agent] sees", Export, the Focus toggle, More | `ExportDownloadHtml` / `ExportDownloadSvg` / `ExportPrint` (+ the all-pages variants), `SetOnStage`, `FocusMode`, the `SceneDelta` feed |
+| `ShowHeader` | the whole header row: title, saved label, legend, "What [Agent] sees", Export, the Focus toggle, More | `ExportDownloadHtml` / `ExportDownloadSvg` / `ExportPrint` (+ the all-pages variants), `ExportSaveToArtifacts`, `SetOnStage`, `FocusMode`, the `SceneDelta` feed |
 | `ShowStatusBar` | the status footer (counts, sync sequence, persistence note) | `ElementCount`, `UserCount`, `AgentCount`, `CurrentSeq` |
 | `ShowPageStrip` | the page tabs (chips, rename, delete, "+") | `WhiteboardState.AddPage` / `SwitchPage` / `RenamePage` / `RemovePage`; the canvas menu's "New page" |
 | `ShowMinimap` | the zoom cluster's Mini-map button and the mini-map panel | zoom out / in and Fit stay |
@@ -280,7 +280,7 @@ board.ItemRemoving$.subscribe((e) => {
 
 A rule matches by `Kind` (one kind or a list), `Author` (`'user'` | `'agent'`) and `Tag` (the item's role tag, as stored); an omitted matcher matches anything, and `{}` matches every item. A matched item refuses every user operation except those in `Allow` — `'edit' | 'restyle' | 'resize' | 'duplicate' | 'delete' | 'move' | 'reorder'`, default `['move', 'reorder']`, `[]` for none. When several rules match one item an operation is allowed only if every one of them allows it. `null` (the default) protects nothing.
 
-Every user-gesture door reads the one predicate (`CanUserApply`), so an item cannot be protected in one place and open in another. A refused action is **absent**, not disabled:
+Every user-gesture door reads the one predicate (`CanUserApply`), so an item cannot be protected in one place and open in another. A refused per-item action is **absent**, not disabled (the one exception is the toolbar's Undo / Redo, which are not per-item and render disabled):
 
 | Door | Under protection |
 |---|---|
@@ -292,9 +292,11 @@ Every user-gesture door reads the one predicate (`CanUserApply`), so an item can
 | Eraser, Delete / Backspace, clicking a highlight to dismiss it | the item stays; Delete removes the rest of the selection as one undo step |
 | Toolbar style picks with the item selected | ignored |
 | Deleting a page (the chip's ×, the page menu) | not offered for a page holding an item that may not be deleted |
-| Undo / Redo (keys, toolbar, the agent toast's Undo) | a step that would delete or change a protected item is refused: the toolbar button disables, the toast's Undo is hidden. Steps above it still undo |
+| Undo / Redo (keys, toolbar, the agent toast's Undo) | a step that would delete or change a protected item is refused: the toolbar button disables, the toast's Undo is hidden. Steps above it still undo. Note the consequence for a host that writes into a protected item from code (saving a learner's answer into the agent's widget, say): that write is an undo step that changes a protected item, so the user's Undo stops there |
 
 What protection does **not** do: it does not gate the engine. The agent's tools (`ApplyAgentTool`) and any code calling `WhiteboardState` still update and remove protected items — a host saving a learner's answer into the agent's quiz is exactly that — and a protected HTML widget stays fully interactive inside (`WidgetSubmitted` fires as usual). For engine-level enforcement add a handler on the cancelable `ItemUpdating$` / `ItemRemoving$` events. Creating new items is not gated either; that is the roster.
+
+**Standalone board.** `ItemProtection` also exists on `RealtimeWhiteboardBoardComponent`, and gates every door the board owns (menu, editors, widget header, handles, drag, eraser, highlights, style picks, page delete). Undo / Redo and Delete / Backspace are the HOST's keyboard handling; a board-only embedder that adds its own should ask `CanUserApplyStateStep` and `CanUserApply` the same way.
 
 The input is normalized like `ToolRoster`: anything that is not an array reads as `null`, a malformed rule (unknown `Author`, non-string `Tag`, a `Kind` naming no real kind) is dropped rather than widened, and a frozen copy is held.
 
@@ -491,7 +493,7 @@ BuildWhiteboardContextMenu
 WhiteboardItemProtection, WhiteboardItemProtectionRule, WhiteboardItemOperation,
 WHITEBOARD_ITEM_OPERATIONS, WHITEBOARD_PROTECTED_DEFAULT_ALLOW, NormalizeWhiteboardItemProtection,
 IsItemProtected, CanUserApply, CanUserApplyStateStep, HoldsUndeletableItem,
-WhiteboardItemChangeOperations
+ClassifyWhiteboardItemChange
 ```
 
 Everything exported carries full JSDoc — IDE hover docs are the authoritative per-member reference.

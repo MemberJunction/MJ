@@ -256,12 +256,12 @@
                 <span class="author-chip author-chip--you author-chip--inline"><i class="fa-solid fa-user"></i> You</span>
               }
               <!-- each button is absent (not inert) when ReadOnly or ItemProtection forbids it -->
-              @if (UserMay(item, 'edit')) {
+              @if (CanUser(item, 'edit')) {
                 <button type="button" class="html-card__btn" title="Edit HTML" aria-label="Edit HTML"
                         (pointerdown)="$event.stopPropagation()"
                         (click)="BeginRichEdit($event, item)"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>
               }
-              @if (UserMay(item, 'delete')) {
+              @if (CanUser(item, 'delete')) {
                 <button type="button" class="html-card__btn" title="Remove widget" aria-label="Remove widget"
                         (pointerdown)="$event.stopPropagation()"
                         (click)="RemoveItemClick($event, item)"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button>

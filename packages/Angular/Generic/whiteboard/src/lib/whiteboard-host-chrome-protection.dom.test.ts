@@ -351,6 +351,8 @@ describe('RealtimeWhiteboardHostComponent — chrome inputs and item protection 
       const res = JSON.parse(f.componentInstance.ApplyAgentTool(WHITEBOARD_TOOL_NAMES.AddHtml, JSON.stringify({ html: '<p>quiz</p>', title: 'Quiz' })));
       f.detectChanges();
       expect(q(f, '.board-toast .undo')).not.toBeNull();
+      const undoBtn = qa(f, '.board-toolbar button.tool').find((b) => b.getAttribute('title') === 'Undo') as HTMLButtonElement;
+      expect(undoBtn.disabled).toBe(false);
       focusHost(f);
       pressKey(f, 'z', { ctrlKey: true });
       expect(state.GetItem(res.itemId)).toBeUndefined();
@@ -391,6 +393,86 @@ describe('RealtimeWhiteboardHostComponent — chrome inputs and item protection 
       expect(state.GetItem(hl.ID)).toBeUndefined();
     });
 
+    it('an item whose rules leave NO action opens no menu at all — not the canvas "add … here" menu', () => {
+      const { state } = seeded();
+      const f = render({ ItemProtection: [{ Kind: 'html', Author: 'agent', Allow: [] }] }, state);
+      fire(f, widgetCard(f, 'Quiz'), 'contextmenu');
+      expect(q(f, '.wb-context-menu')).toBeNull();
+      // control: empty canvas still opens its menu
+      fire(f, q(f, '.board-canvas')!, 'contextmenu');
+      expect(menuLabels(f)).toContain('New page');
+    });
+
+    it('group drag: the protected member neither previews nor commits a move; the others move', () => {
+      const { state, agentWidget, userSticky } = seeded();
+      const f = render({ ItemProtection: [{ Kind: 'html', Author: 'agent', Allow: [] }] }, state);
+      state.SelectMany([agentWidget.ID, userSticky.ID]);
+      refresh(f);
+      const stickyX = (state.GetItem(userSticky.ID) as { X: number }).X;
+      fire(f, q(f, '.bi.sticky')!, 'pointerdown', { clientX: 100, clientY: 100 });
+      window.dispatchEvent(new MouseEvent('pointermove', { clientX: 190, clientY: 100 }));
+      f.detectChanges();
+      const board = f.componentInstance.Board!;
+      expect(board.IsDragging(state.GetItem(agentWidget.ID)!)).toBe(false);
+      expect(board.ItemX(state.GetItem(agentWidget.ID)!)).toBe(40); // preview stays put
+      expect(board.IsDragging(state.GetItem(userSticky.ID)!)).toBe(true);
+      window.dispatchEvent(new MouseEvent('pointerup', {}));
+      f.detectChanges();
+      expect((state.GetItem(agentWidget.ID) as WhiteboardHtmlItem).X).toBe(40);
+      expect((state.GetItem(userSticky.ID) as { X: number }).X).toBeGreaterThan(stickyX);
+    });
+
+    it('toolbar style picks do not restyle a protected sticky; they do restyle the user\'s own', () => {
+      const state = new WhiteboardState();
+      const agentSticky = state.AddItem({ Kind: 'sticky', X: 0, Y: 0, Text: 'agent' }, 'agent')!;
+      const mine = state.AddItem({ Kind: 'sticky', X: 0, Y: 200, Text: 'mine' }, 'user')!;
+      const f = render({ ItemProtection: [{ Kind: 'sticky', Author: 'agent' }] }, state);
+      state.Select(agentSticky.ID);
+      f.componentInstance.Board!.ApplyTextStyleToSelection({ FontSize: 20 });
+      expect((state.GetItem(agentSticky.ID) as { FontSize?: number }).FontSize).toBeUndefined();
+      state.Select(mine.ID);
+      f.componentInstance.Board!.ApplyTextStyleToSelection({ FontSize: 20 });
+      expect((state.GetItem(mine.ID) as { FontSize?: number }).FontSize).toBe(20);
+    });
+
+    it('a menu opened BEFORE the policy arrived cannot delete through it (dispatcher re-check)', () => {
+      const { state, agentWidget } = seeded();
+      const f = render({}, state);
+      fire(f, widgetCard(f, 'Quiz'), 'contextmenu');
+      expect(menuLabels(f)).toContain('Delete');
+      f.componentInstance.Board!.ItemProtection = AGENT_WIDGETS;
+      f.componentInstance.Board!.OnContextMenuAction('delete');
+      expect(state.GetItem(agentWidget.ID)).toBeDefined();
+    });
+
+    it('a page menu opened BEFORE the policy arrived cannot delete the protected page', () => {
+      const { state } = seeded();
+      const firstPage = state.ActivePageID;
+      state.AddPage('Two', 'user');
+      const f = render({}, state);
+      fire(f, qa(f, '.wb-page-chip')[0], 'contextmenu');
+      expect(menuLabels(f).some((l) => l.startsWith('Delete'))).toBe(true);
+      f.componentInstance.Board!.ItemProtection = AGENT_WIDGETS;
+      f.componentInstance.Board!.OnContextMenuAction('page-delete');
+      expect(state.FindPage(firstPage)).toBeDefined();
+    });
+
+    it('Redo is refused when it would delete a protected item again (Ctrl+Shift+Z and Ctrl+Y)', () => {
+      const state = new WhiteboardState();
+      const f = render({ ItemProtection: AGENT_WIDGETS }, state);
+      const res = JSON.parse(f.componentInstance.ApplyAgentTool(WHITEBOARD_TOOL_NAMES.AddHtml, JSON.stringify({ html: '<p>q</p>' })));
+      f.componentInstance.ApplyAgentTool(WHITEBOARD_TOOL_NAMES.RemoveItem, JSON.stringify({ itemId: res.itemId }));
+      focusHost(f);
+      pressKey(f, 'z', { ctrlKey: true }); // undoing the agent's REMOVE restores it: allowed
+      expect(state.GetItem(res.itemId)).toBeDefined();
+      expect(f.componentInstance.RedoRefused).toBe(true);
+      const redoBtn = qa(f, '.board-toolbar button.tool').find((b) => b.getAttribute('title') === 'Redo') as HTMLButtonElement;
+      expect(redoBtn.disabled).toBe(true);
+      pressKey(f, 'z', { ctrlKey: true, shiftKey: true });
+      pressKey(f, 'y', { ctrlKey: true });
+      expect(state.GetItem(res.itemId)).toBeDefined();
+    });
+
     it('junk policy input (a string, as a static attribute would pass) reads as no protection', () => {
       const { state } = seeded();
       const f = render({ ItemProtection: 'html' }, state);
@@ -412,6 +494,13 @@ describe('RealtimeWhiteboardHostComponent — chrome inputs and item protection 
       sticky.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
       f.detectChanges();
       expect(f.nativeElement.querySelector('textarea.wb-edit')).toBeNull();
+      // control: the same standalone board, not read-only, does open it
+      const e = renderComponentFixture(RealtimeWhiteboardBoardComponent, { inputs: { State: state } });
+      fixtures.push(e);
+      e.detectChanges();
+      (e.nativeElement.querySelector('.bi.sticky') as HTMLElement).dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      e.detectChanges();
+      expect(e.nativeElement.querySelector('textarea.wb-edit')).not.toBeNull();
     });
 
     it('snapshot: ShowPageStrip / ShowAuthorship pass through; defaults render both', () => {
