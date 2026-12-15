@@ -44,6 +44,7 @@ export class OutputConstraintResolver {
     }
 
     /** The target field a constrained field-target output resolves against; undefined for any other output. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static FieldOf(output: DataFeatureOutput, entity: EntityMetadataStub | undefined): FieldMetadataStub | undefined {
         if (!output.Constraint || !OutputTargets.HasWriteTarget(output) || output.Target.Mode !== 'field' || !entity) {
             return undefined;

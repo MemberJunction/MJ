@@ -5,6 +5,7 @@ import { CredentialExpirationPolicy, CredentialExpirationStatus } from "./expira
 /**
  * Options for resolving credentials.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialResolutionOptions {
     /**
      * Optional: Specific credential ID to retrieve.
@@ -54,6 +55,7 @@ export interface CredentialResolutionOptions {
  *
  * @template T - The shape of the credential values (defaults to Record<string, string>)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedCredential<T extends Record<string, string> = Record<string, string>> {
     /**
      * The credential entity if loaded from database.
@@ -112,6 +114,7 @@ export interface ResolvedCredential<T extends Record<string, string> = Record<st
 /**
  * Options for storing a new credential.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StoreCredentialOptions {
     /**
      * If true, this credential will be set as the default for its type.
@@ -142,6 +145,7 @@ export interface StoreCredentialOptions {
 /**
  * Result of credential validation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialValidationResult {
     /**
      * Whether the credential is valid.
@@ -167,6 +171,7 @@ export interface CredentialValidationResult {
 /**
  * Details logged for credential access.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialAccessDetails {
     /**
      * The type of operation performed.
@@ -213,6 +218,7 @@ export interface CredentialAccessDetails {
  * Values for "API Key" credential type.
  * Used by: OpenAI, Anthropic, Groq, Mistral, Google Gemini, SendGrid, etc.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIKeyCredentialValues {
     apiKey: string;
 }
@@ -221,6 +227,7 @@ export interface APIKeyCredentialValues {
  * Values for "API Key with Endpoint" credential type.
  * Used by: Azure OpenAI, custom API endpoints
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIKeyWithEndpointCredentialValues {
     apiKey: string;
     endpoint: string;
@@ -229,6 +236,7 @@ export interface APIKeyWithEndpointCredentialValues {
 /**
  * Values for "OAuth2 Client Credentials" credential type.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuth2ClientCredentialValues {
     clientId: string;
     clientSecret: string;
@@ -239,6 +247,7 @@ export interface OAuth2ClientCredentialValues {
 /**
  * Values for "Basic Auth" credential type.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BasicAuthCredentialValues {
     username: string;
     password: string;
@@ -248,6 +257,7 @@ export interface BasicAuthCredentialValues {
  * Values for "Azure Service Principal" credential type.
  * Used by: Microsoft Graph, Azure OpenAI, Azure Blob Storage
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AzureServicePrincipalCredentialValues {
     tenantId: string;
     clientId: string;
@@ -258,6 +268,7 @@ export interface AzureServicePrincipalCredentialValues {
  * Values for "AWS IAM" credential type.
  * Used by: S3, SES, Lambda, other AWS services
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AWSIAMCredentialValues {
     accessKeyId: string;
     secretAccessKey: string;
@@ -267,6 +278,7 @@ export interface AWSIAMCredentialValues {
 /**
  * Values for "Database Connection" credential type.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseConnectionCredentialValues {
     host: string;
     port?: number;
@@ -278,6 +290,7 @@ export interface DatabaseConnectionCredentialValues {
 /**
  * Values for "Twilio" credential type.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioCredentialValues {
     accountSid: string;
     authToken: string;
@@ -288,6 +301,7 @@ export interface TwilioCredentialValues {
  * `ownerUserId` is encrypted inside `Values` and strictly enforced by `CredentialEngine`
  * against `contextUser.ID` on every resolution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserDelegatedOAuthCredentialValues {
     [key: string]: string;
     ownerUserId: string;
@@ -304,6 +318,7 @@ export interface UserDelegatedOAuthCredentialValues {
 /**
  * Options for storing or rotating a per-user delegated OAuth 2.0 (`3LO`) credential.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StoreUserDelegatedCredentialOptions {
     credentialTypeName?: string;
     providerName: string;
@@ -322,6 +337,7 @@ export interface StoreUserDelegatedCredentialOptions {
  * Values for "GitHub App" credential type (`schemas/github-app.schema.json`).
  * Used to mint short-lived, repository-scoped installation access tokens via RS256 JWT.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubAppCredentialValues {
     [key: string]: string | undefined;
     appId: string;
@@ -338,6 +354,7 @@ export interface GitHubAppCredentialValues {
 /**
  * Values for "GitHub Personal Access Token" credential type (`schemas/github-pat.schema.json`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubPATCredentialValues {
     [key: string]: string | undefined;
     token: string;

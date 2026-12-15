@@ -20,6 +20,7 @@ import {
 /**
  * Extended peer connection interface for OpenAILiveClient to support non-trickle ICE gathering.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IRealtimeLivePeerConnection extends IRealtimePeerConnection {
     iceGatheringState?: RTCIceGatheringState;
     addEventListener?(type: string, listener: (event: Event) => void): void;

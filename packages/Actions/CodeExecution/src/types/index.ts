@@ -29,6 +29,7 @@ export type BridgeHandlerMap = Record<string, BridgeHandler>;
  * alive for the duration of this execution and uses it to service
  * `bridge-call` messages coming back from the worker.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CodeExecutionParams {
     /**
      * The code to execute
@@ -100,6 +101,7 @@ export interface CodeExecutionParams {
 /**
  * Result of code execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CodeExecutionResult {
     /**
      * Whether execution was successful
@@ -135,6 +137,7 @@ export interface CodeExecutionResult {
 /**
  * Options for JavaScript sandbox execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JavaScriptExecutionOptions {
     /**
      * Timeout in seconds
@@ -161,6 +164,7 @@ export interface JavaScriptExecutionOptions {
  */
 
 /** Host → Worker: run this code. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecuteIpcMessage {
     type: 'execute';
     requestId: string;
@@ -169,6 +173,7 @@ export interface ExecuteIpcMessage {
 }
 
 /** Worker → Host: execution finished cleanly. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResultIpcMessage {
     type: 'result';
     requestId: string;
@@ -176,6 +181,7 @@ export interface ResultIpcMessage {
 }
 
 /** Worker → Host: execution threw before the handler could assemble a result. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErrorIpcMessage {
     type: 'error';
     requestId: string;
@@ -183,6 +189,7 @@ export interface ErrorIpcMessage {
 }
 
 /** Worker → Host: sandbox code wants the host to service a bridge call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BridgeCallIpcMessage {
     type: 'bridge-call';
     requestId: string;
@@ -195,6 +202,7 @@ export interface BridgeCallIpcMessage {
 }
 
 /** Host → Worker: result of a bridge call. One of `result` | `error` is populated. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BridgeResponseIpcMessage {
     type: 'bridge-response';
     requestId: string;
@@ -204,6 +212,7 @@ export interface BridgeResponseIpcMessage {
 }
 
 /** Host → Worker: abort in-flight bridge calls for this requestId. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AbortIpcMessage {
     type: 'abort';
     requestId: string;
@@ -211,6 +220,7 @@ export interface AbortIpcMessage {
 }
 
 /** Worker → Host: initial ready signal (no requestId). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReadyIpcMessage {
     type: 'ready';
 }
@@ -228,6 +238,7 @@ export type WorkerToHostMessage =
 /**
  * Sandbox context provided to executed code
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SandboxContext {
     /**
      * Input data for the code

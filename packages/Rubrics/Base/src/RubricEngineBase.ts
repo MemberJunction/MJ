@@ -3,6 +3,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { SnapshotFromRows } from './snapshot.js';
 import type { NotApplicablePolicy, RubricBandSnapshot, RubricNodeSnapshot } from './types.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricCategoryRecord {
     id: string;
     name: string;
@@ -11,6 +12,7 @@ export interface RubricCategoryRecord {
     sequence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScaleLevelRecord {
     id: string;
     label: string;
@@ -20,6 +22,7 @@ export interface RubricScaleLevelRecord {
     sequence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricScaleRecord {
     id: string;
     name: string;
@@ -31,6 +34,7 @@ export interface RubricScaleRecord {
     levels: RubricScaleLevelRecord[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricRecord {
     id: string;
     name: string;
@@ -40,6 +44,7 @@ export interface RubricRecord {
 }
 
 /** A version row plus the tree that hangs off it. Status may be Draft; the cache drops those. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricVersionRecord {
     id: string;
     rubricId: string;
@@ -58,6 +63,7 @@ export interface RubricVersionRecord {
     bands: RubricBandSnapshot[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRubricRecord {
     id: string;
     agentId: string;
@@ -69,6 +75,7 @@ export interface AgentRubricRecord {
 }
 
 /** Everything the cache holds. The server engine loads rows and passes them here. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricCacheSnapshot {
     categories: RubricCategoryRecord[];
     scales: RubricScaleRecord[];
@@ -83,6 +90,7 @@ export interface RubricCacheSnapshot {
  * the version fields RubricScoring reads, so a caller with only this cache can build
  * a RubricVersionSnapshot.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedPublishedVersion {
     id: string;
     rubricId: string;

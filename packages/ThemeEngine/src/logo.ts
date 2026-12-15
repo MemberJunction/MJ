@@ -9,6 +9,7 @@
  */
 
 /** A theme's logo variant URLs + header geometry, for overlay emission (16.6). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ThemeLogos {
   /** Logo mark for light surfaces -> --mj-logo-mark (light mode). */
   lightMarkURL?: string;
@@ -73,6 +74,7 @@ export function emitLogoOverlayCss(themeId: string, logos: ThemeLogos): string {
 export type LogoSlot = 'mark' | 'wordmark' | 'monochrome';
 
 /** File facts the caller extracts (byte length, mime, intrinsic size, SVG source). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogoInput {
   slot: LogoSlot;
   /** MIME type, e.g. 'image/svg+xml', 'image/png', 'image/webp', 'image/jpeg'. */
@@ -88,6 +90,7 @@ export interface LogoInput {
 }
 
 /** Outcome of validating one upload. `ok` is false when there is any error. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LogoValidationResult {
   ok: boolean;
   errors: string[];

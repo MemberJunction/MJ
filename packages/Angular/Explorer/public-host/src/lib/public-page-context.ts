@@ -102,5 +102,6 @@ export class PublicPageContext {
 @Directive()
 export abstract class BasePublicPage {
   /** The public host's services: slug, query, MJAPI URL, brand and the sign-in link. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected readonly Context = inject(PublicPageContext);
 }

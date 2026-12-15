@@ -5,6 +5,7 @@ import { LogStatus, LogError } from '@memberjunction/core';
 /**
  * Common interfaces for social media actions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SocialPost {
     id: string;
     platform: string;
@@ -17,6 +18,7 @@ export interface SocialPost {
     platformSpecificData: Record<string, any>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SocialAnalytics {
     impressions: number;
     engagements: number;
@@ -30,6 +32,7 @@ export interface SocialAnalytics {
     platformMetrics: Record<string, any>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchParams {
     query?: string;
     hashtags?: string[];
@@ -39,6 +42,7 @@ export interface SearchParams {
     offset?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaFile {
     filename: string;
     mimeType: string;

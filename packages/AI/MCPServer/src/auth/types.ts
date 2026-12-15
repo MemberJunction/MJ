@@ -155,6 +155,7 @@ export interface AuthResult {
  * This interface is backward-compatible with the existing MCPSessionContext,
  * adding OAuth-specific fields while preserving API key fields.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPSessionContext {
   /**
    * The raw API key used for authentication.

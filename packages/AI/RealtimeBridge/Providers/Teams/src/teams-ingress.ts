@@ -93,6 +93,7 @@ export function validateGraphNotification(
 export type NormalizedCallState = 'establishing' | 'established' | 'terminating' | 'terminated' | 'unknown';
 
 /** A normalized view of a Graph call/participant change notification — what the ingress hands the engine. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NormalizedCallNotification {
     /** The Graph call id the notification is about (`/communications/calls/{id}`). */
     callId: string;
@@ -103,6 +104,7 @@ export interface NormalizedCallNotification {
 }
 
 /** One raw Graph change-notification item (the subset of the `value[]` array fields we read). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphChangeNotification {
     /** The resource path the change is about (e.g. `communications/calls/{id}` or `.../participants`). */
     resource?: string;
@@ -113,6 +115,7 @@ export interface GraphChangeNotification {
 }
 
 /** The `resourceData` payload of a Graph call/participant notification (the subset we read). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphCallResourceData {
     /** The Graph call id, when the notification carries it directly. */
     id?: string;

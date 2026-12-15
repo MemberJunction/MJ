@@ -145,6 +145,7 @@ export class MJEntityDocumentEntityServer extends MJEntityDocumentEntityExtended
     }
 
     /** Update the linked Template's primary TemplateContent in place. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateLinkedTemplateContents(md: IMetadataProvider, tg?: TransactionGroupBase): Promise<boolean> {
         try {
             if (!this.TemplateID) {
@@ -187,6 +188,7 @@ export class MJEntityDocumentEntityServer extends MJEntityDocumentEntityExtended
     }
 
     /** Create a new Template + primary TemplateContent linked to this EntityDocument. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateLinkedTemplateAndTemplateContents(md: IMetadataProvider): Promise<MJTemplateEntity | null> {
         try {
             const t = await md.GetEntityObject<MJTemplateEntity>("MJ: Templates", this.ContextCurrentUser);

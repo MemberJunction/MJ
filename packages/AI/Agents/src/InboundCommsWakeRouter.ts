@@ -53,6 +53,7 @@ interface UtilityMailboxIdentityConfiguration {
  * Handles SMS, Email (SendGrid/Graph/Gmail/utility mailbox), and any future MJ Comms channel
  * through one unified identity, sender-verification, channel-policy, and home-thread pipeline.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InboundCommsMessageWakeInput {
     channel: InboundSenderChannel;
     baseMessageTypeID?: string;
@@ -85,6 +86,7 @@ export interface InboundCommsMessageWakeInput {
 }
 
 /** Callbacks supplied by `AgentWakeTriggerService` for primary-agent resolution and wake persistence. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InboundCommsWakeRouterDeps {
     resolvePrimaryUserAgentForTarget: (
         baseAgentId: string,

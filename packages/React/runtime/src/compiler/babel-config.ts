@@ -48,6 +48,7 @@ export const DEFAULT_PLUGINS: BabelPluginConfig[] = [
 /**
  * Minimal structural view of a Babel standalone instance required for preset validation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BabelPresetRegistry {
   availablePresets?: Record<string, object | ((...args: never[]) => object)>;
 }

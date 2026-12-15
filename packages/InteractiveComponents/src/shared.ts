@@ -57,6 +57,7 @@ export interface SimpleRunQuery {
 /**
  * Params for an Interactive Component to execute a prompt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleExecutePromptParams {
     /**
      * Text for the prompt, will be sent in as the system message
@@ -87,6 +88,7 @@ export interface SimpleExecutePromptParams {
 /**
  * Simple return structure for prompt execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleExecutePromptResult {
     success: boolean;
     /**
@@ -211,6 +213,7 @@ export interface SimpleDecideResult {
 /**
  * 
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleEmbedTextParams {
     /**
      * Either a single string or an array of strings to calculate embeddings for
@@ -230,6 +233,7 @@ export interface SimpleEmbedTextParams {
 /**
  * Results of a call to EmbedText
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleEmbedTextResult {
     /**
      * Either a single vector if a single string was provided in params, or an array of vectors if an array of strings was provided to the method
@@ -425,6 +429,7 @@ export interface SimpleGeoDataEngine {
  * so they can let users pick a model and weave its predictions into charts/tables.
  * Sourced from the `MJ: ML Models` entity (one row per immutable, versioned model).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleMLModelInfo {
     /** The `MJ: ML Models` row id — pass this to {@link SimpleMLTools.score}. */
     id: string;
@@ -445,6 +450,7 @@ export interface SimpleMLModelInfo {
 }
 
 /** A single prediction returned from {@link SimpleMLTools.score} (ephemeral — not written back). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleMLPrediction {
     /** The scored record's primary-key value, when known. */
     recordId?: string;
@@ -455,6 +461,7 @@ export interface SimpleMLPrediction {
 }
 
 /** The summary of a {@link SimpleMLTools.score} call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleMLScoreResult {
     /** Number of records successfully scored. */
     scoredCount: number;
@@ -467,6 +474,7 @@ export interface SimpleMLScoreResult {
 }
 
 /** Optional filter narrowing the models returned by {@link SimpleMLTools.listModels}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleMLListModelsFilter {
     /** Restrict to models with this lifecycle status (defaults to 'Published' when omitted). */
     status?: string;
@@ -486,6 +494,7 @@ export interface SimpleMLListModelsFilter {
  * NOTE: the owning `ComponentUtilities.ml` property may be `undefined` when this capability is not
  * available in the current environment/security context — component code must guard for that.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleMLTools {
     /**
      * List the trained predictive models available to the component, newest version first.

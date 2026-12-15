@@ -28,6 +28,7 @@ export type ComponentSpecResolver = (
 /**
  * Options controlling `.d.ts` contract generation for a TSX {@link ComponentSpec}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DeclarationGeneratorOptions {
   /** Preloaded entity metadata list used as fallback when `fieldMetadata` is missing. */
   entityMetadata?: readonly SimpleEntityInfo[];
@@ -48,6 +49,7 @@ export interface DeclarationGeneratorOptions {
 /**
  * Output of {@link GenerateComponentSpecDeclarations}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GeneratedDeclarationsResult {
   /** Complete self-contained ambient `.d.ts` declaration source for the component spec. */
   declarations: string;
@@ -80,6 +82,7 @@ export interface GeneratedDeclarationsResult {
  * sees but runs alongside (shared helpers, a host-supplied brand block, extra globals).
  * Diagnostics located inside it are reported as `contract` defects, never as component errors.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface TsxAmbientSource {
   /** Short identifier used to name the virtual file (and to label diagnostics). */
   name: string;
@@ -108,6 +111,7 @@ export interface TsxTypeCheckExtensions extends Pick<DeclarationGeneratorOptions
 /**
  * Options for {@link TypeCheckTsxComponentSpec} (Gate G8).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TsxTypeCheckOptions extends DeclarationGeneratorOptions, TsxTypeCheckExtensions {
   /** Override `erasableSyntaxOnly` enforcement (defaults to `ResolveErasableSyntaxOnly(spec)`). */
   erasableSyntaxOnly?: boolean;
@@ -130,6 +134,7 @@ export type TsxDiagnosticCategory = 'type' | 'syntax' | 'erasable-syntax' | 'con
 /**
  * Strongly-typed diagnostic emitted by {@link TypeCheckTsxComponentSpec}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TsxDiagnostic {
   code: number;
   message: string;
@@ -143,6 +148,7 @@ export interface TsxDiagnostic {
 /**
  * Result of Gate G8 server-side TypeScript verification via {@link TypeCheckTsxComponentSpec}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface TsxTypeCheckResult {
   /** True when zero critical/high diagnostics occurred. */
   valid: boolean;

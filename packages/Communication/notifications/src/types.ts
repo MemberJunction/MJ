@@ -4,6 +4,7 @@ import type { NotificationScope } from './scoped-notification-config-resolver';
  * Individual channel settings for notification delivery.
  * Each channel can be independently enabled or disabled.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeliveryChannels {
   /**
    * Whether in-app notifications are enabled
@@ -24,6 +25,7 @@ export interface DeliveryChannels {
 /**
  * Parameters for sending a notification through the unified notification system
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SendNotificationParams {
   /**
    * User ID to send notification to
@@ -100,6 +102,7 @@ export interface SendNotificationParams {
 /**
  * Result of sending a notification
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationResult {
   /**
    * Whether the notification operation succeeded overall

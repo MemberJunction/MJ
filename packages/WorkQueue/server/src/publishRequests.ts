@@ -24,6 +24,7 @@ export interface WorkQueueServerSettings {
 
 export type ParsedPublishBody = { Success: true; Requests: PublishRequest[] } | { Success: false; Error: string };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkQueueErrorBody {
     error: string;
 }

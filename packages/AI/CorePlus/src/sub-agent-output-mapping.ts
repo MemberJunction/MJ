@@ -27,6 +27,7 @@
 export type SubAgentOutputMergeMode = 'update' | 'replace';
 
 /** The object form of an output mapping entry. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SubAgentOutputMappingTarget {
     /** Path in the parent payload the value is written to, or `*` for the payload root. */
     to: string;

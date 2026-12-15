@@ -19,6 +19,7 @@ import { CheckDependencyVersionCompatibility } from './version-checker.js';
  * Dependency value: either a plain semver range string or an object with version,
  * repository, and (for a dependency that lives in a multi-app repo) an optional in-repo subpath.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DependencyValue = string | { version: string; repository: string; subpath?: string };
 
 /**

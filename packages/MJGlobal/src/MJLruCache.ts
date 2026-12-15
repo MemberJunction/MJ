@@ -2,6 +2,7 @@
  * Options for `MJLruCache`. All fields are optional — defaults give a 1000-entry,
  * no-TTL cache.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJLruCacheOptions<K, V> {
     /** Maximum number of entries before LRU eviction kicks in. Default 1000. */
     maxSize?: number;

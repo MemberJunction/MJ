@@ -167,6 +167,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
      * @param tg 
      * @returns true if the update was successful, false otherwise.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateLinkedTemplateContents(md: IMetadataProvider, tg?: TransactionGroupBase): Promise<boolean> {
         try {
             // we have a linked Template, so update the Template Contents associated with it        
@@ -226,6 +227,7 @@ export class MJAIPromptEntityServer extends MJAIPromptEntityExtended {
      * It can be overridden by subclasses to provide custom logic for creating the linked Template.
      * @returns {Promise<MJTemplateEntity | null>} The created Template entity record or null if not created.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateLinkedTemplateAndTemplateContents(md: IMetadataProvider): Promise<MJTemplateEntity | null> {
         try {
             // we have no linked template, but we have template text, so create a new template and template contents

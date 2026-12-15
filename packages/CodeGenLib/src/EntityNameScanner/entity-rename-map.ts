@@ -10,6 +10,7 @@
  */
 
 /** A single entry in the entity rename map. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityRenameEntry {
     oldName: string;
     newName: string;

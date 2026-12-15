@@ -17,6 +17,7 @@
  * Controls connection behavior, resilience, and throughput limits that
  * apply to every index managed by this database provider instance.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorDatabaseConfiguration {
     /** Connection settings — host overrides, timeouts, proxy */
     connection?: VectorDatabaseConnectionConfig;
@@ -28,6 +29,7 @@ export interface VectorDatabaseConfiguration {
     throughput?: VectorDatabaseThroughputConfig;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorDatabaseConnectionConfig {
     /**
      * Custom API host/endpoint URL. Overrides the default derived from
@@ -55,6 +57,7 @@ export interface VectorDatabaseConnectionConfig {
     proxyUrl?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorDatabaseResilienceConfig {
     /**
      * Maximum number of retries on transient failures (429, 5xx).
@@ -75,6 +78,7 @@ export interface VectorDatabaseResilienceConfig {
     retryMaxDelayMs?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorDatabaseThroughputConfig {
     /**
      * Maximum number of vectors in a single upsert batch.
@@ -107,6 +111,7 @@ export interface VectorDatabaseThroughputConfig {
  * Contains both read-back fields (ExternalID, Dimensions, Metric set by
  * the hook) and tunable settings.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexProviderConfig {
     /**
      * The provider-assigned identifier for this index (e.g. Pinecone
@@ -140,6 +145,7 @@ export interface VectorIndexProviderConfig {
     metadataLimits?: VectorIndexMetadataLimits;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexProvisioningConfig {
     /**
      * Deployment type. Pinecone supports "serverless" and "pod".
@@ -166,6 +172,7 @@ export interface VectorIndexProvisioningConfig {
     shards?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexQueryDefaults {
     /**
      * Default number of results to return. Overridden by explicit
@@ -180,6 +187,7 @@ export interface VectorIndexQueryDefaults {
     includeValues?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexNamespaceStrategy {
     /**
      * How namespaces are assigned:
@@ -198,6 +206,7 @@ export interface VectorIndexNamespaceStrategy {
     template?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VectorIndexMetadataLimits {
     /**
      * Maximum total metadata size in bytes per record.

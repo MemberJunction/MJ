@@ -58,6 +58,7 @@ export type MentionGroupKey = 'frequent' | 'my-agents' | 'shared' | 'people' | '
  * `'agent' | 'user' | 'entity' | 'query' | 'skill'`. Renderers use it only for cosmetics (chip
  * palette, badge label) and for the plain-text serialization prefix.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MentionSuggestion {
     /** Open discriminator chosen by the producer. */
     type: string;

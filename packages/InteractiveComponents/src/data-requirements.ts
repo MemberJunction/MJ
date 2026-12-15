@@ -15,6 +15,7 @@ export type ComponentOperationExecutionMode = 'Sync' | 'LongRunning';
  * resolves to an empty allowlist `[]` (zero permitted operations). Empty keys and
  * wildcard patterns (`*`) are invalid and rejected by runtime validators.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentOperationDataRequirement {
     /**
      * Exact canonical `BaseRemotableOperation` key registered in MJ metadata / ClassFactory
@@ -195,6 +196,7 @@ export function IsOperationAllowed(
  * Security model: default-deny. Omitting `ComponentDataRequirements.views` resolves
  * to `[]` (zero permitted saved views). Wildcards (`*`, `?`) and blank identifiers are rejected.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ComponentViewDataRequirement {
     /** Exact `MJ: User Views.ID` allowed (no wildcards). */
     viewId?: string;
@@ -367,6 +369,7 @@ export function IsViewAllowed(
     });
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ComponentDataRequirements {
     /**
      * How the component gets its data
@@ -407,6 +410,7 @@ export interface ComponentDataRequirements {
 /**
  * Describes how a component will use a specific query in MemberJunction to fetch data
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ComponentQueryDataRequirement = {
     /**
      * Query name, used along with categoryPath to identify the query
@@ -458,6 +462,7 @@ export type ComponentQueryDataRequirement = {
 /**
  * Describes a single query parameter that a component will use when running a query.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ComponentQueryParameterValue = {
     /**
      * Name of the parameter
@@ -505,6 +510,7 @@ export type ComponentQueryParameterValue = {
 /**
  * Describes use of a single entity 
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ComponentEntityDataRequirement = {
     /**
      * Name of the entity (unique system-wide)

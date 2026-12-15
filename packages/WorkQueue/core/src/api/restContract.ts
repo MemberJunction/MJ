@@ -4,6 +4,7 @@ import { CreatePublishError } from '../publishing';
 
 export const MAX_REST_PUBLISH_BATCH = 100;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPayloadRefJson {
     uri: string;
     contentType?: string;
@@ -11,6 +12,7 @@ export interface RestPayloadRefJson {
     checksum?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPublishRequestJson {
     messageId?: string;
     partitionKey?: string;
@@ -22,22 +24,26 @@ export interface RestPublishRequestJson {
     deduplicationTtlSeconds?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPublishBodyJson {
     messages: RestPublishRequestJson[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPublishErrorJson {
     code: string;
     message: string;
     retryable: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPublishResultJson {
     messageId: string;
     status: PublishStatus;
     error?: RestPublishErrorJson;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestPublishResponseJson {
     results: RestPublishResultJson[];
 }

@@ -80,6 +80,7 @@ export class RealtimeSessionService extends RealtimeSessionRuntime {
      * @param page the page-lifecycle event target (`window`)
      * @param visibility the visibility source (`document`)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected WireRecordingTerminalTriggers(page: PageHideEventTarget, visibility: VisibilityEventSource): void {
         page.addEventListener('pagehide', (event) => this.SendPageHideSignals({ Persisted: event.persisted }));
         visibility.addEventListener('visibilitychange', () => {

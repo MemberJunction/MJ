@@ -64,6 +64,7 @@ export class BaseUserMenu {
     /**
      * Override to perform custom initialization
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async OnInitialize(context: UserMenuContext): Promise<void> {
         // Override in subclass for custom initialization
     }
@@ -82,6 +83,7 @@ export class BaseUserMenu {
     /**
      * Get default menu configuration options
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetDefaultOptions(): UserMenuOptions {
         return {
             showUserName: true,
@@ -286,6 +288,7 @@ export class BaseUserMenu {
     /**
      * Check if a menu item should be visible based on current context
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsItemVisible(item: UserMenuItem): boolean {
         // Check developer-only visibility
         if (item.developerOnly && !this._context?.isDeveloper) {
@@ -305,6 +308,7 @@ export class BaseUserMenu {
      * Get the ordered list of group names for menu rendering.
      * Override to insert custom groups (e.g., 'organization' before 'primary').
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetGroupOrder(): string[] {
         return ['primary', 'developer', 'system', 'danger'];
     }
@@ -312,6 +316,7 @@ export class BaseUserMenu {
     /**
      * Group items by their group property
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GroupItems(items: UserMenuItem[]): Record<string, UserMenuItem[]> {
         return items.reduce((groups, item) => {
             const group = item.group || 'primary';
@@ -360,6 +365,7 @@ export class BaseUserMenu {
      * Generic click handler for items without specific handlers.
      * Override for custom default behavior.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async OnItemClick(item: UserMenuItem): Promise<UserMenuActionResult> {
         console.warn(`No handler defined for menu item: ${item.id}`);
         return { success: false, closeMenu: true };
@@ -373,6 +379,7 @@ export class BaseUserMenu {
      * Handle "My Profile" click — signals the shell to open the new
      * Identity Card profile dialog. The shell wires this to ProfileDialogService.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_profile(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -385,6 +392,7 @@ export class BaseUserMenu {
      * Handle theme selection clicks.
      * Item IDs follow the pattern 'select-theme-<themeId>'.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async HandleThemeSelection(themeId: string): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -396,6 +404,7 @@ export class BaseUserMenu {
     /**
      * Handle "Reset Layout" click
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_reset_layout(): Promise<UserMenuActionResult> {
         // Signal to shell to handle reset layout
         return {
@@ -408,6 +417,7 @@ export class BaseUserMenu {
     /**
      * Handle "Sign Out" click
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_logout(): Promise<UserMenuActionResult> {
         if (!this._context?.authService) {
             return { success: false, closeMenu: true, message: 'Auth service not available' };
@@ -430,6 +440,7 @@ export class BaseUserMenu {
     /**
      * Handle "Pin to Home" click - signals the shell to pin the active resource
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_pin_to_home(): Promise<UserMenuActionResult> {
         // Signal the shell to handle the actual pinning (it has access to DI and the active tab)
         // The shell's handler checks for Home app and duplicate pin conditions
@@ -445,6 +456,7 @@ export class BaseUserMenu {
      * The shell has access to `ViewContainerRef` and the dialog service; the
      * menu only needs to report the intent.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_sharing_center(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -454,6 +466,7 @@ export class BaseUserMenu {
     }
 
     /** Signal the shell to open the feedback dialog */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_submit_feedback(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -463,6 +476,7 @@ export class BaseUserMenu {
     }
 
     /** Signal the shell to open the About dialog */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_about(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -472,6 +486,7 @@ export class BaseUserMenu {
     }
 
     /** Signal the shell to open the Diagnostic Bundle dialog */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_diagnostic_bundle(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -481,6 +496,7 @@ export class BaseUserMenu {
     }
 
     /** Signal the shell to open the View As User impersonation dialog */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_view_as_user(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -490,6 +506,7 @@ export class BaseUserMenu {
     }
 
     /** Signal the shell to end the active user impersonation session */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Handle_exit_impersonation(): Promise<UserMenuActionResult> {
         return {
             success: true,
@@ -507,6 +524,7 @@ export class BaseUserMenu {
      * Each theme gets a `select-theme-<id>` item ID. The currently active
      * theme (or 'system' preference) shows a checkmark icon.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildThemeMenuItems(): UserMenuItem[] {
         const themes = this._context?.availableThemes ?? [];
         const currentPreference = this._context?.themePreference ?? 'system';
@@ -551,6 +569,7 @@ export class BaseUserMenu {
      * Get an appropriate icon for a base theme type.
      * Used for non-active theme items to hint at light vs dark.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetThemeIconForBaseTheme(baseTheme: 'light' | 'dark'): string {
         return baseTheme === 'dark' ? 'fa-solid fa-moon' : 'fa-solid fa-sun';
     }
@@ -580,6 +599,7 @@ export class BaseUserMenu {
     /**
      * Generate a unique tab ID
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GenerateTabId(): string {
         return `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     }
@@ -587,6 +607,7 @@ export class BaseUserMenu {
     /**
      * Get the current context (for subclasses)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Context(): UserMenuContext | null {
         return this._context;
     }

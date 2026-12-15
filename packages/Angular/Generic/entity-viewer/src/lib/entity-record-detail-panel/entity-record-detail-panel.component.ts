@@ -70,6 +70,7 @@ interface FieldDisplay {
 /**
  * Event emitted when navigating to a related entity
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NavigateToRelatedEvent {
   entityName: string;
   filter: string;
@@ -78,6 +79,7 @@ export interface NavigateToRelatedEvent {
 /**
  * Event emitted when opening a related record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenRelatedRecordEvent {
   entityName: string;
   record: Record<string, unknown>;
@@ -86,6 +88,7 @@ export interface OpenRelatedRecordEvent {
 /**
  * Event emitted when opening a foreign key record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenForeignKeyRecordEvent {
   entityName: string;
   recordId: string;

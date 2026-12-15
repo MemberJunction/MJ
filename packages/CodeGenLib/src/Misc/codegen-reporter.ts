@@ -46,6 +46,7 @@ import * as os from 'os';
 /**
  * A single phase span. Phases can nest via the stack held in `CodeGenReporter`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PhaseSpan = {
   name: string;
   /** Offset in ms from the start of the run (or start of parent for children). */
@@ -59,6 +60,7 @@ export type PhaseSpan = {
 /**
  * Per-entity breakdown entry, accumulated across phases.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EntityEntry = {
   name: string;
   totalMs: number;
@@ -77,6 +79,7 @@ export type EntityEntry = {
 /**
  * Record of a single LLM call made during the run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type LLMCallEntry = {
   entityName: string | null;
   promptName: string;
@@ -92,6 +95,7 @@ export type LLMCallEntry = {
 /**
  * Free-form counters. `spCalls` is a nested dict keyed by SP name.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunCounters = {
   entitiesProcessed: number;
   entitiesNew: number;
@@ -109,6 +113,7 @@ export type RunCounters = {
 /**
  * Shape of the JSON report written to disk.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunReport = {
   runId: string;
   startedAt: string;
@@ -129,6 +134,7 @@ export type RunReport = {
 /**
  * Compact summary returned by `listRuns()` for the report list CLI.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunSummary = {
   runId: string;
   startedAt: string;

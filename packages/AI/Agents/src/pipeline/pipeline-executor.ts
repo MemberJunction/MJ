@@ -47,6 +47,7 @@ export const MAP_CONCURRENCY = 8;
 export const DEFAULT_PIPELINE_DEADLINE_MS = CODE_FALLBACK_LIMITS.ResourceGuards.PipelineDeadlineMs;
 
 /** Optional runtime controls for a pipeline execution. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PipelineExecutorOptions {
     /** Wall-clock budget for the whole pipeline. Checked between stages + map batches. */
     deadlineMs?: number;

@@ -23,10 +23,13 @@ export const FormMethodNames = {
 export type FormMethodName = typeof FormMethodNames[keyof typeof FormMethodNames];
 
 /** Signature for the `SetEditMode` method. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FormSetEditModeArgs = { mode: 'view' | 'edit' };
 
 /** Signature for the `GetFieldValue` method. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FormGetFieldValueArgs = { fieldName: string };
 
 /** Signature for the `SetFieldValue` method. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FormSetFieldValueArgs = { fieldName: string; value: unknown };

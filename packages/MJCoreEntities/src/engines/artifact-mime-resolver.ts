@@ -20,6 +20,7 @@
  * triple — almost always a configuration mistake.
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactTypeMatcher {
     /** Stable identifier (UUID) — used as the final tiebreaker. */
     id: string;
@@ -35,6 +36,7 @@ export interface ArtifactTypeMatcher {
     fileExtensions?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArtifactTypeConflict = {
     contentType: string;
     priority: number;

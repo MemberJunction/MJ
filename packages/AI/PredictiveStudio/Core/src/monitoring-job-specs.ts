@@ -19,6 +19,7 @@ import { JsonParse, type JsonValue, type ParseResult } from './json-value';
 import type { MonitoringJobSpec } from './monitoring-contracts';
 
 /** What the monitoring job reads back of its stored spec: all of it but the challenger's promotion rule (the gate reads the protocol's). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MonitoringJobReadSpec = Omit<MonitoringJobSpec, 'challenger'> & { readonly challenger: Omit<MonitoringJobSpec['challenger'], 'rule'> };
 
 /** What the spec reads of the model it monitors. */

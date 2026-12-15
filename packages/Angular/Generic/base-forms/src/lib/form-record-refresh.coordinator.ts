@@ -6,6 +6,7 @@ import { BaseEntity } from '@memberjunction/core';
  * Represents a field-level edit conflict where a remote session modified a field
  * that the user has also modified locally while in Edit Mode.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormFieldConflict {
     /** Field name on the entity */
     fieldName: string;
@@ -30,6 +31,7 @@ export interface FormFieldConflict {
  * waiting on `DeferLoadUntilVisible`). Parent refresh is not a license to
  * fan out RunView across every collapsed section.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormRemoteUpdateEvent {
     record: BaseEntity;
     changedFieldNames: ReadonlySet<string>;

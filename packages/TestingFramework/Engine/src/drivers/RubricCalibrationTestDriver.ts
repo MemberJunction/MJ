@@ -64,6 +64,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
     }
 
     /** Human and AI scores for the gold subjects, paired on the same major and criterion. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPairs(input: CalibrationInput, context: DriverExecutionContext): Promise<CalibrationPair[]> {
         const subjects = await this.goldSubjects(input, context);
         if (subjects.length === 0 || !input.rubricId) return [];
@@ -126,6 +127,7 @@ export class RubricCalibrationTestDriver extends BaseTestDriver {
     }
 
     /** Runs the named evaluator for one gold subject, in this test's context. A subclass can replace this in a test. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ScoreSubject(
         input: CalibrationInput,
         subjectId: string,

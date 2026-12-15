@@ -148,6 +148,7 @@ export interface AgentControlFacts {
 }
 
 /** What the control path does next. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type AgentControlTransition =
   /** An LLM-decided state: the framework runs the orchestrator's prompt. */
   | { readonly Kind: 'prompt'; readonly State: AgentControlState }

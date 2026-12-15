@@ -593,6 +593,7 @@ export class NotesLeakedOracle implements IOracle {
 export type PSRubricRefusal = 'no-criteria' | 'no-rubric' | 'no-published-version' | 'unknown-criterion' | 'no-provider';
 
 /** The `ps-rubric` oracle's config: the rubric, the pinned version (filled by the driver) and the named criteria. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PSRubricOracleConfig {
   readonly rubricId?: string;
   readonly rubricVersionId?: string;

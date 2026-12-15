@@ -147,6 +147,7 @@ export class DuplicateEntryCheckResolver extends ResolverBase {
     }
 
     /** The detector a check runs on, bound to the request's provider. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateEntryChecker(provider: IMetadataProvider | null): DuplicateEntryChecker {
         return new DuplicateRecordDetector(provider);
     }

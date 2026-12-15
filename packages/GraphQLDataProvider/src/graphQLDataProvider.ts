@@ -54,6 +54,7 @@ import {
  * Structured network operation observation emitted by {@link GraphQLDataProvider}
  * for flight recorders and diagnostic bundles. Never includes raw variable values.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NetworkDiagnosticObservation {
     operationName: string;
     operationKind: 'query' | 'mutation' | 'subscription';
@@ -89,6 +90,7 @@ export function RegisterNetworkDiagnosticObserver(observer: NetworkDiagnosticObs
 }
 
 /** The headers of a GraphQL HTTP response. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphQLResponseHeaders {
     get(name: string): string | null;
 }
@@ -348,6 +350,7 @@ interface DatasetStatusScope {
  * `taskGraphFrames` subscription. Mirrors the server's `TaskGraphFrameNotification` — the graph's
  * owner is a server-side filter key and never appears here.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphFrameEvent {
     /** What happened — 'TaskStarted' | 'TaskCompleted' | 'TaskFailed' | 'TaskBlocked' | 'TaskSkipped'
      *  | 'TaskAwaitingHuman' | 'GraphSettled' | 'GateDecision' | 'ClaimChanged' | 'PassCompleted'

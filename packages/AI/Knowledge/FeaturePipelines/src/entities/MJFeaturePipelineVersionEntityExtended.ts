@@ -82,6 +82,7 @@ export class MJFeaturePipelineVersionEntityExtended extends MJFeaturePipelineVer
      * The stored details JSON as an object; null when absent or not a JSON object. Its values are `unknown`: stored JSON
      * (any writer, any era) is narrowed where it is read, not trusted to be a {@link GoldenSetResultDetails}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ParseDetails(details: string | null): Record<string, unknown> | null {
         if (!details) {
             return null;
@@ -91,6 +92,7 @@ export class MJFeaturePipelineVersionEntityExtended extends MJFeaturePipelineVer
     }
 
     /** Whether a stored list entry is a well-formed {@link RequiredCaseFailure}. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static IsRequiredCaseFailure(f: unknown): f is RequiredCaseFailure {
         return IsPlainObject(f) && typeof f.CaseID === 'string' && Array.isArray(f.Outputs)
             && f.Outputs.every((o) => typeof o === 'string');

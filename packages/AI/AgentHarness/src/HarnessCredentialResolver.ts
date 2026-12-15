@@ -449,12 +449,14 @@ export function ExtractAuthModeFromConfigJson(
 }
 
 /** Result of inspecting the local filesystem for an active CLI subscription login session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LocalCliLoginDetectionResult {
     hasLocalLogin: boolean;
     indicatorPath: string | null;
 }
 
 /** Options for {@link DetectLocalCliLoginSession}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DetectLocalCliLoginOptions {
     homeDir?: string;
     env?: NodeJS.ProcessEnv;
@@ -565,6 +567,7 @@ export function GetLocalCliLoginCommand(driverClass: string): string {
 }
 
 /** Inputs for {@link ResolveEffectiveHarnessAuthMode}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveHarnessAuthModeOptions {
     /** Explicit auth mode from `HarnessSessionConfig.AuthMode` or `AIAgent.TypeConfiguration.authMode`. */
     configuredAuthMode?: HarnessAuthMode | string | null;
@@ -579,6 +582,7 @@ export interface ResolveHarnessAuthModeOptions {
 }
 
 /** Resolved effective authentication mode and detection details for a harness session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedHarnessAuthMode {
     effectiveMode: 'cli-login' | 'api-key';
     requestedMode: HarnessAuthMode;

@@ -13,6 +13,7 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MigrationFileInfo {
   filename: string;
   version: string;
@@ -21,6 +22,7 @@ export interface MigrationFileInfo {
   sizeBytes: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParityGap {
   /** T-SQL migration filename that has no PG counterpart */
   tsqlFile: string;
@@ -28,6 +30,7 @@ export interface ParityGap {
   version: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParityReport {
   /** ISO timestamp of report generation */
   timestamp: string;

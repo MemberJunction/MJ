@@ -148,12 +148,14 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
     }
 
     /** The pipeline's `MJ: Record Processes` row, read on this driver's provider; null when it does not exist. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadRecordProcess(recordProcessID: string, contextUser: UserInfo): Promise<MJRecordProcessEntity | null> {
         const rp = await this.Provider.GetEntityObject<MJRecordProcessEntity>('MJ: Record Processes', contextUser);
         return (await rp.Load(recordProcessID)) ? rp : null;
     }
 
     /** A dry run (no writes) with the cache bypassed: the evaluation measures the model, not cached answers. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildRunContext(rp: MJRecordProcessEntity, contextUser: UserInfo): RecordProcessorContext {
         return {
             ContextUser: contextUser, Provider: this.Provider, RecordProcessID: rp.ID, EntityID: rp.EntityID,
@@ -165,6 +167,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * Why a real run of the pipeline would not compute at all; null when it would. The processor's read-only Preflight
      * on the dry-run context, where the version gate's refusal is only a warning (evaluating is how it is cleared).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PreflightRefusal(processor: InferProcessor, ctx: RecordProcessorContext): Promise<string | null> {
         try {
             await processor.Preflight(ctx);
@@ -179,6 +182,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
     }
 
     /** Stores the score on the version of the pin the cases ran under, with the per-case answers and the label-quality record as its details. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async StoreResult(pin: FeaturePipelinePinData, rp: MJRecordProcessEntity, activation: DataFeatureActivation, score: GoldenSetScore,
         answers: GoldenAnswer[], labelQuality: GoldenLabelQuality | undefined, context: DriverExecutionContext): Promise<MJFeaturePipelineVersionEntity> {
         // typed against the stored shape the version service reads (its refusal names the wrong required cases)
@@ -197,6 +201,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * A record rejected for breaking its constraints is a wrong answer; any other failure fails the evaluation.
      * @throws GoldenSetEvaluationError when a case could not be answered for a reason other than its answer
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AnswerCases(processor: InferProcessor, entityID: string, cases: GoldenCase[], ctx: RecordProcessorContext,
         config: FeaturePipelineGoldenSetConfig): Promise<GoldenSetAnswers> {
         const constraints = await processor.GetResolvedConstraints(ctx);
@@ -250,6 +255,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * constraint is the model's answer and is scored).
      * @throws GoldenSetEvaluationError naming how many cases failed and the first case's error
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AssertAnswered(cases: GoldenCase[], results: Map<string, RecordResult>): void {
         const failed = cases.filter((c) => {
             const r = results.get(`golden-${c.ID}`);
@@ -266,6 +272,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * The comparable value of each output in a result payload. `unknown` because the payload is the model's structured
      * answer, whose shape the pipeline's spec declares at run time; each output is read at its spec `Ref`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AnswerValues(payload: unknown, processor: InferProcessor, constraints: Map<string, ResolvedConstraint | null>,
         config: FeaturePipelineGoldenSetConfig): Record<string, string | null> {
         const out: Record<string, string | null> = {};
@@ -283,6 +290,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * the constraint's ItemRef. `unknown`: part of the model's answer, as in {@link AnswerValues}.
      * @throws GoldenSetEvaluationError when the value is still an object (no ItemRef), which would compare as text
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PrimaryValue(output: string, value: unknown, resolved: ResolvedConstraint | null, orderBy: string | undefined): string | null {
         let v = value;
         if (Array.isArray(value)) {
@@ -302,6 +310,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
     }
 
     /** Orders two array items by their numeric `orderBy` value, ascending; an item without one sorts last. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CompareOrder(a: unknown, b: unknown, orderBy: string): number {
         const x = FeaturePipelineGoldenSetDriver.OrderValue(a, orderBy);
         const y = FeaturePipelineGoldenSetDriver.OrderValue(b, orderBy);
@@ -310,6 +319,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
     }
 
     /** An item's numeric `orderBy` value; +Infinity when it is missing, empty or not a number. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static OrderValue(item: unknown, orderBy: string): number {
         const v = GetValueAtPath(item, orderBy);
         const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : Number.NaN;
@@ -334,6 +344,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
      * One oracle per output (its value against the threshold), one for the required cases (when the set has any), plus
      * the activation outcome, which decides the status.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildResult(score: GoldenSetScore, row: MJFeaturePipelineVersionEntity, activation: DataFeatureActivation,
         caseCount: number, started: number, costUSD: number, requiredCount: number): DriverExecutionResult {
         const oracles: OracleResult[] = Object.entries(score.PerOutput).map(([name, s]) => ({
@@ -354,6 +365,7 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
     }
 
     /** The required cases' oracle: passed when none is wrong, else naming each wrong case and its wrong outputs. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static RequiredOracle(score: GoldenSetScore, requiredCount: number): OracleResult {
         const wrong = score.RequiredFailures;
         return {

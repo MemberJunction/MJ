@@ -4,6 +4,7 @@ import { InjectionToken } from '@angular/core';
  * Optional configuration for {@link SwUpdateHostAdapter} and custom
  * {@link UpdateHostAdapter} providers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UpdateHostAdapterConfig {
     /**
      * Currently running client version (SemVer string, e.g. `'6.3.0-edge.2'`).

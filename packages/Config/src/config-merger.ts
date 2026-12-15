@@ -3,6 +3,7 @@ import mergeWith from 'lodash.mergewith';
 /**
  * Configuration merge options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MergeOptions {
   /**
    * If true, arrays are concatenated instead of replaced.

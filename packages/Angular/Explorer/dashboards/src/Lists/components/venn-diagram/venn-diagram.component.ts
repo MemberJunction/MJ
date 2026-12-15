@@ -17,6 +17,7 @@ import { VennData, VennSet, VennIntersection } from '../../services/list-set-ope
 /**
  * Event emitted when a Venn region is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VennRegionClickEvent {
   intersection: VennIntersection;
   recordIds: string[];

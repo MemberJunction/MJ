@@ -34,6 +34,7 @@ export const ML_MODEL_SCORE_ENRICHER_KEY = 'ML Model Score';
  * The shape of `RunQueryEnrichment.Config` this enricher reads. Owned here (not by
  * MJCore), so RunQuery stays generic.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLModelScoreEnricherConfig {
   /** The `MJ: ML Models` id to score each row with. */
   modelId: string;

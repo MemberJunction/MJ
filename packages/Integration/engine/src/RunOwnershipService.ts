@@ -45,6 +45,7 @@ export interface BoundaryCheckResult {
 }
 
 /** Options for the background heartbeat started via {@link RunOwnershipService.StartHeartbeat}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HeartbeatOptions {
     /**
      * Called (once) when a renewal discovers ownership has been lost. The engine

@@ -169,6 +169,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      * @param textChanged - false when the text is unchanged and only the stored vector's model is stale:
      *   a failed embed then keeps the existing vector, which still matches the text.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GenerateCompositeEmbedding(textChanged: boolean = true): Promise<void> {
         if (this.SkipEmbeddings) {
             return;
@@ -535,6 +536,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
      *   collections, writes no declared rows, so nothing is declared.
      * @returns The keys of the child rows this save declares.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PrepareDeclaredChildrenAsync(options?: EntitySaveOptions): Promise<DeclaredQueryChildren> {
         if (options?.ReplayOnly || options?.SkipRelatedCollections) {
             return NO_DECLARED_QUERY_CHILDREN;

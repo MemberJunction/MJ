@@ -29,6 +29,7 @@ import {
 } from './form-chrome';
 
 /** User override of which sections live in More vs first-class. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChromeMembershipOverride {
     moreSectionKeys?: readonly string[];
     firstClassSectionKeys?: readonly string[];

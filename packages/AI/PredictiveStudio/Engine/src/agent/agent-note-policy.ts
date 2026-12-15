@@ -178,6 +178,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** The activation rule as a yes/no (the hook and the sweep both decide through {@link ActivationVerdict}). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ActivationRuleHolds(note: NotePolicyFields, provider: IMetadataProvider, contextUser: UserInfo): Promise<boolean> {
     return (await PredictiveStudioAgentNotePolicy.ActivationVerdict(note, { Provider: provider, ContextUser: contextUser })).Holds;
   }
@@ -259,6 +260,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** The stored row of a note, read by the hook itself past the cache; null when there is none. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadPersisted(noteId: string, ctx: RegistryContext): Promise<NotePolicyFields | null> {
     const rows = await PredictiveStudioAgentNotePolicy.read<NotePolicyFields>({
       EntityName: PredictiveStudioAgentNotePolicy.EntityName, ExtraFilter: `ID='${EscapeSQLString(noteId)}'`, // pk-filter-ok: MJ core entity keyed by ID
@@ -268,6 +270,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** Rule 2: a new PS-agent note is `Pending`, from a source tree that is not refused. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async DecideCreate(note: NotePolicyFields, ctx: RegistryContext): Promise<PredictiveStudioNoteRefusal | null> {
     if (note.Status !== 'Pending') return { kind: 'pending-only-on-create', status: note.Status };
     const verdict = await PredictiveStudioAgentNotePolicy.SourceVerdict(note.SourceAIAgentRunID, ctx);
@@ -275,6 +278,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** Rule 3's trigger: the save makes the note `Active`, or changes an `Active` note's agent, source or scope. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static NeedsActivationCheck(note: NotePolicyFields, persisted: NotePolicyFields): boolean {
     if (note.Status !== 'Active') return false;
     if (persisted.Status !== 'Active') return true;
@@ -284,6 +288,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** One keyset page of the PS-agent notes the sweep visits, as entity objects (it saves them). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async SweepPage(agentIds: UUIDSet, scope: NoteSweepScope | undefined, after: CompositeKey | undefined, ctx: RegistryContext): Promise<MJAIAgentNoteEntity[]> {
     if (agentIds.Size === 0) return [];
     const statuses = PredictiveStudioAgentNotePolicy.sweptStatuses.map((s) => `'${s}'`).join(', ');
@@ -299,6 +304,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** The sweep's step for one note: activate, archive or leave it, writing the outcome to its `Comments`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async SweepNote(note: MJAIAgentNoteEntity, verdicts: UUIDMap<NoteSourceVerdict>, totals: { Activated: number; Archived: number; Failed: string[] }, ctx: RegistryContext): Promise<void> {
     const source = await PredictiveStudioAgentNotePolicy.cachedVerdict(note.SourceAIAgentRunID, verdicts, ctx);
     const verdict = await PredictiveStudioAgentNotePolicy.ActivationVerdict(note, ctx, source);
@@ -324,6 +330,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** Every run of the source run's tree: the session's roots (`LastRunID` walk from the root) and their descendants. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async TreeRunIDs(sourceRunId: string, ctx: RegistryContext): Promise<string[]> {
     const source = await PredictiveStudioAgentNotePolicy.readRun(sourceRunId, ctx);
     if (!source) return [];
@@ -342,6 +349,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** The claimed pipelines' training runs, models and publish records, as facts. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async PipelineFacts(pipelineIds: readonly string[], claimFailed: boolean, ctx: RegistryContext): Promise<NoteSourceFacts> {
     const list = PredictiveStudioAgentNotePolicy.idList(pipelineIds);
     const [training, models] = await PredictiveStudioAgentNotePolicy.readMany<TrainingRow, ModelRow>([
@@ -358,6 +366,7 @@ export class PredictiveStudioAgentNotePolicy {
   }
 
   /** The models among `modelIds` with an `MJ: ML Model Publish Records` row of kind `publish`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async PublishedModelIDs(modelIds: readonly string[], ctx: RegistryContext): Promise<UUIDSet> {
     if (modelIds.length === 0) return new UUIDSet();
     const rows = await PredictiveStudioAgentNotePolicy.read<{ readonly ID: string; readonly ModelID: string | null }>({

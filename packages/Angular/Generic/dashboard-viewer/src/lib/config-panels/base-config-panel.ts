@@ -6,6 +6,7 @@ import { PanelConfig, DashboardPanel } from '../models/dashboard-types';
 /**
  * Result emitted when configuration changes or is validated
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConfigPanelResult {
     /** The current panel configuration */
     config: PanelConfig;

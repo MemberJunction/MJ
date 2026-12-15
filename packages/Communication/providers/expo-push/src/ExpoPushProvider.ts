@@ -27,6 +27,7 @@ import * as Config from "./config";
  * an `accessToken` simply raises rate limits and enables enhanced push security.
  * The provider therefore degrades gracefully when no token is available.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExpoPushCredentials extends ProviderCredentialsBase {
   /** Optional Expo access token used as a Bearer token for higher rate limits. */
   accessToken?: string;

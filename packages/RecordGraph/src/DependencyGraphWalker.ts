@@ -90,6 +90,7 @@ export class DependencyGraphWalker {
     }
 
     /** Returns the active provider — explicit override if set, otherwise the global default. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ProviderToUse(): IExtendedMetadataProvider {
         return (this._provider ?? Metadata.Provider) as IExtendedMetadataProvider;
     }

@@ -12,6 +12,7 @@
  * All text fields support markdown formatting for rich documentation
  * @deprecated
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIAgentDefinition {
   // Basic Information
   name: string;
@@ -60,6 +61,7 @@ export interface AIAgentDefinition {
 /**
  * Root context for the Agent Manager that tracks the entire creation process
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIAgentManagerContext {
   // The main agent being created/edited
   agent: AIAgentDefinition;
@@ -88,6 +90,7 @@ export interface AIAgentManagerContext {
  * Agent Manager Payload Definition
  * This type defines the structure for data passed between Agent Manager sub-agents
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentManagerPayload {
   /**
    * Metadata about the agent creation process

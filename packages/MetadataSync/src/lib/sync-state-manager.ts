@@ -10,6 +10,7 @@ import crypto from 'crypto';
  * sync root directory path. This keeps machine-local state out of the project
  * directory entirely — nothing to gitignore, no risk of committing stale state.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SyncState {
   /** The original root directory this state belongs to (for debugging) */
   rootDir: string;

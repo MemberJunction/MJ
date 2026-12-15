@@ -80,6 +80,7 @@ export class DraftPredictionUnitAction extends BasePredictiveStudioAction {
   }
 
   /** The Action's deps from the run params (the request's provider and user); overridable so tests inject fakes. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildDeps(params: RunActionParams): DraftUnitDeps {
     const provider = params.Provider || Metadata.Provider; // global-provider-ok: RunActionParams.Provider is optional; ActionEngine contract falls back to the global provider (ActionEngine-Base.ts:413-419)
     return {

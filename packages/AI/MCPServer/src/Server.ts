@@ -89,6 +89,7 @@ import { AdmitToSession, UserCacheFreshness } from './SessionAccess.js';
  * Options for filtering which tools are exposed by the MCP server.
  * Supports glob-style patterns for flexible tool selection.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolFilterOptions {
     /** Patterns that tools must match to be included (supports wildcards: *, prefix*, *suffix, *contains*) */
     includePatterns?: string[];
@@ -100,6 +101,7 @@ export interface ToolFilterOptions {
  * A custom tool provider that can register additional tools with the MCP server.
  * Use this to extend the MJMCP server with application-specific tools.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CustomToolProvider {
     /** Display name for this provider (used in log messages) */
     name: string;
@@ -115,6 +117,7 @@ export interface CustomToolProvider {
 /**
  * Options for initializing the MCP server.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPServerOptions {
     /** Tool filtering configuration to limit which tools are exposed */
     filterOptions?: ToolFilterOptions;
@@ -126,6 +129,7 @@ export interface MCPServerOptions {
  * Session context stored for each authenticated MCP connection.
  * Extended to support both API key and OAuth authentication.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPSessionContext {
     /** The raw API key used for authentication (present when authMethod='apiKey') */
     apiKey?: string;
@@ -447,6 +451,7 @@ async function authenticateRequestWithResult(
 /**
  * Scope information for a tool call
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolScopeInfo {
     /** The scope path (e.g., 'action:execute', 'entity:read') */
     scopePath: string;
@@ -758,6 +763,7 @@ export function truncateText(text: string | null | undefined, maxChars: number):
 /**
  * Helper type for tool configuration used during registration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolConfig {
     name: string;
     description: string;

@@ -508,6 +508,7 @@ export function CleanJSON(inputString: string | null): string | null {
 /**
  * Outcome of a {@link RepairJSONEscaping} attempt.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JSONEscapingRepairResult {
     /** True only when the input parsed after repair. */
     repaired: boolean;
@@ -795,6 +796,7 @@ export function ConvertMarkdownStringToHtmlList(htmlListType: 'Ordered' | 'Unord
  * Configuration options for entity and field name normalization.
  * These control how ALL CAPS database identifiers are converted to human-readable names.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityNamingOptions {
     /** Normalize ALL CAPS names to Title Case (e.g., PAYMENT -> Payment). Default: true */
     normalizeAllCaps?: boolean;
@@ -1814,6 +1816,7 @@ export function compareStringsByLine(str1: string, str2: string, logToConsole: b
 /**
  * Options for the ParseJSONRecursive function
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParseJSONOptions {
   /** Maximum recursion depth to prevent infinite loops (default: 100) */
   maxDepth?: number;

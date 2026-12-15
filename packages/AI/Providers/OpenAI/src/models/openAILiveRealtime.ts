@@ -46,6 +46,7 @@ export const DEFAULT_OPENAI_LIVE_PLANNING_MODEL = 'gpt-5.6-terra';
 /**
  * Structural interface for the underlying WebSocket transport (Node 22+ built-in or test mock).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ILiveWebSocketLike {
     addEventListener(type: 'open', listener: () => void): void;
     addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
@@ -73,6 +74,7 @@ export function DescribeOpenAILiveTurnDetection(config: Record<string, unknown> 
 }
 
 /** Wire client events for OpenAI Live Realtime API. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type LiveClientEvent =
     | {
           event_id: string;
@@ -144,6 +146,7 @@ export type LiveClientEvent =
       };
 
 /** Wire server events for OpenAI Live Realtime API. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveServerEvent {
     type: string;
     event_id?: string;
@@ -193,6 +196,7 @@ export interface LiveServerEvent {
 }
 
 /** Options for configuring an OpenAILiveSession. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAILiveSessionOptions {
     reasoningPlane?: RealtimeReasoningPlane;
     remoteSettings?: RealtimeRemoteReasoning;

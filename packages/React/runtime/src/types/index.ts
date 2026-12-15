@@ -28,6 +28,7 @@ export type BabelPluginConfig = string | [string, Record<string, JsonPrimitive>]
 /**
  * Represents a compiled React component with its metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompiledComponent {
   /** Factory function that creates a ComponentObject when called with context */
   factory: (context: RuntimeContext, styles?: ComponentStyles, components?: Record<string, any>) => ComponentObject;
@@ -46,6 +47,7 @@ export interface CompiledComponent {
 /**
  * Options for compiling a React component
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompileOptions {
   /** Component name for identification */
   componentName: string;
@@ -78,6 +80,7 @@ export interface CompileOptions {
 /**
  * Registry entry for a compiled component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegistryEntry {
   /** The compiled component object with all methods */
   component: ComponentObject;
@@ -92,6 +95,7 @@ export interface RegistryEntry {
 /**
  * Metadata about a registered component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentMetadata {
   /** Unique component identifier */
   id: string;
@@ -110,6 +114,7 @@ export interface ComponentMetadata {
 /**
  * Error information from component execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentError {
   /** Error message */
   message: string;
@@ -126,6 +131,7 @@ export interface ComponentError {
 /**
  * Props passed to React components
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentProps {
   /** Data object for the component */
   data: any;
@@ -146,6 +152,7 @@ export interface ComponentProps {
 /**
  * Configuration for the component compiler
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompilerConfig {
   /** Babel configuration */
   babel: {
@@ -169,6 +176,7 @@ export interface CompilerConfig {
 /**
  * Configuration for the component registry
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegistryConfig {
   /** Maximum number of components to keep in memory */
   maxComponents: number;
@@ -185,6 +193,7 @@ export interface RegistryConfig {
 /**
  * Result of a compilation operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompilationResult {
   /** Whether compilation succeeded */
   success: boolean;
@@ -203,6 +212,7 @@ export interface CompilationResult {
 /**
  * Runtime context for component execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeContext {
   /** React library reference */
   React: any;
@@ -217,6 +227,7 @@ export interface RuntimeContext {
 /**
  * Component lifecycle events
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentLifecycle {
   /** Called before component mounts */
   beforeMount?: () => void;
@@ -233,6 +244,7 @@ export interface ComponentLifecycle {
 /**
  * Options for creating an error boundary
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErrorBoundaryOptions {
   /** Custom error handler */
   onError?: (error: Error, errorInfo: any) => void;

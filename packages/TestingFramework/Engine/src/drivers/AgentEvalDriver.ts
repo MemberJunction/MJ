@@ -25,6 +25,7 @@ import {
     ValidationWarning
 } from '../types';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRubricResolution {
     rubricId: string;
     evaluatorConfig?: Record<string, unknown> | string;
@@ -49,6 +50,7 @@ export function ExtractOutputPayload(agentRun: { FinalPayload?: string | null; M
 /**
  * Configuration for Agent Evaluation tests.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalConfig {
     /**
      * Agent to test
@@ -91,6 +93,7 @@ export interface AgentEvalConfig {
 }
 
 /** Controls the evidence judge oracles see for an agent run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalJudgeEvidenceConfig {
     /** False sends judges only the bare output, as before this option existed. Default true. */
     enabled?: boolean;
@@ -110,6 +113,7 @@ export const JUDGE_ORACLE_TYPES: ReadonlySet<string> = new Set(['llm-judge', 'de
 /**
  * Single turn in a multi-turn test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalTurn {
     /**
      * User message for this turn
@@ -142,6 +146,7 @@ export interface AgentEvalTurn {
 /**
  * Input definition for Agent Evaluation tests.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalInput {
     /**
      * Single-turn: User message to send to agent (backward compatible)
@@ -182,6 +187,7 @@ export interface AgentEvalInput {
 /**
  * Expected outcomes for Agent Evaluation tests.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentEvalExpectedOutcomes {
     /**
      * Expected response patterns (for regex matching)

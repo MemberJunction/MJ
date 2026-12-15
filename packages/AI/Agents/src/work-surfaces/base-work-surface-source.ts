@@ -112,6 +112,7 @@ export abstract class BaseWorkSurfaceSource {
     public abstract get SurfaceCode(): string;
 
     /** Lists new or changed items since `cursor` using the owning user's OAuth token. */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract ListChanges(
         oauth: WorkSurfaceOAuthContext,
         preference: MJUserWorkSurfacePreferenceEntity,
@@ -122,6 +123,7 @@ export abstract class BaseWorkSurfaceSource {
     ): Promise<WorkSurfaceChangeBatch>;
 
     /** Fetches a single item on demand (e.g. from a push notification or on-demand read). */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract FetchItem(
         oauth: WorkSurfaceOAuthContext,
         externalItemKey: string,

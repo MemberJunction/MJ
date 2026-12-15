@@ -43,6 +43,7 @@ import { ITelephonyCallSdk } from '@memberjunction/ai-bridge-base';
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One inbound Media-Streams audio frame the native adapter surfaces (what the agent hears). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCallAudioFrame {
     /** Raw PCM/μ-law bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`). */
     data: Uint8Array | ArrayBuffer;
@@ -51,6 +52,7 @@ export interface NativeCallAudioFrame {
 }
 
 /** Options the native adapter's `createCall` (outbound dial) accepts. Mirrors the seam's `dial` args. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeDialArgs {
     /** Destination number to dial (E.164 recommended). */
     toNumber: string;
@@ -65,6 +67,7 @@ export interface NativeDialArgs {
  * the native adapter's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native Twilio adapter.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCallClient {
     /** Places the outbound call (REST `calls.create` with a `<Connect><Stream>` TwiML). Resolves the Call SID. */
     dial(args: NativeDialArgs): Promise<string>;
@@ -101,6 +104,7 @@ export interface NativeClientOptions {
 }
 
 /** The native adapter module surface — a factory that constructs a {@link NativeCallClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCallModule {
     /**
      * Constructs a native call client from resolved options (Twilio credentials already resolved upstream).

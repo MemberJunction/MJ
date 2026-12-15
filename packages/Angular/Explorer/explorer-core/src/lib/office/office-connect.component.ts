@@ -58,6 +58,7 @@ export class OfficeConnectComponent extends BaseAngularComponent {
     }
 
     /** Leaves the page. Protected so tests can observe navigation without performing it. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected LeaveFor(url: string): void {
         window.location.replace(url);
     }

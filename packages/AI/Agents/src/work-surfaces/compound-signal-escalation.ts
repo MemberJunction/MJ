@@ -52,6 +52,7 @@ export * from './compound-signal-evaluator';
 // =============================================================================
 
 /** Outcome returned by {@link IProactiveSmsEscalationDelivery.SendOwnerSmsAlert}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveSmsAlertSendResult {
     sent: boolean;
     externalMessageId?: string | null;
@@ -80,6 +81,7 @@ export interface IProactiveSmsEscalationDelivery {
 }
 
 /** Rolling per-user daily SMS count and recent deduplication fingerprint snapshot. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ProactiveSmsEscalationUsageState {
     /** UTC calendar date key (`YYYY-MM-DD`) corresponding to `smsSentToday`. */
     dateKey: string;
@@ -105,6 +107,7 @@ export type CompoundSmsDispatchStatus =
     | 'DeliveryFailed';
 
 /** Options accepted by {@link DispatchProactiveSmsEscalation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DispatchProactiveSmsEscalationOptions {
     ownerUser: UserInfo;
     agentId: string;
@@ -125,6 +128,7 @@ export interface DispatchProactiveSmsEscalationOptions {
 }
 
 /** Result returned by {@link DispatchProactiveSmsEscalation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DispatchProactiveSmsEscalationResult {
     status: CompoundSmsDispatchStatus;
     smsSent: boolean;

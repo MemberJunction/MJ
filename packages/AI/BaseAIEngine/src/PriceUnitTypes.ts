@@ -18,6 +18,7 @@ export const LINEAR_PRICE_UNIT_DRIVER_CLASS = 'Linear';
  *
  * The cache buckets are meaningful only for token pricing; continuous-media drivers ignore them.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NormalizedUsage {
     /** Uncached / net-new input quantity. */
     input: number;
@@ -59,6 +60,7 @@ export abstract class BasePriceUnitType {
      * {@link UnitsPerBillingUnit}, which is what makes that column mean something rather than
      * decorate a form.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly PriceUnitType?: MJAIModelPriceUnitTypeEntity;
 
     constructor(priceUnitType?: MJAIModelPriceUnitTypeEntity) {
@@ -83,6 +85,7 @@ export abstract class BasePriceUnitType {
      * answer for a per-image rate and a safe default for any subclass outside this repo that
      * predates this property.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get DeclaredUnitsPerBillingUnit(): number {
         return 1;
     }
@@ -126,6 +129,7 @@ export abstract class BasePriceUnitType {
         outputTokens: number
     ): number
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected InternalCalculateNormalizedCost(
         divisor: number,
         activeCost: MJAIModelCostEntity,
@@ -187,6 +191,7 @@ export abstract class BasePriceUnitType {
      * rate when not populated, so cost is unchanged until a model/vendor records a distinct cache
      * rate. All buckets are normalized by the same divisor (e.g. 1,000,000 for per-1M-tokens).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected InternalCalculateNormalizedCostWithCache(
         divisor: number,
         activeCost: MJAIModelCostEntity,

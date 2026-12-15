@@ -32,10 +32,12 @@ export interface RubricRunnerRequest {
 }
 
 /** Runs one evaluator prompt call. Tests return JSON. Production goes through the prompt service. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricPromptRunner {
     run(request: RubricRunnerRequest): Promise<string>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LLMDecision {
     key?: string;
     level?: string;
@@ -49,6 +51,7 @@ export interface LLMDecision {
     probabilities?: Record<string, number>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LLMRubricResult extends RubricEvaluatorRun {
     droppedUnknownKeys: number;
     droppedQuotes: number;

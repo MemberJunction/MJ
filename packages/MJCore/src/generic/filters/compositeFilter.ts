@@ -40,6 +40,7 @@ export type FilterEvalContextEntry =
 
 export type FilterEvalContext = Record<string, FilterEvalContextEntry>;
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface FilterEvalOptions {
     /**
      * Reference clock instant used to resolve {@link RelativeDateValue} rules.

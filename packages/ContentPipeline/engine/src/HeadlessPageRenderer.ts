@@ -245,6 +245,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
      * Refuse an address the page may not load: anything but http(s) (data: and blob: are the page's own), and
      * any host that resolves to a private or reserved address.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AssertAllowed(url: string): Promise<void> {
         await AssertPublicUrl(url);
     }
@@ -258,6 +259,7 @@ export class HeadlessPageRenderer extends BasePageRenderer {
      * - any other request has its redirects followed here, each hop checked, and the browser gets the last answer.
      * The session's headers go only to the session's own origins, hop by hop.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RouteRequest(route: Route, request: PageRenderRequest, state: HeadlessRenderState): Promise<void> {
         const sent = route.request();
         const target = sent.url();

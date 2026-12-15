@@ -80,6 +80,7 @@ export type WorkActivityKind = MJWorkActivityEntity['ActivityKind'];
 export type WorkActivityAttentionStatus = MJWorkActivityEntity['AttentionStatus'];
 
 /** Per-user exclusion rules stored in `UserWorkSurfacePreference.ExclusionsJSON`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface WorkSurfaceExclusionRules {
     senders?: string[];
     domains?: string[];
@@ -91,12 +92,14 @@ export interface WorkSurfaceExclusionRules {
 }
 
 /** Selected channel entry stored in `UserWorkSurfacePreference.SelectedChannelsJSON`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface WorkSurfaceSelectedChannel {
     id: string;
     name?: string;
 }
 
 /** Participant entry stored in `WorkActivity.ParticipantsJSON`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface WorkActivityParticipant {
     name?: string;
     address?: string;

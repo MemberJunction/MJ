@@ -134,6 +134,7 @@ export class MJDonutChartComponent extends MJBaseChartComponent<DonutGeometry> {
      * How far the center label sits above, and the center value below, the center when both are shown.
      * Scales with the line height (12 and 10 px at the 12px default) so the pair never overlaps at larger type.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CenterOffsets(g: DonutGeometry): { Label: number; Value: number } {
         return { Label: Math.round(g.Type.LineHeight * 0.75), Value: Math.round(g.Type.LineHeight * 0.6) };
     }

@@ -1,6 +1,7 @@
 import { BaseSingleton } from '@memberjunction/global';
 
 /** What an evaluator is allowed to read about a subject. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricSubjectContent {
     text?: string;
     data?: Record<string, unknown>;

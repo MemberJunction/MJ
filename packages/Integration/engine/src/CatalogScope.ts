@@ -38,6 +38,7 @@ import { CompanyIntegrationCatalogReadFailed } from './CatalogWriter.js';
  * shared rows — cannot happen here, because the write path takes an explicit connection id and
  * never consults this scope.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogScopeState {
     companyIntegrationID: string;
     /**

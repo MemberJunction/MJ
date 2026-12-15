@@ -184,6 +184,7 @@ export class PSPublishHistoryComponent extends BaseAngularComponent implements O
   }
 
   /** The model's publish records, newest first, through the host's provider (one batched `RunViews`). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadRecords(modelId: string): Promise<MJMLModelPublishRecordEntity[]> {
     const [result] = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews<MJMLModelPublishRecordEntity>([
       {

@@ -27,6 +27,7 @@ import type { ArtifactDirective } from '@memberjunction/ai-core-plus';
 export type ArtifactTargetSource = 'directive' | 'caller';
 
 /** Where the payload of a completed agent step should be persisted. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArtifactTargetPlan =
     | { kind: 'suppress' }
     | { kind: 'create-new' }

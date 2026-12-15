@@ -19,6 +19,7 @@ import { AgentDecisionService } from './AgentDecisionService';
 /**
  * Represents a single feedback question about a payload change
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadFeedbackQuestion {
     id: string;
     question: string;
@@ -33,6 +34,7 @@ export interface PayloadFeedbackQuestion {
 /**
  * Response to a feedback question
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadFeedbackResponse {
     questionId: string;
     intended: boolean;
@@ -47,6 +49,7 @@ export interface PayloadFeedbackResponse {
 /**
  * Result of the feedback process
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadFeedbackResult {
     questions: PayloadFeedbackQuestion[];
     responses: PayloadFeedbackResponse[];
@@ -58,6 +61,7 @@ export interface PayloadFeedbackResult {
 /**
  * Configuration for payload feedback collection
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadFeedbackConfig {
     /** ID of the AI Prompt to use for feedback collection */
     feedbackPromptId?: string;

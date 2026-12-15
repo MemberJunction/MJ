@@ -5,6 +5,7 @@ import { MJConfirmDialogComponent, MJConfirmDialogType } from './confirm-dialog.
  * Options for {@link MJConfirmService.Confirm}. Mirror the `<mj-confirm-dialog>`
  * inputs, but in a flat options bag suited to an imperative call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJConfirmOptions {
   /** Primary prompt text. */
   message: string;

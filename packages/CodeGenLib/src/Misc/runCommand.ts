@@ -4,6 +4,7 @@ import { logError, logStatus } from './status_logging';
 import path from 'path';
 import treeKill from 'tree-kill';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type CommandExecutionResult = {
   output: string;
   error: string;

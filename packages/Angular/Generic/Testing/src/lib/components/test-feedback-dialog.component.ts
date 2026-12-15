@@ -7,12 +7,14 @@ import type { RubricFormAnswer } from '@memberjunction/ng-rubrics';
 import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import { JudgedRubric, PriorHumanEvaluation, VersionSnapshot } from '../models/human-review';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestFeedbackDialogData {
   testRunId: string;
   conversationDetailId?: string;
   currentUser: UserInfo;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestFeedbackDialogResult {
   success: boolean;
   feedbackId?: string;

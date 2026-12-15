@@ -30,6 +30,7 @@ export interface DrilldownTabPredicate {
 /**
  * Serializable representation of an open drill-down tab (no raw record arrays).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PersistedDrilldownTab {
   /** Deterministic canonical identifier derived from `filterPredicates` for deduplication. */
   id: string;
@@ -53,6 +54,7 @@ export interface HydratedDrilldownTab {
  * Serializable drill-down state persisted in Chart/Pivot `DisplayState.viewTypeConfigs`
  * and in `UserInfoEngine` for unsaved/default views.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PersistedDrilldownState {
   drilldownTabs?: PersistedDrilldownTab[];
   activeDrilldownTabId?: string | null;

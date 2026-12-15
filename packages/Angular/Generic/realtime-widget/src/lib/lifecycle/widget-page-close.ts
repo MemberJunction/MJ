@@ -20,8 +20,10 @@
 export type PageCloseSendPort = (url: string, token: string, agentSessionId: string) => void;
 
 /** Reads the live GraphQL endpoint and bearer token; null when nothing is configured yet. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PageCloseConfigPort = () => { url: string; token: string } | null;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetPageCloseDeps {
   config: PageCloseConfigPort;
   send: PageCloseSendPort;

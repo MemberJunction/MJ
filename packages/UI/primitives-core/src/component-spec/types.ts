@@ -66,6 +66,7 @@ export interface ComponentSpecHostCallbacks {
  * Strongly-typed ComponentSpec runtime props carrying a dedicated host `primitives` prop
  * strictly separated from user-authored `components` (P12).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentSpecPrimitiveHostProps<
   TData = Record<string, never>,
   TUserComponents extends ComponentSpecSubComponentMap = ComponentSpecSubComponentMap,

@@ -40,6 +40,7 @@ import { RasterizeBrandIconPng } from './PngIconRasterizer.js';
 /**
  * Stamped Manifest V3 JSON structure written to `manifest.json` across `chrome`, `edge`, `firefox`, and `safari`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface StampedExtensionManifest {
     manifest_version: 3;
     name: string;
@@ -94,6 +95,7 @@ export interface StampedExtensionManifest {
  * Chromium enterprise MDM policy schema emitted to `managed-schema.json`
  * (`manifest.storage.managed_schema`).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ChromiumManagedPolicySchema {
     type: 'object';
     properties: {

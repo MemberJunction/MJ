@@ -41,6 +41,7 @@ import {
 /**
  * Outcome of resolving which agent should handle a message for the calling user.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveAgentResult {
     /** The authorized agent to execute, or `null` when the request is refused. */
     agent: MJAIAgentEntityExtended | null;
@@ -103,6 +104,7 @@ interface ConversationAgentResult {
  * Deliberately not `Pick<MediaOutput, ...>`: `MediaOutput.modality` is `MediaModality`
  * (`'Image' | 'Audio' | 'Video'`), and a file attachment is none of those.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UploadableFile {
     modality?: string;
     mimeType?: string;
@@ -493,6 +495,7 @@ export abstract class BaseMessagingAdapter {
      * Human-readable platform name (e.g., "Slack", "Teams") used in conversation names
      * and log messages. Subclasses must return their platform identifier.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract get PlatformName(): string;
 
     /**
@@ -579,6 +582,7 @@ export abstract class BaseMessagingAdapter {
      * Enabled by `TeamsAdapter` so Teams DMs, channels, group chats, and meetings are
      * multi-turn without requiring Microsoft Graph `ChannelMessage.Read.All` permissions.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected UsesMJConversationHistory(): boolean {
         return false;
     }
@@ -590,6 +594,7 @@ export abstract class BaseMessagingAdapter {
      * Rolling conversations use the shorter sliding idle rollover timeout
      * (`ConversationIdleTimeoutMs`, default 2 hours) instead of the 24-hour thread TTL.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsRollingConversation(message: IncomingMessage): boolean {
         return message.IsDirectMessage;
     }

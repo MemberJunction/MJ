@@ -7,6 +7,7 @@
  */
 
 /** The small set of brand inputs an org actually authors. Only `primary` is required. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ThemeSeeds {
   /** Primary brand hue anchor (hex). Placed at the brand-500 slot. */
   primary: string;

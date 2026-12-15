@@ -26,6 +26,7 @@ import {
 import { MJ_DEFAULT_SEEDS, ResolvedSeeds, ResolveSeeds, ThemeSeeds } from './seeds.js';
 
 /** Fully derived theme: ramps, resolved per-mode maps, overlay vars, and a11y report. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DerivedTheme {
   seeds: ResolvedSeeds;
   /** Generated primitive ramps, keyed by full CSS var name (`--mj-color-brand-500`). */
@@ -264,6 +265,7 @@ export function derive(seeds: ThemeSeeds = MJ_DEFAULT_SEEDS): DerivedTheme {
 export const DeriveThemeVars = Derive;
 
 /** Optional advanced-customization layer applied on top of the seed-derived tokens. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OverlayOptions {
   /** Per-token overrides merged over the derived overlay vars (override wins). Keys are
    *  `--mj-*` custom-property names; applied in the same mode-agnostic overlay block. */

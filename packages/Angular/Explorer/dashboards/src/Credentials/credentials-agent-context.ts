@@ -25,6 +25,7 @@
 import { BoundNameList } from '../shared/agent-tool-validation';
 
 /** Standard tolerant result shape for the Credentials client-tool resolvers. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialsResolveResult<T> {
     ok: boolean;
     value?: T;

@@ -19,6 +19,7 @@ import { NO_APOLLO_KEY_MESSAGE, ResolveApolloAPIKey, type ResolvedApolloKey } fr
 import { GetParam } from './params.js';
 
 /** A resolved client plus how its key was found. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedApolloClient {
     client: IApolloRESTClient;
     key: ResolvedApolloKey;

@@ -68,6 +68,7 @@ export function buildConnectStreamTwiML(streamUrl: string): string {
 }
 
 /** One Twilio Media-Streams `media` frame as it appears (post-JSON-parse) on the websocket. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioMediaFrame {
     /** Always `'media'` for an audio frame (vs `'start'`/`'stop'`/`'dtmf'` events). */
     event: string;

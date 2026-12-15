@@ -9,6 +9,7 @@ export const METADATA_OVERRIDE_APPLY_LOCK_TIMEOUT_MS = 30000;
 /**
  * Minimal shape of a `pg.PoolClient` needed for session-scoped PostgreSQL advisory locking.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PinnedPgClient {
     query(text: string, values?: unknown[]): Promise<{ rows?: Array<Record<string, unknown>> }>;
     release(err?: boolean | Error): void;
@@ -17,6 +18,7 @@ export interface PinnedPgClient {
 /**
  * Minimal shape of a `pg.Pool` exposing `connect()`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PgPoolLike {
     connect(): Promise<PinnedPgClient>;
 }
@@ -24,6 +26,7 @@ export interface PgPoolLike {
 /**
  * Minimal shape of an `mssql` Request used for `sp_getapplock` / `sp_releaseapplock`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SqlServerRequestLike {
     input(name: string, value: string | number): SqlServerRequestLike;
     query<TRow = Record<string, unknown>>(sqlText: string): Promise<{ recordset?: TRow[] }>;
@@ -32,6 +35,7 @@ export interface SqlServerRequestLike {
 /**
  * Minimal shape of an `mssql.ConnectionPool` instance supporting dedicated 1-connection pinning.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SqlServerPoolLike {
     readonly config: Record<string, unknown> & {
         server?: string;

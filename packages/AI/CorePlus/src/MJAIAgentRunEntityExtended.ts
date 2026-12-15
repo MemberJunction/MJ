@@ -487,6 +487,7 @@ export class MJAIAgentRunEntityExtended extends MJAIAgentRunEntity {
     /**
      * Load all the steps related to this AI Agent Run.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadRelatedData(): Promise<boolean> {
         try {
             if (this.ID?.length > 0) {

@@ -75,6 +75,7 @@ export abstract class BaseSegmenter {
      * class enforces the token ceiling afterwards, so returning a segment that is
      * too large is acceptable (it will be split, preserving `Title` and offsets).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract SegmentCore(params: SegmentationParams): Promise<RawSegment[]> | RawSegment[];
 
     /**

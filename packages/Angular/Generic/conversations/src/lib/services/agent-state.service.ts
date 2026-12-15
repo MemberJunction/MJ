@@ -7,6 +7,7 @@ import { ConversationEngine, MJAIAgentRunEntity, type ConversationScope } from '
 
 export type AgentStatus = 'acknowledging' | 'working' | 'completing' | 'completed' | 'error';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentWithStatus {
   run: MJAIAgentRunEntity;
   status: AgentStatus;

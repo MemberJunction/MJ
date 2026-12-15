@@ -11,6 +11,7 @@ export type NotificationPriority = 'low' | 'normal' | 'high' | 'urgent';
 /**
  * Represents a notification for a conversation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationNotification {
   conversationId: string;
   unreadMessageCount: number;
@@ -27,6 +28,7 @@ export interface ConversationNotification {
 /**
  * Represents a single notification item
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationItem {
   id: string;
   conversationId: string;
@@ -42,6 +44,7 @@ export interface NotificationItem {
 /**
  * User notification preferences
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationPreferences {
   enableSound: boolean;
   enableDesktopNotifications: boolean;
@@ -54,6 +57,7 @@ export interface NotificationPreferences {
 /**
  * Notification state for persistence
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationState {
   conversations: Record<string, ConversationNotification>;
   preferences: NotificationPreferences;
@@ -63,6 +67,7 @@ export interface NotificationState {
 /**
  * Badge display configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BadgeConfig {
   show: boolean;
   count?: number;
@@ -74,6 +79,7 @@ export interface BadgeConfig {
 /**
  * Activity indicator configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActivityIndicatorConfig {
   show: boolean;
   type: 'agent' | 'processing' | 'typing';
@@ -84,6 +90,7 @@ export interface ActivityIndicatorConfig {
 /**
  * Event emitted when notification state changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationChangeEvent {
   conversationId: string;
   type: NotificationType;

@@ -3,6 +3,7 @@
  * @export
  * @interface IndexDescription
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type IndexDescription = {
     /**
     * The name of the index. The maximum length is 45 characters.  It may contain lowercase alphanumeric characters or hyphens,  and must not begin or end with a hyphen.
@@ -46,6 +47,7 @@ export type IndexModelMetricEnum = typeof IndexModelMetricEnum[keyof typeof Inde
  * @export
  * @interface IndexList
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IndexList {
     /**
      *
@@ -61,6 +63,7 @@ export type RecordValues = Array<number>;
 /**
  * A sparse representation of vector values
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RecordSparseValues = {
     /** A list of indices where non-zero values are present in a vector. */
     indices: Array<number>;
@@ -76,6 +79,7 @@ export type RecordMetadataValue = string | boolean | number | Array<string>;
 
 export type RecordMetadata = Record<string, RecordMetadataValue>;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type VectorRecord<T extends RecordMetadata = RecordMetadata> = {
     /**
      * The id of the record. This string can be any value and is
@@ -108,6 +112,7 @@ export type VectorRecord<T extends RecordMetadata = RecordMetadata> = {
     providerTemporaryDirectives?: Record<string, unknown>;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BaseRequestParams = {
     id: string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Provider-specific data
@@ -116,6 +121,7 @@ export type BaseRequestParams = {
     providerConfig?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type CreateIndexParams = BaseRequestParams & {
     dimension: number;
     metric: IndexModelMetricEnum,
@@ -132,6 +138,7 @@ export type EditIndexParams = BaseRequestParams & {
  * the caller only wants to update metadata for a given record while leaving
  * stored vector values as they are.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type UpdateOptions<T extends RecordMetadata = RecordMetadata> = {
     /** The id of the record you would like to update */
     id: string;
@@ -152,6 +159,7 @@ export type UpdateOptions<T extends RecordMetadata = RecordMetadata> = {
     providerTemporaryDirectives?: Record<string, unknown>;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BaseResponse = {
     success: boolean;
     message: string;

@@ -21,6 +21,7 @@ import type { RealtimeSessionEventTopicPayload } from './RealtimeSessionEventSer
  * Arguments of the subscription. `agentSessionId` is camelCase because it is the GraphQL argument name
  * graphql-js hands to `subscribe` and to the filter — it is the wire contract, not an API of ours.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RealtimeSessionEventsArgs {
     agentSessionId?: string;
 }
@@ -29,6 +30,7 @@ export interface RealtimeSessionEventsArgs {
  * The slice of the WebSocket connection context the authorization reads. `userPayload` is camelCase to
  * match `AppContext.userPayload`, the member graphql-ws populates and every resolver already destructures.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RealtimeSessionEventsContext {
     userPayload?: UserPayload;
 }

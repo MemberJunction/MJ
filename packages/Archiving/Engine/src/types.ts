@@ -40,6 +40,7 @@ export interface ArchiveFieldConfig {
 /**
  * The JSON document stored in external storage for each archived record version.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArchiveDocument {
     /** Schema version for forward compatibility */
     archiveVersion: number;

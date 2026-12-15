@@ -157,6 +157,7 @@ import {
  * Configuration for the persona/character rendering in the `agentPresence` slot.
  * Off by default — opt in via `showAgentCharacter`. Mirrors {@link IMJChatAgentPresenceComponent}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCharacterConfig {
   /** Optional avatar URL. */
   avatarUrl?: string;
@@ -172,6 +173,7 @@ export interface AgentCharacterConfig {
  * Configuration payload for the `emptyState` slot's default component. When
  * supplied, drives the empty-state's greeting / subtext / suggested prompts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmptyStateConfig {
   greeting?: string;
   subtext?: string;

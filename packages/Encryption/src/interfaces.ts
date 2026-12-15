@@ -30,6 +30,7 @@
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EncryptionKeySourceConfig {
     /**
      * The identifier used to look up the key from the source.
@@ -65,6 +66,7 @@ export interface EncryptionKeySourceConfig {
  * console.log(parts.algorithm); // 'AES-256-GCM'
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EncryptedValueParts {
     /**
      * The encryption marker prefix (always '$ENC$').
@@ -112,6 +114,7 @@ export interface EncryptedValueParts {
  *
  * @internal Used by EncryptionEngine for key management
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface KeyConfiguration {
     /** The encryption key's unique identifier (UUID) */
     keyId: string;
@@ -195,6 +198,7 @@ export interface KeyValidationResult {
  *
  * @see {@link RotateEncryptionKeyAction} for the rotation action
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RotateKeyResult {
     /** Whether the rotation completed successfully */
     success: boolean;
@@ -217,6 +221,7 @@ export interface RotateKeyResult {
  *
  * @see {@link RotateEncryptionKeyAction} for the rotation action
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RotateKeyParams {
     /** UUID of the encryption key to rotate */
     encryptionKeyId: string;
@@ -240,6 +245,7 @@ export interface RotateKeyParams {
  *
  * @see {@link EnableFieldEncryptionAction}
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnableFieldEncryptionResult {
     /** Whether the operation completed successfully */
     success: boolean;
@@ -259,6 +265,7 @@ export interface EnableFieldEncryptionResult {
  *
  * @see {@link EnableFieldEncryptionAction}
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnableFieldEncryptionParams {
     /** UUID of the EntityField to encrypt */
     entityFieldId: string;

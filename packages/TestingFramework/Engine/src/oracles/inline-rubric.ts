@@ -2,6 +2,7 @@ import { RubricScoring, type RubricScoreResult, type RubricVersionSnapshot } fro
 import type { OracleResult } from '../types';
 
 /** One binary leaf. Weight defaults to 1. A weight of 0 is kept and does not enter the weighted mean. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type InlineCriterion = { text: string; weight?: number };
 
 function inlineLeaves(criteria: Array<string | InlineCriterion>): { text: string; weight: number }[] {

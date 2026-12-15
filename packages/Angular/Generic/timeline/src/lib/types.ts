@@ -77,6 +77,7 @@ export type ImageSize = 'small' | 'medium' | 'large';
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineDisplayField {
   /**
    * The field name to extract from the record.
@@ -143,6 +144,7 @@ export interface TimelineDisplayField {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineAction {
   /**
    * Unique identifier for this action.
@@ -218,6 +220,7 @@ export interface TimelineAction {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineCardConfig {
   // === Header Section ===
 
@@ -370,6 +373,7 @@ export interface TimelineCardConfig {
  * });
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineEventConfig {
   /**
    * Override the icon for this specific event.
@@ -422,6 +426,7 @@ export interface TimelineEventConfig {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VirtualScrollConfig {
   /**
    * Whether virtual scrolling is enabled.
@@ -459,6 +464,7 @@ export interface VirtualScrollConfig {
  * Runtime state for virtual scrolling.
  * Exposed as a public property on the component for monitoring.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VirtualScrollState {
   /**
    * Total number of events available (if known).
@@ -497,6 +503,7 @@ export interface VirtualScrollState {
  *
  * @typeParam T - The type of the source record (defaults to `any`)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJTimelineEvent<T = any> {
   /**
    * Unique identifier for this event.
@@ -560,6 +567,7 @@ export interface MJTimelineEvent<T = any> {
  * Represents a collapsible time segment (e.g., "December 2025").
  * Contains a collection of events within the time period.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineSegment {
   /**
    * Human-readable label for the segment.

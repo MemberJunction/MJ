@@ -39,6 +39,7 @@ export const MJAPI_PROCESS_ID = 'mjapi';
 /**
  * Configuration options for creating an MJ Server
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJServerConfig {
   /**
    * Path to mj.config.cjs or other config file (optional - will auto-discover if not provided)

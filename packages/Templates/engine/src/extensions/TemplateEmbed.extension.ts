@@ -13,6 +13,7 @@ type Context = any;
 /**
  * Configuration options for template embedding
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TemplateEmbedConfig = {
     /**
      * Specific content type to use for the embedded template.
@@ -283,6 +284,7 @@ export class TemplateEmbedExtension extends TemplateExtensionBase {
     }
 
     /** Whether the render that reached this tag escapes its output; an embed inside a raw render renders raw too. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static RendersEscaped(context: RenderEnvironmentView): boolean {
         return context.env?.opts?.autoescape !== false;
     }

@@ -18,6 +18,7 @@ export const MJ_SERVER_EXTENSIONS_EXPORT = 'MJ_SERVER_EXTENSIONS';
 /** `package.json` path Open App server packages use for static introspection. */
 export const MJ_SERVER_EXTENSIONS_PACKAGE_JSON_PATH = 'memberjunction.serverExtensions';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NormalizeServerExtensionOptions {
     /** Label used in skip messages (package name, file path, etc.). */
     source?: string;
@@ -360,6 +361,7 @@ export function serverExtensionRootsOverlap(a: string, b: string): boolean {
     return ServerExtensionRootsOverlap(a, b);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PrepareServerExtensionOptions extends NormalizeServerExtensionOptions {
     onOverlap?: (message: string) => void;
     /**

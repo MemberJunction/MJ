@@ -7,6 +7,7 @@ import { BaseAction } from '@memberjunction/actions';
 /**
  * SurveyMonkey API response structures
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SurveyMonkeyResponse {
     id: string;
     href: string;
@@ -49,6 +50,7 @@ export interface SurveyMonkeyResponse {
     }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SurveyMonkeyResponsesResult {
     data: SurveyMonkeyResponse[];
     per_page: number;
@@ -60,6 +62,7 @@ export interface SurveyMonkeyResponsesResult {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SurveyMonkeySurveyDetails {
     id: string;
     title: string;
@@ -95,6 +98,7 @@ export interface SurveyMonkeySurveyDetails {
     quiz_options?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SurveyMonkeyCollector {
     id: string;
     type: string;

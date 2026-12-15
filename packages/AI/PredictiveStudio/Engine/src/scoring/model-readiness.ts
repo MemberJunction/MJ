@@ -143,6 +143,7 @@ export class ModelNotScorableError extends Error {
 }
 
 /** The scoring refusal of an artifact that is not served: lost, changed since it was registered, or never registered. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArtifactRefusal = Extract<ScoringRefusal, { kind: 'artifact-missing' | 'artifact-hash-mismatch' | 'artifact-unverified' }>;
 
 /**

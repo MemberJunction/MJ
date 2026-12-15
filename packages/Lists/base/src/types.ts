@@ -34,6 +34,7 @@ export type ListRefreshMode = 'Additive' | 'Sync';
  * - `view`: a User View, resolved via RunView with optional runtime params.
  * - `adhoc`: an arbitrary entity + filter — no persisted view backing it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ListSource =
   | { kind: 'list'; listId: string }
   | { kind: 'view'; viewId: string; runtimeParams?: Record<string, unknown> }
@@ -350,6 +351,7 @@ export function CapabilitiesForLevel(level: SharePermissionLevel | null): ListCa
  * provided (mirrors the `ValidateTypeAndRoleOrUserIDExclusive` rule on
  * `MJResourcePermission`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ShareTarget =
   | { kind: 'user'; userId: string }
   | { kind: 'role'; roleId: string };
@@ -426,6 +428,7 @@ export type DeltaTokenMode = 'Additive' | 'Sync' | 'SetOp';
  * Canonical payload shape. Kept tiny + versioned so we can evolve the
  * signing scheme without breaking running clients.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeltaTokenPayload {
   v: 1;
   tid: string | null;

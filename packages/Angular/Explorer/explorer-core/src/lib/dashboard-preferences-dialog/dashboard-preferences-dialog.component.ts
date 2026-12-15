@@ -5,6 +5,7 @@ import { MJDashboardEntityExtended, MJDashboardUserPreferenceEntity, MJApplicati
 import { UUIDsEqual } from '@memberjunction/global';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardPreferencesResult {
   saved: boolean;
   preferences?: MJDashboardUserPreferenceEntity[];

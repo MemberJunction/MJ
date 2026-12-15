@@ -103,6 +103,7 @@ export interface LiveKitDisconnectedEvent {
  * The full event map: event name → payload type. Names use the `before*` prefix for cancelable events
  * and a past-tense / noun form for notifications, matching the conversations-stack vocabulary.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveKitRoomEventMap {
   // Cancelable Before-events
   beforeConnect: LiveKitBeforeConnectEvent;

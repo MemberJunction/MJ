@@ -69,6 +69,7 @@ export interface WorkflowTelemetryInput {
 }
 
 /** Configurable windows and thresholds for Canon Health evaluation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkflowHealthOptions {
     /** Reference timestamp for window calculations. Defaults to `new Date()`. */
     readonly evaluationTime?: Date;

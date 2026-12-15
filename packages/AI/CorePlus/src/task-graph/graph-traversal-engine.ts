@@ -32,6 +32,7 @@
  */
 
 /** A node in a traversable graph, normalized away from whatever entity backs it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GraphNode = {
     id: string;
     name: string;
@@ -48,6 +49,7 @@ export type GraphNode = {
 };
 
 /** A directed, optionally-conditional edge. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GraphEdge = {
     id: string;
     originNodeId: string;

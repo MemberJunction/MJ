@@ -15,6 +15,7 @@ import type { RealtimeUsageModalityDetail } from './baseRealtime';
  * The raw usage payload carried by an OpenAI-protocol `response.done` frame. Per-response DELTAS
  * on every provider that sends it. Indexed so per-modality detail blocks survive untyped.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RealtimeResponseDoneUsage {
     input_tokens?: number;
     output_tokens?: number;
@@ -25,6 +26,7 @@ export interface RealtimeResponseDoneUsage {
  * A `response.done` frame, declaring BOTH slots the OpenAI-compatible providers use for usage.
  * See {@link ResolveResponseDoneUsage}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RealtimeResponseDoneFrame {
     /**
      * OpenAI populates usage here. xAI sends this present but EMPTY.
@@ -81,6 +83,7 @@ export function ResolveResponseDoneUsage(event: RealtimeResponseDoneFrame): Real
  * (`input_token_details` / `output_token_details`). Every field is optional: providers report
  * different subsets, and xAI and OpenAI Live may omit the blocks entirely.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RealtimeWireUsageModalityDetail {
     text_tokens?: number;
     audio_tokens?: number;

@@ -70,6 +70,7 @@ export class FeaturePipelineHumanValueGuard implements HumanValueGuard {
         return (await FeatureValueCacheService.Instance.RetireHumanValue(this.RefOf(output, provider))) > 0;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected OutputFor(fieldName: string): DataFeatureOutput | undefined {
         return FeaturePipelineHumanValueGuard.OutputWritingField(this.Options.Spec.Outputs, fieldName);
     }
@@ -81,6 +82,7 @@ export class FeaturePipelineHumanValueGuard implements HumanValueGuard {
     }
 
     /** The record and feature an output's Feature Values are kept under, read and written on `provider`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RefOf(output: DataFeatureOutput, provider: IMetadataProvider): FeatureValueRecordRef {
         return {
             RecordProcessID: this.Options.RecordProcessID, EntityID: this.Options.EntityID, RecordID: this.Options.Record.RecordID,
@@ -89,6 +91,7 @@ export class FeaturePipelineHumanValueGuard implements HumanValueGuard {
     }
 
     /** What the pipeline wrote for an output before the current run (see the class comment); null when it never did. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LastPipelineValue(output: DataFeatureOutput, provider: IMetadataProvider): Promise<TypedFeatureValue | null> {
         const previous = this.Options.PreviousValues();
         if (previous && output.Name in previous) {
@@ -98,6 +101,7 @@ export class FeaturePipelineHumanValueGuard implements HumanValueGuard {
     }
 
     /** The record's latest value of an output from one source; the pipeline's own value excludes the current run. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LatestValue(output: DataFeatureOutput, source: FeatureValueSource, provider: IMetadataProvider): Promise<TypedFeatureValue | null> {
         return FeatureValueCacheService.Instance.GetLatestValue({
             ...this.RefOf(output, provider), Source: source,

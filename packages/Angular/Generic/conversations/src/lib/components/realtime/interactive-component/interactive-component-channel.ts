@@ -119,8 +119,10 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
     public Config: InteractiveComponentConfig = { ...DEFAULT_INTERACTIVE_COMPONENT_CONFIG };
 
     /** How long a verb waits for a component to initialize; overridable so tests need not sleep. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected HandlePollIntervalMs = HANDLE_POLL_INTERVAL_MS;
     /** How long after an action the data state is re-read; overridable for tests. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DataSettleMs = DATA_SETTLE_MS;
 
     private artifactSource: IComponentArtifactSource | null = null;
@@ -300,6 +302,7 @@ export class InteractiveComponentChannel extends BaseRealtimeChannelClient<Realt
      * The base channel's visual pump has already checked exposure and the track before it asks; they are checked again so a
      * frame is never rasterized (the costly part) for a model that may not see it, whoever asks.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CaptureActiveFrame(): Promise<string | null> {
         const capturer = ChannelFrameCapture.Instance.Capturer;
         if (!capturer || this.Exposure !== 'pixels' || !this.Context?.Client?.IsTrackEstablished('video', 'inbound')) {

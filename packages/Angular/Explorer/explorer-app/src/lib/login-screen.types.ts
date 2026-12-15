@@ -50,6 +50,7 @@ export type MJLoginCardRegion = 'banner' | 'panel';
  * than a card projects into the matching slot instead, which suppresses the cards for that
  * region (documented on the slots themselves).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJLoginCard {
   /** Which region the card renders in. Defaults to `'panel'` — beneath the sign-in options. */
   region?: MJLoginCardRegion;

@@ -7,6 +7,7 @@ import { AboutDialogComponent } from '../../about/about-dialog.component';
  * MJDialog title bar — its hero header is the title — and closes on backdrop
  * click or when the AboutDialogComponent emits {@link AboutDialogComponent.CloseRequested}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AboutDialogOpenOptions {
     avatarUrl?: string | null;
     avatarIconClass?: string | null;

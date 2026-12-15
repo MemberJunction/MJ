@@ -1,6 +1,7 @@
 import type { RubricFormAnswer } from '@memberjunction/ng-rubrics';
 import type { RubricScoreResult, RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DisagreementItem {
     key: string;
     name: string;
@@ -149,6 +150,7 @@ export function RubricPickerOptions(rows: { ID?: string; id?: string; Name?: str
         .sort((left, right) => left.name.localeCompare(right.name));
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricRunView {
     version: RubricVersionSnapshot;
     result: RubricScoreResult;

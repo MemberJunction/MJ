@@ -18,6 +18,7 @@ import { NormalizeTraceUrl, TraceUrlMatches } from './trace.js';
 /** Cap on distilled landmark postconditions — a few stable anchors, not the whole page. */
 const MAX_LANDMARK_POSTCONDITIONS = 3;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DistillOptions {
     /** The passing run's final step (source of the end-state element list). */
     finalStep?: StepRecord;
@@ -70,6 +71,7 @@ export function distillGoalPostconditions(options: DistillOptions): GoalPostcond
     return DistillGoalPostconditions(options);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoalPostconditionResult {
     post: GoalPostcondition;
     met: boolean;
@@ -129,6 +131,7 @@ function elementPresent(target: TraceTarget, elements: InteractiveElement[]): bo
 }
 
 /** What the engine observed about where a deterministic prelude landed. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PreludeLandingObserved {
     /** Whether a landing selector was declared. */
     hasSelector: boolean;
@@ -162,6 +165,7 @@ export function evaluatePreludeLanding(o: PreludeLandingObserved): { landed: boo
 // ─── Checkpoint Tours ──────────────────────────────────
 
 /** Sticky per-checkpoint latch state accumulated across a run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CheckpointLatch {
     /** The checkpoint's {@link RunCheckpoint.Name}. */
     name: string;
@@ -178,6 +182,7 @@ export interface CheckpointLatch {
 }
 
 /** Observed end-state facts for a deterministic latch pass. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CheckpointObservation {
     url: string;
     elements: InteractiveElement[];
@@ -393,6 +398,7 @@ export function unlatchedVisualCriteria(
 }
 
 /** One frame of a replayed trajectory: where the run was, and what it looked like. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReplayFrame {
     /** 1-based replay step this frame was captured at. */
     stepNumber: number;
@@ -729,6 +735,7 @@ export class JudgeVerdictCache {
 export const DEFAULT_IMPOSSIBLE_QUORUM = 2;
 
 /** The outcome of gating an Impossible verdict. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ImpossibleGateResult {
     /** End the run as Impossible now (quorum reached). */
     accept: boolean;
@@ -775,6 +782,7 @@ export function gateImpossibleVerdict(params: {
 // ─── Failure Memo ──────────────────────────────────────
 
 /** The facts a failure memo is distilled from — supplied by the engine at terminal. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailureMemoInput {
     /** Terminal status (e.g. 'MaxStepsReached', 'Failed', 'Impossible', 'TimeBudgetExceeded'). */
     status: string;

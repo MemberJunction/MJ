@@ -26,6 +26,7 @@ export type FilterFieldType = 'string' | 'number' | 'boolean' | 'date' | 'lookup
 /**
  * Metadata about a field that can be filtered
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterFieldInfo {
   /** The field name (must match entity field name) */
   name: string;
@@ -48,6 +49,7 @@ export interface FilterFieldInfo {
  * When `sources` is passed to the builder, JSON field names are always `key.name`
  * (e.g. `BillToOrganization.Type`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterSource {
   /** Stable JSON prefix. No dots. */
   key: string;
@@ -100,6 +102,7 @@ export interface FilterListOption {
 /**
  * A value option for dropdown/select fields
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterValueOption {
   /** The actual value stored */
   value: string | number | boolean;
@@ -110,6 +113,7 @@ export interface FilterValueOption {
 /**
  * Configuration options for the filter builder component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterBuilderConfig {
   /** Allow nested AND/OR groups (default: true) */
   allowGroups: boolean;

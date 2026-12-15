@@ -104,6 +104,7 @@ export class EditDashboardComponent {
       }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateDashboardItem(item: DashboardItem): DashboardItem {
     const dashboardItem = new DashboardItem();
     if (item) {

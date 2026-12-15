@@ -28,6 +28,7 @@ export class ColorNotification {
   date!: Date;  // case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColorNotificationPayload {
   message?: string;
 }

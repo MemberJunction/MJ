@@ -14,12 +14,14 @@ import type { DecisionKind, ObservedDecision } from './decision';
 import { MatchParams, type ParamExpectation, type ParamMatchResult } from './matchers';
 
 /** One action a correct answer invokes, with the checks that make the invocation usable. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExpectedAction {
     name: string;
     params?: ParamExpectation[];
 }
 
 /** What a correct answer looks like — stated as a decision, never as an encoding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DecisionExpectation {
     kind: DecisionKind;
     /** Required when `kind` is `action`. Compared as a set unless `ordered`. */
@@ -57,6 +59,7 @@ export interface DecisionExpectation {
 }
 
 /** Per-component outcome, so §6.1's metrics fall out of the stored details. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DecisionEvaluation {
     /** Metric 3 — did the agent decide the right *kind* of thing? */
     decisionKindMatch: boolean;

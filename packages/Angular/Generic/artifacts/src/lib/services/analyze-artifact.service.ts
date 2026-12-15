@@ -12,6 +12,7 @@ import {
 /**
  * Arguments for {@link AnalyzeArtifactService.StartAnalysisConversation}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StartAnalysisConversationArgs {
   /** The DataSnapshot captured from the source artifact's GetCurrentStateSnapshot(). */
   snapshot: DataSnapshot;
@@ -31,6 +32,7 @@ export interface StartAnalysisConversationArgs {
  * Used by callers who already have a conversation and just want to persist
  * the snapshot and link it to a specific user message themselves.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateSnapshotArtifactArgs {
   snapshot: DataSnapshot;
   currentUser: UserInfo;
@@ -41,6 +43,7 @@ export interface CreateSnapshotArtifactArgs {
 /**
  * Result of {@link AnalyzeArtifactService.CreateSnapshotArtifact}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateSnapshotArtifactResult {
   artifactId: string;
   artifactVersionId: string;
@@ -50,6 +53,7 @@ export interface CreateSnapshotArtifactResult {
 /**
  * Result of {@link AnalyzeArtifactService.StartAnalysisConversation}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalyzeArtifactResult {
   conversationId: string;
   conversationDetailId: string;

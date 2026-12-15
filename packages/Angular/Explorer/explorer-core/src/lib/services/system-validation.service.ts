@@ -5,6 +5,7 @@ import { LogError } from '@memberjunction/core';
 /**
  * Represents a system validation issue with its severity level
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SystemValidationIssue {
   id: string;
   message: string;

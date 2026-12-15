@@ -12,6 +12,7 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import type { NativeRoomClient } from '@memberjunction/ai-bridge-livekit';
 
 /** Inbound inter-frame gap histogram per participant. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InboundFrameGapHistogram {
     /** Inter-frame gap < 10ms. */
     lt10ms: number;
@@ -32,6 +33,7 @@ export interface InboundFrameGapHistogram {
 }
 
 /** Outbound audio telemetry stats. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutboundAudioTelemetry {
     /** Total frames captured and sent to the audio source. */
     captureCount: number;
@@ -111,6 +113,7 @@ export interface RoomVideoTelemetry {
 }
 
 /** Telemetry snapshot for the room client. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RoomAudioTelemetrySnapshot {
     /** Participant-video telemetry; absent when the bot does not watch the meeting. */
     video?: RoomVideoTelemetry;  // case-violation-ok-legacy-back-compat: matches the snapshot's existing camelCase fields

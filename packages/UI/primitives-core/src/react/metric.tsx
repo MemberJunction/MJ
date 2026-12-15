@@ -4,6 +4,7 @@ import { Icon } from './icon.js';
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Metric` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MetricProps extends MetricInputProps {
   className?: string;
   style?: CSSProperties;

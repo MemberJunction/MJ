@@ -19,6 +19,7 @@ import type { MJAIAgentRequestEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 
 /** What the approving person did for one repeat. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type EvalApprovalOutcome =
   | { readonly kind: 'not-expected' }
   | { readonly kind: 'no-plan-request' }

@@ -23,6 +23,7 @@ export interface EnrollUserResult {
   Summary: EnrollUserSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrollUserSummary {
   enrollmentId: string;
   userId: string;
@@ -57,6 +58,7 @@ export interface GetUserEnrollmentsResult {
   Summary: EnrollmentsSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormattedEnrollment {
   id: string;
   courseId: string;
@@ -91,6 +93,7 @@ export interface FormattedEnrollment {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnrollmentsSummary {
   userId: string;
   totalEnrollments: number;
@@ -131,6 +134,7 @@ export interface UpdateUserProgressResult {
   Summary: ProgressUpdateSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProgressDetails {
   userId: string;
   courseId: string;
@@ -157,11 +161,13 @@ export interface ProgressDetails {
 /**
  * Accumulator for progress update results (lesson and/or course)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProgressUpdateResult {
   lessonProgress?: Record<string, unknown>;
   courseProgress?: Record<string, unknown>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProgressUpdateSummary {
   userId: string;
   courseId: string;

@@ -60,6 +60,7 @@ export class ScopeEvaluator {
     /**
      * Access to the cached metadata from APIKeysEngineBase
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Base(): APIKeysEngineBase {
         return APIKeysEngineBase.Instance;
     }

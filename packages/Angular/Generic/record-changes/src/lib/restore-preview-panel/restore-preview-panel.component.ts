@@ -69,6 +69,7 @@ export interface RestoreFieldRow {
  * the restore — useful for custom approval workflows, audit logging hooks,
  * or for a consumer that wants to take over the actual save itself.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeRestoreCommitEvent {
   /** Set to true to abort. RestoreConfirmed will not fire. */
   cancel: boolean;

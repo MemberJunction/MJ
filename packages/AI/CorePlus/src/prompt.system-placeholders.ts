@@ -59,6 +59,7 @@ function resolvePromptSQLPlatform(params: AIPromptParams): DatabasePlatform {
  * @property {SystemPlaceholderRequirement[]} [requires] - What the value reads from the prompt parameters; `[]` means nothing (clock or environment), absent means it may read anything
  * @property {SystemPlaceholderFunction} getValue - Async function that returns the placeholder value
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SystemPlaceholder {
     name: string;
     description?: string;
@@ -88,6 +89,7 @@ const PLACEHOLDER_TOKEN = /(?<!\{)\{\{\s*([A-Za-z_]\w*)\s*\}\}(?!\})/g;
  * @property {string} icon - Font Awesome icon class (without 'fa-' prefix)
  * @property {string} color - CSS color value for the category
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SystemPlaceholderCategory {
     name: string;
     icon: string;

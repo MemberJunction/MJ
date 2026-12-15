@@ -16,6 +16,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 /**
  * Dialog result interface
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConnectionDialogResult {
     saved: boolean;
     connection?: MCPConnectionData;

@@ -28,6 +28,7 @@ export type TagSuggestionReason =
  * Result of `ValidateAutoGrow` — either ok, or blocked with a reason that
  * maps directly to a `TagSuggestion.Reason` value.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AutoGrowValidationResult =
     | { ok: true }
     | { ok: false; reason: TagSuggestionReason; details?: string };
@@ -35,6 +36,7 @@ export type AutoGrowValidationResult =
 /**
  * Parameters accepted by `EnqueueSuggestion`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnqueueSuggestionParams {
     proposedName: string;
     proposedParentID?: string | null;
@@ -49,6 +51,7 @@ export interface EnqueueSuggestionParams {
 /**
  * Strategies passed to `PromoteSuggestion`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PromoteSuggestionStrategy =
     | { kind: 'create-new' }
     | { kind: 'merge-into-existing'; targetTagID: string };

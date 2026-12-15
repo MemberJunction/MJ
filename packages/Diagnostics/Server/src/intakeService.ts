@@ -66,6 +66,7 @@ export const COMPLETE_EXPIRED_REASON = 'COMPLETE_EXPIRED';
 /** Reason code of a payload or complete call whose sender is not the one that created the record. */
 export const SENDER_MISMATCH_REASON = 'SENDER_MISMATCH';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntakeCreateBundleRequest {
   installId: string;
   bundleId: string;
@@ -80,18 +81,21 @@ export interface IntakeCreateBundleRequest {
   contact?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntakeCreateBundleResponse {
   referenceId: string;
   uploadUrl: string;
   uploadExpiresAt: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntakeCompleteRequest {
   encryptedSha256: string;
   plaintextSha256: string;
   objectTags?: Record<string, string>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntakeCompleteResponse {
   status: 'received' | 'rejected';
   referenceId: string;
@@ -115,6 +119,7 @@ export interface IntakeSenderBinding {
   KeyID: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StoredIntakeBundleRecord {
   referenceId: string;
   request: IntakeCreateBundleRequest;
@@ -147,6 +152,7 @@ export interface IDiagnosticStorageBridge {
   DeleteQuarantineObject(quarantinePath: string): Promise<void>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OnBundleReceivedPayload {
   referenceId: string;
   bundleId: string;

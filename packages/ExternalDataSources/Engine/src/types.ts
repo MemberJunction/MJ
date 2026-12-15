@@ -14,6 +14,7 @@
 export type ExternalRow = Record<string, unknown>;
 
 /** Result of a driver connectivity probe. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalConnectionTestResult {
   success: boolean;
   message: string;
@@ -28,6 +29,7 @@ export interface ExternalConnectionTestResult {
 // dependency on this engine. Import them from @memberjunction/core.
 
 /** RunView-equivalent request against a single remote object. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalViewParams {
   /** Remote table/view/collection name; resolved against the data source DefaultSchema/DefaultDatabase when unqualified. */
   objectName: string;
@@ -61,6 +63,7 @@ export interface ExternalViewParams {
 }
 
 /** Result of a driver RunView call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalViewResult<TRow extends ExternalRow = ExternalRow> {
   success: boolean;
   rows: TRow[];
@@ -76,6 +79,7 @@ export interface ExternalViewResult<TRow extends ExternalRow = ExternalRow> {
  * sharing a `constraint_name`. SQL drivers map their dialect-specific catalog rows into this shape so the
  * grouping logic lives once in the shared base.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalFkRow {
   constraint_name: string;
   table_name: string;
@@ -86,12 +90,14 @@ export interface ExternalFkRow {
 }
 
 /** A bound parameter for native-dialect query execution. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalQueryParameter {
   name: string;
   value: string | number | boolean | Date | null;
 }
 
 /** Result of a driver native-query call (used by MJ Queries with an ExternalDataSourceID). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalQueryResult<TRow extends ExternalRow = ExternalRow> {
   success: boolean;
   rows: TRow[];

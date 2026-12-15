@@ -86,6 +86,7 @@ export interface PDLBulkResult {
 }
 
 /** A typed subset of PDL's Elasticsearch query. Built from clauses, so no value is ever spliced into query text. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PDLQueryClause =
     | { term: Record<string, string> }
     | { terms: Record<string, string[]> }

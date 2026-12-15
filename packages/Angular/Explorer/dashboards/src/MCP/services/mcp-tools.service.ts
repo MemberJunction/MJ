@@ -37,6 +37,7 @@ export interface MCPSyncResult {
 /**
  * Progress message received during sync
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPSyncProgress {
     resolver: string;
     type: string;
@@ -60,6 +61,7 @@ export interface MCPSyncProgress {
 /**
  * Sync state for a connection
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPSyncState {
     isSyncing: boolean;
     progress: MCPSyncProgress | null;

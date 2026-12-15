@@ -57,6 +57,7 @@ export type UpdateErrorCode = (typeof UPDATE_ERROR_CODES)[number];
  * Structured error metadata attached to {@link UpdateStateSnapshot.error} when
  * a check or download fails and returns the state machine to `'idle'`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UpdateErrorDescriptor {
     code: UpdateErrorCode;
     message: string;
@@ -74,6 +75,7 @@ export const DEFAULT_PROGRESS_EMIT_THROTTLE_MS = 250; // 250ms (<= 4Hz) throttle
 /**
  * Immutable snapshot of the host update state observed by UI surfaces.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UpdateStateSnapshot {
     /** Current state-machine status. */
     status: UpdateStatus;
@@ -116,6 +118,7 @@ export type UpdateStateListener = (snapshot: UpdateStateSnapshot) => void;
  * - Transient network, offline, or signature failures transition back to `'idle'` with
  *   {@link UpdateStateSnapshot.error} populated rather than throwing unhandled rejections to UI shells.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UpdateHostAdapter {
     /** Optional platform identifier reported by this adapter implementation. */
     readonly platform?: UpdatePlatform;

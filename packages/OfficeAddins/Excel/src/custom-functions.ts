@@ -32,6 +32,7 @@ export const EXCEL_CUSTOM_FUNCTION_ACCESS_DENIED = '#MJ_ACCESS_DENIED!';
 export const EXCEL_CUSTOM_FUNCTION_AUTH_REQUIRED = '#MJ_SIGN_IN_REQUIRED!';
 
 /** Office.js `CustomFunctions.CancelableInvocation` shape passed as the final argument when `cancelable: true`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExcelCancelableInvocation {
     onCanceled?: () => void;
 }
@@ -69,6 +70,7 @@ export interface ExcelAddinEvaluateCustomFunctionOutput {
 }
 
 /** Office Custom Functions `functions.json` schema definition. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExcelCustomFunctionsJsonManifest {
     functions: Array<{
         id: string;

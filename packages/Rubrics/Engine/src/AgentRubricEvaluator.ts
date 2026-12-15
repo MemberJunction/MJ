@@ -6,6 +6,7 @@ import { BaseRubricEvaluator } from './RubricEvaluator.js';
 import type { RubricEvaluatorContext, RubricEvaluatorRun, RubricEvaluatorType, RubricJsonValue } from './evaluatorServices.js';
 
 /** One criterion from the Rubric Evaluation Agent. Same shape as the LLM payload. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationAgentDecision {
     key?: string;
     level?: string;
@@ -17,6 +18,7 @@ export interface EvaluationAgentDecision {
 }
 
 /** The decisions an agent returned, wrapped, with the agent run that produced them when the runner knows it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationAgentPayload {
     criteria?: EvaluationAgentDecision[];
     decisions?: EvaluationAgentDecision[];

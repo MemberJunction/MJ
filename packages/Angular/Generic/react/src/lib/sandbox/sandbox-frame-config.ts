@@ -45,6 +45,7 @@ const BOOTSTRAP_NONCE_BYTE_LENGTH = 16; // 128-bit cryptographic nonce per W3C C
  * Minimal Web Crypto interface needed to generate cryptographic CSP nonces without
  * referencing bare global `window`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SandboxCryptoProvider {
   getRandomValues(array: Uint8Array): Uint8Array;
 }

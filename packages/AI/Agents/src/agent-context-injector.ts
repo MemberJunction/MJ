@@ -25,6 +25,7 @@ import {
  * Options for observability integration when retrieving notes or examples: the rerank step's run,
  * parent and number.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotesObservabilityOptions {
     /**
      * Current agent run ID for tracing
@@ -48,6 +49,7 @@ export interface NotesObservabilityOptions {
 /**
  * Parameters for retrieving notes in a specific context
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GetNotesParams {
     agentId: string;
     userId?: string;
@@ -99,6 +101,7 @@ export interface GetNotesParams {
 /**
  * Parameters for retrieving examples in a specific context
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GetExamplesParams {
     agentId: string;
     userId?: string;

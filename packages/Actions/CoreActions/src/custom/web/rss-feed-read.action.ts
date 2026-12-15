@@ -13,12 +13,14 @@ import {
 } from "./rss-feed-parsing";
 
 /** One feed to read. `Name` is what a merged result set is attributed to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RSSFeedInput {
     name: string;
     url: string;
 }
 
 /** Per-feed outcome, reported whether the feed succeeded or not. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RSSFeedStatus {
     name: string;
     url: string;
@@ -178,6 +180,7 @@ export class ReadRSSFeedAction extends BaseAction {
     }
 
     /** Fetch, with a timeout and a size bound. Overridable for tests. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async FetchFeed(url: string): Promise<string> {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), ReadRSSFeedAction.FETCH_TIMEOUT_MS);

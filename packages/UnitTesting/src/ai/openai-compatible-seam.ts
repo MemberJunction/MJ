@@ -32,6 +32,7 @@
 import { ExpectedUsageCounts, FailureSite } from './llm-conformance';
 
 /** OpenAI-wire usage payload. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleUsagePayload {
     prompt_tokens: number;
     completion_tokens: number;
@@ -39,6 +40,7 @@ export interface OpenAICompatibleUsagePayload {
 }
 
 /** OpenAI-wire non-streaming completion payload (the subset MJ drivers consume). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleResponsePayload {
     id: string;
     object: 'chat.completion';
@@ -53,6 +55,7 @@ export interface OpenAICompatibleResponsePayload {
 }
 
 /** OpenAI-wire streaming chunk payload (the subset MJ drivers consume). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleChunkPayload {
     id: string;
     object: 'chat.completion.chunk';
@@ -67,17 +70,20 @@ export interface OpenAICompatibleChunkPayload {
 }
 
 /** The request body subset the seam dispatches on. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleRequestBody {
     model?: string;
     stream?: boolean;
 }
 
 /** Per-call request options (the stainless SDKs' second argument). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleRequestOptions {
     signal?: AbortSignal;
 }
 
 /** The client surface MJ drivers call: `client.chat.completions.create(body, options)`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleChatClient {
     chat: {
         completions: {

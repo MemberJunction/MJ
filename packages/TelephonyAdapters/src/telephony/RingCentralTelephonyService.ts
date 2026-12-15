@@ -91,6 +91,7 @@ export interface InboundCallResult {
 }
 
 /** Injectable collaborators (production defaults wired in the constructor; fakes in tests). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RingCentralTelephonyServiceDeps {
     engine?: TelephonyEngine;
     sessionFactory?: typeof CreateBridgeRealtimeSession;

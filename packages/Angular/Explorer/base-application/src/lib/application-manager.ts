@@ -14,6 +14,7 @@ export const NOTETAKER_ENABLED_CONFIG_KEY = 'Notetaker.Enabled';
 /**
  * Represents a user's application configuration including visibility and order
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserAppConfig {
   app: BaseApplication;
   userAppId: string;
@@ -834,6 +835,7 @@ export class ApplicationManager {
 /**
  * Result of checking a user's access to an application
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AppAccessResult {
   /** Status of the access check */
   status: 'accessible' | 'not_found' | 'inactive' | 'not_installed' | 'disabled' | 'not_authorized';

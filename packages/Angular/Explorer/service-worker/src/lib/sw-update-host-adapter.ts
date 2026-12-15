@@ -316,6 +316,7 @@ export class SwUpdateHostAdapter implements OnDestroy {
      * Injectable reload seam backed by `UPDATE_HOST_ADAPTER_CONFIG.reloadHandler`,
      * {@link SHELL_WINDOW_HOST_ADAPTER}, or `DOCUMENT.defaultView?.location.reload()`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PerformReload(): void {
         if (this.config?.reloadHandler) {
             this.config.reloadHandler();

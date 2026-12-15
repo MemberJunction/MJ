@@ -59,6 +59,7 @@ const MAX_PER_PAGE = 100;
 const MAX_PAGE = 500;
 
 /** Options for {@link ApolloRESTClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApolloRESTClientOptions {
     /**
      * Injected fetch, for tests. Tests must never reach api.apollo.io — a live

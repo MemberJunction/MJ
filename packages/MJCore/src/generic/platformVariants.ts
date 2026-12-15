@@ -14,6 +14,7 @@ import { DatabasePlatform } from './platformSQL';
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlatformVariantsJSON {
     /** Platform variants for the main SQL field (Queries) */
     SQL?: PlatformVariantEntry;
@@ -32,6 +33,7 @@ export interface PlatformVariantsJSON {
 /**
  * A single field's platform-specific variants. Each key is a DatabasePlatform value.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlatformVariantEntry {
     sqlserver?: string;
     postgresql?: string;
@@ -40,6 +42,7 @@ export interface PlatformVariantEntry {
 /**
  * Metadata about how the platform variants were produced.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlatformVariantMeta {
     /** ISO timestamp of when the translation was performed */
     translatedAt?: string;

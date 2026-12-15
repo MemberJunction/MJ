@@ -8,6 +8,7 @@ import { ErdClusterPlan } from './ErdClusterer.js';
 /** Hub descriptions are long; the Subject Areas table shows this much of each. */
 const SUBJECT_AREA_DESCRIPTION_CHARS = 200;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HTMLGeneratorOptions {
   approvedOnly?: boolean;
   confidenceThreshold?: number;

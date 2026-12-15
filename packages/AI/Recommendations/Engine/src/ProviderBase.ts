@@ -43,6 +43,7 @@ export abstract class RecommendationProviderBase {
    * @param recommendation 
    * @param RunID 
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async SaveRecommendation(recommendation: MJRecommendationEntity, RunID: string, items: MJRecommendationItemEntity[]): Promise<boolean> {
     recommendation.RecommendationRunID = RunID;
     const recommendationSaveResult: boolean = await recommendation.Save();

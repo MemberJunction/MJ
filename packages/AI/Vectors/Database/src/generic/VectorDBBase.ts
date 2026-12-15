@@ -11,6 +11,7 @@ export abstract class VectorDBBase {
     /**
      * Only sub-classes can access the API key
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ApiKey(): string {
         return this._apiKey;
     }
@@ -177,6 +178,7 @@ export abstract class VectorDBBase {
      * vectors in the same database as the application's entity data. `undefined` until
      * {@link SetColocatedHost} (or {@link TryWireColocatedHost}) is called.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ColocatedHost: IColocatedVectorHost | undefined;
 
     /**

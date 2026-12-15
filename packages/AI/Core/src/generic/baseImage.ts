@@ -53,6 +53,7 @@ export class GeneratedImage {
 /**
  * Content filter/safety results from image generation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ContentFilterResult {
     /**
      * Whether the image was filtered/blocked

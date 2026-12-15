@@ -9,6 +9,7 @@ import { ChartOfAccount } from '../../../types';
 /**
  * Interface for a GL Code (Chart of Accounts) entry
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GLCode {
     id: string;
     code: string;

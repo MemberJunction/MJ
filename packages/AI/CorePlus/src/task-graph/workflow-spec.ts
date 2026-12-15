@@ -35,6 +35,7 @@ import type { TaskGraphSpec } from './task-graph-spec';
  * different subscriptions, and collapsing them would force the workflow to re-check conditions the
  * trigger layer can already evaluate.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowEntityEventTrigger = {
     type: 'EntityEvent';
     entityName: string;
@@ -78,6 +79,7 @@ export type WorkflowEntityEventTrigger = {
 };
 
 /** Fires on a schedule. `cron` and `timezone` map straight onto `MJ: Scheduled Jobs`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowScheduleTrigger = {
     type: 'Schedule';
     cron: string;
@@ -92,6 +94,7 @@ export type WorkflowScheduleTrigger = {
  * recording *what* worked, not committing to *when* it should repeat. Requiring a schedule there
  * would turn a two-second save into a configuration task.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowOnDemandTrigger = { type: 'OnDemand' };
 
 export type WorkflowTrigger =
@@ -100,6 +103,7 @@ export type WorkflowTrigger =
     | WorkflowOnDemandTrigger;
 
 /** Who hears about a run, and when. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowNotifications = {
     condition: 'Always' | 'OnFailure' | 'OnChange';
     /** User IDs. Empty means the workflow's owner only. */
@@ -107,6 +111,7 @@ export type WorkflowNotifications = {
 };
 
 /** A complete, persistable workflow definition. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowSpec = {
     name: string;
     description?: string;

@@ -1156,6 +1156,7 @@ export class ConversationUtility {
 /**
  * Options for {@link ConversationUtility.CleanMentions} and {@link ConversationUtility.CleanHtmlMentions}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CleanMentionsOptions {
   /** Optional agent lookup list for resolving agent mention IDs to current names. */
   agents?: AgentInfo[];
@@ -1168,6 +1169,7 @@ export interface CleanMentionsOptions {
 /**
  * Parsed token with position information
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SpecialContentToken {
   /** The mode of the content (mention, form, etc.) */
   mode: string;
@@ -1189,6 +1191,7 @@ export type SpecialContent = MentionContent | FormResponseContent | AttachmentCo
 /**
  * Mention content (@agent, @user, #entity, #query, or a clickable record row)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MentionContent {
   /** Mode identifier (optional for backward compatibility) */
   _mode?: 'mention';
@@ -1218,6 +1221,7 @@ export interface MentionContent {
 /**
  * Structured approval decision metadata attached to a {@link FormResponseContent} token.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface FormResponseApprovalMetadata {
   /** User decision recorded for this approval card */
   decision: 'approve' | 'reject';
@@ -1232,6 +1236,7 @@ export interface FormResponseApprovalMetadata {
 /**
  * Form response content
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface FormResponseContent {
   /** Mode identifier */
   _mode: 'form';
@@ -1291,6 +1296,7 @@ export type AttachmentType = 'Image' | 'Video' | 'Audio' | 'Document';
  * Attachment content stored as @{...} reference in messages.
  * This is what gets persisted in the ConversationDetail.Message field.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentContent {
   /** Mode identifier */
   _mode: 'attachment';
@@ -1318,6 +1324,7 @@ export interface AttachmentContent {
  * Attachment data with actual content for building ChatMessageContent.
  * Used when loading attachments from storage to pass to AI providers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentData {
   /** Type category of the attachment */
   type: AttachmentType;
@@ -1341,6 +1348,7 @@ export interface AttachmentData {
  * Attachment size and count limits.
  * Used for agent and model limit overrides (all fields optional).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentLimits {
   /** Maximum image size in bytes */
   maxImageSizeBytes?: number;
@@ -1360,6 +1368,7 @@ export interface AttachmentLimits {
  * System default limits for attachments (all fields required).
  * These are used when agent and model don't specify limits.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentDefaults {
   /** Maximum image size in bytes (default: 5MB) */
   maxImageSizeBytes: number;
@@ -1378,6 +1387,7 @@ export interface AttachmentDefaults {
 /**
  * Result of attachment validation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentValidationResult {
   /** Whether the attachment is allowed */
   allowed: boolean;

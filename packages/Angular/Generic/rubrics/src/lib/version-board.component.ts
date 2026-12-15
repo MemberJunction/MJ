@@ -3,6 +3,7 @@ import { CommonModule } from '@angular/common';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 
 /** One version as the rubric form shows it, without opening the version record. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricVersionCard {
     id: string;
     status: string;

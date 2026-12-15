@@ -17,6 +17,7 @@ import { InteractiveElement, BoundingBox } from '../types/browser.js';
  * Raw per-element record returned by the in-page {@link INTERACTIVITYPROBE} function.
  * Plain JSON-serializable shape so it crosses `page.evaluate()` and `chrome.runtime` message ports unmodified.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RawInteractiveElement {
     /** ARIA or implicit HTML role (e.g., `'button'`, `'link'`, `'textbox'`, `'combobox'`). */
     role: string;

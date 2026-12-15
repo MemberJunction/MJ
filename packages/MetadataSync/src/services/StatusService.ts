@@ -5,18 +5,21 @@ import { SyncEngine, RecordData } from '../lib/sync-engine';
 import { LoadEntityConfig } from '../config';
 import { FindEntityDirectories } from '../lib/provider-utils';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatusOptions {
   dir?: string;
   include?: string[]; // Only process these directories (whitelist, supports patterns)
   exclude?: string[]; // Skip these directories (blacklist, supports patterns)
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatusCallbacks {
   onProgress?: (message: string) => void;
   onLog?: (message: string) => void;
   onWarn?: (message: string) => void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatusResult {
   new: number;
   modified: number;

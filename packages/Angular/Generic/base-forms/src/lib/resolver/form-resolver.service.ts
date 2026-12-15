@@ -42,6 +42,7 @@ export type EntityFormMode = 'default' | 'standard';
  * also carries `standard` — the CodeGen-generated form class, or null when no
  * class form is registered — so a host can offer it when a custom form hides it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FormResolution =
     | { kind: 'interactive'; override: EntityFormOverrideRow; variants: EntityFormOverrideRow[]; standard: Type<BaseFormComponent> | null }
     | { kind: 'class'; subClass: Type<BaseFormComponent>; variants: EntityFormOverrideRow[]; standard: Type<BaseFormComponent> | null }

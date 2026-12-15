@@ -8,6 +8,7 @@ import { BehaviorSubject, Observable, Subject } from 'rxjs';
 export const MAX_TIMER_MS = 2_147_000_000;
 
 /** What happens as the deadline approaches. Both fields are optional; see the defaults on {@link ClientSessionDeadline.Options}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SessionDeadlineOptions {
   /** Whether the host intends the session to end when the deadline is reached. The class never ends a session itself; it only carries the flag for the runtime. Default `true`. */
   autoEnd?: boolean;

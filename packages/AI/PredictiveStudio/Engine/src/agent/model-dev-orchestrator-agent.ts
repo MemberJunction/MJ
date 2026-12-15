@@ -232,6 +232,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The run this agent is executing (its ID claims the approval). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected get CurrentRunID(): string {
     return this.AgentRun?.ID ?? '';
   }
@@ -243,6 +244,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * claiming chat turn or a concurrent chat turn holds the session (F-002). A run with neither a `LastRunID` nor a
    * conversation continues nothing and takes no lock.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async TakeSessionTurn(params: ExecuteAgentParams): Promise<SessionBusy | null> {
     const run = this.AgentRun;
     const ctx = this.contextOf(params);
@@ -307,6 +309,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * after it. Returns null when the row is written (a run with no run row keeps no log), else the reply the run ends
    * with: another run moved the session on (`log-diverged`) or holds it (`session-busy`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AppendDecision<P>(params: ExecuteAgentParams, t: LoggedTransition): Promise<BaseAgentNextStep<P> | null> {
     const session = this.sessionFor();
     const ctx = this.contextOf(params);
@@ -340,6 +343,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   }
 
   /** The facts the control path decides on, read from the database and the payload (never a message). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadControlFacts(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<AgentControlFacts> {
     const payloadHash = AgentControlPath.PlanHash(payload);
     const approval = await this.approvalFor(params, payloadHash);
@@ -360,6 +364,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * The draft stages' facts (A3): whether each draft was made from the payload's current inputs, this run's refusal of
    * the current inputs, and — once both drafts are current — the plan's unresolved names against the run's provider.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadDraftFacts(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload): Promise<DraftFacts> {
     const unitHash = AgentControlPath.UnitDraftInputHash(payload);
     const protocolHash = AgentControlPath.ProtocolDraftInputHash(payload);
@@ -1175,6 +1180,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * (or by a plan the new one supersedes), so the person is left one card to answer. A failed save is logged; the Plan
    * step's request is the session's newest either way, and the approval rule reads only that one.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CancelPromptRaisedRequests(params: ExecuteAgentParams): Promise<void> {
     const ctx = this.contextOf(params);
     const runId = this.CurrentRunID;

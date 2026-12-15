@@ -61,6 +61,7 @@ export interface QueryRenderOptions {
 /**
  * Result of parameter validation
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ParameterValidationResult {
     /**
      * Whether all parameters passed validation
@@ -84,6 +85,7 @@ export interface ParameterValidationResult {
 /**
  * Result of processing a query template
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryProcessingResult {
     /**
      * Whether template processing was successful

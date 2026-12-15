@@ -1072,6 +1072,7 @@ export class TrainingEngine {
    * passing golden-set result refuses it too (`unpinned-feature-version`: only an activated version is pinnable, PR 5
    * D5-31, D5-B3-3); an ungated version is activated.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveFeaturePins(graph: FeatureStepGraph, deps: TrainingDeps): Promise<{ readonly Status: 'resolved'; readonly Pins: FeaturePinsByStep } | { readonly Status: 'refused'; readonly Refusal: AssemblyRefusal }> {
     const pins = new Map<string, FeatureValuePin>();
     const named: NamedFeaturePin[] = [];

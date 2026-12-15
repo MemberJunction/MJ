@@ -56,6 +56,7 @@ import {
  * VERIFY against @zoom/rtms: docs surface `metadata.userName`; the numeric participant id field name
  * varies across doc snippets (`userId`). Both are read defensively in {@link mapRtmsAudioFrame}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtmsMediaMetadata {
     /** The speaking participant's display name, when present. */
     userName?: string;
@@ -76,6 +77,7 @@ export type RtmsAudioCallback = (
 ) => void;
 
 /** The `@zoom/rtms` `Client` surface this adapter drives. VERIFY against @zoom/rtms. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtmsClient {
     /** Joins the RTMS stream with the webhook-derived payload. VERIFY against @zoom/rtms (sync call). */
     join(payload: Record<string, unknown>): void;
@@ -105,6 +107,7 @@ export interface RtmsModule {
  * them to {@link RtmsClient.join}. Field names mirror the webhook payload verbatim. VERIFY against the
  * Zoom webhook schema (https://developers.zoom.us/docs/rtms/).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ZoomRtmsConnectionParams {
     /** The meeting UUID from the webhook (`payload.object.meeting_uuid`). */
     meeting_uuid: string;

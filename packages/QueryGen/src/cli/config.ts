@@ -14,6 +14,7 @@ const require = createRequire(import.meta.url);
 /**
  * QueryGen configuration options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QueryGenConfig {
   // Entity Filtering
   // NOTE: includeEntities and excludeEntities are mutually exclusive

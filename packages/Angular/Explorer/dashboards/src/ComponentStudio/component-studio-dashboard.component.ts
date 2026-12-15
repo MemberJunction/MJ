@@ -48,6 +48,7 @@ interface ComponentStudioPreferences {
 /**
  * Result from the New Component dialog.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NewComponentResult {
   name: string;
   title: string;

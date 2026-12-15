@@ -246,11 +246,13 @@ export class WorkQueueEngine extends BaseSingleton<WorkQueueEngine> implements I
      * transport's artifacts (AWS: `DriverArtifacts.SnsFilterPolicy`, CD8). Database manifests pass through; a cloud
      * manifest whose engine entry was not imported is refused (03 §0, F12).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected EnrichManifest(manifest: TopologyManifest): TopologyManifest {
         return ManifestEnricherRegistry.Instance.Apply(manifest);
     }
 
     /** The shared server provider. Used ONLY to mint independent executors and as PublishAs's default (03 §11). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Executor(): WorkQueueExecutorSource {
         const provider = this.providerInstance;
         if (!IsWorkQueueExecutorSource(provider)) {

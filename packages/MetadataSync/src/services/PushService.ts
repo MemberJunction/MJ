@@ -54,6 +54,7 @@ import type { GenericDatabaseProvider, SqlLoggingSession } from '@memberjunction
 // provider instances; nested relatedEntities always share the root's provider.
 // See lib/push-write-mode.ts.
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushOptions {
   dir?: string;
   dryRun?: boolean;
@@ -93,6 +94,7 @@ export interface PushRecordError {
   message: string;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushCallbacks {
   onProgress?: (message: string) => void;
   /**
@@ -125,6 +127,7 @@ export interface RecordChangeDetail {
   fields: Array<{ field: string; oldValue: string; newValue: string }>;  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushResult {
   created: number;
   updated: number;

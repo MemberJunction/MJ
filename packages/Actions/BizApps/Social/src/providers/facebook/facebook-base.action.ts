@@ -9,6 +9,7 @@ import { BaseAction } from '@memberjunction/actions';
  * The Graph API's standard collection envelope: a `data` array plus cursor-based `paging`.
  * Nearly every list endpoint (`/me/accounts`, `/{page}/posts`, `/{post}/comments`) returns this.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookPagedResponse<T> {
     data: T[];
     paging?: {
@@ -22,6 +23,7 @@ export interface FacebookPagedResponse<T> {
  * The `/{post-id}?fields=reactions.summary(true),comments.summary(true),shares` shape used to
  * read a post's engagement counters in one call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookPostEngagement {
     reactions?: { summary?: { total_count?: number } };
     likes?: { summary?: { total_count?: number } };
@@ -30,12 +32,14 @@ export interface FacebookPostEngagement {
 }
 
 /** Response from a Graph API write that returns only the new object's id. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookIdResponse {
     id: string;
     post_id?: string;
 }
 
 /** Response from the `oauth/access_token` token-exchange endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookTokenResponse {
     access_token: string;
     token_type?: string;
@@ -658,6 +662,7 @@ export abstract class FacebookBaseAction extends BaseSocialMediaAction {
 /**
  * Facebook-specific interfaces
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookPage {
     id: string;
     name: string;
@@ -670,6 +675,7 @@ export interface FacebookPage {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreatePostData {
     message?: string;
     link?: string;
@@ -685,6 +691,7 @@ export interface CreatePostData {
     backdated_time_granularity?: 'year' | 'month' | 'day' | 'hour' | 'minute';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookPost {
     id: string;
     message?: string;
@@ -735,6 +742,7 @@ export interface FacebookPost {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GetPagePostsParams {
     since?: Date;
     until?: Date;
@@ -742,6 +750,7 @@ export interface GetPagePostsParams {
     published?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookInsight {
     name: string;
     period: string;
@@ -753,6 +762,7 @@ export interface FacebookInsight {
     description?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookComment {
     id: string;
     message: string;
@@ -768,6 +778,7 @@ export interface FacebookComment {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FacebookAlbum {
     id: string;
     name: string;

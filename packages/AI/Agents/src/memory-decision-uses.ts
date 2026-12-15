@@ -77,12 +77,14 @@ export const MEMORY_DECISION_MAX_TEXT_CHARS = 1500;
 export const CONTRADICTION_RECENCY_DAYS = 7;
 
 /** The dedupe prompt's verdict, the shape both dedupe calls return. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryDedupeVerdict {
     shouldAdd: boolean;
     reason: string;
 }
 
 /** The contradiction verdict the Memory Manager acts on. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryContradictionVerdict {
     isContradiction: boolean;
     keepNoteId?: string;
@@ -93,6 +95,7 @@ export interface MemoryContradictionVerdict {
 }
 
 /** A stored note as the dedupe decision quotes it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryDedupeNote {
     readonly type: string;
     readonly content: string;
@@ -100,6 +103,7 @@ export interface MemoryDedupeNote {
 }
 
 /** A stored example as the dedupe decision quotes it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryDedupeExample {
     readonly input: string;
     readonly output: string;

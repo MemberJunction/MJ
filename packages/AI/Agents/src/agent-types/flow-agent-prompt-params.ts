@@ -10,6 +10,7 @@
 import type { TraversalMode, JoinMode } from '@memberjunction/ai-core-plus';
 
 /** Configuration parameters for Flow Agent Type. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlowAgentTypePromptParams {
     /**
      * How the flow advances when more than one outgoing edge is satisfied.

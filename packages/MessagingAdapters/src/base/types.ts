@@ -10,6 +10,7 @@ import { Request } from 'express';
  * Used for Slack signature verification which requires the original
  * unparsed request body bytes (not a re-stringified version).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RequestWithRawBody extends Request {
     /** The original raw request body as a UTF-8 string. */
     rawBody?: string;

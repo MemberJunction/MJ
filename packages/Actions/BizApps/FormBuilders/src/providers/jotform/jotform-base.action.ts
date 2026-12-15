@@ -8,12 +8,14 @@ import { BaseAction } from '@memberjunction/actions';
  * JotForm API response structures
  */
 /** JotForm wraps every successful payload in a `content` envelope. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JotFormEnvelope<T> {
     responseCode?: number;
     message?: string;
     content: T;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JotFormSubmission {
     id: string;
     form_id: string;
@@ -32,6 +34,7 @@ export interface JotFormSubmission {
     }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JotFormSubmissionsResult {
     responseCode: number;
     message: string;

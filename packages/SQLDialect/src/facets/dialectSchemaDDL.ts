@@ -12,6 +12,7 @@ export type SchemaFieldType =
 /**
  * Options for resolving an abstract schema type to a concrete SQL type.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveTypeOptions {
     /** Abstract type (e.g., 'string', 'integer', 'boolean'). */
     type: SchemaFieldType;
@@ -27,6 +28,7 @@ export interface ResolveTypeOptions {
  * Schema introspection queries for a given database platform.
  * Each dialect provides platform-specific catalog queries.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaIntrospectionSQL {
     /** Query that returns all user tables in a schema */
     listTables: string;
@@ -45,6 +47,7 @@ export interface SchemaIntrospectionSQL {
 /**
  * Options for generating a column definition in DDL.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnDDLOptions {
     /** Column name (unquoted — the dialect will quote it). */
     name: string;
@@ -59,6 +62,7 @@ export interface ColumnDDLOptions {
 /**
  * Options for ALTER TABLE column modification.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AlterColumnOptions {
     /** Column name (unquoted). */
     columnName: string;
@@ -71,6 +75,7 @@ export interface AlterColumnOptions {
 /**
  * Options for generating trigger DDL.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TriggerOptions {
     /** Schema name */
     schema: string;
@@ -93,6 +98,7 @@ export interface TriggerOptions {
 /**
  * Options for generating index DDL.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IndexOptions {
     /** Schema name */
     schema: string;

@@ -379,18 +379,21 @@ export abstract class LinkedInBaseAction extends BaseSocialMediaAction {
  * LinkedIn's collection envelope: results under `elements`, with `paging` metadata.
  * Used by `/organizationalEntityAcls`, `/ugcPosts`, `/organizationalEntity*Statistics`, etc.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInCollectionResponse<T> {
     elements: T[];
     paging?: { start?: number; count?: number; total?: number };
 }
 
 /** A localized string field, e.g. `firstName.localized.en_US`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInLocalizedString {
     localized?: Record<string, string>;
     preferredLocale?: { country?: string; language?: string };
 }
 
 /** The authenticated member's profile from `/me`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInProfile {
     id: string;
     firstName?: LinkedInLocalizedString;
@@ -401,6 +404,7 @@ export interface LinkedInProfile {
 }
 
 /** Response from the OAuth2 token endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInTokenResponse {
     access_token: string;
     refresh_token?: string;
@@ -408,6 +412,7 @@ export interface LinkedInTokenResponse {
 }
 
 /** Response from `POST /assets?action=registerUpload`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInRegisterUploadResponse {
     value: {
         asset: string;
@@ -422,6 +427,7 @@ export interface LinkedInRegisterUploadResponse {
 }
 
 /** An ACL row from `/organizationalEntityAcls`, naming an organization the member administers. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInOrganizationAcl {
     organizationalTarget: string;
     role?: string;
@@ -429,6 +435,7 @@ export interface LinkedInOrganizationAcl {
 }
 
 /** An element of `/organizationalEntityFollowerStatistics`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInFollowerStatistics {
     followerCounts?: {
         organicFollowerCount?: number;
@@ -451,17 +458,20 @@ export interface LinkedInFollowerStatistics {
 }
 
 /** Engagement summaries returned alongside a UGC post. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInPostSummary {
     likesSummary?: { totalLikes?: number };
     commentsSummary?: { totalComments?: number };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInOrganization {
     urn: string;
     name: string;
     id: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInShareData {
     author: string; // URN of the author (person or organization)
     lifecycleState: 'PUBLISHED' | 'DRAFT';
@@ -493,6 +503,7 @@ export interface LinkedInShareData {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInShare {
     id: string;
     author: string;
@@ -526,6 +537,7 @@ export interface LinkedInShare {
     distribution?: any;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInAnalytics {
     totalShareStatistics?: {
         impressionCount: number;
@@ -542,6 +554,7 @@ export interface LinkedInAnalytics {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedInArticle {
     author: string;
     publishedAt: number;

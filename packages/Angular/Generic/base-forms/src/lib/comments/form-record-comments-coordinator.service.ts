@@ -28,6 +28,7 @@ import {
 /**
  * Viewport rectangle used to tether the inline anchored comment popover to a field or section trigger button.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CommentPopoverAnchorRect {
     top: number;
     left: number;

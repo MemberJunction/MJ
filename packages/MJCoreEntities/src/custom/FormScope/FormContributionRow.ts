@@ -16,6 +16,7 @@ import type { MJEntityFormContributionEntity } from '../../generated/entities/__
  */
 
 /** What {@link ApplyContributionSpecToRow} needs beyond the spec. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ContributionRowOptions {
     /** The ID of the entity `spec.relatedEntity` names, or null. */
     relatedEntityID: string | null;

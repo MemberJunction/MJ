@@ -36,6 +36,7 @@ const DECISION_RERANKER_DRIVER = 'DecisionReranker';
 /**
  * Result from reranking operation including metrics.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankServiceResult {
     /**
      * Reranked notes sorted by relevance
@@ -70,6 +71,7 @@ export interface RerankServiceResult {
 /**
  * Options for observability integration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RerankObservabilityOptions {
     /**
      * Agent run ID for tracing

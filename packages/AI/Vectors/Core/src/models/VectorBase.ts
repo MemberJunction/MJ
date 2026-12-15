@@ -58,6 +58,7 @@ export class VectorBase {
         this._runView = value ? RunView.FromMetadataProvider(value) : new RunView();
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetRecordsByEntityID(entityID: string, recordIDs?: CompositeKey[]): Promise<BaseEntity[]> {
         const md = this.Provider;
         const entity = md.Entities.find(e => UUIDsEqual(e.ID, entityID));
@@ -79,6 +80,7 @@ export class VectorBase {
         return rvResult.Results;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PageRecordsByEntityID<T>(params: PageRecordsParams): Promise<T[]> {
         const entity: EntityInfo | undefined = this.Metadata.Entities.find((e) => UUIDsEqual(e.ID, params.EntityID as string));
         if (!entity) {
@@ -119,6 +121,7 @@ export class VectorBase {
      * keyset (seek) pagination — i.e. the entity has a single-column PK on a comparable
      * type. Callers iterating large tables should consult this and pass `AfterKey` when true.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CanUseKeysetPagination(entityID: string | number): boolean {
         const entity = this.Metadata.Entities.find(e => UUIDsEqual(e.ID, entityID as string));
         if (!entity || !entity.FirstPrimaryKey) return false; // first-pk-ok: keyset-eligibility check; an entity without a key column cannot be seek-paginated
@@ -153,6 +156,7 @@ export class VectorBase {
     /**
      * Builds a SQL filter from composite keys. Values are sanitized to prevent SQL injection.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildExtraFilter(compositeKeys: CompositeKey[]): string {
         return compositeKeys.map((keyValue) => {
             return keyValue.KeyValuePairs.map((keys) => {
@@ -180,6 +184,7 @@ export class VectorBase {
      * It is now deterministic — active models first, then highest `PowerRank`, then name — and it
      * says out loud which model it picked and that nobody asked for it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetAIModel(id?: string): MJAIModelEntityExtended {
         const embeddings = AIEngine.Instance.Models.filter(m => this.isEmbeddingsModel(m));
 
@@ -237,6 +242,7 @@ export class VectorBase {
         return (a.Name ?? '').localeCompare(b.Name ?? '');
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetVectorDatabase(id?: string): MJVectorDatabaseEntity {
         if(AIEngine.Instance.VectorDatabases.length > 0){
             if(id){
@@ -253,6 +259,7 @@ export class VectorBase {
         throw new Error("No Vector Database Entity found");
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RunViewForSingleValue<T extends BaseEntity>(entityName: string, extraFilter: string): Promise<T | null> {
         const rvResult = await this._runView.RunView({
             EntityName: entityName,
@@ -273,6 +280,7 @@ export class VectorBase {
      * Saving an Entity in any vector related package needs the CurrentUser property to be set on the entity
      * So this is a simple wrapper to set it before saving
      **/
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SaveEntity(entity: BaseEntity): Promise<boolean> {
         entity.ContextCurrentUser = this.CurrentUser;
         return await entity.Save();

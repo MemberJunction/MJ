@@ -36,6 +36,7 @@ interface GraphQLResponse<T> {
 // Buffer domain types (GraphQL schema)
 // ---------------------------------------------------------------------------
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BufferChannel {
   id: string;
   name: string;
@@ -55,6 +56,7 @@ export interface BufferChannel {
 /**
  * The assets shape Buffer **returns** on a post: one object with a list per kind.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BufferAssets {
   images?: Array<{ url: string; thumbnailUrl?: string }>;
   videos?: Array<{ url: string; thumbnailUrl?: string }>;
@@ -71,6 +73,7 @@ export interface BufferAssets {
  * returning the object form on reads — so input and output genuinely differ and
  * sharing one type here would break one direction or the other.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BufferAssetInput {
   image?: { url: string; thumbnailUrl?: string };
   video?: { url: string; thumbnailUrl?: string };
@@ -78,6 +81,7 @@ export interface BufferAssetInput {
   link?: { url: string; title?: string; description?: string; thumbnailUrl?: string };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BufferPost {
   id: string;
   text: string;

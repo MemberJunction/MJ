@@ -66,12 +66,16 @@ export class AutotagWebsite extends AutotagBase {
     // plus two levels of in-domain links by default (~root + sections + content pages).
     // CrawlOtherSitesInTopLevelDomain stays false to avoid accidentally fanning out
     // across sibling paths of the seed URL unless explicitly opted in.
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CrawlOtherSitesInTopLevelDomain: boolean = false;
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CrawlSitesInLowerLevelDomain: boolean = true;
     protected MaxDepth: number = 2;
     // RootURL / URLPattern are optional — when unset, `getAllLinksFromContentSource`
     // derives RootURL from the seed URL's parent and treats URLPattern as `.*`.
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RootURL: string | undefined;
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected URLPattern: string | undefined;
     protected visitedURLs: Set<string>;
 
@@ -438,6 +442,7 @@ export class AutotagWebsite extends AutotagBase {
      * The crawl a walk runs. A product overrides it to run its own {@link WebsiteCrawl} subclass (its own link
      * reading, scope or politeness) with the options and fetchers this driver resolved.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateCrawl(options: CrawlOptions, fetchers: CrawlFetchers): WebsiteCrawl {
         return new WebsiteCrawl(options, fetchers);
     }
@@ -447,6 +452,7 @@ export class AutotagWebsite extends AutotagBase {
      * its render policy decides, else over HTTP with the SSRF guard and the session applied to its own origins. A
      * product overrides it to read the web its own way (another fetcher, a proxy).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateCrawlFetchers(request: DiscoverRequest, web: WebFetchSettings, tuning: ResolvedPipelineTuning): CrawlFetchers {
         const renderer = web.PageRenderer ? BasePageRenderer.Resolve(web.PageRenderer) : null;
         if (web.PageRenderer && !renderer) {

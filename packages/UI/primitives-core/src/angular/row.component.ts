@@ -192,6 +192,7 @@ export class MJRowComponent implements OnDestroy {
     return readOwnCssVar(this.computedProps().CssVars, name);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnKeyDown(event: KeyboardEvent): void {
     const state = this.computedProps();
     const container = this.findCompositeContainer(state.SafeItemRole);
@@ -247,6 +248,7 @@ export class MJRowComponent implements OnDestroy {
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnKeyUp(event: KeyboardEvent): void {
     const state = this.computedProps();
     const action = ResolveRowKeyUpAction({

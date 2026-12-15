@@ -197,6 +197,7 @@ export class AIPromptExtension extends TemplateExtensionBase {
      * Default implementation simply returns 'OpenAI' - override this in your subclass if you are using a different AI vendor.
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get DefaultAIVendorName(): string {
         return 'OpenAI';
     }

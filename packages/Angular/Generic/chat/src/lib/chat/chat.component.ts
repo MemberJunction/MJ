@@ -176,10 +176,12 @@ export class ChatComponent implements AfterViewInit {
     this.ShowingClearAllDialog = false;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected FocusTextArea() {
     setTimeout(() => this.TheInput?.nativeElement.focus(), 0); // use a timeout to ensure that angular has updated the DOM
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AppendMessage(message: ChatMessage, fireEvent: boolean = true) {
     const messageWrapElement = document.createElement('div');
     messageWrapElement.className = "chat-message-wrap";
@@ -223,6 +225,7 @@ export class ChatComponent implements AfterViewInit {
     this.cd.detectChanges(); // Manually trigger change detection
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ScrollMessagesToBottom(animate: boolean = true): void {
     try {
       if (animate) {

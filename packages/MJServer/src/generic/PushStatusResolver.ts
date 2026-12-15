@@ -29,6 +29,7 @@ export class PushStatusNotification {
  * `ResolverBase.PublishStatusUpdate` ergonomic wrapper) rather than calling `pubSub.publish` on
  * this topic directly, so a new publisher can never forget it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushStatusNotificationPayload {
   message?: string;
   sessionId: string;
@@ -185,6 +186,7 @@ interface PushStatusNotificationArgs {
 }
 
 /** Parameters for {@link publishStatusUpdate} — identity (`ownerUserId`) is required by design. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatusUpdateParams {
   /** Session the target client subscribed on (routes the push to the right browser tab). */
   sessionId: string;
@@ -229,6 +231,7 @@ export function publishStatusUpdate(pubSub: PubSubEngine, params: StatusUpdatePa
 }
 
 /** Minimal shape of the subscription's connection context needed by the filter. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatusUpdatesFilterContext {
   userPayload?: UserPayload;
 }

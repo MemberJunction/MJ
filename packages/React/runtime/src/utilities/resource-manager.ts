@@ -7,6 +7,7 @@
 // Type alias for timer IDs that works in both browser and Node.js
 export type TimerId = number | NodeJS.Timeout;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ManagedResource {
   type: 'timer' | 'interval' | 'animationFrame' | 'eventListener' | 'domElement' | 'observable' | 'reactRoot';
   id: string | TimerId;

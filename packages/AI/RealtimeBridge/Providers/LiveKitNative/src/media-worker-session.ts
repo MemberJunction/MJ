@@ -33,12 +33,14 @@ import type {
 } from './media-worker-types';
 
 /** Minimal port interface allowing both real worker parentPort and test ports. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaWorkerPort {
     postMessage(message: MediaWorkerEvent, transferList?: ReadonlyArray<ArrayBuffer>): void;
     on(event: 'message', listener: (msg: MediaWorkerCommand) => void): unknown;
 }
 
 /** Injectable collaborators (defaults are the real native client and the monotonic clock). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaWorkerSessionDeps {
     /** Builds the native room client for a connect. Default: {@link LiveKitRtcNodeRoomClient}. */
     clientFactory?: (options: MediaWorkerClientOptions) => TelemetryRoomClient;

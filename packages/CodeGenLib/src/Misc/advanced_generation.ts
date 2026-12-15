@@ -560,6 +560,7 @@ export class AdvancedGeneration {
      * The decision runner Smart Field Identification uses in `Shadow` and `Decision` modes. Tests
      * replace it; the default is a new `AIDecisionRunner` per call.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SmartFieldDecisionRunner: ShadowDecisionRunner | undefined = undefined;
 
     /**

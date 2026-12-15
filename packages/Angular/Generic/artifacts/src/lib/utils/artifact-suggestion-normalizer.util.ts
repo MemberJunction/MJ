@@ -15,6 +15,7 @@ export type ArtifactSuggestionStatus = 'Pending' | 'Accepted' | 'Rejected';
 /**
  * Canonical suggestion target anchor aligned with `@memberjunction/ng-artifacts` selection/anchor contracts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactSuggestionAnchor {
   domain?: ArtifactSuggestionDomain;
   blockId?: string;
@@ -75,6 +76,7 @@ export interface ArtifactSuggestionRecord {
 /**
  * Strongly-typed wrapper for parsed `MJArtifactVersionEntity.Configuration` objects carrying `suggestions`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactConfigurationWithSuggestions {
   suggestions?: ArtifactSuggestionRecord[];
   PreviewSnapshot?: object;

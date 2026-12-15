@@ -23,6 +23,7 @@ import { ThinkingStreamExtractor, type ThinkingTagFormat } from "./thinkingStrea
  * Input shape for {@link BaseLLM.BuildNormalizedModelUsage}, centralizing prompt-cache net-new
  * token normalization across all LLM drivers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NormalizedModelUsageParams {
     /** Raw input/prompt token count reported by the provider. */
     rawPromptTokens: number;
@@ -82,6 +83,7 @@ export interface FileCapabilities {
  * cached prefix. The agent layer's fuller metadata type extends this shape; this is the narrow
  * structural contract a driver may rely on without depending on the agents package.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VolatileStateMessageMetadata {
     volatileState?: boolean;
 }
@@ -90,6 +92,7 @@ export interface VolatileStateMessageMetadata {
  * An outgoing message list split around its trailing volatile-state message: `head` is the stable,
  * cacheable history, `tail` is the volatile message and anything after it (an assistant prefill).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrailingVolatileStateSplit {
     head: ChatMessage[];
     tail: ChatMessage[];

@@ -79,12 +79,14 @@ export abstract class BaseWebSearchProvider {
     ): Promise<WebSearchProviderResponse>;
 
     /** Mark this driver operational. Call from {@link CheckAvailability}. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MarkAvailable(): void {
         this._available = true;
         this._unavailableReason = null;
     }
 
     /** Mark this driver unusable, with a reason an administrator can act on. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MarkUnavailable(reason: string): void {
         this._available = false;
         this._unavailableReason = reason;
@@ -101,6 +103,7 @@ export abstract class BaseWebSearchProvider {
      * @param credentialKey - key within the credential record's decrypted values, e.g. `apiKey`
      * @param envVarName - environment variable consulted when no credential value is present
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetSecret(credentialKey: string, envVarName: string): string | undefined {
         const fromCredential = this.config?.CredentialValues?.[credentialKey];
         if (typeof fromCredential === 'string' && fromCredential.trim().length > 0) {
@@ -111,6 +114,7 @@ export abstract class BaseWebSearchProvider {
     }
 
     /** Read a non-secret setting from the record's `ProviderConfig` JSON. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetConfigValue<T>(key: string): T | undefined {
         const value = this.config?.ProviderConfig?.[key];
         return value === undefined ? undefined : (value as T);
@@ -123,6 +127,7 @@ export abstract class BaseWebSearchProvider {
      * Clamped rather than rejected — a caller asking for 50 wants as many as possible, and most
      * vendors reject the whole request when asked for more than they serve.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveMaxResults(requested: number | undefined, fallback = 10): number {
         const asked = Math.floor(requested ?? this.config?.MaxResultsOverride ?? fallback);
         const metadataCap = this.config?.MaxResultsOverride ?? Number.MAX_SAFE_INTEGER;

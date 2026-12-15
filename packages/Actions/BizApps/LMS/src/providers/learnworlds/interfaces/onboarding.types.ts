@@ -32,6 +32,7 @@ export interface OnboardLearnerResult {
 /**
  * Per-enrollment result within OnboardLearner
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OnboardLearnerEnrollmentResult {
   productId: string;
   productType: 'course' | 'bundle';

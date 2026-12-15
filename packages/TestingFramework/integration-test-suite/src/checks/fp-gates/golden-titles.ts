@@ -153,11 +153,13 @@ export class GoldenTitleCopy {
     }
 
     /** The same golden-set case ID: authored labels ("g01"), not UUIDs, so compared exactly. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static SameCaseID(copy: string, installed: string): boolean {
         return copy === installed;
     }
 
     /** The same labels in the same order (the first is the primary, so order matters). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static SameLabels(copy: ReadonlyArray<string>, installed: ReadonlyArray<string> | undefined): boolean {
         return !!installed && copy.length === installed.length && copy.every((v, i) => v === installed[i]);
     }

@@ -20,6 +20,7 @@ import * as d3 from 'd3';
 /**
  * Interface representing a single engine's diagnostic info for display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineDiagnosticInfo {
     className: string;
     isLoaded: boolean;
@@ -33,6 +34,7 @@ export interface EngineDiagnosticInfo {
 /**
  * Interface for engine config items for drill-down detail
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineConfigItemDisplay {
     propertyName: string;
     type: 'entity' | 'dataset';
@@ -60,6 +62,7 @@ export interface EngineConfigItemDisplay {
 /**
  * Engine detail panel state
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineDetailPanelState {
     isOpen: boolean;
     engine: EngineDiagnosticInfo | null;
@@ -70,6 +73,7 @@ export interface EngineDetailPanelState {
 /**
  * Interface for redundant entity loading info
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RedundantLoadInfo {
     entityName: string;
     engines: string[];
@@ -78,6 +82,7 @@ export interface RedundantLoadInfo {
 /**
  * Display-friendly telemetry pattern info
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetryPatternDisplay {
     fingerprint: string;
     category: TelemetryCategory;
@@ -97,6 +102,7 @@ export interface TelemetryPatternDisplay {
 /**
  * Display-friendly telemetry event for timeline
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetryEventDisplay {
     id: string;
     category: TelemetryCategory;
@@ -113,6 +119,7 @@ export interface TelemetryEventDisplay {
 /**
  * Extended insight with expansion state
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetryInsightDisplay extends TelemetryInsight {
     expanded: boolean;
     relatedEvents: TelemetryEventDisplay[];
@@ -121,6 +128,7 @@ export interface TelemetryInsightDisplay extends TelemetryInsight {
 /**
  * Sort configuration for patterns table
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PatternSortConfig {
     column: 'category' | 'operation' | 'entity' | 'count' | 'avgMs' | 'totalMs';
     direction: 'asc' | 'desc';
@@ -129,6 +137,7 @@ export interface PatternSortConfig {
 /**
  * Event detail panel state
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EventDetailPanelState {
     isOpen: boolean;
     event: TelemetryEventDisplay | null;
@@ -138,6 +147,7 @@ export interface EventDetailPanelState {
 /**
  * Summary stats for telemetry
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TelemetrySummary {
     totalEvents: number;
     totalPatterns: number;
@@ -154,6 +164,7 @@ const SYSTEM_DIAGNOSTICS_SETTINGS_KEY = 'SystemDiagnostics.UserPreferences';
 /**
  * Interface for persisted user preferences
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SystemDiagnosticsUserPreferences {
     activeSection: 'engines' | 'redundant' | 'performance' | 'cache';
     perfTab: 'monitor' | 'overview' | 'events' | 'patterns' | 'insights';

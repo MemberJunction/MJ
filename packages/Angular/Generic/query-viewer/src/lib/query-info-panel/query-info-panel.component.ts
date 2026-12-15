@@ -26,6 +26,7 @@ const INFO_PANEL_WIDTH_KEY = 'QueryViewer_InfoPanelWidth';
 /**
  * Event emitted when opening the full query record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenQueryRecordEvent {
     queryId: string;
     queryName: string;

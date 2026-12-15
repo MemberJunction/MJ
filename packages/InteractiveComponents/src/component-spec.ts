@@ -19,6 +19,7 @@ export type ComponentRole = 'form' | 'form-panel' | 'dashboard' | 'widget' | 're
  *
  * This is only used for embedded components - registry components never have changeRequest.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentChangeRequest {
     /**
      * The user's original request that initiated this change
@@ -70,6 +71,7 @@ export interface ComponentChangeRequest {
  * Result of the most recent test harness execution for this component.
  * Only applicable to embedded components (not registry components).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentTestResult {
     /**
      * Overall result of the test
@@ -101,6 +103,7 @@ export interface ComponentTestResult {
  * `sequentialScale` with fewer than two stops, or a `divergingScale` missing
  * either endpoint leaves the theme value in place.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StyleOverrides {
     /**
      * Categorical series colors, replacing `ComponentStyles.chartPalette`.
@@ -400,6 +403,7 @@ export class ComponentSpec {
 /**
  * Defines standard and custom methods a component implements
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentMethodInfo {
     standardMethodsSupported: {
         print?: boolean;
@@ -420,6 +424,7 @@ export interface ComponentMethodInfo {
 /**
  * Defines a single custom component method
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CustomComponentMethod {
     name: string;
     description: string;
@@ -434,6 +439,7 @@ export interface CustomComponentMethod {
  * properties can be used at runtime to store additional information as required
  * for generation/inference needs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ComponentExample = {
     name: string;
     namespace: string;

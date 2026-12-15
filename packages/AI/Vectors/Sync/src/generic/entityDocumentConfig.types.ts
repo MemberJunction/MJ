@@ -12,6 +12,7 @@
 /*  Top-level EntityDocument Configuration                             */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentConfiguration {
     /**
      * Strategy for generating vector record IDs in the vector database:
@@ -50,6 +51,7 @@ export interface EntityDocumentConfiguration {
 /*  Metadata Field Configuration                                       */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentMetadataConfig {
     /**
      * Strategy for selecting which fields go into vector metadata:
@@ -100,6 +102,7 @@ export interface EntityDocumentMetadataConfig {
     includeUpdatedAt?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentFieldConfig {
     /**
      * Whether this field is included in vector metadata.
@@ -150,6 +153,7 @@ export interface EntityDocumentFieldConfig {
 /*  Scheduling Configuration                                           */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentSchedulingConfig {
     /**
      * Whether automated sync is enabled for this entity document.
@@ -186,6 +190,7 @@ export interface EntityDocumentSchedulingConfig {
 /*  Pipeline Tuning Configuration                                      */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentPipelineConfig {
     /**
      * Number of records to fetch from the database per page.
@@ -229,6 +234,7 @@ export interface EntityDocumentPipelineConfig {
 /*  Record Filtering Configuration                                     */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentRecordFilterConfig {
     /**
      * A SQL predicate a record must satisfy to be vectorized, to be checked by a batch
@@ -258,6 +264,7 @@ export interface EntityDocumentRecordFilterConfig {
 /*  Content Chunking Configuration                                     */
 /* ------------------------------------------------------------------ */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDocumentChunkingConfig {
     /**
      * Whether to enable chunking for long-form text content.

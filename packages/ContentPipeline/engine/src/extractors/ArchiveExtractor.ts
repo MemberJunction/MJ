@@ -68,6 +68,7 @@ export class ArchiveExtractor extends BaseContentExtractor {
      * @throws When the bytes are not a readable archive or expand past the limits, so the record
      *   fails rather than reading as an empty archive.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Unpack(request: ExtractRequest): Promise<ArchiveMember[]> {
         const budget = this.budget(request);
         if (budget.CurrentDepth > budget.MaxDepth) {

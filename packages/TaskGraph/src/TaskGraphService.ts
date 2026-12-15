@@ -108,6 +108,7 @@ export function ClampReinvokeDepth(value: unknown): number | undefined {
 }
 
 /** Context a submission carries beyond the graph itself. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphSubmitContext = {
     /** Environment the tasks belong to. */
     EnvironmentID: string;
@@ -181,6 +182,7 @@ export type TaskGraphSubmitContext = {
  * routinely not the one that accepted it — a restart, a peer instance, or simply a graph that
  * outlives a deploy all break that assumption.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphParentMetadata = {
     continuation: 'message' | 'reinvoke' | 'none';
     reinvokeDepth: number;

@@ -16,6 +16,7 @@ export interface RecordResourceConfig {
 }
 
 /** Configuration for conversation-type resource navigation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationResourceConfig {
   type: 'conversation';
   conversationId?: string;
@@ -26,12 +27,14 @@ export interface ConversationResourceConfig {
 }
 
 /** Configuration for agent-request-type resource navigation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRequestResourceConfig {
   type: 'agent-request';
   requestId: string;
 }
 
 /** Configuration written by the User Routine dispatcher for a routine run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserRoutineResourceConfig {
   type: 'UserRoutine';
   routineId: string;
@@ -40,6 +43,7 @@ export interface UserRoutineResourceConfig {
 }
 
 /** Result of parsing a notification URL. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NotificationUrlInfo {
   urlParts: string[];
   queryString: string;

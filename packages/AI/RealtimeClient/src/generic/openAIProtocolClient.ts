@@ -11,6 +11,7 @@ import { CreatePcmMicCapture, IPcmMicCapture } from '../audio/micCapture';
 // fields the drivers read are typed; provider payloads are larger, but there are no `any` leaks.
 
 /** Streaming delta of the assistant's spoken-text transcript (GA or beta event name). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolTranscriptDelta {
     type: 'response.output_audio_transcript.delta' | 'response.audio_transcript.delta';
     delta: string;
@@ -19,6 +20,7 @@ export interface OAIProtocolTranscriptDelta {
 }
 
 /** Final assistant transcript for a turn (GA or beta event name). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolTranscriptDone {
     type: 'response.output_audio_transcript.done' | 'response.audio_transcript.done';
     transcript: string;
@@ -27,6 +29,7 @@ export interface OAIProtocolTranscriptDone {
 }
 
 /** Streaming delta of a text-only assistant response (`output_modalities: ['text']`, GA or beta). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OAIProtocolTextDelta {
     type: 'response.output_text.delta' | 'response.text.delta';
     delta: string;
@@ -35,6 +38,7 @@ export interface OAIProtocolTextDelta {
 }
 
 /** Final text of a text-only assistant response (`output_modalities: ['text']`, GA or beta). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OAIProtocolTextDone {
     type: 'response.output_text.done' | 'response.text.done';
     text: string;
@@ -43,6 +47,7 @@ export interface OAIProtocolTextDone {
 }
 
 /** One base64 PCM16 chunk of the agent's spoken output (websocket transports only). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolAudioDelta {
     type: 'response.audio.delta' | 'response.output_audio.delta';
     delta: string;
@@ -51,6 +56,7 @@ export interface OAIProtocolAudioDelta {
 }
 
 /** Final transcription of the user's spoken input for a turn. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolInputTranscriptionCompleted {
     type: 'conversation.item.input_audio_transcription.completed';
     transcript: string;
@@ -61,6 +67,7 @@ export interface OAIProtocolInputTranscriptionCompleted {
  * The provider committed the user's audio buffer as a conversation item. It arrives in conversation order, before the
  * response the turn starts, while the item's transcription may finish only after that response.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolInputAudioBufferCommitted {
     type: 'input_audio_buffer.committed';
     item_id?: string;
@@ -68,12 +75,14 @@ export interface OAIProtocolInputAudioBufferCommitted {
 }
 
 /** The provider could not transcribe a committed user audio item, so no transcript will come for it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolInputTranscriptionFailed {
     type: 'conversation.item.input_audio_transcription.failed';
     item_id?: string;
 }
 
 /** The model finished assembling a function (tool) call and wants it executed. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolFunctionCallArgumentsDone {
     type: 'response.function_call_arguments.done';
     call_id: string;
@@ -83,22 +92,26 @@ export interface OAIProtocolFunctionCallArgumentsDone {
 }
 
 /** The provider detected the user starting to speak (barge-in). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolSpeechStarted {
     type: 'input_audio_buffer.speech_started';
     item_id?: string;
 }
 
 /** A new response (turn) started — tracked so we never start a second overlapping response. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolResponseCreated {
     type: 'response.created';
 }
 
 /** The endpoint confirmed the session exists (used by deferring transports as the config gate). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolSessionCreated {
     type: 'session.created';
 }
 
 /** The usage payload carried by a `response.done` frame — per-response DELTAS on every provider. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolUsage {
     input_tokens?: number;
     output_tokens?: number;
@@ -117,6 +130,7 @@ export interface OAIProtocolUsage {
  *
  * {@link ResolveResponseDoneUsage} picks whichever slot actually carries token counts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolResponseDone {
     type: 'response.done';
     response?: { usage?: OAIProtocolUsage };
@@ -128,20 +142,24 @@ export interface OAIProtocolResponseDone {
  * WebRTC-only playback events: the provider-managed client audio buffer started/stopped
  * PLAYING. Websocket transports own their playback locally and never receive these.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolOutputAudioBufferStarted {
     type: 'output_audio_buffer.started';
 }
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolOutputAudioBufferStopped {
     type: 'output_audio_buffer.stopped' | 'output_audio_buffer.cleared';
 }
 
 /** Provider-side error frame. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolErrorEvent {
     type: 'error';
     error?: { message?: string; code?: string };
 }
 
 /** Events whose `type` we don't explicitly handle still parse to this shape. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolUnknownEvent {
     type: string;
 }
@@ -179,12 +197,14 @@ const UNIDENTIFIED_UTTERANCE_KEY = '';
 // ── OpenAI-protocol CLIENT event interfaces (frames WE send) ───────────────────
 
 /** Applies the server-built session config (instructions + tools) to the live session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolSessionUpdateEvent {
     type: 'session.update';
     session: JSONObject;
 }
 
 /** A user, assistant, or system `message` conversation item. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolMessageItem {
     type: 'message';
     role: 'user' | 'assistant' | 'system';
@@ -192,6 +212,7 @@ export interface OAIProtocolMessageItem {
 }
 
 /** The output of an executed function (tool) call, correlated by `call_id`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolFunctionCallOutputItem {
     type: 'function_call_output';
     call_id: string;
@@ -199,34 +220,40 @@ export interface OAIProtocolFunctionCallOutputItem {
 }
 
 /** Creates a conversation item (message or tool output). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolConversationItemCreateEvent {
     type: 'conversation.item.create';
     item: OAIProtocolMessageItem | OAIProtocolFunctionCallOutputItem;
 }
 
 /** Asks the model to produce a response, optionally with one-off instructions. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolResponseCreateEvent {
     type: 'response.create';
     response?: { instructions: string };
 }
 
 /** Cancels the model's in-flight response (generation stops; a response.done follows). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolResponseCancelEvent {
     type: 'response.cancel';
 }
 
 /** WebRTC-only: stops + clears the provider-managed output audio buffer immediately. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolOutputAudioBufferClearEvent {
     type: 'output_audio_buffer.clear';
 }
 
 /** Appends one base64 PCM16 mic chunk to the provider's input audio buffer (websocket transports). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAIProtocolInputAudioBufferAppendEvent {
     type: 'input_audio_buffer.append';
     audio: string;
 }
 
 /** Deletes a previously committed conversation item from the active provider context (after compaction). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OAIProtocolConversationItemDeleteEvent {
     type: 'conversation.item.delete';
     item_id: string;
@@ -1395,6 +1422,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
  * handlers plus `send`/`close`. Declaring the seam as an interface (rather than the platform
  * `WebSocket`) lets unit tests inject a fully in-memory fake — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IOpenAIProtocolClientSocket {
     /** Invoked once the socket is open. */
     onopen: (() => void) | null;

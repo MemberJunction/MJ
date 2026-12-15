@@ -11,6 +11,7 @@ type Dialect = DatabaseProviderBase['Dialect'];
  * deliberately conservative: the stale threshold is many heartbeat intervals wide, so a
  * momentarily-slow-but-alive process is never mistaken for a dead one.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRunWatchdogConfig {
     /** How often the owning process stamps a liveness heartbeat for its in-flight runs. */
     heartbeatIntervalMs: number;

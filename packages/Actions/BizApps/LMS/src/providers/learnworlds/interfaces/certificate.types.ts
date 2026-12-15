@@ -23,6 +23,7 @@ export interface GetCertificatesResult {
   Summary: CertificatesSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormattedCertificate {
   id: string;
   userId: string;
@@ -56,6 +57,7 @@ export interface FormattedCertificate {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CertificatesSummary {
   totalCertificates: number;
   activeCertificates: number;

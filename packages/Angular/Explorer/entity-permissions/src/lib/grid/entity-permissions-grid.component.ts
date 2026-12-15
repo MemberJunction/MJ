@@ -374,6 +374,7 @@ export class EntityPermissionsGridComponent extends BaseAngularComponent impleme
     return this.Permissions.filter(p => this.IsPermissionReallyDirty(p)).length;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected IsPermissionReallyDirty(p: MJEntityPermissionEntity): boolean {
     if (!p.Dirty)
       return false;

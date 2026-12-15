@@ -17,6 +17,7 @@ interface PerplexityChatResponse {
 }
 
 /** One result from Perplexity's `/search` endpoint, normalised to this package's naming. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PerplexitySearchResultItem {
     title: string;
     url: string;

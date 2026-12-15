@@ -10,12 +10,14 @@
  */
 
 /** One typed question for the decision model. Write instructions and descriptions as full sentences: the model reads them, never the keys. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentDecisionQuestion =
   | { kind: 'Likelihood'; instructions: string }                                                        // yes/no -> probability of yes
   | { kind: 'Choice'; instructions: string; options: Array<{ value: string; description: string }> }    // pick one (2..255 options)
   | { kind: 'Score'; instructions: string; levels: string[] };                                          // ordered rubric, lowest first (2..10 levels), each level a description
 
 /** A request for a decision, answered by a fast decision model without an LLM turn. The answers arrive on the next turn. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentDecisionRequest {
   /** Names this request. The answers come back under it. */
   id: string;
@@ -28,6 +30,7 @@ export interface AgentDecisionRequest {
 }
 
 /** The answers to one decision request, as injected on the next turn. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentDecisionResult {
   /** The ID of the decision request these answers correspond to. */
   id: string;
@@ -42,6 +45,7 @@ export interface AgentDecisionResult {
 }
 
 /** Summary of an answer to an individual decision question. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentDecisionAnswerSummary {
   /** A Likelihood's probability of yes. */
   probability?: number;
@@ -52,6 +56,7 @@ export interface AgentDecisionAnswerSummary {
 }
 
 /** Ends the run after this step without another LLM turn, when a fast decision model confirms the step's results are good. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentFinishIf {
   /** One to three yes/no questions about what the step's results show; each must be a confident yes. */
   questions: string[];

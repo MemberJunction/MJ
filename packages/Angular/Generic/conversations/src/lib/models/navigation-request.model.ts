@@ -3,6 +3,7 @@
  * Used when a component needs to request navigation to another nav item
  * within the same or different application.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NavigationRequest {
   /**
    * The label/name of the target nav item to navigate to.

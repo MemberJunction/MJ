@@ -9,6 +9,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 /**
  * Locked outbound telephony brief enforced before any Chief of Staff voice session or outbound call.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutboundCallBrief {
     briefVersion: '1.0';
     agentID: string;

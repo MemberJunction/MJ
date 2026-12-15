@@ -157,6 +157,7 @@ export class RecordProcessPromptTemplateCheck {
   }
 
   /** The pipeline's prompt row, read through the record's provider; a message naming the prompt when it cannot be read. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadPrompt(record: MJRecordProcessEntity, promptID: string): Promise<CheckedPromptRow | string> {
     const result = await record.RunViewProviderToUse.RunView<CheckedPromptRow>({
       EntityName: 'MJ: AI Prompts',
@@ -174,6 +175,7 @@ export class RecordProcessPromptTemplateCheck {
    * undefined when the template has no content, the read's error when its content cannot be read (the save is refused
    * with it rather than thrown out of validation).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async ReadTemplateText(record: MJRecordProcessEntity, templateID: string): Promise<string | undefined | Error> {
     const provider = RecordProcessPromptTemplateCheck.ProviderOf(record);
     if (!provider) {
@@ -188,6 +190,7 @@ export class RecordProcessPromptTemplateCheck {
   }
 
   /** The record's provider as a metadata provider (`BaseEntity.ProviderToUse` is typed as its entity-data side). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ProviderOf(record: MJRecordProcessEntity): IMetadataProvider | undefined {
     const provider = record.ProviderToUse;
     return isMetadataProvider(provider) ? provider : undefined;

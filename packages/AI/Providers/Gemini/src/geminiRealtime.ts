@@ -163,6 +163,7 @@ const GEMINI_CLIENT_TOKEN_EXPIRY_MS = 30 * 60 * 1000;
  * in-memory fake that drives the registered callbacks with Gemini-shaped messages and captures
  * outbound calls — no websocket, no network.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GeminiLiveSession {
     /**
      * Streams realtime user input to the model — media frames (audio now) AND mid-session

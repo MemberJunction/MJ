@@ -23,6 +23,7 @@
  * sets for an audio packet (verbatim from `ringcentral-softphone/src/call-session/streamer.ts`). Carried
  * as a structural type because `werift-rtp` is not statically imported.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtpHeaderInit {
     version: number;
     padding: boolean;
@@ -49,6 +50,7 @@ export interface RtpHeaderInit {
 export type RtpHeaderInstance = RtpHeaderInit;
 
 /** A constructed `werift-rtp` `RtpPacket`. We read only `payload`/`header` and pass it to `sendPacket`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RtpPacketInstance {
     payload: Buffer;
     header: RtpHeaderInstance;
@@ -63,6 +65,7 @@ export interface RtpConstructors {
 }
 
 /** The `Codec` object on a live `Softphone` (`softphone.codec`) — the fields the RTP loop reads. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SoftphoneCodec {
     /** RTP payload type id (OPUS/16000 → 109). */
     id: number;
@@ -79,6 +82,7 @@ export interface SoftphoneCodec {
  * subset {@link import('./ringcentral-softphone-call-sdk').RingCentralSoftphoneCallSdk} and
  * {@link import('./realtime-rtp-sender').RealtimeRtpSender} drive. All members are public on the real class.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SoftphoneCallSession {
     /** The SIP `Call-ID` for this call (per-call identifier). Present once the session is established. */
     readonly callId?: string;
@@ -112,6 +116,7 @@ export interface SoftphoneCallSession {
 }
 
 /** The raw inbound INVITE message the softphone emits on `'invite'` (subset: SIP headers). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SoftphoneInviteMessage {
     /** SIP headers — at least `From` / `To` / `Call-ID` (header keys are case-insensitive in SIP). */
     headers: Record<string, string>;
@@ -121,6 +126,7 @@ export interface SoftphoneInviteMessage {
  * The `Softphone` default export — the subset the handle drives. Construction options are passed to the
  * real constructor; we only call `register` / `call` / `answer` / `decline` / `on` and read `codec`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SoftphoneClient {
     /** The negotiated codec (set from the constructor `codec` option; default OPUS/16000). */
     readonly codec: SoftphoneCodec;
@@ -143,6 +149,7 @@ export interface SoftphoneClient {
  * system / provider `Configuration`) from a RingCentral "Other Phone" (BYO-device) registration — never
  * inlined at a call site. Maps 1:1 to the real `Softphone` constructor options.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RingCentralSoftphoneConfig {
     /** SIP domain (e.g. `sip.ringcentral.com`). */
     domain: string;

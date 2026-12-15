@@ -3,6 +3,7 @@ import { PropertyConstraint } from './component-constraints';
 /**
  * Definition of a single property of a component.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentProperty {
     /**
      * The name of the property
@@ -43,6 +44,7 @@ export interface ComponentProperty {
 /**
  * Definition of a single event of a component.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentEvent {
     /**
      * The name of the event
@@ -62,6 +64,7 @@ export interface ComponentEvent {
     pairedEvent?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentEventParameter {
     /**
      * The name of the parameter

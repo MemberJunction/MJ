@@ -85,6 +85,7 @@ export function computeVonageSignature(signatureSecret: string, params: Record<s
 }
 
 /** The decoded, verified claims of a Vonage webhook JWT (the subset we read). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageJwtClaims {
     /** The application id the JWT was issued for. */
     application_id?: string;
@@ -163,6 +164,7 @@ export function buildInboundAnswerNcco(mediaWssUrl: string, contentType?: string
 }
 
 /** The resolved identity of an inbound Vonage call, mapped from the answer/event-webhook params. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedInboundCall {
     /** The inbound call UUID (Vonage `uuid` / `conversation_uuid`). */
     callId: string;

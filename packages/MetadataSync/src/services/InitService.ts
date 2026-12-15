@@ -1,6 +1,7 @@
 import fs from 'fs-extra';
 import path from 'path';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InitOptions {
   overwrite?: boolean;
   setupEntity?: 'ai-prompts' | 'other' | 'no';
@@ -8,6 +9,7 @@ export interface InitOptions {
   dirName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InitCallbacks {
   onProgress?: (message: string) => void;
   onSuccess?: (message: string) => void;

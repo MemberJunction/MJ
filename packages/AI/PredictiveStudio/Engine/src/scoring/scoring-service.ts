@@ -231,6 +231,7 @@ export class ScoringService {
    * Refuses a caller who does not hold the binding's view authorization (`binding-not-authorized`, D4-60), through
    * `vwUserHeldAuthorizations`, before any Feature Value is read.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckCallerHoldsBinding(binding: MJMLModelScoringBindingEntity): Promise<ScoringRefusal | null> {
     return (await ScoringBindings.CallerHoldsBinding(binding, this.ctx)) ? null : { kind: 'binding-not-authorized', bindingId: binding.ID };
   }
@@ -241,6 +242,7 @@ export class ScoringService {
    * replaces its rows in place). A check of the provider's entity permissions, no read, so the run fails closed before
    * its first batch instead of failing in it. An entity the provider does not describe refuses too.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckCallerWritesFeatureValues(): ScoringRefusal | null {
     const permissions = this.ctx.Provider.EntityByName('MJ: Feature Values')?.GetUserPermisions(this.ctx.ContextUser);
     if (permissions && permissions.CanCreate && permissions.CanUpdate) return null;
@@ -252,6 +254,7 @@ export class ScoringService {
    * checked first when the registry job has not reached it yet ({@link MigrateServingArtifact}) — else
    * `no-published-model` (also when the serving model's row is gone after a failed check).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolvePublishedModel(binding: MJMLModelScoringBindingEntity): Promise<ResolvedModel | ScoringRefusal> {
     const pipeline = EscapeSQLString(binding.MLTrainingPipelineID);
     const published = await this.readModels(`PipelineID='${pipeline}' AND Status='Published'`);
@@ -270,6 +273,7 @@ export class ScoringService {
    * is read again and returned: the artifact check that follows refuses it `artifact-unverified`, and the job retries it.
    * Null when that row is gone: nothing is served from the object the failed check may have changed.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async MigrateServingArtifact(model: MJMLModelEntity): Promise<MJMLModelEntity | null> {
     if (model.ArtifactStatus !== 'unverified') return model;
     try {
@@ -287,6 +291,7 @@ export class ScoringService {
    * `MonitoredSuccessorID` on the monitoring path, when the successor's latest applied `publish` record replaced it;
    * otherwise as the Published model (check 1 refuses any other status).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PredictAdmission(model: MJMLModelEntity): Promise<ScoringAdmission> {
     if (model.Status === 'Unevaluated' && model.ServingWhileUnevaluated) return 'serving-while-unevaluated';
     const successor = this.ctx.Path === 'monitoring' ? this.ctx.MonitoredSuccessorID : null;
@@ -301,12 +306,14 @@ export class ScoringService {
    * `feature-version-mismatch` before any record is read. Monitoring's predecessor model is exempt (D5-B3-2): it is
    * scored only to compare it with its successor, on the rows the successor reads, and writes nothing.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckFeaturePins(resolved: ResolvedModel): Promise<ScoringRefusal | null> {
     if (resolved.Admission === 'predecessor') return null;
     return FeaturePinCheck.ForModel(resolved.Model, this.ctx.Provider, this.ctx.ContextUser);
   }
 
   /** The run row, `running`, before any record is read. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async OpenRun(model: MJMLModelEntity, binding: MJMLModelScoringBindingEntity | null, scope: ScoringScope, asOf: Date, dryRun: boolean): Promise<MJMLScoringRunEntity> {
     return ScoringRunRecorder.Open(model, binding, scope, asOf, dryRun, this.ctx);
   }
@@ -319,6 +326,7 @@ export class ScoringService {
    *
    * @throws ModelNeedsTrainingError when the model has no artifact file (it was never trained)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RunChecksBeforeAssembly(resolved: ResolvedModel, bindingEntity: string | null, scope: ScoringScope, asOf: Date): Promise<ReadyModel | ScoringRefusal> {
     const model = resolved.Model;
     const pins = await this.CheckFeaturePins(resolved);
@@ -346,6 +354,7 @@ export class ScoringService {
    * decision date), every other model with the normalised as-of date (D4-66); on the monitoring path every unit model
    * with its unit rule (D4-67).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async Assemble(ready: ReadyModel, recordIds: readonly string[], keyField: string, asOf: Date, entityName: string): Promise<ScoringAssembled | ScoringRefusal> {
     const unit = ready.Prepared.Loaded.unit;
     const unitRule = unit !== null && (unit.Spec.rows.kind === 'grain-x-periods' || this.ctx.Path === 'monitoring');
@@ -359,6 +368,7 @@ export class ScoringService {
   }
 
   /** Checks 4–6 (the complete read is checked by {@link ReadScope} and the assembly): the feature schema, then no empty column. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RunChecksAfterAssembly(model: MJMLModelEntity, assembled: ScoringAssembled): ScoringRefusal | null {
     return ScoringChecks.FeatureSchema(model, assembled) || ScoringChecks.NoEmptyColumn(assembled);
   }
@@ -367,6 +377,7 @@ export class ScoringService {
    * The scope's record IDs and the scope entity's key field (check 4's complete read: a view or filter read that
    * returns fewer rows than it matched is `assembly-refused` with `truncated-read`).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReadScope(scope: ScoringScope): Promise<{ readonly RecordIDs: readonly string[]; readonly KeyField: string } | ScoringRefusal> {
     const entity = this.entityOf(scope.entity);
     const keyField = entity.FirstPrimaryKey.Name; // first-pk-ok: Feature Value RecordIDs are the bare single-column key
@@ -381,6 +392,7 @@ export class ScoringService {
   }
 
   /** One sidecar round trip for a batch's matrix rows; any record without a prediction fails the batch. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async PredictBatch(ready: ReadyModel, run: MJMLScoringRunEntity, rows: ScoringAssembled['Matrix']['rows'], recordIds: readonly string[], columns: readonly string[], asOf: Date): Promise<ScoredRow[]> {
     const loaded = ready.Prepared.Loaded;
     const response: PredictResponse = await this.seams.Sidecar.predict({
@@ -404,6 +416,7 @@ export class ScoringService {
    * follow. A dry run writes nothing, takes no lock, checks the status before its preview, and keeps the preview.
    * Returns the champion rows written.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WriteBatch(binding: MJMLModelScoringBindingEntity, run: MJMLScoringRunEntity, rows: readonly ScoredRow[], challenger: { readonly Run: MJMLScoringRunEntity; readonly Rows: readonly ScoredRow[] } | null, asOf: Date, dryRun: boolean): Promise<number> {
     if (dryRun) {
       await this.assertNotWithdrawn(binding.ID);
@@ -421,6 +434,7 @@ export class ScoringService {
   }
 
   /** Saves the planned column writes, each through the target entity (Record Changes keeps the history). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CopyToColumn(binding: MJMLModelScoringBindingEntity, copies: readonly PlannedCopy[]): Promise<void> {
     const column = binding.TargetColumn || '';
     for (const copy of copies) {
@@ -430,6 +444,7 @@ export class ScoringService {
   }
 
   /** Closes the run (and the challenger's) with the result. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CloseRun(run: MJMLScoringRunEntity, result: ScoringResult): Promise<ScoringResult> {
     await ScoringRunRecorder.Close(run, result);
     return result;

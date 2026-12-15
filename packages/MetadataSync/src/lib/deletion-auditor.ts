@@ -12,6 +12,7 @@ import { METADATA_KEYWORDS } from '../constants/metadata-keywords';
 /**
  * Complete audit result for deletion operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DeletionAudit {
     // Records explicitly marked for deletion (delete: true in metadata)
     explicitDeletes: Map<string, FlattenedRecord>;

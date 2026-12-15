@@ -18,6 +18,7 @@ import type { LoopBodyActionStep } from './foreach-operation';
  * Loop agents receive this from LLM responses.
  * @since 2.112.0
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhileOperation {
     /** Boolean expression evaluated before each iteration (reads `payload.*` and `scratchpad.*`) */
     condition: string;

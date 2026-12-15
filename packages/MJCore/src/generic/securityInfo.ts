@@ -1068,6 +1068,7 @@ export interface RowFilterParameterBinder {
 /**
  * Options for {@link RowLevelSecurityFilterInfo.MarkupFilterText}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MarkupFilterOptions {
     /**
      * How an unresolved token is handled after markup:

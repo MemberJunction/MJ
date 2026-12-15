@@ -2,6 +2,7 @@ import { CompareCodePoints } from './canonical.js';
 import type { RubricNodeSnapshot, RubricVersionSnapshot } from './types.js';
 
 /** One version, its criteria, anchors, bands, and scales, as rows the database returned. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SnapshotRows {
     version: unknown;
     rubricId: string;

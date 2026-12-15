@@ -16,6 +16,7 @@ import { FEATURE_VALUE_LOCK_QUERIES, FeatureValueLocks, type FeatureValueLockRow
 import { FeatureValueWriteAuthorisations } from './feature-value-write-authorisations.js';
 
 /** Compute cache key params. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComputeCacheKeyParams {
     keyFields?: string[];
     recordData: Record<string, unknown>;
@@ -23,6 +24,7 @@ export interface ComputeCacheKeyParams {
 }
 
 /** Result of computing a cache key. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheKeyResult {
     keyHash: string;
     keyJSON: string;
@@ -30,6 +32,7 @@ export interface CacheKeyResult {
 }
 
 /** The cache scope and pin a cache call reads or writes. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeatureValueCacheScope {
     recordProcessID?: string | null;
     scope?: 'pipeline' | 'prompt';
@@ -44,6 +47,7 @@ export interface FeatureValueCacheScope {
 }
 
 /** Cache lookup parameters. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheLookupParams extends FeatureValueCacheScope {
     keyHash: string;
     /** Whether a hit increments the entry's HitCount and LastHitAt (default true; false on a dry run). */
@@ -51,6 +55,7 @@ export interface CacheLookupParams extends FeatureValueCacheScope {
 }
 
 /** Batch cache lookup parameters. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BatchCacheLookupParams extends FeatureValueCacheScope {
     keyHashes: string[];
     /** Whether a hit increments the entry's HitCount and LastHitAt (default true; false on a dry run). */
@@ -58,6 +63,7 @@ export interface BatchCacheLookupParams extends FeatureValueCacheScope {
 }
 
 /** Parameters for storing a newly computed value into the cache. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheStoreParams extends FeatureValueCacheScope {
     keyHash: string;
     keyDisplay: string;
@@ -69,6 +75,7 @@ export interface CacheStoreParams extends FeatureValueCacheScope {
 }
 
 /** Feature output item for MJ: Feature Values. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeatureValueOutputItem {
     featureName: string;
     /** `unknown`: a Feature Value of any output type (string, number, boolean, date or JSON), typed by its constraint at write time. */
@@ -80,6 +87,7 @@ export interface FeatureValueOutputItem {
 }
 
 /** Parameters for upserting a record's Feature Values, one row per Feature Value key; every key part is required. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordFeatureValuesParams {
     /** The pipeline's Record Process; null only for a Human row on a binding scored with no Record Process. */
     recordProcessID: string | null;
@@ -465,6 +473,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The row on a store's key, expired or not; null when there is none. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async FindByKey(params: CacheStoreParams, provider: IMetadataProvider): Promise<MJFeatureValueCacheEntity | null> {
         const res = await RunView.FromMetadataProvider(provider).RunView<MJFeatureValueCacheEntity>({
             EntityName: 'MJ: Feature Value Caches',
@@ -503,6 +512,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * {@link RecordFeatureValues} with the person a Human value is recorded for ({@link RecordHumanValue}).
      * @param sourceUserID - the user who entered a Human value; null on a Pipeline write or when unknown
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteValues(params: RecordFeatureValuesParams, sourceUserID: string | null): Promise<RecordFeatureValuesOutcome> {
         FeatureValueCacheService.AssertKeyedWriteScope(params);
         const keyed = await this.KeyOutputs(params);
@@ -518,12 +528,14 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * transaction on `provider`, as a savepoint of it), so the locks, the close and the insert commit or roll back together.
      * @throws FeatureValueTransactionUnsupportedError when the provider cannot open a transaction (nothing runs, F-029)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async InWriteUnit<T>(provider: IMetadataProvider, work: (unit: IMetadataProvider) => Promise<T>): Promise<T> {
         return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
             RunInEntityTransaction(FeatureValueLocks.RequireTransactional(unit, 'a Feature Value write'), () => work(unit)));
     }
 
     /** Each output with its Feature Value key hash. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async KeyOutputs(params: RecordFeatureValuesParams): Promise<Array<{ out: FeatureValueOutputItem; keyHash: string }>> {
         return Promise.all(params.outputs.map(async (out) => ({
             out,
@@ -541,6 +553,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * The write under the open-row locks, on the unit's provider: lock, read the open rows and the latest Pipeline
      * values, then write each output in turn (sequentially: the unit's transaction belongs to one async scope).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteLocked(params: RecordFeatureValuesParams, keyed: Array<{ out: FeatureValueOutputItem; keyHash: string }>, stamp: FeatureValueWriteStamp): Promise<RecordFeatureValuesOutcome> {
         const provider = params.provider;
         const names = keyed.map((k) => k.out.featureName);
@@ -559,6 +572,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The record a write's rows belong to, as a lock or a read names it. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordRefOf(params: RecordFeatureValuesParams): Omit<FeatureValueRecordRef, 'FeatureName'> {
         return {
             RecordProcessID: params.recordProcessID, MLModelScoringBindingID: params.recordProcessID === null ? params.mlModelScoringBindingID || undefined : undefined,
@@ -567,6 +581,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The identity columns of an output's row in this write. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IdentityColumnsOf(params: RecordFeatureValuesParams, featureName: string): Pick<MJFeatureValueEntity,
         'RecordProcessID' | 'MLModelScoringBindingID' | 'EntityID' | 'RecordID' | 'FeatureName' | 'PipelineVersion' | 'Source'> {
         return {
@@ -582,6 +597,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * `source`, by identity, as entity objects read on the same provider.
      * @throws FeatureValueLockTimeoutError when a lock is not acquired before the deadline; Error when the rows cannot be read
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LockOpenRows(ref: Omit<FeatureValueRecordRef, 'FeatureName'>, source: FeatureValueSource, featureNames: string[]): Promise<Map<string, MJFeatureValueEntity>> {
         const base = { EntityID: ref.EntityID, RecordID: ref.RecordID, FeatureNames: [...new Set(featureNames)] };
         let locked: readonly FeatureValueLockRow[] = [];
@@ -600,6 +616,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * caller's provider, inside its transaction.
      * @throws Error when the read fails
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadOpenRowsByID(ref: Omit<FeatureValueRecordRef, 'FeatureName'>, ids: string[]): Promise<Map<string, MJFeatureValueEntity>> {
         const byIdentity = new Map<string, MJFeatureValueEntity>();
         if (ids.length === 0) {
@@ -650,6 +667,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * Refuses a model batch that names a record twice: two rows on one key would fail `UQ_FeatureValue_ModelRow`.
      * @throws FeatureValueKeyError naming the repeated record.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AssertDistinctRecords(rows: readonly ModelValueRow[]): void {
         const seen = new Set<string>();
         for (const row of rows) {
@@ -666,6 +684,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * one query, read fresh.
      * @throws Error when the read fails.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadModelRows(params: RecordModelValuesParams): Promise<Map<string, MJFeatureValueEntity>> {
         const records = params.Rows.map((r) => `'${EscapeSQLString(r.RecordID)}'`).join(', ');
         const res = await RunView.FromMetadataProvider(params.Provider).RunView<MJFeatureValueEntity>({
@@ -693,6 +712,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * @returns 'Replaced' when a row on the key was replaced, 'Inserted' when a new row was saved.
      * @throws FeatureValueSaveError when the save fails (an insert's, when no row holds the key on the second read).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteModelRow(params: RecordModelValuesParams, row: ModelValueRow, stored: MJFeatureValueEntity | undefined): Promise<keyof RecordModelValuesOutcome> {
         if (stored) {
             await this.SaveModelRow(params, row, stored);
@@ -717,12 +737,14 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The unique index on a Model row's key (binding, entity, record, as-of instant, role): a second insert fails on it. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static readonly ModelRowIndexName = 'UQ_FeatureValue_ModelRow';
 
     /**
      * Replaces a stored Model row's value and lineage in place.
      * @throws FeatureValueSaveError when the save fails.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SaveModelRow(params: RecordModelValuesParams, row: ModelValueRow, stored: MJFeatureValueEntity): Promise<void> {
         this.AssignModelValueColumns(stored, params, row);
         const failure = await this.SaveFailure(stored);
@@ -732,6 +754,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Sets a new Model row's key columns (binding, entity, record, feature, as-of instant, role) and clears the pin. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssignModelKeyColumns(fv: MJFeatureValueEntity, params: RecordModelValuesParams, row: ModelValueRow): void {
         fv.Source = 'Model';
         fv.RecordProcessID = null;
@@ -752,6 +775,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Sets a Model row's value, confidence, lineage (model, run, in-training), run link and ComputedAt. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssignModelValueColumns(fv: MJFeatureValueEntity, params: RecordModelValuesParams, row: ModelValueRow): void {
         fv.ValueText = row.Value.ValueText;
         fv.ValueNumeric = row.Value.ValueNumeric;
@@ -781,6 +805,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * `historyOnly` output is written already closed ({@link WriteHistoryOnly}).
      * @throws FeatureValueSaveError when a row cannot be saved (the caller's transaction then rolls the close back)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteOne(
         params: RecordFeatureValuesParams,
         provider: IMetadataProvider,
@@ -811,6 +836,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * The start of a new value: `wanted`, or the open row's own start when that is later (a value is never dated before
      * the row it replaces, so a closed range never ends before it begins).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static StartAfter(open: MJFeatureValueEntity | undefined, wanted: Date): Date {
         const openStart = open?.EffectiveAsOf ? new Date(open.EffectiveAsOf) : null;
         return openStart && openStart.getTime() > wanted.getTime() ? openStart : wanted;
@@ -820,6 +846,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * An unchanged open row that is not the feature's latest Pipeline value (another version wrote since, and this
      * version is Active again) gets this run's `ComputedAt` and run links, so it is the latest again. It touches no range column.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RefreshIfSuperseded(params: RecordFeatureValuesParams, out: FeatureValueOutputItem, typed: TypedFeatureValue,
         open: MJFeatureValueEntity, latestID: string | null, stamp: FeatureValueWriteStamp): Promise<void> {
         if (params.source !== 'Pipeline' || !latestID || UUIDsEqual(latestID, open.ID)) {
@@ -830,6 +857,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Closes an open row at `end`. @throws FeatureValueSaveError when the save fails */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CloseRow(row: MJFeatureValueEntity, end: Date, featureName: string, recordID: string): Promise<void> {
         row.EffectiveTo = end;
         await this.SaveOrThrow(row, featureName, recordID);
@@ -840,6 +868,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * lock did not serialise) reads the identity's open row again: the same typed value is Unchanged.
      * @throws FeatureValueSaveError when the insert fails otherwise
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async InsertOpen(params: RecordFeatureValuesParams, provider: IMetadataProvider, out: FeatureValueOutputItem, keyHash: string,
         typed: TypedFeatureValue, stamp: FeatureValueWriteStamp): Promise<FeatureValueWriteResult> {
         const fv = await this.NewRow(params, provider, out, keyHash, typed, stamp);
@@ -860,6 +889,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * typed value is Unchanged.
      * @throws FeatureValueSaveError when the insert fails
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WriteHistoryOnly(params: RecordFeatureValuesParams, provider: IMetadataProvider, out: FeatureValueOutputItem, keyHash: string,
         typed: TypedFeatureValue, stamp: FeatureValueWriteStamp): Promise<FeatureValueWriteResult> {
         const history = await this.LoadHistoryOnKey(params, provider, keyHash);
@@ -876,6 +906,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** A new, unsaved row of the output with its key, value and range columns. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async NewRow(params: RecordFeatureValuesParams, provider: IMetadataProvider, out: FeatureValueOutputItem, keyHash: string,
         typed: TypedFeatureValue, stamp: FeatureValueWriteStamp): Promise<MJFeatureValueEntity> {
         const fv = await provider.GetEntityObject<MJFeatureValueEntity>('MJ: Feature Values', params.contextUser);
@@ -890,9 +921,11 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The unique indexes on an open row (its identity, its key): a second open row of either fails on them. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static readonly OpenRowIndexNames: readonly string[] = ['UQ_FeatureValue_OpenPipeline', 'UQ_FeatureValue_OpenHuman', 'UQ_FeatureValue_ValueKey'];
 
     /** Saves a row through the write path's authorisation; null when it saved, else the provider's message (a rejected save included). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SaveFailure(fv: MJFeatureValueEntity): Promise<string | null> {
         try {
             return (await FeatureValueWriteAuthorisations.Save(fv)) ? null : fv.LatestResult?.CompleteMessage || 'unknown error';
@@ -902,6 +935,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Saves a row through the write path's authorisation. @throws FeatureValueSaveError when the save fails */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SaveOrThrow(fv: MJFeatureValueEntity, featureName: string, recordID: string): Promise<void> {
         const failure = await this.SaveFailure(fv);
         if (failure !== null) {
@@ -913,6 +947,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * Whether the identity's open row, read again (fresh, in the caller's transaction), already holds this typed value:
      * a writer the lock did not serialise stored it first, so the write is satisfied.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ConcurrentInsertHolds(params: RecordFeatureValuesParams, provider: IMetadataProvider, featureName: string, typed: TypedFeatureValue): Promise<boolean> {
         const version = params.source === 'Human' ? '' : params.pipelineVersion === null ? ' AND PipelineVersion IS NULL' : ` AND PipelineVersion = ${params.pipelineVersion}`;
         const res = await RunView.FromMetadataProvider(provider).RunView<MJFeatureValueEntity>({
@@ -930,6 +965,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Sets a new row's key columns (scope, record, feature, pin, input, source, champion role) and its key hash. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssignKeyColumns(fv: MJFeatureValueEntity, params: RecordFeatureValuesParams, out: FeatureValueOutputItem, keyHash: string): void {
         fv.RecordProcessID = params.recordProcessID;
         fv.MLModelScoringBindingID = params.recordProcessID === null ? params.mlModelScoringBindingID || null : null;
@@ -949,6 +985,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Sets a row's value, reasoning, confidence, run links and ComputedAt. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AssignValueColumns(fv: MJFeatureValueEntity, params: RecordFeatureValuesParams, out: FeatureValueOutputItem, typed: TypedFeatureValue, stamp: FeatureValueWriteStamp): void {
         fv.ValueText = typed.ValueText;
         fv.ValueNumeric = typed.ValueNumeric;
@@ -969,6 +1006,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * with the key of the row holding it. One batched round trip, one view per feature; empty for a binding-scoped
      * write (no Record Process, so no Pipeline row).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadLatestPipelineValues(params: RecordFeatureValuesParams, provider: IMetadataProvider): Promise<Map<string, LatestPipelineValue>> {
         const latest = new Map<string, LatestPipelineValue>();
         if (params.recordProcessID === null) {
@@ -1028,6 +1066,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * reads them to leave an identical history row alone.
      * @throws Error when the read fails.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadHistoryOnKey(params: RecordFeatureValuesParams, provider: IMetadataProvider, keyHash: string): Promise<MJFeatureValueEntity[]> {
         const res = await RunView.FromMetadataProvider(provider).RunView<MJFeatureValueEntity>({
             EntityName: 'MJ: Feature Values',
@@ -1105,6 +1144,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * when the entity is not in metadata or has no `__mj_UpdatedAt`.
      * @throws Error when the record itself cannot be read
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ReadRecordStamp(ref: FeatureValueRecordRef): Promise<FeatureValueRecordStamp> {
         const entity = ref.Provider.EntityByID(ref.EntityID);
         if (!entity || !entity.Fields.some((f) => f.Name === '__mj_UpdatedAt')) {
@@ -1153,6 +1193,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * The entity, order, columns and freshness every latest-value read shares. "Latest" is the newest `ComputedAt`, ties
      * broken by creation time, then ID, so every read picks the same row.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static LatestValueViewShape(): Pick<RunViewParams, 'EntityName' | 'OrderBy' | 'Fields' | 'BypassCache'> {
         return {
             EntityName: 'MJ: Feature Values',
@@ -1163,11 +1204,13 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The SQL filter fragment selecting one source's Feature Values. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static SourceFilter(source: FeatureValueSource): string {
         return ` AND Source = '${EscapeSQLString(source)}'`;
     }
 
     /** The SQL filter selecting one record's Feature Values of one feature in one scope (pipeline, or binding). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static RecordFeatureFilter(p: FeatureValueRecordRef): string {
         return `${FeatureValueCacheService.RecordScopeFilter(p.RecordProcessID, p.MLModelScoringBindingID)} AND EntityID = '${EscapeSQLString(p.EntityID)}'`
             + ` AND RecordID = '${EscapeSQLString(p.RecordID)}' AND FeatureName = '${EscapeSQLString(p.FeatureName)}'`;
@@ -1178,6 +1221,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * Process — `RecordProcessID IS NULL AND MLModelScoringBindingID = '<id>'` (never `RecordProcessID = 'null'`).
      * @throws FeatureValueKeyError when neither or both of the two IDs is set.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static RecordScopeFilter(recordProcessID: string | null, bindingID: string | null | undefined): string {
         if (recordProcessID !== null) {
             if (bindingID) {
@@ -1196,6 +1240,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
      * {@link RecordModelValues}), a Pipeline row with no Record Process, or a scope {@link RecordScopeFilter} refuses.
      * @throws FeatureValueKeyError naming the offending field.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AssertKeyedWriteScope(params: RecordFeatureValuesParams): void {
         if (params.source === 'Model') {
             throw new FeatureValueKeyError('Source', "Model rows are written by RecordModelValues, keyed by binding, record, as-of instant and role");
@@ -1247,6 +1292,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     private static readonly isoDatePrefix = /^\d{4}-\d{2}-\d{2}/;
 
     /** The typed value a string answer coerces to under its constraint type; undefined when no coercion applies. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CoerceByConstraint(val: FeatureValueOutputItem['value'], constraintType?: ValueConstraint['Type']): TypedFeatureValue | undefined {
         if (typeof val !== 'string' || !constraintType) {
             return undefined;
@@ -1271,6 +1317,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** The typed value columns an output is stored with. Unchanged and concurrent-insert checks compare against this. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static StoredValueOf(out: FeatureValueOutputItem): TypedFeatureValue {
         return FeatureValueCacheService.ToTypedValue(out.value, out.constraintType);
     }
@@ -1287,11 +1334,13 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Whether a row holds exactly this typed value ({@link FeatureValueEffectiveDating.SameTypedValue}). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static SameTypedValue(row: TypedFeatureValue, v: TypedFeatureValue): boolean {
         return FeatureValueEffectiveDating.SameTypedValue(row, v);
     }
 
     /** The SQL filter selecting a cache scope and pin; `KeyHash` conditions are appended by the caller. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static CacheScopeFilter(p: FeatureValueCacheScope): string {
         const scope = p.scope === 'prompt' || !p.recordProcessID
             ? 'RecordProcessID IS NULL'
@@ -1302,6 +1351,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** Reads a field by name, matching the name case-insensitively when there is no exact match. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ReadFieldCaseInsensitive(data: Record<string, unknown>, field: string): unknown {
         if (field in data) {
             return data[field];
@@ -1312,11 +1362,13 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
     }
 
     /** A key input as hashed: text normalised by {@link FeatureValueKey.NormalizeValue}, anything else as it is. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static NormalizeKeyInput(value: unknown): unknown {
         return typeof value === 'string' ? FeatureValueKey.NormalizeValue(value) : value;
     }
 
     /** A copy of a record with every value normalised by {@link NormalizeKeyInput}. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static NormalizeRecord(data: Record<string, unknown>): Record<string, unknown> {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(data)) {

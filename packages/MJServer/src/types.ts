@@ -17,6 +17,7 @@ declare module 'express' {
   }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type UserPayload = {
   email: string;
   userRecord: any;
@@ -63,6 +64,7 @@ export type UserPayload = {
 /**
  * AppContext is the context object that is passed to all resolvers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AppContext = {
   /**
    * The default and backwards compatible connection pool.
@@ -138,11 +140,13 @@ export class DataSourceInfo  {
   }
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DirectiveBuilder = {
   typeDefs: string;
   transformer: (schema: GraphQLSchema) => GraphQLSchema;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewGenericParams = {
   viewInfo: MJUserViewEntityExtended;
   provider: DatabaseProviderBase;

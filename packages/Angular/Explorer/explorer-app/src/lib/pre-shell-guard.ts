@@ -6,6 +6,7 @@ import { InjectionToken, Type } from '@angular/core';
  * should read Metadata().CurrentUser (available in the success path) or
  * query the server directly.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PreShellGuardUserInfo {
   id: string;
   email: string;

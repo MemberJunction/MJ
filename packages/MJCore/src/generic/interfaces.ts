@@ -926,6 +926,7 @@ export interface ILocalStorageProvider {
 /**
  * Per-write options for {@link ILocalStorageProvider.SetItem}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LocalStorageWriteOptions {
     /**
      * Ordered primary-key field names for `RunViewCache` entries so storage providers like
@@ -1383,6 +1384,7 @@ export type AggregateValue = number | string | Date | boolean | null;
 /**
  * Result of a single aggregate expression calculation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AggregateResult {
     /** The expression that was calculated */
     expression: string;
@@ -1576,6 +1578,7 @@ export interface IRunViewProvider {
  * search text, and the ranking options into a single transport-friendly
  * shape so batched calls fit one GraphQL payload.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SearchEntityParams = {
     /** Name of the entity to search (e.g., `'MJ: Entities'`, `'Accounts'`). */
     entityName: string;
@@ -1588,6 +1591,7 @@ export type SearchEntityParams = {
 /**
  * Options for {@link IMetadataProvider.SearchEntity} / {@link IMetadataProvider.SearchEntities}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SearchEntitiesOptions = {
     /**
      * Ranking strategy:
@@ -1622,6 +1626,7 @@ export type SearchEntitiesOptions = {
 /**
  * One ranked result from {@link IMetadataProvider.SearchEntity}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EntitySearchResult = {
     /** Pointer to the matching `EntityRecordDocument` row. Null when result came purely from the lexical pass. */
     entityRecordDocumentId: string | null;
@@ -1743,6 +1748,7 @@ export type FullTextSearchResult = {
  * Client-side cache status information for a single RunView request.
  * Sent to the server to determine if cached data is still current.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewCacheStatus = {
     /**
      * The maximum __mj_UpdatedAt value from the client's cached results.
@@ -1770,6 +1776,7 @@ export type RunViewCacheStatus = {
  * When cacheStatus is provided, the server will check if the cache is current
  * before executing the full query.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewWithCacheCheckParams = {
     /**
      * The standard RunView parameters
@@ -1787,6 +1794,7 @@ export type RunViewWithCacheCheckParams = {
  * Differential update data containing only changes since the client's cached state.
  * Used to efficiently update client caches without transferring the entire dataset.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type DifferentialData<T = unknown> = {
     /**
      * Records that have been created or updated since the client's maxUpdatedAt.
@@ -1805,6 +1813,7 @@ export type DifferentialData<T = unknown> = {
  * Result for a single RunView with cache check.
  * The server returns 'current' (cache valid), 'differential' (partial update), or 'stale' (full refresh needed).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewWithCacheCheckResult<T = unknown> = {
     /**
      * The index of this view in the batch request (for correlation)
@@ -1849,6 +1858,7 @@ export type RunViewWithCacheCheckResult<T = unknown> = {
 /**
  * Response from RunViewsWithCacheCheck - contains results for each view in the batch
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewsWithCacheCheckResponse<T = unknown> = {
     /**
      * Whether the overall operation succeeded
@@ -1925,6 +1935,7 @@ export type RunQueryResult = {
  * Sent to the server to determine if cached data is still current.
  * Uses fingerprint data (maxUpdatedAt + rowCount) for efficient cache validation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunQueryCacheStatus = {
     /**
      * The maximum __mj_UpdatedAt value from the client's cached results.
@@ -1951,6 +1962,7 @@ export type RunQueryCacheStatus = {
  * When cacheStatus is provided, the server will check if the cache is current
  * before executing the full query.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunQueryWithCacheCheckParams = {
     /**
      * The standard RunQuery parameters
@@ -1968,6 +1980,7 @@ export type RunQueryWithCacheCheckParams = {
  * Result for a single RunQuery with cache check.
  * The server returns either 'current' (cache is valid) or 'stale' (with fresh data).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunQueryWithCacheCheckResult<T = unknown> = {
     /**
      * The index of this query in the batch request (for correlation)
@@ -2010,6 +2023,7 @@ export type RunQueryWithCacheCheckResult<T = unknown> = {
 /**
  * Response from RunQueriesWithCacheCheck - contains results for each query in the batch
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunQueriesWithCacheCheckResponse<T = unknown> = {
     /**
      * Whether the overall operation succeeded
@@ -2108,6 +2122,7 @@ export interface RemoteOpProgress {
  * Options controlling how a Remote Operation is invoked. All fields are optional; the defaults
  * produce a simple request/response call on the active provider.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RemoteOpInvokeOptions {
     /** For `LongRunning` operations, how the caller wants to consume the run (default `attached`). */
     mode?: RemoteOpInvokeMode;
@@ -2319,6 +2334,7 @@ export class AllMetadata {
  * implemented in @memberjunction/core package but defined here and
  * implemented in sub-classes that live exclusively on the server-side
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SimpleEmbeddingResult {
     vector: number[];
     modelID: string;

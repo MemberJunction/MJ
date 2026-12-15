@@ -67,6 +67,7 @@ export function resetEngineInstances(): void {
 export class BaseEngine<_T> {
     protected _isLoaded = false;
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Load(
         params: Array<{ PropertyName: string; EntityName: string; CacheLocal?: boolean }>,
         _provider?: unknown,
@@ -80,12 +81,14 @@ export class BaseEngine<_T> {
         this._isLoaded = true;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected TryThrowIfNotLoaded(): void {
         if (!this._isLoaded) {
             throw new Error('Engine has not been initialized. Call Config() first.');
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RefreshItem(_propertyName: string): Promise<void> {
         // No-op in mock
     }

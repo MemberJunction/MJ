@@ -27,6 +27,7 @@ export enum PayloadWarningType {
 /**
  * Base interface for all payload warnings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadWarning<T = any> {
     type: PayloadWarningType;
     severity: 'low' | 'medium' | 'high' | 'critical';
@@ -81,6 +82,7 @@ export interface KeyRemovalWarning extends PayloadWarning<{
 /**
  * Configuration for the payload change analyzer
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadAnalyzerConfig {
     /** Percentage threshold for content reduction warnings (0-100) */
     contentReductionThreshold: number;
@@ -101,6 +103,7 @@ export interface PayloadAnalyzerConfig {
 /**
  * Result of payload change analysis
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PayloadAnalysisResult {
     warnings: PayloadWarning[];
     criticalWarnings: PayloadWarning[];

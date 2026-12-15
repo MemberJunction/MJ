@@ -154,6 +154,7 @@ function toPersistedEffortNumber(value: string | number | null | undefined): num
 }
 
 /** Shape of the harness block inside `AIAgent.TypeConfiguration`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAgentConfig {
     harnessName?: string;
     model?: string;
@@ -197,6 +198,7 @@ const KNOWN_HARNESS_CONFIG_KEYS: ReadonlySet<string> = new Set([
 export const DEFAULT_MAX_ACCOUNT_SWITCHES_PER_RUN = 3;
 
 /** Structured continuity details prepended when a run switches CLI accounts mid-run after quota exhaustion. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossAccountHandoffContext {
     previousSlotId: string;
     previousSlotLabel?: string;

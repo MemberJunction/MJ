@@ -7,6 +7,7 @@ import { BaseAction } from '@memberjunction/actions';
 /**
  * Google Forms API response structures
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoogleFormsAnswer {
     questionId: string;
     textAnswers?: {
@@ -27,6 +28,7 @@ export interface GoogleFormsAnswer {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoogleFormsResponseItem {
     responseId: string;
     createTime: string;
@@ -36,11 +38,13 @@ export interface GoogleFormsResponseItem {
     totalScore?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoogleFormsResponsesResult {
     responses: GoogleFormsResponseItem[];
     nextPageToken?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoogleFormItem {
     questionItem?: {
         question: {
@@ -103,6 +107,7 @@ export interface GoogleFormItem {
     description?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GoogleFormsDetails {
     formId: string;
     info: {

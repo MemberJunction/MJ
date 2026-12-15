@@ -125,6 +125,7 @@ import { BuildGraphEventBody, GraphDeltaPage, GraphInstant, ToCalendarChange, To
  * });
  * ```
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface MSGraphCredentials extends ProviderCredentialsBase {
     /**
      * Azure AD tenant ID (GUID).
@@ -975,6 +976,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.Read (Application)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetHeadersWithEmail(
         client: Client,
         emailAddress: string,
@@ -1027,6 +1029,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: User.Read.All (Application) - Required to look up user information
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetServiceAccountWithClient(client: Client, email: string): Promise<{ id?: string; userPrincipalName?: string } | null> {
         try {
             const endpoint: string = `${this.getApiUri()}/${encodeURIComponent(email)}`;
@@ -1057,6 +1060,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: User.Read.All (Application) - Required to look up user information
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetServiceAccount(email?: string): Promise<{ id?: string; userPrincipalName?: string } | null> {
         const accountEmail: string = email || Config.AZURE_ACCOUNT_EMAIL;
         return this.GetServiceAccountWithClient(Auth.GraphClient, accountEmail);
@@ -1069,6 +1073,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.Read (Application)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetHeadersWithClient(
         client: Client,
         params: GetMessagesParams,
@@ -1096,6 +1101,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.Read (Application)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetHeaders(params: GetMessagesParams, user: { id?: string; userPrincipalName?: string }, messageID: string | undefined): Promise<Record<string, string>> {
         return this.GetHeadersWithClient(Auth.GraphClient, params, user, messageID);
     }
@@ -1107,6 +1113,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async MarkMessageAsReadWithClient(client: Client, userID: string, messageID: string): Promise<boolean> {
         try {
             const updatePath: string = `${this.getApiUri()}/${encodeURIComponent(userID)}/messages/${messageID}`;
@@ -1130,6 +1137,7 @@ export class MSGraphProvider extends BaseCommunicationProvider {
      * @protected
      * @requires MS Graph Scope: Mail.ReadWrite (Application)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async MarkMessageAsRead(userID: string, messageID: string): Promise<boolean> {
         return this.MarkMessageAsReadWithClient(Auth.GraphClient, userID, messageID);
     }

@@ -76,6 +76,7 @@ export class PredictiveStudioPromoteModelAction extends BasePredictiveStudioActi
   }
 
   /** The gate's result as an {@link ActionResultSimple}: `SUCCESS` with the `Status` output, or the refusal's code. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected MapResult(params: RunActionParams, modelId: string, transition: string, result: ModelTransitionResult): ActionResultSimple {
     if (result.Applied === true) {
       this.addOutputParam(params, 'Status', result.Status);
@@ -86,6 +87,7 @@ export class PredictiveStudioPromoteModelAction extends BasePredictiveStudioActi
   }
 
   /** The lifecycle gate the transition runs through (production: {@link LifecycleGate}). Overridable so tests inject a fake. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateLifecycleGate(): LifecycleGate {
     return new LifecycleGate();
   }

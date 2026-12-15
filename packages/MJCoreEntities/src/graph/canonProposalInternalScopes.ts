@@ -293,6 +293,7 @@ export function HasActiveDomainProposalWriterScope(): boolean {
  * (Finding 1242). Using a plain `AsyncLocalStorage` instead of `ServerOperationScopeManager`
  * guarantees zero server-authority elevation and leaves `IsInDirectClientCrud()` untouched.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CanonExtractionReadMemoContextStore {
     run<T>(store: CanonExtractionReadMemo, callback: () => T): T;
     getStore(): CanonExtractionReadMemo | undefined;

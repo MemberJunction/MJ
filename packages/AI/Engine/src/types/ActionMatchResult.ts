@@ -2,6 +2,7 @@
  * Metadata stored with each action's vector embedding.
  * Used for filtering and result formatting.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionEmbeddingMetadata {
     /**
      * Unique identifier for the action
@@ -38,6 +39,7 @@ export interface ActionEmbeddingMetadata {
  * Result from semantic action search.
  * Returned by FindSimilarActions with similarity scores.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionMatchResult {
     /**
      * Unique identifier for the action

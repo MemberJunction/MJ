@@ -39,6 +39,7 @@ export const NO_APOLLO_KEY_MESSAGE =
     `List reads and every write require a MASTER Apollo key — scoped keys return 403.`;
 
 /** Where a resolved key came from, so an action can say so in its output. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedApolloKey {
     apiKey: string;
     source: 'credential' | 'environment';

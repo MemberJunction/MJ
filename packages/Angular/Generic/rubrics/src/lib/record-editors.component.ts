@@ -136,22 +136,27 @@ export class RubricCriterionEditorComponent {
     @Output() AnchorsChange = new EventEmitter<{ scaleLevelId: string | null; descriptor: string }[]>();
     @Output() GateMinimumScoreChange = new EventEmitter<number | null>();
     @Output() NotApplicablePolicyChange = new EventEmitter<string | null>();
-    protected get ParentLabel(): string {
+    protected get ParentLabel(): string {  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
         return this.Parents.find(parent => parent.id === this.ParentId)?.name || 'Top';
     }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ScaleLabel(): string {
         return this.Scales.find(scale => scale.id.toLowerCase() === (this.ScaleId ?? '').toLowerCase())?.name || 'None';
     }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get MatchedScaleId(): string {
         const id = (this.ScaleId ?? '').toLowerCase();
         return this.Scales.find(scale => scale.id.toLowerCase() === id)?.id ?? '';
     }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Levels(): { id: string; label: string }[] {
         return this.Scales.find(scale => scale.id.toLowerCase() === (this.ScaleId ?? '').toLowerCase())?.levels ?? [];
     }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Anchor(levelId: string): string {
         return this.Anchors.find(anchor => (anchor.scaleLevelId ?? '').toLowerCase() === levelId.toLowerCase())?.descriptor ?? '';
     }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetAnchor(levelId: string, descriptor: string): void {
         const next = this.Anchors.filter(anchor => anchor.scaleLevelId !== levelId);
         if (descriptor) next.push({ scaleLevelId: levelId, descriptor });
@@ -213,7 +218,7 @@ export class RubricScoreEditorComponent {
     @Output() IsNotApplicableChange = new EventEmitter<boolean>();
     @Output() RationaleChange = new EventEmitter<string>();
     @Output() EvidenceChange = new EventEmitter<string>();
-    protected get LevelLabel(): string {
+    protected get LevelLabel(): string {  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
         return this.Levels.find(level => level.id === this.ScaleLevelId)?.label || '—';
     }
     protected valueOf(event: Event): string { return (event.target as HTMLInputElement | HTMLTextAreaElement).value; }
@@ -342,6 +347,7 @@ export class RubricBandEditorComponent {
     @Output() SequenceChange = new EventEmitter<number>();
     protected text(event: Event): string { return (event.target as HTMLInputElement | HTMLTextAreaElement).value; }
     protected asNumber(event: Event): number { return Number(this.text(event)); }
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SpanWidth(): number { return Math.min(100, Math.max(0, (Number(this.MaxScore) - Number(this.MinScore)) * 100)); }
 }
 
@@ -383,7 +389,7 @@ export class RubricCategoryEditorComponent {
     @Output() NameChange = new EventEmitter<string>();
     @Output() DescriptionChange = new EventEmitter<string>();
     @Output() ParentIdChange = new EventEmitter<string | null>();
-    protected get ParentLabel(): string {
+    protected get ParentLabel(): string {  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
         return this.Parents.find(parent => parent.id === this.ParentId)?.name || 'None';
     }
     protected text(event: Event): string { return (event.target as HTMLInputElement | HTMLSelectElement).value; }

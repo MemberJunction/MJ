@@ -5,11 +5,13 @@ import { Metadata } from '@memberjunction/core';
 import { MJRoleEntity } from '@memberjunction/core-entities';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RoleDialogData {
   role?: MJRoleEntity;
   mode: 'create' | 'edit';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RoleDialogResult {
   action: 'save' | 'cancel';
   role?: MJRoleEntity;

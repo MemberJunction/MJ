@@ -215,6 +215,7 @@ export abstract class TransactionGroupBase {
         this._batchedSubmit = value;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get PendingTransactions(): TransactionItem[] {
         return this._pendingTransactions;
     }
@@ -334,6 +335,7 @@ export abstract class TransactionGroupBase {
     /**
      * Subclasses of the TransactionGroupBase class must implement this method to handle the actual transaction submission which is provider-specific.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract HandleSubmit(): Promise<TransactionResult[]>;
 
     /**
@@ -341,6 +343,7 @@ export abstract class TransactionGroupBase {
      * @param variable 
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MapVariableEntityObjectToPosition(variable: TransactionVariable): number {
         const index = this._pendingTransactions.findIndex((t) => {
             return t.BaseEntity === variable.EntityObject
@@ -492,6 +495,7 @@ export abstract class TransactionGroupBase {
      * `provider.BeginTransaction()` so `TransactionAffinity.Claim()` binds the caller's async
      * execution context before the first `await`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BeginGroupTransaction(): Promise<void> {
         return Promise.resolve();
     }
@@ -501,6 +505,7 @@ export abstract class TransactionGroupBase {
      * {@link BeginGroupTransaction} after {@link runInTransactionResults} finishes and before
      * entity finalization notifications and cache batch flushing run.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CommitGroupTransaction(): Promise<void> {
         // Default no-op for non-DB subclasses (e.g., GraphQLTransactionGroup)
     }
@@ -509,6 +514,7 @@ export abstract class TransactionGroupBase {
      * Optional hook for database-backed subclasses to roll back an open group transaction on
      * statement or callback failure. Implementations MUST be idempotent.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RollbackGroupTransaction(): Promise<void> {
         // Default no-op for non-DB subclasses (e.g., GraphQLTransactionGroup)
     }
@@ -666,6 +672,7 @@ export abstract class TransactionGroupBase {
      * @param entityObject 
      * @returns the number of values set on the entity object
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetEntityValuesFromVariables(entityObject: BaseEntity): number {
         let numSet = 0;
         const vars = this.Variables.filter(v => v.EntityObject === entityObject);
@@ -721,6 +728,7 @@ export abstract class TransactionGroupBase {
      * This utility method is to be used by sub-classes to set the values of the variables on the BaseEntity objects after the transaction is executed for variables
      * @returns the number of variables that had their processed values set from the provided entity object
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetVariableValuesFromEntity(entityObject: BaseEntity, queryResults: any): number {
         let numVarsSet = 0;
         const vars = this.Variables.filter(v => v.EntityObject === entityObject);

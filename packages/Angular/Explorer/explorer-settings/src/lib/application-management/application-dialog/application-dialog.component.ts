@@ -7,6 +7,7 @@ import { MJApplicationEntity, MJApplicationEntityEntity, MJEntityEntity } from '
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApplicationDialogData {
   application?: MJApplicationEntity;
   mode: 'create' | 'edit';
@@ -21,6 +22,7 @@ interface ApplicationEntityConfig {
   hasChanges: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ApplicationDialogResult {
   action: 'save' | 'cancel';
   application?: MJApplicationEntity;

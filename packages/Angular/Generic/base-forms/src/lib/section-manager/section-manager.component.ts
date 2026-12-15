@@ -15,6 +15,7 @@ export interface SectionManagerItem {
   Icon: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChromeMembershipChange {
   moreSectionKeys: string[];
   firstClassSectionKeys: string[];

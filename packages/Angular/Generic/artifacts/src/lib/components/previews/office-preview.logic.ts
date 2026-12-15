@@ -5,6 +5,7 @@
 import type { ColDef } from 'ag-grid-community';
 
 /** One worksheet, parsed for display in an AG Grid. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SheetData {
   name: string;
   rowData: Record<string, string | number | boolean | null>[];
@@ -12,6 +13,7 @@ export interface SheetData {
 }
 
 /** The minimum of SheetJS this code uses, so the library is loaded on demand and typed here alone. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface XlsxModuleShim {
   read(data: ArrayBuffer, opts: { type: 'array' | 'buffer' | 'binary' | 'base64' | 'string' }): WorkbookShim;
   utils: {
@@ -25,6 +27,7 @@ export interface WorkbookShim {
 }
 
 /** The minimum of mammoth this code uses. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MammothModuleShim {
   convertToHtml(input: { arrayBuffer: ArrayBuffer; buffer?: Uint8Array }): Promise<{ value: string; messages?: { message: string }[] }>;
 }

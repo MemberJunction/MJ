@@ -237,6 +237,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * @param existingGeoCodesMap - Optional pre-loaded map for O(1) lookup instead of per-record SQL query
      * @returns What happened — see {@link GeoSyncOutcome}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessMapping(
         entity: BaseEntity,
         mapping: GeoFieldMapping,
@@ -360,6 +361,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * than a filtered query). Falls back to a per-record RunView query when no map is provided
      * (single-record mode, e.g., called from the AfterSave hook).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async FindExistingGeoCode(
         entityID: string,
         recordID: string,
@@ -415,6 +417,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * @throws when the insert fails and no existing row is found; the message carries the
      *         database's reason, and {@link Sync} reports and logs it once.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateGeoCodeRow(
         entityID: string,
         recordID: string,
@@ -453,6 +456,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * Update a RecordGeoCode row with successful geocoding results.
      * @returns whether the row saved; the caller reports a `false` as a failed sync.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateSuccess(
         row: MJRecordGeoCodeEntity,
         result: GeocodeResult,
@@ -482,6 +486,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
      * in SyncIfChanged will trigger a fresh attempt.
      * @returns whether the row saved; the caller reports a `false` as a failed sync.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async UpdateNotGeocodable(row: MJRecordGeoCodeEntity, reason: string): Promise<boolean> {
         row.Status = 'failed';
         row.ErrorMessage = reason;
@@ -495,6 +500,7 @@ export class GeoCodeSyncService extends BaseSingleton<GeoCodeSyncService> {
     /**
      * Update a RecordGeoCode row with failure information (transient error, eligible for retry).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpdateFailure(row: MJRecordGeoCodeEntity, errorMessage: string): Promise<void> {
         row.Status = 'failed';
         row.ErrorMessage = errorMessage;

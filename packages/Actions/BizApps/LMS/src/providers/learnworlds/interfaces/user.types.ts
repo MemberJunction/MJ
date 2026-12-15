@@ -26,6 +26,7 @@ export interface CreateUserResult {
   Summary: CreateUserSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateUserDetails {
   id: string;
   email: string;
@@ -42,6 +43,7 @@ export interface CreateUserDetails {
   resetPasswordUrl?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateUserEnrollmentResult {
   courseId: string;
   success: boolean;
@@ -49,6 +51,7 @@ export interface CreateUserEnrollmentResult {
   error?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateUserSummary {
   userId: string;
   email: string;
@@ -86,6 +89,7 @@ export interface UpdateUserResult {
   Summary: UpdateUserSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UpdateUserSummary {
   userId: string;
   email: string;
@@ -117,6 +121,7 @@ export interface GetUsersResult {
   Summary: UsersSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UsersSummary {
   totalUsers: number;
   activeUsers: number;
@@ -149,6 +154,7 @@ export interface GetUserDetailsResult {
 /**
  * Full user details including enrollment and achievement data
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LearnWorldsUserDetailsFull {
   id: string;
   email: string;
@@ -189,6 +195,7 @@ export interface LearnWorldsUserDetailsFull {
 /**
  * Enrollment details nested in user details
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserDetailEnrollment {
   courseId: string;
   courseTitle: string;

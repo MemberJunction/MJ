@@ -66,6 +66,7 @@ const OUTBOUND_RING_SECONDS = 40;
 const MAX_TRACKED_ROOMS = 5000;
 
 /** The outcome of an inbound call webhook. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveKitSipInboundResult {
     /** Whether the event was a new call that was admitted. */
     accepted: boolean;
@@ -78,6 +79,7 @@ export interface LiveKitSipInboundResult {
 }
 
 /** Injectable collaborators (production defaults are wired in the constructor; fakes in tests). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LiveKitSipTelephonyServiceDeps {
     sip?: LiveKitSipService;
     engine?: SipBridgeEngine;

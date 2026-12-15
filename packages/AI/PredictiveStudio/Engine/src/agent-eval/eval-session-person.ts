@@ -12,11 +12,13 @@ import type { UserInfo } from '@memberjunction/core';
 export const EVAL_SESSION_PERSON_EMAIL = 'admin@memberjunction.org';
 
 /** Why the driver refused to run a scenario's session (no agent run started). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type EvalSessionPersonRefusal =
   | { readonly kind: 'person-missing'; readonly email: string }
   | { readonly kind: 'person-is-system'; readonly email: string; readonly userId: string };
 
 /** The person a scenario's session runs as, or the typed refusal. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type EvalSessionPersonResult = { readonly kind: 'person'; readonly user: UserInfo } | EvalSessionPersonRefusal;
 
 /** How the person is found: a user by email, and whether a user is the MJ system user. */

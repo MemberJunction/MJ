@@ -34,6 +34,7 @@ export interface GetCoursesResult {
 /**
  * Summary statistics for the course catalog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseCatalogSummary {
   totalCourses: number;
   publishedCourses: number;
@@ -78,6 +79,7 @@ export interface GetCourseDetailsResult {
   Summary: CourseDetailsSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseDetailsData {
   id: string;
   title: string;
@@ -110,6 +112,7 @@ export interface CourseDetailsData {
   stats?: CourseStats;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseModule {
   id: string;
   title: string;
@@ -121,6 +124,7 @@ export interface CourseModule {
   lessons: CourseLesson[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseLesson {
   id: string;
   title: string;
@@ -134,6 +138,7 @@ export interface CourseLesson {
   hasAssignment: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseInstructor {
   id: string;
   name: string;
@@ -146,6 +151,7 @@ export interface CourseInstructor {
   averageRating: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseStats {
   totalEnrollments: number;
   activeStudents: number;
@@ -158,6 +164,7 @@ export interface CourseStats {
 /**
  * Summary view of course details
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseDetailsSummary {
   courseId: string;
   title: string;
@@ -196,6 +203,7 @@ export interface GetCourseAnalyticsResult {
 /**
  * Summary produced alongside the course analytics payload
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseAnalyticsSummary {
   courseId: string;
   period: { from: string; to: string };
@@ -217,6 +225,7 @@ export interface CourseAnalyticsSummary {
 /**
  * User breakdown data for course analytics
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseAnalyticsUserBreakdown {
   total: number;
   progressDistribution: {
@@ -233,6 +242,7 @@ export interface CourseAnalyticsUserBreakdown {
 /**
  * Formatted module-level statistics for course analytics
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseAnalyticsModuleStat {
   moduleId: string;
   moduleTitle: string;
@@ -248,6 +258,7 @@ export interface CourseAnalyticsModuleStat {
 /**
  * Formatted lesson-level statistics nested inside module stats
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseAnalyticsLessonStat {
   lessonId: string;
   lessonTitle: string;
@@ -259,12 +270,14 @@ export interface CourseAnalyticsLessonStat {
 /**
  * A single data point in a time-series trend (enrollment, revenue, DAU, etc.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrendDataPoint {
   date?: string;
   value?: number;
   label?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseAnalyticsData {
   courseId: string;
   period: { from: string; to: string };
@@ -313,6 +326,7 @@ export interface CourseAnalyticsData {
 /**
  * Course progress detail interfaces used by GetUserProgress
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CourseProgress {
   courseId: string;
   courseTitle: string;
@@ -339,6 +353,7 @@ export interface CourseProgress {
   unitProgress?: UnitProgress[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UnitProgress {
   unitId: string;
   unitTitle: string;
@@ -354,6 +369,7 @@ export interface UnitProgress {
   lessons?: LessonProgress[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LessonProgress {
   lessonId: string;
   lessonTitle: string;
@@ -374,6 +390,7 @@ export interface LessonProgress {
   assignmentGrade?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserLearningProgress {
   userId: string;
   userEmail: string;

@@ -26,6 +26,7 @@ import type { CompactionOutcome, EffectiveContextBudget } from '../../Conversati
 import type { AgentRunContext } from '../AgentRunContext';
 
 /** Metadata payload describing how a single message should be compacted. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompactMessageMetadata {
     compactMode: ActionCompactMode;
     compactLength: number;

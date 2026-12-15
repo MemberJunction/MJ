@@ -17,6 +17,7 @@ export type PostMigrationTrigger =
 /**
  * Optional registration metadata attached via `@RegisterClassEx(BasePostMigrationTask, { key, metadata })`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PostMigrationTaskMetadata {
     /** Execution order (ascending). Core MetadataOverride applier uses 100; Open Apps default to 200+. */
     readonly order?: number;

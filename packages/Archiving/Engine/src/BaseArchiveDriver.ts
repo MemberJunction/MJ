@@ -90,6 +90,7 @@ export abstract class BaseArchiveDriver {
      * @param versionStamp - The timestamp for this archive version
      * @returns The full storage path string
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildStoragePath(basePath: string, entityName: string, recordId: string, versionStamp: Date): string {
         const sanitizedEntity = this.SanitizePathSegment(entityName);
         const sanitizedRecordId = this.SanitizePathSegment(recordId);
@@ -104,6 +105,7 @@ export abstract class BaseArchiveDriver {
      * @param versionStamp - The timestamp for this version
      * @returns A fully populated ArchiveDocument
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildArchiveDocument(context: ArchiveRecordContext, versionStamp: Date): ArchiveDocument {
         const record = context.Record;
         const archivedFields = this.ExtractArchivedFields(context);
@@ -129,6 +131,7 @@ export abstract class BaseArchiveDriver {
     /**
      * Extracts the values of fields configured for archiving from the record.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractArchivedFields(context: ArchiveRecordContext): Record<string, unknown> {
         const fields: Record<string, unknown> = {};
         for (const fieldConfig of context.FieldConfig.Fields) {
@@ -142,6 +145,7 @@ export abstract class BaseArchiveDriver {
     /**
      * Extracts a full record snapshot if configured, otherwise returns null.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractFullRecord(context: ArchiveRecordContext): Record<string, unknown> | null {
         if (!context.FieldConfig.ArchiveFullRecord) {
             return null;
@@ -152,6 +156,7 @@ export abstract class BaseArchiveDriver {
     /**
      * Extracts the primary key fields and values from a BaseEntity record.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ExtractPrimaryKey(record: BaseEntity): ArchivePrimaryKeyField[] {
         return record.PrimaryKey.KeyValuePairs.map(kvp => ({
             FieldName: kvp.FieldName,
@@ -163,6 +168,7 @@ export abstract class BaseArchiveDriver {
      * Sanitizes a string for use as a storage path segment by replacing
      * spaces, colons, and other problematic characters with underscores.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SanitizePathSegment(value: string): string {
         return value.replace(/[\s:\/\\]/g, '_');
     }
@@ -171,6 +177,7 @@ export abstract class BaseArchiveDriver {
      * Formats a Date as an ISO 8601 string safe for use in file paths.
      * Colons are replaced with underscores.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected FormatVersionStamp(date: Date): string {
         return date.toISOString().replace(/:/g, '_');
     }

@@ -254,6 +254,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Each record's latest value (by `ComputedAt`), keyed by `RecordIDs.Key`; a tie keeps the first row read. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected LatestValuePerRecord(rows: PipelineValueStamp[]): Map<string, PipelineValueStamp> {
         const latest = new Map<string, PipelineValueStamp>();
         for (const row of rows) {
@@ -281,6 +282,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** The pipeline's version rows and its current pin's row, registering the pin as a Candidate when it has none. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPinVersions(p: PlanUnattendedParams): Promise<PinVersions> {
         const pinHash = await FeaturePipelinePin.ComputeHash(p.Pin);
         const versions = await this.LoadVersions(p.RecordProcessID, p.ContextUser, p.Provider);
@@ -294,6 +296,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Whether a gated version needs its golden-set test run: no stored result, or one under other Activation settings. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected NeedsEvaluation(row: MJFeaturePipelineVersionEntity, activation: DataFeatureActivation): boolean {
         if (!this.HasStoredResult(row)) {
             return true;
@@ -302,6 +305,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Whether the version row holds a golden-set result. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected HasStoredResult(row: MJFeaturePipelineVersionEntity): boolean {
         return !!row.GoldenSetTestRunID && typeof row.ResultValue === 'number';
     }
@@ -310,6 +314,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
      * A gated version's evaluation plan, or `held` when the pipeline opts out. Only a test run started after the version
      * was registered (or its stored result saved) counts.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PlanEvaluation(row: MJFeaturePipelineVersionEntity, activation: DataFeatureActivation, unattended: DataFeatureUnattended | undefined): FeaturePipelineStewardPlan {
         if (unattended?.AutoEvaluate === false) {
             return { Kind: 'held', Version: row.Version, Message: `v${row.Version} awaits its golden-set test; the pipeline sets Unattended.AutoEvaluate = false.` };
@@ -319,6 +324,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Whether the pipeline has Champion Pipeline Feature Values written before any version was registered (`PipelineVersion` NULL). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async HasUnversionedPipelineValues(recordProcessID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<boolean> {
         const res = await RunView.FromMetadataProvider(provider).RunView({
             EntityName: 'MJ: Feature Values',
@@ -332,6 +338,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Under the lock: a gated version with a passing stored result runs (activated first), else its refusal is returned. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ResolveGated(row: MJFeaturePipelineVersionEntity, versions: MJFeaturePipelineVersionEntity[],
         p: ResolveVersionParams): Promise<ResolvedPipelineVersion | PipelineVersionRefusal> {
         const refusal = this.GatedRefusal(row, p.Activation);
@@ -345,6 +352,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Under the lock: an ungated version becomes Active on an on-demand run or when nothing is Active, else its refusal is returned. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ResolveUngated(row: MJFeaturePipelineVersionEntity, versions: MJFeaturePipelineVersionEntity[],
         p: ResolveVersionParams): Promise<ResolvedPipelineVersion | PipelineVersionRefusal> {
         const refusal = this.UngatedRefusal(row, versions, p);
@@ -359,6 +367,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** What a dry run reports: the pin's version and status as they are, and why the real run would be refused ({@link DescribeRefusal}). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PreviewRun(existing: MJFeaturePipelineVersionEntity | undefined, versions: MJFeaturePipelineVersionEntity[],
         p: ResolveVersionParams): ResolvedPipelineVersion {
         const judged: VersionGateFields = existing || {
@@ -372,6 +381,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Why a run of the pipeline may not write under this version; null when it may. The one decision of the run gate. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DescribeRefusal(row: VersionGateFields, versions: MJFeaturePipelineVersionEntity[], p: ResolveVersionParams): string | null {
         if (p.Activation) {
             return this.GatedRefusal(row, p.Activation);
@@ -380,6 +390,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Why a gated pipeline may not run this version (refused, or no passing stored result); null when it may. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GatedRefusal(row: VersionGateFields, activation: DataFeatureActivation | undefined): string | null {
         if (row.Status === 'Refused') {
             // a wrong required case is not fixed by lowering the threshold, so that remedy is offered only for a low result
@@ -394,6 +405,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Why an ungated pipeline may not activate this version (another is Active and the run is scheduled or on-change); null when it may. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected UngatedRefusal(row: VersionGateFields, versions: MJFeaturePipelineVersionEntity[], p: ResolveVersionParams): string | null {
         const active = versions.find((v) => v.Status === 'Active' && v.Version !== row.Version);
         const onDemand = p.TriggeredBy === 'OnDemand' || p.TriggeredBy === 'Manual';
@@ -404,6 +416,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** Copies a golden-set evaluation and its activation settings onto the version row (unsaved). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ApplyGoldenSetResult(row: MJFeaturePipelineVersionEntity, p: RecordGoldenSetResultParams): void {
         row.Gated = true;
         row.GoldenSetTestID = p.Activation.GoldenSetTestID;
@@ -418,6 +431,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** The pipeline's version rows, read fresh (the run gate must see the latest status). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadVersions(recordProcessID: string, user: UserInfo, provider: IMetadataProvider): Promise<MJFeaturePipelineVersionEntity[]> {
         const res = await RunView.FromMetadataProvider(provider).RunView<MJFeaturePipelineVersionEntity>({
             EntityName: 'MJ: Feature Pipeline Versions',
@@ -435,11 +449,13 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** The number after the pipeline's highest version. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected NextVersionNumber(versions: ReadonlyArray<Pick<MJFeaturePipelineVersionEntity, 'Version'>>): number {
         return versions.reduce((max, v) => Math.max(max, v.Version), 0) + 1;
     }
 
     /** Registers a pin as the next Candidate version (under the pipeline lock) and adds it to `versions`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateCandidate(p: RegisterCandidateParams, pinHash: string,
         versions: MJFeaturePipelineVersionEntity[]): Promise<MJFeaturePipelineVersionEntity> {
         const row = await this.NewCandidateRow(p, pinHash, this.NextVersionNumber(versions));
@@ -451,6 +467,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
     }
 
     /** A new, unsaved Candidate row for the pin under `version`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async NewCandidateRow(p: RegisterCandidateParams, pinHash: string, version: number): Promise<MJFeaturePipelineVersionEntity> {
         const row = await p.Provider.GetEntityObject<MJFeaturePipelineVersionEntity>('MJ: Feature Pipeline Versions', p.ContextUser);
         row.NewRecord();
@@ -474,6 +491,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
      * Activates `row` and retires every other Active version, inside the pipeline lock (sequential saves share its
      * transaction). Retiring or re-activating clears the backfill mark; an already-Active version keeps its activation.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Activate(row: MJFeaturePipelineVersionEntity, versions: MJFeaturePipelineVersionEntity[], approvedByUserID: string): Promise<void> {
         for (const other of versions) {
             if (!UUIDsEqual(other.ID, row.ID) && other.Status === 'Active') {
@@ -498,6 +516,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
      * work must use), whose first statement locks the pipeline's version rows ({@link LockVersions}): writers of one
      * pipeline serialise there. A thrown error rolls the unit back.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async WithPipelineLock<T>(recordProcessID: string, user: UserInfo, provider: IMetadataProvider,
         work: (unit: IMetadataProvider) => Promise<T>): Promise<T> {
         return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
@@ -511,6 +530,7 @@ export class FeaturePipelineVersionService extends BaseSingleton<FeaturePipeline
      * Takes an update and range lock on the pipeline's version rows until the transaction ends (it covers a first
      * registration too). Raw SQL: no provider API takes a row lock. SQL Server only; elsewhere the work runs unlocked.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LockVersions(recordProcessID: string, user: UserInfo, provider: IMetadataProvider): Promise<void> {
         if (!(provider instanceof DatabaseProviderBase) || provider.PlatformKey !== 'sqlserver') {
             return;

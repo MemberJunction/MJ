@@ -77,6 +77,7 @@ function UnregisteredTokenMessage(token: string): string {
 }
 
 /** Result of a row-filter text validation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RowFilterTextValidationResult {
     valid: boolean;
     errors: string[];

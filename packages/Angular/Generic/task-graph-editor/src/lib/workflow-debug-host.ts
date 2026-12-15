@@ -7,6 +7,7 @@
  */
 import { UUIDsEqual } from '@memberjunction/global';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowDebugOverlayState = {
     paused: boolean;
     pausedAtTaskID: string | null;
@@ -27,6 +28,7 @@ export function EmptyWorkflowDebugOverlay(): WorkflowDebugOverlayState {
     return { ...EMPTY, breakpoints: [], edgeOverrides: {} };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowInvocationRoots = {
     data?: unknown;
     context?: unknown;

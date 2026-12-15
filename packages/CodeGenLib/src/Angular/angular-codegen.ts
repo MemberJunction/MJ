@@ -664,6 +664,7 @@ export class ${entity.ClassName}FormComponent extends BaseFormComponent {
        * @param name The name of the section
        * @param fieldSequence Optional sequence number of the field (used to track minimum sequence for sorting)
        */
+      // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
       protected AddSectionIfNeeded(entity: EntityInfo, sections: AngularFormSectionInfo[], type: GeneratedFormSectionType, name: string, fieldSequence?: number) {
           const section = sections.find(s => s.Name === name && s.Type === type);
           const fName = `${this.sanitizeFilename(name)}.component`

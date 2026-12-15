@@ -59,6 +59,7 @@ import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sha
 /**
  * Column configuration for the view (internal use)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnConfig {
   fieldId: string;
   fieldName: string;
@@ -79,6 +80,7 @@ export interface ColumnConfig {
 /**
  * Sort item for multi-column sorting
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SortItem {
   field: string;
   direction: 'asc' | 'desc';

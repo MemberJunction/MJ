@@ -7,6 +7,7 @@ import path from 'path';
 import type { PushWriteMode } from './push-write-mode';
 
 /** A create or update committed outside the push transaction (an isolated directory only). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CommittedWrite {
   /** Absolute path of the metadata file the record came from. */
   filePath: string;
@@ -17,6 +18,7 @@ export interface CommittedWrite {
 }
 
 /** What a push had done when it failed. Same shape as the successful result's counts. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushPartialTotals {
   created: number;
   updated: number;
@@ -27,6 +29,7 @@ export interface PushPartialTotals {
   errors: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushAbortedDetails {
   /** The write modes the directories processed so far were using. */
   modes: PushWriteMode[];

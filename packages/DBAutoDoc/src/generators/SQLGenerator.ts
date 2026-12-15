@@ -16,6 +16,7 @@ import { DatabaseDocumentation } from '../types/state.js';
 
 export type SQLGeneratorProvider = 'sqlserver' | 'postgresql';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SQLGeneratorOptions {
   approvedOnly?: boolean;
   confidenceThreshold?: number;

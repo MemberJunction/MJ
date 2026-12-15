@@ -6,6 +6,7 @@ export interface RubricEvaluatorConfig {
     AI?: { Hints?: string; RequireQuote?: boolean };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCriterionResult {
     level?: string;
     value?: number;
@@ -19,6 +20,7 @@ export interface AgentCriterionResult {
  * One model call, already run. Tests pass a fake. Production wraps an AI agent.
  * There is no network inside this class.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentScaleView {
     scaleType: 'Levels' | 'Numeric';
     levels: { label: string; normalizedValue: number }[];
@@ -28,6 +30,7 @@ export interface AgentScaleView {
     higherIsBetter: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricAgent {
     /**
      * One leaf. The scale lists the labels the agent may return. Subject and

@@ -102,6 +102,7 @@ function computeFastCellSortKey(addr: string): number {
     return row * 65_536 + col;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UnsearchableSpreadsheetCell {
     sheet: string;
     cell: string;

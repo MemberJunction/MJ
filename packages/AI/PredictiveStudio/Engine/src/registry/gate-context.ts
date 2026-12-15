@@ -80,6 +80,7 @@ export interface EvaluateAttempt {
 }
 
 /** A model evaluated into its status, a run whose decision shipped no model row (recorded at run level), or a refusal. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EvaluateOutcome =
   | { readonly Kind: 'evaluated'; readonly ModelID: string; readonly From: 'Draft'; readonly To: Extract<MJMLModelEntity['Status'], 'Validated' | 'KeepBaseline'> }
   | {
@@ -182,6 +183,7 @@ export type GateApplyResult =
   | { readonly Ok: false; readonly Refusal: TransitionRefusal | { readonly Kind: 'artifact'; readonly Load: Exclude<ArtifactLoad, { Status: 'verified' }> } };
 
 /** Both publish locks held, with the model's persisted status read by the model lock; or the refusal of the attempt. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type LockResult =
   | { readonly Locked: true; readonly PersistedStatus: PersistedModelStatus }
   | { readonly Locked: false; readonly Refusal: Extract<TransitionRefusal, { readonly kind: 'publish-in-progress' | 'model-not-found' }> };

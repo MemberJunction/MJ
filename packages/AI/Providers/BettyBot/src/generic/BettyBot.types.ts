@@ -1,3 +1,4 @@
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SettingsResponse = {
     status: string;
     errorMessage: string;
@@ -5,6 +6,7 @@ export type SettingsResponse = {
     token: string;
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyResponse = {
     status: string;
     errorMessage: string;
@@ -13,6 +15,7 @@ export type BettyResponse = {
     references: BettyReference[];
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type BettyReference = {
     link: string;
     title: string;

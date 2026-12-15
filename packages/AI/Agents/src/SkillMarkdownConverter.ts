@@ -43,6 +43,7 @@
  * IDs) — portability across MJ instances means names are the only stable cross-instance
  * reference; ID resolution happens at import time via {@link SkillImportExportService}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SkillMarkdownFrontmatter {
     name: string;
     description?: string;
@@ -56,6 +57,7 @@ export interface SkillMarkdownFrontmatter {
 /**
  * Result of parsing a SKILL.md file: the frontmatter fields plus the Instructions body.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedSkillMarkdown {
     frontmatter: SkillMarkdownFrontmatter;
     instructions: string;
@@ -65,6 +67,7 @@ export interface ParsedSkillMarkdown {
  * Inputs to {@link SkillMarkdownConverter.Serialize} — the export-side counterpart of
  * {@link ParsedSkillMarkdown}, using resolved names (not IDs) for portability.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SerializeSkillMarkdownParams {
     name: string;
     description?: string;

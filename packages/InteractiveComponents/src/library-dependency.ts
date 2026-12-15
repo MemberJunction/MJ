@@ -1,6 +1,7 @@
 /**
  * Library dependency information for a component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentLibraryDependency {
     /**
      * Unique name of the library from our registry. Typically

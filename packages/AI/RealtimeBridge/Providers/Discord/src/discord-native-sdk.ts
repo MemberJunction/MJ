@@ -54,6 +54,7 @@ import {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One raw per-user audio frame the native addon surfaces (inbound hearing + diarization). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeVoiceAudioFrame {
     /** Raw PCM bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`; decoded from Opus by the addon). */
     data: Uint8Array | ArrayBuffer;
@@ -66,6 +67,7 @@ export interface NativeVoiceAudioFrame {
 }
 
 /** One voice-channel member as the native addon reports it. Mapped onto {@link DiscordMember}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeVoiceMember {
     /** The Discord user (snowflake) id. */
     userId: string | number;
@@ -78,6 +80,7 @@ export interface NativeVoiceMember {
 }
 
 /** The arguments the native addon's `joinVoiceChannel()` accepts. Mirrors {@link DiscordJoinArgs} plus audio opts. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeVoiceJoinArgs {
     /** The Discord guild (server) id that owns the voice channel. */
     guildId: string;
@@ -94,6 +97,7 @@ export interface NativeVoiceJoinArgs {
 }
 
 /** What the native addon's `joinVoiceChannel()` resolves to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeVoiceJoinResult {
     /** The bot's own Discord user id in the joined voice channel. */
     botUserId: string | number;
@@ -106,6 +110,7 @@ export interface NativeVoiceJoinResult {
  * but in the addon's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native Discord voice addon.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeVoiceClient {
     /** Joins the voice channel (async — the gateway + UDP voice handshake is network-bound). */
     joinVoiceChannel(args: NativeVoiceJoinArgs): Promise<NativeVoiceJoinResult>;
@@ -130,6 +135,7 @@ export interface NativeVoiceClient {
 }
 
 /** The native addon module surface — a factory that constructs a {@link NativeVoiceClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetingModule {
     /**
      * Constructs a native voice client from resolved options (bot credentials already resolved upstream).

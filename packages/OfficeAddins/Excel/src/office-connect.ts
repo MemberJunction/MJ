@@ -31,6 +31,7 @@ export interface OfficeConnectUser {
 }
 
 /** Options object compatible with `MJAuthBase.login()` across Auth0 (`appState.target`) and Okta (`targetUrl`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OfficeSignInRedirectOptions = {
     appState: { target: string };
     targetUrl: string;

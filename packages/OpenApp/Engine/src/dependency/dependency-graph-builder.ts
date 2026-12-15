@@ -21,6 +21,7 @@ import { CheckDependencyVersionCompatibility, IsOnCompatibleMajorLine } from './
  * Minimal manifest shape needed for graph construction. The full manifest carries
  * far more, but the graph builder only cares about identity and dependency edges.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FetchedManifest {
     /** App name (from the dependency's manifest) */
     name: string;

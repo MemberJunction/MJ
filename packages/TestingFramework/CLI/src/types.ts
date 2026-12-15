@@ -11,6 +11,7 @@ export type OutputFormat = 'console' | 'json' | 'markdown';
 /**
  * CLI configuration loaded from mj.config.cjs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CLIConfig {
     defaultEnvironment?: string;
     defaultFormat?: OutputFormat;
@@ -31,6 +32,7 @@ export interface CLIConfig {
 /**
  * Common flags shared across commands
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CommonFlags {
     format?: OutputFormat;
     output?: string;
@@ -49,6 +51,7 @@ export interface CommonFlags {
 /**
  * Flags for run command
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunFlags extends CommonFlags {
     name?: string;
     suite?: string;
@@ -70,6 +73,7 @@ export interface RunFlags extends CommonFlags {
 /**
  * Flags for suite command
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SuiteFlags extends CommonFlags {
     name?: string;
     parallel?: boolean;
@@ -117,6 +121,7 @@ export interface SuiteFlags extends CommonFlags {
  * Flags for list command
  */
 /** Flags for `mj test scripts` — replay-script review and promotion. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScriptsFlags extends CommonFlags {
     /** Narrow to one test by name or ID. */
     test?: string;
@@ -128,6 +133,7 @@ export interface ScriptsFlags extends CommonFlags {
     yes?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListFlags extends CommonFlags {
     type?: string;
     suites?: boolean;
@@ -143,6 +149,7 @@ export interface ListFlags extends CommonFlags {
 /**
  * Flags for validate command
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidateFlags extends CommonFlags {
     all?: boolean;
     type?: string;
@@ -152,6 +159,7 @@ export interface ValidateFlags extends CommonFlags {
 /**
  * Flags for report command
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReportFlags extends CommonFlags {
     suite?: string;
     test?: string;
@@ -164,6 +172,7 @@ export interface ReportFlags extends CommonFlags {
 /**
  * Flags for history command
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HistoryFlags extends CommonFlags {
     recent?: number;
     from?: string;
@@ -173,6 +182,7 @@ export interface HistoryFlags extends CommonFlags {
 /**
  * Flags for compare command
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompareFlags extends CommonFlags {
     version?: string[];
     commit?: string[];

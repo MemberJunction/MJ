@@ -39,6 +39,7 @@ export type SagaExecutionState =
  * Compensation settings persisted in `Task.Configuration.compensation`: on a forward step, how to undo
  * it; on a compensation task, the policy for its own failure.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskCompensationStepMetadata {
     /** The `MJ: Actions` ID of the compensation action. */
     compensationActionId?: string;

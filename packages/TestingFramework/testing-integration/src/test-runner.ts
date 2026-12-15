@@ -25,6 +25,7 @@ export interface TestOutcome {
 }
 
 /** The serialized per-check shape both execution paths emit for the golden diff. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmittedOutcome {
     name: string;
     passed: boolean;

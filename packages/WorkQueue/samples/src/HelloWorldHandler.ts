@@ -15,6 +15,7 @@ export const HELLO_WORLD_HANDLER_KEY = 'samples.hello';
  * - `fail` — `'transient'` retries with backoff until MaxAttempts, then dead-letters; `'fatal'` dead-letters at once.
  * - `failUntilAttempt` — fail transiently while `Attempt < failUntilAttempt`, then succeed: a retry that recovers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type HelloWorldPayload = {
     name?: string;
     sleepMs?: number;

@@ -78,6 +78,7 @@ export interface AuditSampleIdentity {
 }
 
 /** `AgentResponseForm` extended with the serialized D69 {@link AuditSampleIdentity}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AuditAgentResponseForm extends AgentResponseForm {
     readonly canonAuditIdentity: AuditSampleIdentity;
 }

@@ -489,6 +489,7 @@ export class InteractiveElement {
  * into an internal buffer and expose them via `GetDiagnostics()` (which drains
  * the buffer). Timestamped at capture so events can be bucketed per step.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BrowserDiagnosticEvent {
     timestamp: string;
     type: 'console' | 'pageerror' | 'requestfailed' | 'crash';

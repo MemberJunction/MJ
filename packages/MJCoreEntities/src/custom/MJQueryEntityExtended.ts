@@ -23,6 +23,7 @@ export interface RenderedSQLCheckOptions {
 }
 
 /** The result of {@link MJQueryEntityExtended.UserCanRunRenderedSQL}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RenderedSQLCheckResult {
     /** Whether the user may run this rendering of the query. */
     canRun: boolean;

@@ -69,6 +69,7 @@ export interface PublicTokenDescriptor {
 }
 
 /** The 5 closed NAMING.md grammar arrays used to compile deterministic token & CSS lint rules. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NamingGrammarArrays {
   components: readonly string[];
   variants: readonly string[];

@@ -17,6 +17,7 @@ import type {
     PubSubAdminGateway,
 } from './PubSubAdminGateway';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubAdminPublisherClientLike {
     listTopics(
         request: protos.google.pubsub.v1.IListTopicsRequest,
@@ -37,6 +38,7 @@ export interface PubSubAdminPublisherClientLike {
     close?(): Promise<void>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubAdminSubscriberClientLike {
     getSubscription(
         request: protos.google.pubsub.v1.IGetSubscriptionRequest,

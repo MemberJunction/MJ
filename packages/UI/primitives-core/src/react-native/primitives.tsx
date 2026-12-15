@@ -79,6 +79,7 @@ function mapItemRoleToNativeAccessibilityRole(role: RowItemRole | null): Accessi
 }
 
 /** Props for the React Native `MJSurface` tracer binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeSurfaceProps extends SurfaceInputProps {
   children?: ReactNode;
   style?: ViewStyle;
@@ -88,6 +89,7 @@ export interface NativeSurfaceProps extends SurfaceInputProps {
 }
 
 /** Props for the React Native `MJRow` tracer binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeRowProps extends RowInputProps {
   children?: ReactNode;
   style?: ViewStyle;
@@ -100,6 +102,7 @@ export interface NativeRowProps extends RowInputProps {
 }
 
 /** Props for React Native named part wrappers. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativePartProps {
   children?: ReactNode;
   style?: ViewStyle;
@@ -293,6 +296,7 @@ export function MJRowTrailing({ children, style, testID }: NativePartProps) {
 }
 
 /** Props for the React Native `MJIcon` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeIconProps extends IconInputProps {
   style?: TextStyle;
   testID?: string;
@@ -345,6 +349,7 @@ export function MJIcon({ style, testID, Theme, ...input }: NativeIconProps) {
 }
 
 /** Props for the React Native `MJBadge` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeBadgeProps extends BadgeInputProps {
   children?: ReactNode;
   style?: ViewStyle;
@@ -420,6 +425,7 @@ export function MJBadge({ children, style, testID, Theme, OnActivated, ...input 
 }
 
 /** Props for the React Native `MJMetric` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMetricProps extends MetricInputProps {
   style?: ViewStyle;
   testID?: string;
@@ -475,6 +481,7 @@ export function MJMetric({ style, testID, Theme, ...input }: NativeMetricProps) 
 }
 
 /** Props for the React Native `MJCard` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCardProps extends CardInputProps {
   children?: ReactNode;
   style?: ViewStyle;
@@ -601,6 +608,7 @@ export function MJCardFooter({ children, style, testID }: NativePartProps) {
 }
 
 /** Props for the React Native `MJStatTile` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeStatTileProps extends StatTileInputProps {
   style?: ViewStyle;
   testID?: string;

@@ -35,6 +35,7 @@ import { GetAIAPIKeyGlobal, type JSONValue } from '@memberjunction/ai';
  * regional route instead: the location's host and the model's full `projects/…/locations/…` name. The SDK has no
  * regional API-key mode, so `VertexLLM` uses the global route with either shape.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VertexAICredentials {
   /** GCP Project ID (required; empty for an API key on Google's global route, whose key names its own project) */
   project: string;

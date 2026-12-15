@@ -545,6 +545,7 @@ type GraphState = {
  * database queries (reusing the in-memory task entity, parent metadata, and dependency outputs
  * already loaded during the poll pass).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ClaimedTaskCandidate = {
     /** The task's ID (convenience alias for `taskEntity.ID`). */
     ID: string;

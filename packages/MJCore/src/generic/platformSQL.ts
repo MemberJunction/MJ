@@ -92,6 +92,7 @@ export function ResolveSQLFormatterLanguage(platform: DatabasePlatform): string 
  * Backward compatible: where a string was accepted before,
  * PlatformSQL is also accepted via union type (string | PlatformSQL).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlatformSQL {
     /** The default/fallback SQL. Used if no platform-specific variant exists. */
     default: string;

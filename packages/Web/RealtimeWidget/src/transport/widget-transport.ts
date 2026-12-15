@@ -16,6 +16,7 @@ import type { WidgetSession } from '../types.js';
 export type WidgetProgressCallback = (message: string, percentage?: number) => void;
 
 /** Result of one user turn → agent reply. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetTurnResult {
     /** The agent's reply text (empty string if the agent produced no textual output). */
     reply: string;

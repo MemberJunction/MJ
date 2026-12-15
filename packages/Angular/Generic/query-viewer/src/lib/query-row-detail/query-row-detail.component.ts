@@ -21,6 +21,7 @@ import { QueryGridColumnConfig } from '../query-data-grid/models/query-grid-type
 /**
  * Event emitted when navigating to a linked entity record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RowDetailEntityLinkEvent {
     entityName: string;
     recordId: string;

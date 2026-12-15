@@ -200,6 +200,7 @@ export interface SyncConfig {
  * with a parent entity. Supports nested relationships for deep object graphs.
  * NEW: Supports automatic recursive patterns for self-referencing entities.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RelatedEntityConfig {
   /** Name of the related entity to sync */
   entity: string;
@@ -262,6 +263,7 @@ export interface FolderOverride {
  * .mj-sync.json files that contain an "entity" field. Supports defaults,
  * file patterns, and related entity configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityConfig {
   /** Name of the entity this directory contains */
   entity: string;
@@ -420,6 +422,7 @@ export interface EntityConfig {
  * Defines default values that cascade down to all subdirectories. Stored in
  * .mj-folder.json files. Child folders can override parent defaults.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FolderConfig {
   /** Default field values that apply to all entities in this folder and subfolders */
   defaults: Record<string, any>;

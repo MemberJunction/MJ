@@ -2,6 +2,7 @@
  * Configuration for external libraries used in React components
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExternalLibraryConfig {
   /** Unique identifier for the library */
   id: string;
@@ -61,12 +62,14 @@ export interface ExternalLibraryConfig {
   isRuntimeOnly?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryConfigurationMetadata {
   version: string;
   lastUpdated: string;
   description?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryConfiguration {
   libraries: ExternalLibraryConfig[];
   metadata: LibraryConfigurationMetadata;
@@ -75,6 +78,7 @@ export interface LibraryConfiguration {
 /**
  * Library loading options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryLoadOptions {
   /** Skip loading if already loaded */
   skipIfLoaded?: boolean;

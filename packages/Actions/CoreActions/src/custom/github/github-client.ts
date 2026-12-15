@@ -113,6 +113,7 @@ export interface GitHubReadFileEntry {
     HtmlUrl: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubTreeEntry {
     path: string;
     mode: string;

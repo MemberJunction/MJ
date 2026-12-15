@@ -59,6 +59,7 @@ export interface NativeClientOptions {
 }
 
 /** The arguments the native client's `placeCall()` accepts for an outbound dial. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativePlaceCallArgs {
     /** Destination number to dial (E.164 recommended). */
     to: string;
@@ -73,6 +74,7 @@ export interface NativePlaceCallArgs {
  * the native client's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native Vonage Voice client.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCallClient {
     /** Places an outbound call via the Voice API and opens its WebSocket media leg. Returns the call UUID. */
     placeCall(args: NativePlaceCallArgs): Promise<string>;
@@ -95,12 +97,14 @@ export interface NativeCallClient {
 }
 
 /** One inbound media frame the native client surfaces. The PCM may be a view or a standalone buffer. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMediaFrame {
     /** Raw PCM bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`). */
     data: Uint8Array | ArrayBuffer;
 }
 
 /** The native module surface — a factory that constructs a {@link NativeCallClient} from resolved options. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeCallModule {
     /**
      * Constructs a native Vonage call client from resolved options (credentials already resolved upstream).

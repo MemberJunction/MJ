@@ -26,6 +26,7 @@ export class LayeredOuterRestarError extends Error {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RestarLayeredOuterViewArgs {
     /** Body returned by `pg_get_viewdef(oid, true)` — a SELECT, not CREATE VIEW. */
     viewDefinition: string;

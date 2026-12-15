@@ -856,6 +856,7 @@ export class ActionEngineBase extends BaseEngine<ActionEngineBase> {
     * 
     * @template TContext - Type of the context object in RunActionParams
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async ValidateInputs<TContext = any>(params: RunActionParams<TContext>): Promise<boolean> {
       return true;
    }

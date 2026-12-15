@@ -10,6 +10,7 @@
  * Context provided to hook callbacks, giving hooks access to
  * the root and container information they need.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RootHookContext {
   /** The root ID assigned by ReactRootManager */
   rootId: string;
@@ -24,6 +25,7 @@ export interface RootHookContext {
  * in the React root manager. All methods are optional — implement only
  * the lifecycle points you need.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeHook {
   /** Human-readable name for debugging/logging */
   name: string;

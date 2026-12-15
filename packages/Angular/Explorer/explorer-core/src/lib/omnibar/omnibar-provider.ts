@@ -11,6 +11,7 @@ import type { CommandPaletteService } from '../command-palette/command-palette.s
  * executes it through the existing navigation seams (NavigationService et al.) —
  * providers never navigate themselves.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OmnibarNavPayload =
     | { kind: 'record'; entityName: string; recordId: string }
     | { kind: 'search'; query: string; scopeIDs?: string[] }

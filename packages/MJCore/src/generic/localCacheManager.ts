@@ -169,6 +169,7 @@ export type CacheEntryType = 'dataset' | 'runview' | 'runquery';
 /**
  * Information about a cached entry, used for the registry and dashboard display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheEntryInfo {
     /** Storage key */
     key: string;
@@ -201,6 +202,7 @@ export interface CacheEntryInfo {
 /**
  * Statistics about the cache
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheStats {
     /** Total number of cached entries */
     totalEntries: number;
@@ -223,6 +225,7 @@ export interface CacheStats {
  * Note: rowCount is NOT persisted - it is always derived from results.length
  * to prevent data inconsistency.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedRunViewData {
     /**
      * The cached result rows.
@@ -275,6 +278,7 @@ export interface CachedRunViewData {
  * Return type for GetRunViewResult and ApplyDifferentialUpdate.
  * Includes rowCount (derived from results.length) and totalRowCount (from the database).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedRunViewResult {
     /**
      * The cached result rows — shared and deep-frozen; see {@link CachedRunViewData.results}.
@@ -325,6 +329,7 @@ interface CachedRunQueryData {
 }
 
 /** A cached RunQuery result, as {@link LocalCacheManager.GetRunQueryResult} returns it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CachedRunQuerySlot {
     /**
      * The cached result rows — shared and deep-frozen under a reference-sharing storage
@@ -437,6 +442,7 @@ export interface CacheWriteOptions {
 /**
  * Configuration for the LocalCacheManager
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LocalCacheManagerConfig {
     /** Whether caching is enabled */
     enabled: boolean;
@@ -565,6 +571,7 @@ export type CachePrimaryKeyValue = string | number | boolean | null;
  * snapshot for cold-boot and cache-miss reads, while already-warm `BaseEngine` peers apply only
  * the mutated rows in $O(\Delta)$ instead of transferring and re-materializing all $N$ rows.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheRowDeltaPayload {
     /** Full row objects for created or updated records, shaped identically to the cached slot rows. */
     upsertedRows: Array<Record<string, CacheRowValue>>;

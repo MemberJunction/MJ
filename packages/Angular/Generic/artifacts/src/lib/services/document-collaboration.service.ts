@@ -372,6 +372,7 @@ function isCollaborationSecretUnconfiguredTicket(ticketData: CollaborationTicket
   return isCollaborationSecretUnconfiguredMessage(ticketData.ErrorMessage);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollaborationTicketPayload {
   Success: boolean;
   Ticket?: string | null;
@@ -516,6 +517,7 @@ export interface DeleteLivingReportScheduleResult {
   ErrorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CollaborationGraphQLResponseMap {
   MintArtifactCollaborationTicket?: CollaborationTicketPayload | null;
   ResolveArtifactPermissions?: ServerArtifactPermissionsPayload | null;

@@ -72,6 +72,7 @@ export type ErrorSeverity =
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIErrorInfo {
     /**
      * HTTP status code returned by the provider's API.

@@ -96,6 +96,7 @@ export function hasUnmappedFields(unmapped: Record<string, unknown> | undefined 
 }
 
 /** Mutable per-key accumulator used by {@link foldCustomKeyStats}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CustomKeyAccumulator {
     occurrences: number;
     maxLength: number;

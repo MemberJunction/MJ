@@ -46,6 +46,7 @@ export function InjectTraceContext(
 }
 
 /** Simplified request shape for HTTP middleware instrumentation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HttpServerRequestLike {
   method?: string;
   path?: string;
@@ -54,6 +55,7 @@ export interface HttpServerRequestLike {
 }
 
 /** Simplified response shape for HTTP middleware instrumentation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HttpServerResponseLike {
   statusCode: number;
   on(event: 'finish' | 'close', listener: () => void): void;

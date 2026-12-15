@@ -49,6 +49,7 @@ export interface ServerWhiteboardItem {
     Title?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ServerWhiteboardPageJSON {
     id: string;
     name: string;
@@ -56,6 +57,7 @@ export interface ServerWhiteboardPageJSON {
     author?: 'user' | 'agent';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ServerWhiteboardStateJSON {
     version: 2;
     seq: number;

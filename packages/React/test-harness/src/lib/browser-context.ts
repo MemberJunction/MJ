@@ -6,6 +6,7 @@ import { AllowlistProxy } from './network-proxy';
 const CONNECT_ENV_VAR = 'MJ_REACT_TEST_HARNESS_CONNECT';
 const REUSE_CONTEXT_ENV_VAR = 'MJ_REACT_TEST_HARNESS_REUSE_CONTEXT';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BrowserContextOptions {
   headless?: boolean;
   viewport?: { width: number; height: number };

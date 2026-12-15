@@ -199,6 +199,7 @@ export interface CreateAnonymousMagicLinkInviteParams extends CreateMagicLinkInv
 export type CreateMagicLinkInviteParams = CreateEmailMagicLinkInviteParams | CreateAnonymousMagicLinkInviteParams;
 
 /** Result of creating an invite. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CreateMagicLinkInviteResult {
   success: boolean;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
   inviteId?: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape

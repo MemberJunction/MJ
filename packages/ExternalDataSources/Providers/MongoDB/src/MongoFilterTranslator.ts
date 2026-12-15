@@ -24,6 +24,7 @@ type MongoFilter = Record<string, unknown>;
 type Primitive = string | number | boolean | null;
 
 /** Options controlling SQL-WHERE → Mongo translation. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MongoFilterOptions {
   /**
    * When true (default), `LIKE` becomes a case-insensitive regex (`$options: 'i'`), matching SQL

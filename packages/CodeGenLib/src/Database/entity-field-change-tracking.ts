@@ -49,6 +49,7 @@ export interface EntityFieldSnapshotRow {
    AllowUpdateAPI: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityFieldChange {
    entityID: string;
    entityName: string;

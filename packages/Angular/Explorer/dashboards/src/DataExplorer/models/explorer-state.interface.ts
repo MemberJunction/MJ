@@ -5,6 +5,7 @@ import { MapRenderMode } from '@memberjunction/ng-map-view';
  * Filter configuration for the Data Explorer
  * Allows constraining which entities are shown in the explorer
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataExplorerFilter {
   /**
    * Application ID to filter entities by.
@@ -39,6 +40,7 @@ export interface DataExplorerFilter {
 /**
  * Breadcrumb item for navigation display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BreadcrumbItem {
   label: string;
   type: 'application' | 'entity' | 'record';
@@ -64,6 +66,7 @@ export type TimelineOrientationType = 'vertical' | 'horizontal';
  * Initial navigation state from URL query parameters.
  * Used for deep linking into the Data Explorer.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataExplorerDeepLink {
   /** Entity name to navigate to */
   entity?: string;
@@ -84,6 +87,7 @@ export interface DataExplorerDeepLink {
 /**
  * Per-entity cached state (filters, scroll position, etc.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityCacheEntry {
   filterText: string;
   scrollPosition?: number;
@@ -93,6 +97,7 @@ export interface EntityCacheEntry {
 /**
  * Recent entity access tracking for home screen
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecentEntityAccess {
   entityName: string;
   entityId: string;
@@ -103,6 +108,7 @@ export interface RecentEntityAccess {
 /**
  * Favorite entity for home screen (using User Favorites entity)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FavoriteEntity {
   userFavoriteId: string;  // ID from User Favorites entity
   entityName: string;
@@ -112,6 +118,7 @@ export interface FavoriteEntity {
 /**
  * Recent record access for home screen (from User Record Logs)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecentRecordAccess {
   entityName: string;
   entityId: string;
@@ -131,6 +138,7 @@ export interface RecentRecordAccess {
 /**
  * Favorite record for home screen (from User Favorites, excluding entity favorites)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FavoriteRecord {
   userFavoriteId: string;  // ID from User Favorites entity
   entityName: string;
@@ -143,6 +151,7 @@ export interface FavoriteRecord {
  * Represents an application group with its entities for the home view.
  * Used by Concept D to organize entities by their first Application membership.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AppEntityGroup {
   applicationId: string;
   applicationName: string;
@@ -160,6 +169,7 @@ export type HomeViewMode = 'all' | 'favorites';
 /**
  * State interface for the Data Explorer dashboard
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataExplorerState {
   // Navigation panel
   navigationPanelWidth: number;
@@ -238,6 +248,7 @@ export interface DataExplorerState {
   homeViewMode: HomeViewMode;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecentItem {
   entityName: string;
   /** Serialized CompositeKey using ToConcatenatedString format (Field1|Value1||Field2|Value2) */
@@ -246,6 +257,7 @@ export interface RecentItem {
   timestamp: Date;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FavoriteItem {
   type: 'record' | 'view' | 'entity';
   entityName?: string;
@@ -263,6 +275,7 @@ export type CardFieldType = 'number' | 'boolean' | 'text' | 'date';
 /**
  * Metadata for a field to display in a card
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardDisplayField {
   name: string;
   type: CardFieldType;
@@ -272,6 +285,7 @@ export interface CardDisplayField {
 /**
  * Auto-generated card template based on entity metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AutoCardTemplate {
   titleField: string;
   subtitleField: string | null;

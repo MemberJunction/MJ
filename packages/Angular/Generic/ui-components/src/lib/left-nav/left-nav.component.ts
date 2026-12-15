@@ -18,6 +18,7 @@ let navRegionSeq = 0;
 /**
  * A single item in an `<mj-left-nav>`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJLeftNavItem {
   /** Stable identifier — used for active-state matching and emitted on click. */
   id: string;
@@ -49,6 +50,7 @@ export interface MJLeftNavItem {
  * group items together (use multiple unlabeled sections to get visual dividers
  * without headers).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJLeftNavSection {
   /** Optional uppercase header above the items in this section. */
   label?: string;

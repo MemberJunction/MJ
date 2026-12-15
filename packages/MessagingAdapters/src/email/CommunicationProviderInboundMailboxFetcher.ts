@@ -21,6 +21,7 @@ interface BridgeIdentityMailConfig {
 }
 
 /** Configuration options for {@link CommunicationProviderInboundMailboxFetcher}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CommunicationProviderInboundMailboxFetcherOptions {
     /** Ordered preference of active mail providers when an identity does not pin one explicitly. */
     preferredProviders?: readonly SupportedInboundMailProviderName[];

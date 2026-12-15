@@ -288,6 +288,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
      * identifies is stamped and skipped before the call. A rate-limit or auth error stops the run
      * (it is rethrown); any other Apollo error fails this group only.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessPersonRecordGroup(ctx: ContactRunContext, rows: Record<string, unknown>[], tally: ContactRunTally): Promise<void> {
         const inputs: ApolloPersonMatchInput[] = [];
         const sendable: Record<string, unknown>[] = [];
@@ -351,6 +352,7 @@ export class ApolloEnrichmentContactsAction extends BaseAction {
      * when `EducationHistoryFieldMappings` is, independently of each other. The history entities'
      * contact FK column references the contact's key, so that key must be a single column.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async UpsertContactHistory(ctx: ContactRunContext, contact: BaseEntity, match: ApolloPersonMatch, tally: ContactRunTally): Promise<void> {
         const { employment, education } = ctx.History;
         if (!employment && !education) return;

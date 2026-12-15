@@ -22,6 +22,7 @@
  * `packages/AI/CorePlus/src/JSONType-interfaces/` during `prebuild`
  * (`npm run sync:json-types`). Do not maintain separate physical copies.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IAgentConfiguration {
     /**
      * Opt-in escape hatch allowing an administrator-authored derived agent (`BaseAgentID != null`)

@@ -24,6 +24,7 @@ import { ScoringSeamDefaults } from './scoring-seams';
 import { ScoringService } from './scoring-service';
 
 /** Why a binding has nothing to sample: its pipeline has no model that serves it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ParitySampleReason = Extract<ScoringRefusal, { readonly kind: 'no-published-model' }>;
 
 /** One stored `Champion` `Model` Feature Value row of a binding, as parity reads it. */

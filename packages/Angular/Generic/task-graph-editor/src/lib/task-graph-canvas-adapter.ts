@@ -310,6 +310,7 @@ function edgeId(fromTempId: string, toTempId: string): string {
  * when a skip cascade would otherwise drop them, so the run history cannot lie about why a branch
  * ran.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphDebugOverlay = {
     breakpoints?: readonly string[];
     /** Task IDs backed by a persisted Remembered Breakpoint across runs. */

@@ -88,6 +88,7 @@ export class ClonePlanner {
         this._provider = options?.Provider;
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get Provider(): IMetadataProvider {
         return this._provider ?? Metadata.Provider;
     }

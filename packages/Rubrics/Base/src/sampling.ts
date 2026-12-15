@@ -14,6 +14,7 @@ export function KeepSample(runId: string, sampleRate: number): boolean {
     return SampleBucket(runId) < sampleRate * 10000;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DriftScoreRow {
     evaluationId: string;
     criterionId: string;
@@ -22,6 +23,7 @@ export interface DriftScoreRow {
     normalizedScore: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DriftEvaluationRow {
     id: string;
     subjectRecordId: string;
@@ -30,6 +32,7 @@ export interface DriftEvaluationRow {
     at: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DriftRunRow {
     id: string;
     agentId: string;

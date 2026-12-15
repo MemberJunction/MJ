@@ -41,6 +41,7 @@ const RUBRIC_CRITERIA_ORDER: readonly AgentEvalRubricCriterionKey[] = [
   'failure-reported',
 ];
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GeneratedMetadataPayload {
   readonly testType: object;
   readonly suite: readonly object[];
@@ -50,6 +51,7 @@ export interface GeneratedMetadataPayload {
   readonly rubricPublication: readonly object[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SerializedMetadataFiles {
   readonly testTypeJson: string;
   readonly suiteJson: string;

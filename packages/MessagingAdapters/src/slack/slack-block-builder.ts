@@ -93,6 +93,7 @@ export interface ArtifactSource {
 /**
  * Options for building a rich response layout.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BuildRichResponseOptions {
   /** Base URL of MJ Explorer for deep-linking `open:resource` commands. */
   explorerBaseURL?: string;

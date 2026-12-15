@@ -142,6 +142,7 @@ export class PSOutputBindingsEditorComponent extends BaseAngularComponent implem
   }
 
   /** The model's output bindings through the host's provider (one batched `RunViews`). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadBindings(modelId: string): Promise<MJMLOutputBindingEntity[]> {
     const [result] = await RunView.FromMetadataProvider(this.ProviderToUse).RunViews<MJMLOutputBindingEntity>([
       { EntityName: 'MJ: ML Output Bindings', ExtraFilter: `ModelID='${EscapeSQLString(modelId)}'`, OrderBy: 'Surface ASC', ResultType: 'entity_object' },

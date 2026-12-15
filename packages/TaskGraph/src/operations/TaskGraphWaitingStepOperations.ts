@@ -28,6 +28,7 @@ import { IsProviderHumanTask, type WaitingStepRow } from '../waiting-steps';
 import { AuthorizeGraphControl } from './TaskGraphDebugOperations';
 
 /** Input for `TaskGraph.CompleteWaitingStep`. Exactly one of `taskID` / `correlationKey`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphCompleteWaitingStepInput {
     /** The step's task ID. */
     taskID?: string;
@@ -42,6 +43,7 @@ export interface TaskGraphCompleteWaitingStepInput {
 }
 
 /** Output of `TaskGraph.CompleteWaitingStep`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphCompleteWaitingStepOutput {
     success: boolean;
     /** Steps completed now. */

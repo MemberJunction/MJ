@@ -68,6 +68,7 @@ function ParseClaudeVersion(model: string): { major: number; minor: number } | u
 }
 
 /** The sampling parameters a caller asked for, in MJ's vocabulary. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingInput {
     temperature?: number | null;
     topP?: number | null;
@@ -75,6 +76,7 @@ export interface SamplingInput {
 }
 
 /** The sampling fields that may be put on the Anthropic request. Absent means "do not send". */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingRequestFields {
     temperature?: number;
     top_p?: number;
@@ -150,6 +152,7 @@ export function MapEffortLevelToAnthropicEffort(effortLevel: string): AnthropicE
     return 'high';
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnthropicThinkingInput {
     /** Model id as sent to the API. */
     model: string;
@@ -163,6 +166,7 @@ export interface AnthropicThinkingInput {
     budgetTokens?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnthropicThinkingRequest {
     thinking?: ThinkingConfigParam;
     output_config?: OutputConfig;

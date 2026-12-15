@@ -21,6 +21,7 @@ interface ScopeCategory {
 }
 
 /** Result of key creation */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface APIKeyCreateResult {
     success: boolean;
     apiKeyId?: string;

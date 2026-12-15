@@ -59,6 +59,7 @@ import { MakeDriverFailureChatResult, MakeModelUsage, MakeSuccessChatResult } fr
  *   method when the caller requested streaming; in a non-streaming call the
  *   chunks resolve joined as one successful result.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TestLLMOutcome =
   | { kind: 'succeed'; content: string; usage?: ModelUsage; model?: string; thinking?: string; delayMS?: number }
   | { kind: 'fail'; error: Error; delayMS?: number }

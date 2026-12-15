@@ -40,6 +40,7 @@ export type RelatedFilterQuantifier = 'any' | 'none';
  * Portable relationship reference resolved against entity metadata by natural names
  * (never `EntityRelationship.ID` or raw `Entity.ID`, which vary across environments).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type RelatedFilterReference =
     | {
           /** Reverse 1:N / IS-A link: `relatedEntity.<joinField> = parent.<entityKeyField ?? PK>`. */
@@ -68,6 +69,7 @@ export type RelatedFilterReference =
  * Intentionally carries no top-level `logic`, `filters`, or `field` so unmodified older SQL
  * compilers fail closed instead of misinterpreting the node as a plain group.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RelatedFilterDescriptor {
     related: RelatedFilterReference;
     quantifier: RelatedFilterQuantifier;
@@ -75,6 +77,7 @@ export interface RelatedFilterDescriptor {
 }
 
 /** Reference to an `MJ: Lists` record validated at compile time against the root entity's `EntityID`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ListFilterReference {
     listId: string;
 }
@@ -84,6 +87,7 @@ export interface ListFilterReference {
  * Intentionally carries no top-level `logic`, `filters`, or `field` so unmodified older SQL
  * compilers fail closed.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ListFilterDescriptor {
     list: ListFilterReference;
     quantifier: RelatedFilterQuantifier;
@@ -97,6 +101,7 @@ export type RelativeDateUnit = 'days';
  * instant (`now`) and IANA time zone (matching `Context.Today`; defaults to `'UTC'`) per
  * query or evaluation (never via SQL dialect date functions).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RelativeDateValue {
     relative: RelativeDateDirection;
     amount: number;
@@ -106,6 +111,7 @@ export interface RelativeDateValue {
 /** Upper bound on rolling-date day windows (~10 years) to reject malformed/extreme offsets. */
 export const MAX_RELATIVE_DATE_DAYS = 3650;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FilterDescriptor {
     field: string;
     operator: FilterOperator;
@@ -118,6 +124,7 @@ export type FilterNode =
     | RelatedFilterDescriptor
     | ListFilterDescriptor;
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CompositeFilterDescriptor {
     logic: FilterLogic;
     filters: FilterNode[];

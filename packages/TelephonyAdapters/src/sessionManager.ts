@@ -4,6 +4,7 @@ import { MJAIAgentSessionEntity, MJConversationEntity } from '@memberjunction/co
 /**
  * Parameters for creating an agent session.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateSessionInput {
     agentID: string;
     userID: string;

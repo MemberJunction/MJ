@@ -447,6 +447,7 @@ import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/Base
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MJServerOptions = {
   /**
    * Runs at the end of the bootstrap, before any request reaches the app. The port is already bound

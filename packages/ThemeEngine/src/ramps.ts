@@ -11,6 +11,7 @@
 import { HexToOKLCH, OklchToHex, OKLCH } from './color.js';
 
 /** One step of a ramp: its numeric key (50..950) and its measured OKLCH L/C. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RampStop {
   step: number;
   L: number;

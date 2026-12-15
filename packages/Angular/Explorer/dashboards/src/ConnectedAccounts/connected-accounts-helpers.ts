@@ -88,6 +88,7 @@ export interface ConnectedAccountTypeCatalogItem {
 }
 
 /** Raw server availability payload returned by `GET /oauth/connected-accounts/providers`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RawConnectedAccountProviderAvailability {
     typeId?: string;
     name?: string;
@@ -229,6 +230,7 @@ export function ValidateOAuthLaunchUrl(
 }
 
 /** Completion payload posted back from the MJAPI OAuth callback HTML window via `postMessage`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OAuthConsentPopupResult {
     type?: string;
     typeId?: string | null;

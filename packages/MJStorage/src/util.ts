@@ -15,6 +15,7 @@ export type TokenRefreshCallback = (newRefreshToken: string, newAccessToken?: st
  * Configuration for OAuth-enabled storage providers.
  * This is the format expected by the Google Drive and similar OAuth-based drivers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OAuthStorageConfig {
   /** OAuth2 Client ID (from app registration) */
   clientID: string;
@@ -34,6 +35,7 @@ export interface OAuthStorageConfig {
 /**
  * Options for initializing a storage driver with user-specific credentials.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserStorageDriverOptions {
   /** The file storage provider entity */
   providerEntity: MJFileStorageProviderEntity;
@@ -139,6 +141,7 @@ export async function initializeDriverWithUserCredentials(options: UserStorageDr
  * Options for user context in storage operations.
  * Required for OAuth providers to access user-specific credentials.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserContextOptions {
   /** The user's ID for loading their OAuth tokens */
   userID: string;
@@ -150,6 +153,7 @@ export interface UserContextOptions {
  * Options for initializing a storage driver with account-based credentials.
  * This is the new enterprise model where credentials are stored in FileStorageAccount.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccountStorageDriverOptions {
   /** The file storage account entity (contains CredentialID) */
   accountEntity: MJFileStorageAccountEntity;
@@ -312,6 +316,7 @@ export async function initializeDriverWithAccountCredentials(options: AccountSto
  * Extended user context options that can also include account information
  * for the enterprise credential model.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExtendedUserContextOptions extends UserContextOptions {
   /** Optional account entity for enterprise credential model */
   accountEntity?: MJFileStorageAccountEntity;
@@ -704,6 +709,7 @@ export const listObjects = ListObjects;
 /**
  * Result of a cross-provider copy operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CopyBetweenProvidersResult {
   success: boolean;
   message: string;
@@ -717,6 +723,7 @@ export interface CopyBetweenProvidersResult {
 /**
  * Options for cross-provider copy operations.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CopyBetweenProvidersOptions {
   /** User context for the source provider (required if source provider.RequiresOAuth is true). Can include accountEntity for enterprise credential model. */
   sourceUserContext?: ExtendedUserContextOptions;
@@ -856,6 +863,7 @@ export const copyObjectBetweenProviders = CopyObjectBetweenProviders;
 /**
  * Result from a single provider's search attempt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProviderSearchResult {
   /** Provider ID */
   providerID: string;
@@ -878,6 +886,7 @@ export interface ProviderSearchResult {
 /**
  * Aggregated results from searching across multiple providers
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MultiProviderSearchResult {
   /** Results grouped by provider */
   providerResults: ProviderSearchResult[];
@@ -892,6 +901,7 @@ export interface MultiProviderSearchResult {
 /**
  * Options for multi-provider search
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchAcrossProvidersOptions {
   /** Maximum results per provider (default: 50) */
   maxResultsPerProvider?: number;
@@ -1055,6 +1065,7 @@ export const searchAcrossProviders = SearchAcrossProviders;
 /**
  * Information needed to search a single account
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccountSearchInput {
   /** The file storage account entity */
   accountEntity: MJFileStorageAccountEntity;
@@ -1065,6 +1076,7 @@ export interface AccountSearchInput {
 /**
  * Result from a single account's search attempt
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccountSearchResult {
   /** Account ID */
   accountID: string;
@@ -1091,6 +1103,7 @@ export interface AccountSearchResult {
 /**
  * Aggregated results from searching across multiple accounts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MultiAccountSearchResult {
   /** Results grouped by account */
   accountResults: AccountSearchResult[];
@@ -1105,6 +1118,7 @@ export interface MultiAccountSearchResult {
 /**
  * Options for multi-account search
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchAcrossAccountsOptions {
   /** Maximum results per account (default: 50) */
   maxResultsPerAccount?: number;

@@ -631,6 +631,7 @@ export abstract class BaseIntegrationConnector {
      * record and causes duplicate creates on the next sync (the HubSpot-association class of bug,
      * fixed in next commit 9f718a7e). This makes that failure explicit at the connector boundary.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildCreatedResult(externalID: string | undefined | null, statusCode: number, objectName: string): CRUDResult {
         const id = externalID == null ? '' : String(externalID).trim();
         if (id.length === 0) {
@@ -805,6 +806,7 @@ export abstract class BaseIntegrationConnector {
      * @param opts.Pk - Significance threshold + naming-rank tiebreaker (see {@link PkPickOptions}).
      * @param opts.ReadOnly - Whether discovered fields are read-only. Default true.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DiscoverFieldsViaStream(
         records: AsyncIterable<Record<string, unknown>> | Iterable<Record<string, unknown>>,
         opts: { Discovery?: StreamDiscoveryOptions; Pk?: PkPickOptions; ReadOnly?: boolean } = {}
@@ -1039,6 +1041,7 @@ export abstract class BaseIntegrationConnector {
      * (e.g. REST) overrides this to sample a template-var CHILD with the correct record-constrained,
      * recursive stream. Yields plain field maps; the caller stops it at `maxRecords`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async *DiscoverySampleRecordStream(
         companyIntegration: MJCompanyIntegrationEntity,
         objectName: string,

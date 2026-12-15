@@ -51,6 +51,7 @@ export type DefaultAgentResolutionSource =
  * Exposes provenance and whether the user's saved default agent had to be bypassed
  * because it was missing, deactivated, or lacked `CanRun` permission across its ancestor chain.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface DefaultAgentResolutionResult {
     /** The resolved active conversation manager / default agent. */
     agent: MJAIAgentEntityExtended;
@@ -83,6 +84,7 @@ export interface DefaultAgentResolutionResult {
  * Every field is optional; callers typically pass `applicationId` when an embedder has app context,
  * and `contextUser` so per-user default preferences, primary instances, and `CanRun` checks apply.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DefaultAgentResolveOptions {
     /**
      * If supplied AND a matching active agent exists, this wins immediately (step 1).

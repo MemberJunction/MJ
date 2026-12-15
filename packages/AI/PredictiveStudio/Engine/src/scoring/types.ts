@@ -136,6 +136,7 @@ export interface ITrainingRowsLookup {
  * artifact bytes plus everything the sidecar needs to *apply* (never re-fit) the
  * model. Cached warm per processor run and reused across every record in a batch.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadedModel {
   /** The model primary-key id (cache key + lineage). */
   modelId: string;
@@ -188,6 +189,7 @@ export interface LoadedUnitModel {
  * the seams (rather than constructor-injecting each) keeps the processor
  * stateless across records and lets a caller vary implementations per run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLInferenceDeps {
   /** Loads the `MJ: ML Models` row. */
   modelLoader: IMLModelLoader;
@@ -212,6 +214,7 @@ export interface MLInferenceDeps {
 /**
  * Construction options for {@link MLModelInferenceProcessor}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLModelInferenceProcessorOptions {
   /** The `MJ: ML Models` id this processor scores with. */
   modelId: string;
@@ -250,6 +253,7 @@ export interface MLModelInferenceProcessorOptions {
  * model has to be trained there. Declaring `autoTrain` lets the scoring run itself do
  * that, once, with no hand steps. Processes that don't declare it are unaffected.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLAutoTrainConfig {
   /** The `MJ: ML Training Pipelines` id to train when the configured model needs training. */
   pipelineId: string;
@@ -283,6 +287,7 @@ export interface MLAutoTrainConfig {
 }
 
 /** Input to {@link IModelAutoTrainer.EnsureTrainedModel}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AutoTrainRequest {
   /** The pipeline to train. */
   pipelineId: string;

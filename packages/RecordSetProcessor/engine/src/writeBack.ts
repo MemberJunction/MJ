@@ -94,6 +94,7 @@ export interface HumanValueGuardSource {
 }
 
 /** Foreign-key lookup configuration for resolving a name or match field to a foreign-key ID. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FieldLookupConfig {
     /** Target related entity name or ID to look up against. Derived from field metadata if omitted. */
     relatedEntity?: string;
@@ -104,6 +105,7 @@ export interface FieldLookupConfig {
 }
 
 /** Child record mapping configuration, supporting optional array fan-out. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChildRecordMapping {
     /** Target child entity name. */
     entity: string;
@@ -118,6 +120,7 @@ export interface ChildRecordMapping {
 }
 
 /** How a child mapping's rows are reconciled with existing rows under the same parent (idempotent re-runs). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChildReconcileConfig {
     /** Child fields identifying a row within its parent, e.g. ["JobFunctionID"]. */
     keyFields: string[];
@@ -130,6 +133,7 @@ export interface ChildReconcileConfig {
 }
 
 /** Tag output mapping configuration for taxonomy linking. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagOutputMapping {
     /** Result path resolving to a tag string or string array (e.g. "$.tags"). */
     ref: string;
@@ -146,6 +150,7 @@ export interface TagOutputMapping {
 }
 
 /** Declarative description of how a work's structured output is written back. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutputMappingConfig {
     /** Map of `EntityFieldName -> resultRef` (e.g. `{ "Satisfaction": "$.satisfaction" }`) applied to the processed record. */
     fields?: Record<string, string>;
@@ -244,7 +249,7 @@ type ChildRowDecision = { Kind: 'human' } | { Kind: 'unchanged' } | { Kind: 'upd
 
 /** Writes one record's resolved output mapping: child rows (inserted, or reconciled on their key), then the record's own fields. */
 export class OutputMappingWriter {
-    constructor(protected readonly Options: OutputMappingWriterOptions) {}
+    constructor(protected readonly Options: OutputMappingWriterOptions) {}  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
 
     /** Whether the metadata provider can also run views (narrows the type without a cast). */
     public static IsRunViewProvider(p: IMetadataProvider): p is IMetadataProvider & IRunViewProvider {
@@ -292,6 +297,7 @@ export class OutputMappingWriter {
     }
 
     /** Dates compare by instant; a value that is not a date compares as exact text. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static DatesEqual(stored: unknown, proposed: unknown): boolean {
         const a = stored instanceof Date ? stored.getTime() : new Date(String(stored)).getTime();
         const b = proposed instanceof Date ? proposed.getTime() : new Date(String(proposed)).getTime();
@@ -299,6 +305,7 @@ export class OutputMappingWriter {
     }
 
     /** Numbers compare numerically, rounded to the column's scale for scaled decimal types. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static NumbersEqual(field: EntityFieldInfo, stored: unknown, proposed: unknown): boolean {
         const a = Number(stored);
         const b = Number(proposed);
@@ -313,12 +320,14 @@ export class OutputMappingWriter {
     }
 
     /** Rounds half away from zero to `scale` digits, as SQL Server stores it (the epsilon corrects binary halves). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static RoundToScale(x: number, scale: number): number {
         const factor = 10 ** scale;
         return Math.sign(x) * Math.round(Math.abs(x) * factor * (1 + Number.EPSILON)) / factor;
     }
 
     /** A bit value's truth: true, 1, '1' and 'true' (any case) are true. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static TruthOf(v: unknown): boolean {
         return v === true || v === 1 || (typeof v === 'string' && ['1', 'true'].includes(v.trim().toLowerCase()));
     }
@@ -365,6 +374,7 @@ export class OutputMappingWriter {
     }
 
     /** The processed record, loaded on the writer's provider; null when it does not exist. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadRecord(entity: EntityInfo): Promise<BaseEntity | null> {
         const obj = await this.Options.Provider.GetEntityObject<BaseEntity>(entity.Name, this.Options.ContextUser);
         // RecordID is the compact CompositeKey segment (bare value for a single column, "F1|v1||F2|v2" for composite).
@@ -372,6 +382,7 @@ export class OutputMappingWriter {
     }
 
     /** On a run that overwrites human values, retires each mapped field's Human value (sequentially, in the unit's transaction). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RetireHumanValues(fieldNames: string[]): Promise<void> {
         const guard = this.Options.HumanGuard;
         if (!guard || !this.Options.OverwriteHumanValues) {
@@ -390,6 +401,7 @@ export class OutputMappingWriter {
      * for the real write and the dry-run preview ({@link PreviewFields}).
      * @param recordPreserved - record each preserved human value (the real write); false for the preview
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async FieldChanges(entity: EntityInfo, obj: BaseEntity, fields: Record<string, unknown>,
         recordPreserved: boolean): Promise<Array<[string, unknown]>> {
         const changes: Array<[string, unknown]> = [];
@@ -411,6 +423,7 @@ export class OutputMappingWriter {
      * {@link OutputMappingWriterOptions.Withheld}); with `recordPreserved` the value is recorded and reported. An empty
      * field is never asked about.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PreservesHumanValue(entity: EntityInfo, field: string, current: unknown, recordPreserved: boolean): Promise<boolean> {
         const guard = this.Options.HumanGuard;
         const fieldInfo = this.FieldInfoOf(entity, field);
@@ -479,6 +492,7 @@ export class OutputMappingWriter {
      * Shared body of {@link ResolveFieldValue} and {@link ResolveStoredForm} (`readOnly`: every miss is null).
      * @param val - a mapped value or an earlier pipeline answer; `unknown` because config-named refs carry no type
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ResolveKey(entity: EntityInfo, field: string, val: unknown, readOnly: boolean): Promise<unknown> {
         if (val === null || val === undefined) {
             return val;
@@ -513,12 +527,14 @@ export class OutputMappingWriter {
     }
 
     /** Whether the run-wide lookup cache may be used: not inside a caller's transaction, whose rollback would undo a cached row. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get CanCacheLookups(): boolean {
         const provider = this.Options.LookupProvider;
         return !(provider instanceof DatabaseProviderBase && (provider.CapturePostCommitToken()?.Epoch ?? null) !== null);
     }
 
     /** The match value inside a mapped value (an array's first element, an object's `Name`); null when not a string or number. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static MatchValueOf(val: unknown): string | number | null {
         const first: unknown = Array.isArray(val) && val.length > 0 ? val[0] : val; // unknown: an element of an untyped array
         const match: unknown = first !== null && typeof first === 'object' && 'Name' in first ? first.Name : first; // unknown: an untyped object's Name
@@ -526,6 +542,7 @@ export class OutputMappingWriter {
     }
 
     /** A foreign key that cannot be resolved: null, or an error under `onLookupMiss: 'fail'`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected UnresolvedKey(field: string, onMiss: NonNullable<FieldLookupConfig['onLookupMiss']>, reason: string): null {
         if (onMiss === 'fail') {
             throw new Error(`applyOutputMapping: cannot resolve foreign key for field '${field}': ${reason}`);
@@ -534,6 +551,7 @@ export class OutputMappingWriter {
     }
 
     /** The entity a foreign-key field points at: the lookup's `relatedEntity`, else the field's metadata. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RelatedEntityNameOf(fieldInfo: EntityFieldInfo | undefined, lookup: FieldLookupConfig | undefined): string | undefined {
         return OutputMappingWriter.RelatedEntityNameFor(this.Options.LookupProvider, fieldInfo, lookup);
     }
@@ -547,6 +565,7 @@ export class OutputMappingWriter {
     }
 
     /** The key column of a lookup's related entity; throws when it is not in metadata or has no primary key. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PrimaryKeyNameOf(related: string): string {
         const key = this.Options.LookupProvider.EntityByName(related)?.FirstPrimaryKey; // first-pk-ok: a foreign key references a single-column primary key
         if (!key) {
@@ -559,6 +578,7 @@ export class OutputMappingWriter {
      * Looks up the related row whose match field equals `text` and returns its key (a hit is cached for the run); a miss
      * follows `onMiss`: null (never cached), an error, or a new row.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LookupRelatedKey(field: string, related: string, matchField: string, text: string,
         onMiss: NonNullable<FieldLookupConfig['onLookupMiss']>): Promise<string | number | null> {
         const provider = this.Options.LookupProvider;
@@ -595,6 +615,7 @@ export class OutputMappingWriter {
     }
 
     /** Caches a lookup's key for the run, when {@link CanCacheLookups} allows. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CacheLookup(cacheKey: string, key: string | number): void {
         if (this.CanCacheLookups) {
             this.Options.LookupCache.set(cacheKey, key);
@@ -602,6 +623,7 @@ export class OutputMappingWriter {
     }
 
     /** Creates the related row a `create` miss asks for (match field only) and caches its key; a dry run returns a preview key. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateLookupRow(related: string, matchField: string, text: string, keyName: string, cacheKey: string): Promise<string | number> {
         if (this.Options.DryRun) {
             return `preview-new-${related}-${text}`;
@@ -620,6 +642,7 @@ export class OutputMappingWriter {
     }
 
     /** A config-named field's metadata (names compare case-insensitively), or undefined when the entity does not declare it. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected FieldInfoOf(entity: EntityInfo | undefined, field: string): EntityFieldInfo | undefined {
         return OutputMappingWriter.FieldInfoFor(entity, field);
     }
@@ -661,6 +684,7 @@ export class OutputMappingWriter {
     }
 
     /** Inserts one child row; throws with the save's CompleteMessage when the save fails. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async InsertChild(item: ChildToWrite): Promise<string> {
         const child = await this.Options.Provider.GetEntityObject<BaseEntity>(item.Entity, this.Options.ContextUser);
         child.NewRecord();
@@ -674,6 +698,7 @@ export class OutputMappingWriter {
     }
 
     /** Reports the inserted rows on the result (`createdChildID` = the single legacy mapping's row). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordCreated(items: ChildToWrite[], created: Map<ChildToWrite, string>): void {
         if (created.size === 0) {
             return;
@@ -690,6 +715,7 @@ export class OutputMappingWriter {
      * Reconciles one mapping's proposed rows with the parent's existing rows: inserts new keys, updates or keeps existing
      * ones (human rows only when overwriting), then deletes stale pipeline rows.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ReconcileChildren(config: ChildRecordMapping, rc: ChildReconcileConfig, items: ChildToWrite[],
         created: Map<ChildToWrite, string>): Promise<void> {
         this.ValidateReconcileConfig(config, rc);
@@ -707,6 +733,7 @@ export class OutputMappingWriter {
     }
 
     /** The parent's existing rows of a mapping, and each keyed proposal paired with the existing row of its key. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async MatchExisting(config: ChildRecordMapping, rc: ChildReconcileConfig, childEntity: EntityInfo | undefined,
         keyed: Map<string, ChildToWrite>): Promise<{ Existing: BaseEntity[]; Matches: Array<{ Item: ChildToWrite; Row: BaseEntity | undefined }> }> {
         const existing = await this.LoadExistingChildren(config);
@@ -715,6 +742,7 @@ export class OutputMappingWriter {
     }
 
     /** Refuses a reconcile config that cannot work: no key fields, a key field the map does not set, or `deleteStale` without a source. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ValidateReconcileConfig(config: ChildRecordMapping, rc: ChildReconcileConfig): void {
         if (!rc.keyFields || rc.keyFields.length === 0) {
             throw new Error(`applyOutputMapping: reconcile on '${config.entity}' needs at least one keyFields entry`);
@@ -729,6 +757,7 @@ export class OutputMappingWriter {
     }
 
     /** The proposals keyed by their reconcile key; throws when the answer proposes one key twice (it would hit the unique key). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected KeyProposals(config: ChildRecordMapping, rc: ChildReconcileConfig, childEntity: EntityInfo | undefined,
         items: ChildToWrite[]): Map<string, ChildToWrite> {
         const { Keyed, Repeated } = this.KeyedProposals(rc, childEntity, items);
@@ -739,6 +768,7 @@ export class OutputMappingWriter {
     }
 
     /** The proposals keyed by their reconcile key (the first of a key kept), and each key proposed more than once. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected KeyedProposals(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined,
         items: ChildToWrite[]): { Keyed: Map<string, ChildToWrite>; Repeated: string[] } {
         const keyed = new Map<string, ChildToWrite>();
@@ -755,6 +785,7 @@ export class OutputMappingWriter {
     }
 
     /** The parent's existing rows of a child mapping, read fresh (they are updated or deleted in this transaction). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadExistingChildren(config: ChildRecordMapping): Promise<BaseEntity[]> {
         const res = await RunView.FromMetadataProvider(this.Options.Provider).RunView<BaseEntity>({
             EntityName: config.entity,
@@ -769,16 +800,19 @@ export class OutputMappingWriter {
     }
 
     /** A row's key within its parent: its key fields, normalised and joined. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected KeyOfRow(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined, row: BaseEntity): string {
         return rc.keyFields.map((f) => OutputMappingWriter.NormalizeKeyPart(this.FieldInfoOf(childEntity, f), row.Get(f))).join('|'); // config-driven field names
     }
 
     /** A proposed row's key within its parent. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected KeyOfData(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined, data: Record<string, unknown>): string {
         return rc.keyFields.map((f) => OutputMappingWriter.NormalizeKeyPart(this.FieldInfoOf(childEntity, f), data[f])).join('|');
     }
 
     /** Whether a person owns the row: its source field holds anything but the pipeline's value (exact, as stored). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsHumanRow(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined, row: BaseEntity): boolean {
         return !!rc.sourceField
             && !OutputMappingWriter.ValuesEqual(this.FieldInfoOf(childEntity, rc.sourceField), row.Get(rc.sourceField), rc.derivedSourceValue); // config-driven field name
@@ -788,6 +822,7 @@ export class OutputMappingWriter {
      * What the write does with an existing row a proposal matches: leaves a human row alone (unless overwriting),
      * keeps an identical row, or updates the differing fields. Shared by the write and {@link PlanChildren}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RowDecision(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined, row: BaseEntity,
         data: Record<string, unknown>): ChildRowDecision {
         if (this.IsHumanRow(rc, childEntity, row) && !this.Options.OverwriteHumanValues) {
@@ -799,6 +834,7 @@ export class OutputMappingWriter {
     }
 
     /** Applies a {@link RowDecision}: records a preserved human row or an unchanged row, or saves the differing fields. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ReconcileRow(config: ChildRecordMapping, row: BaseEntity, decision: ChildRowDecision): Promise<void> {
         const id = row.PrimaryKey.ToCompactURLSegment();
         const result = this.Options.Result;
@@ -821,6 +857,7 @@ export class OutputMappingWriter {
     }
 
     /** The existing pipeline rows (never human rows) whose key the result no longer proposes; none with `deleteStale: false`. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected StaleRows(rc: ChildReconcileConfig, childEntity: EntityInfo | undefined, existing: BaseEntity[], proposed: Set<string>): BaseEntity[] {
         if (rc.deleteStale === false) {
             return [];
@@ -829,6 +866,7 @@ export class OutputMappingWriter {
     }
 
     /** Deletes the pipeline's rows the new result no longer proposes (sequentially, in the unit's transaction). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async DeleteStaleChildren(config: ChildRecordMapping, rc: ChildReconcileConfig, childEntity: EntityInfo | undefined,
         existing: BaseEntity[], proposed: Set<string>): Promise<void> {
         for (const row of this.StaleRows(rc, childEntity, existing, proposed)) {
@@ -876,6 +914,7 @@ export class OutputMappingWriter {
     }
 
     /** Reconcile keys a mapping's answer proposes more than once: the real write refuses them (unique key). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DuplicateKeyProblems(answers: ChildMappingAnswer[]): string[] {
         const problems: string[] = [];
         for (const { Config: config, Rows: rows } of answers) {
@@ -896,6 +935,7 @@ export class OutputMappingWriter {
      * The child values the real write stores, by its own decisions: every row of a plain mapping; a reconciled
      * proposal's values when no existing row has its key, else only the fields {@link RowDecision} updates.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PlanChildren(answers: ChildMappingAnswer[]): Promise<PlannedChildWrite[]> {
         const writes: PlannedChildWrite[] = [];
         for (const { Config: config, Rows: rows } of answers) {
@@ -919,6 +959,7 @@ export class OutputMappingWriter {
     }
 
     /** Every written child value of a constrained foreign-key field (the parent key excepted), grouped by related column. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CollectForeignKeyRefs(writes: PlannedChildWrite[], problems: string[]): Map<string, ForeignKeyTarget> {
         const targets = new Map<string, ForeignKeyTarget>();
         const unknownEntities = new Set<string>();
@@ -945,11 +986,13 @@ export class OutputMappingWriter {
     }
 
     /** Whether the database checks the field with a foreign-key constraint (a related entity in metadata, not a soft key). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsConstrainedForeignKey(fieldInfo: EntityFieldInfo | undefined): fieldInfo is EntityFieldInfo {
         return !!fieldInfo && fieldInfo.IsSoftForeignKey !== true && !!this.RelatedEntityNameOf(fieldInfo, undefined);
     }
 
     /** Adds a written value to the group of the related column its constraint references, or reports a missing one. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddForeignKeyRef(targets: Map<string, ForeignKeyTarget>, problems: string[], fieldInfo: EntityFieldInfo, ref: ForeignKeyRef): void {
         const relatedName = this.RelatedEntityNameOf(fieldInfo, undefined) || '';
         const related = this.Options.LookupProvider.EntityByName(relatedName);
@@ -965,6 +1008,7 @@ export class OutputMappingWriter {
     }
 
     /** {@link MissingForeignKeys} of every related column, in parallel. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async MissingForeignKeyProblems(targets: Map<string, ForeignKeyTarget>): Promise<string[]> {
         const perTarget = await Promise.all([...targets.values()].map((t) => this.MissingForeignKeys(t)));
         return perTarget.flat();
@@ -974,6 +1018,7 @@ export class OutputMappingWriter {
      * The written values with no row in their related entity: one `RunView` of the related column per entity. A value
      * that is not a UUID cannot be a key of a uniqueidentifier column; a related column of another type is not checked.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async MissingForeignKeys(target: ForeignKeyTarget): Promise<string[]> {
         if (!this.FieldInfoOf(target.Related, target.Column)?.IsUniqueIdentifier) {
             return [];

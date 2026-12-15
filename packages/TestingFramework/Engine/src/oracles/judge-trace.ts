@@ -41,6 +41,7 @@ export interface JudgeCriterion {
  * A criterion as a test writes it in `judgeValidationCriteria` or an oracle's `criteria`: a string, or
  * an object with the criterion's text and an optional weight. Read it with {@link ReadJudgeCriteriaList}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type JudgeCriterionInput = string | { criterion: string; weight?: number };
 
 /** A value read from the test or the oracle config, or the reason it cannot be used. */

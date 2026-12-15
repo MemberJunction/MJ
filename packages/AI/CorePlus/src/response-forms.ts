@@ -68,6 +68,7 @@ export type AgentResponseFormVariant = 'default' | 'approval';
 /**
  * Approval card metadata when AgentResponseForm.variant is 'approval'.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentApprovalFormMetadata {
     /** Short label describing the gated action (e.g., "Send Email" or "Enable Weekly Review"). */
     actionLabel?: string;
@@ -85,6 +86,7 @@ export interface AgentApprovalFormMetadata {
     agentRequestId?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentResponseForm {
     /** Optional visual variant ('default' for standard inputs or 'approval' for an approval card) */
     variant?: AgentResponseFormVariant;
@@ -112,6 +114,7 @@ export interface AgentResponseForm {
  * a label, a type (determines which input control to render), and
  * optional validation/help text.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormQuestion {
     /**
      * Unique identifier for this question within the form.
@@ -186,6 +189,7 @@ export type FormQuestionType =
  * Text input question types.
  * Supports single-line text, multi-line textarea, and email validation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TextQuestionType {
     /**
      * Type of text input:
@@ -214,6 +218,7 @@ export interface TextQuestionType {
  * Numeric input question types.
  * Supports plain numbers and formatted currency.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NumberQuestionType {
     /**
      * Type of numeric input:
@@ -239,6 +244,7 @@ export interface NumberQuestionType {
  * Date/time input question types.
  * Supports date-only and date-time pickers.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DateQuestionType {
     /**
      * Type of date input:
@@ -252,6 +258,7 @@ export interface DateQuestionType {
  * Choice selection question types.
  * Supports various UI presentations of a list of options.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ChoiceQuestionType {
     /**
      * Type of choice UI:
@@ -276,6 +283,7 @@ export interface ChoiceQuestionType {
 /**
  * A single option in a choice question.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormOption {
     /**
      * Value returned when this option is selected.
@@ -300,6 +308,7 @@ export interface FormOption {
  * Provides visual control for selecting values within a range.
  * Useful for ratings, percentages, volumes, or any bounded numeric input.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SliderQuestionType {
     /**
      * Type identifier for slider input.
@@ -333,6 +342,7 @@ export interface SliderQuestionType {
  * Returns an object with 'start' and 'end' date properties.
  * Useful for project durations, availability periods, reporting ranges.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DateRangeQuestionType {
     /**
      * Type identifier for date range input.
@@ -345,6 +355,7 @@ export interface DateRangeQuestionType {
  * For scheduling, business hours, appointment times, etc.
  * Returns time in 'HH:mm' format.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimeQuestionType {
     /**
      * Type identifier for time input.

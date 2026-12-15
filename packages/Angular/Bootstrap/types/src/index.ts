@@ -17,6 +17,7 @@ export const MJ_STARTUP_VALIDATION = new InjectionToken<MJStartupValidationServi
  * Optional interface for startup validation services
  * Applications can provide their own implementation to handle startup validation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJStartupValidationService {
   /**
    * Runs validation checks during application startup
@@ -32,6 +33,7 @@ export interface MJStartupValidationService {
 /**
  * Environment configuration interface for MemberJunction Angular applications
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJEnvironmentConfig {
   /**
    * Whether the app is running in production mode

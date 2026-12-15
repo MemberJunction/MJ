@@ -194,6 +194,7 @@ export class TicTacToeBoardComponent {
     }
 
     /** The person clicked a cell. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected OnCellClick(cell: number): void {
         this.Play(this.UserMark, cell);
     }

@@ -38,6 +38,7 @@ function isValidISOTimestamp(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/.test(value);
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PullOptions extends Omit<PullFieldOverrides, 'UpdateExistingRecords' | 'CreateNewFileIfNotFound'> {
   entity: string;
   filter?: string;
@@ -56,6 +57,7 @@ export interface PullOptions extends Omit<PullFieldOverrides, 'UpdateExistingRec
   includeOverrides?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PullCallbacks {
   onProgress?: (message: string) => void;
   onSuccess?: (message: string) => void;
@@ -64,6 +66,7 @@ export interface PullCallbacks {
   onLog?: (message: string) => void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PullResult {
   processed: number;
   created: number;

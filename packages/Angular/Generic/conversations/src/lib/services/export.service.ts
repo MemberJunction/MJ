@@ -21,6 +21,7 @@ export type ExportFormat = 'json' | 'markdown' | 'html' | 'text';
  * input. Color theming (`brandTokens`) is HTML-only — it has no meaning in the
  * data/plain-text formats.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportBranding {
   /**
    * CSS custom-property snapshot emitted as a `:root{}` block in the exported
@@ -63,6 +64,7 @@ export interface ExportBranding {
   trademark?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportOptions {
   includeMessages?: boolean;
   includeMetadata?: boolean;
@@ -155,6 +157,7 @@ export const DEFAULT_EXPORT_THEME_TOKENS: readonly string[] = [
 ];
 
 /** The conversation and the messages one export writes. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportConversationData {
   conversation: MJConversationEntity;
   details: MJConversationDetailEntity[];

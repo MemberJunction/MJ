@@ -52,6 +52,7 @@ export type FillPattern = 'none' | 'solid' | 'darkGray' | 'mediumGray' | 'lightG
 /**
  * Font styling options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FontStyle {
   /** Font family name */
   name?: string;
@@ -72,6 +73,7 @@ export interface FontStyle {
 /**
  * Cell fill/background options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FillStyle {
   /** Fill pattern type */
   pattern?: FillPattern;
@@ -84,6 +86,7 @@ export interface FillStyle {
 /**
  * Border definition for a single side
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BorderSide {
   /** Border style */
   style?: BorderLineStyle;
@@ -94,6 +97,7 @@ export interface BorderSide {
 /**
  * Cell border options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CellBorder {
   top?: BorderSide;
   bottom?: BorderSide;
@@ -105,6 +109,7 @@ export interface CellBorder {
 /**
  * Cell alignment options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AlignmentStyle {
   /** Horizontal alignment */
   horizontal?: HorizontalAlignment;
@@ -123,6 +128,7 @@ export interface AlignmentStyle {
 /**
  * Complete cell style definition
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CellStyle {
   /** Font styling */
   font?: FontStyle;
@@ -139,6 +145,7 @@ export interface CellStyle {
 /**
  * Column definition for export
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportColumn {
   /** The field/property name in the data */
   name: string;
@@ -159,6 +166,7 @@ export interface ExportColumn {
 /**
  * Formula definition for a cell
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CellFormula {
   /** Cell address (e.g., 'A1', 'B5') */
   cell: string;
@@ -171,6 +179,7 @@ export interface CellFormula {
 /**
  * Conditional formatting rule
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConditionalFormatRule {
   /** Cell range (e.g., 'A1:A100', 'B2:D50') */
   range: string;
@@ -193,6 +202,7 @@ export interface ConditionalFormatRule {
 /**
  * Data validation rule
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataValidationRule {
   /** Cell range to apply validation */
   range: string;
@@ -229,6 +239,7 @@ export interface DataValidationRule {
 /**
  * Merged cell range definition
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MergedCellRange {
   /** Start row (1-based) */
   startRow: number;
@@ -243,6 +254,7 @@ export interface MergedCellRange {
 /**
  * Image to embed in the worksheet
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmbeddedImage {
   /** Image data as base64 string or Buffer */
   data: string | Buffer;
@@ -271,6 +283,7 @@ export interface EmbeddedImage {
 /**
  * Row-level styling
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RowStyle {
   /** Row number (1-based) */
   row: number;
@@ -287,6 +300,7 @@ export interface RowStyle {
 /**
  * Specific cell styling (overrides column/row styles)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CellStyleOverride {
   /** Cell address (e.g., 'A1') or range (e.g., 'A1:B5') */
   cell: string;
@@ -299,6 +313,7 @@ export interface CellStyleOverride {
 /**
  * Page setup options for printing
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PageSetup {
   /** Paper size */
   paperSize?: 'letter' | 'legal' | 'tabloid' | 'a3' | 'a4' | 'a5';
@@ -336,6 +351,7 @@ export interface PageSetup {
 /**
  * Sheet protection options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SheetProtection {
   /** Password for protection (will be hashed) */
   password?: string;
@@ -370,6 +386,7 @@ export interface SheetProtection {
 /**
  * Sheet definition for multi-sheet exports
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SheetDefinition {
   /** Sheet name (required) */
   name: string;
@@ -438,6 +455,7 @@ export interface SheetDefinition {
 /**
  * Row sampling options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingOptions {
   /** Sampling mode */
   mode: SamplingMode;
@@ -450,6 +468,7 @@ export interface SamplingOptions {
 /**
  * Export styling options (Excel only) - simplified version for single-sheet exports
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportStyleOptions {
   /** Apply bold headers */
   boldHeaders?: boolean;
@@ -476,6 +495,7 @@ export interface ExportStyleOptions {
 /**
  * Workbook metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkbookMetadata {
   /** Author name */
   author?: string;
@@ -498,6 +518,7 @@ export interface WorkbookMetadata {
 /**
  * CSV-specific options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CSVOptions {
   /** Field delimiter (default: ',') */
   delimiter?: string;
@@ -518,6 +539,7 @@ export interface CSVOptions {
 /**
  * JSON-specific options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JSONOptions {
   /** Pretty print with indentation */
   pretty?: boolean;
@@ -534,6 +556,7 @@ export interface JSONOptions {
 /**
  * Main export options
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportOptions {
   /** Export format */
   format: ExportFormat;
@@ -578,6 +601,7 @@ export interface ExportOptions {
 /**
  * Result of an export operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportResult {
   /** Whether the export succeeded */
   success: boolean;

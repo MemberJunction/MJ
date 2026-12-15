@@ -6,6 +6,7 @@
 import { resourceManager } from '../utilities/resource-manager';
 import { RuntimeHook, RootHookContext } from './runtime-hooks';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ManagedReactRoot {
   id: string;
   root: any; // React root instance

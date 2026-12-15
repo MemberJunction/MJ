@@ -108,6 +108,7 @@ function EmitsValueListUnion(field: EntityFieldInfo): boolean {
  * A generated subclass that is referenced from this file (embed or related-record
  * collection) but is not itself being emitted here, so it must be imported.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PeerClassImport = {
   className: string;
   packageName: string;
@@ -148,6 +149,7 @@ export class EntitySubClassGeneratorBase {
    * Handles JSDoc comment terminators, nested comment openers, backticks,
    * and template literal interpolation sequences.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static SanitizeDescription(text: string): string {
     if (text && text.length > 0){
       return text.replace(/\*\//g, '*\\/').replace(/\/\*/g, '/\\*').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
@@ -168,6 +170,7 @@ export class EntitySubClassGeneratorBase {
    * @param fieldName - Field name for error messages
    * @returns An object with `valid` boolean and optional `errors` array of diagnostic messages
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ValidateJSONTypeDefinition(
       definition: string,
       expectedTypeName: string,
@@ -481,6 +484,7 @@ import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport
    * bodies are never rewritten; every other definition keeps the historical whole-text rewrite, so
    * untagged output is unchanged byte for byte.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static CollectJSONTypeBlock(entity: EntityInfo, sortedFields: EntityFieldInfo[], sClassName: string): string {
       const jsonTypeDefinitions = new Set<string>();
       for (const field of sortedFields) {
@@ -508,6 +512,7 @@ import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport
   }
 
   /** Prefixes a definition's type names with the entity class name (see {@link CollectJSONTypeBlock}). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static PrefixJSONTypeDefinition(definition: string, jsonType: string | null, sClassName: string): string {
       const model = jsonType && jsonType.trim().length > 0 ? ParseJSONTypeDefinition(definition, jsonType.trim()) : null;
       // AST rewrite whenever ANY declaration opts in, not only the bound root: the same definition can be
@@ -536,6 +541,7 @@ import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport
    * opted-in (`@mjValidate`) type whose definition is valid TypeScript. Silent: validity problems are
    * reported once, by {@link CollectJSONTypeBlock}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static GetOptedInJSONModel(field: EntityFieldInfo, entityName: string): JSONTypeModel | null {
       const name = field.JSONType?.trim();
       const definition = field.JSONTypeDefinition?.trim();
@@ -1000,6 +1006,7 @@ ${fields}
    * @param config - The validated policy object.
    * @returns The TypeScript field initialiser.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static RenderRelatedRecordCollection(
     entity: EntityInfo,
     relationship: EntityRelationshipInfo,
@@ -1106,6 +1113,7 @@ ${fields}
    * @param value - The raw value.
    * @returns The escaped value.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static EscapeSingleQuotes(value: string): string {
     return String(value ?? '')
       .replace(/\\/g, '\\\\')
@@ -1122,21 +1130,25 @@ ${fields}
    * @param value - The raw value.
    * @returns The escaped value.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static EscapeTemplateLiteralText(value: string): string {
     return String(value ?? '').replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
   }
 
   /** Whether generated class source calls `UUIDsEqual`, so the file header must import it. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static CallsUUIDsEqual(source: string): boolean {
     return source.includes(`${UUIDS_EQUAL_FUNCTION_NAME}(`);
   }
 
   /** Whether generated class source calls `TryBase64ToBytes`, so the file header must import it. */
+  // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
   protected static CallsTryBase64ToBytes(source: string): boolean {
     return source.includes(`${TRY_BASE64_TO_BYTES_FUNCTION_NAME}(`);
   }
 
   /** Quotes a value-list value for the TS union / `z.literal`, escaping it when the field's values are strings. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ValueListLiteral(field: EntityFieldInfo, value: string): string {
     return field.NeedsQuotes ? `'${EntitySubClassGeneratorBase.EscapeSingleQuotes(value)}'` : value;
   }
@@ -1429,6 +1441,7 @@ ${fields}
   /**
    * Renders the private companion plus the public `{Field}_Object` / `{Field}_EnsureObject` API.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static RenderEmbeddedRecord(
     entity: EntityInfo,
     field: EntityFieldInfo,
@@ -1626,6 +1639,7 @@ VALUES (${lit(newGeneratedCodeId)}, ${validatorCodeCategoryID}, ${lit(v.aiModelI
    * @param validators - The entity's validators, already in emit order.
    * @returns The validators with later same-source duplicates removed.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static DedupeValidatorsBySource(entityName: string, validators: ValidatorResult[]): ValidatorResult[] {
     const firstBySource = new Map<string, { Kept: ValidatorResult; Dropped: ValidatorResult[] }>();
     const result: ValidatorResult[] = [];

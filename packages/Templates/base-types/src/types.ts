@@ -4,6 +4,7 @@ import type { UserInfo } from '@memberjunction/core';
  * Options of one template render (`RenderTemplate` / `RenderTemplateSimple`, and the prompt runner that asks for a
  * raw render on a prompt's behalf).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TemplateRenderOptions {
     /**
      * Whether rendered output is HTML-entity escaped (default `true`). Pass `false` when the output is plain text for a

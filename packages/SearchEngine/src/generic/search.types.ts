@@ -247,6 +247,7 @@ export type ScopeDimensionValueType =
 export type ScopeDimensionValueDomain = 'scalar' | 'set' | 'opaque';
 
 /** One declared dimension of a scope's Search Context. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopeSecondaryDimension {
     /** Key as it appears in `SearchContext.SecondaryScopes`. */
     name: string;
@@ -329,6 +330,7 @@ export interface ScopeSecondaryDimension {
  * comparison is case-insensitive because UUID casing is not consistent anywhere in MJ, and a rule
  * that silently never fires because of letter case would be near-impossible to debug.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopeSupersessionRule {
     /** Dimension name → value that must match. All entries must match for the rule to fire. */
     when: Record<string, SecondaryScopeValue>;
@@ -339,6 +341,7 @@ export interface ScopeSupersessionRule {
 }
 
 /** Parsed `SearchScope.SearchContextConfig`. A null/absent config leaves behavior unchanged. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScopeSearchContextConfig {
     dimensions: ScopeSecondaryDimension[];
     defaultInheritanceMode?: 'cascading' | 'strict';
@@ -406,6 +409,7 @@ export interface DimensionExplanation {
  * Per-provider fusion weights. Keys are the `SearchSource` values.
  * Weights > 1 amplify a provider's contribution; weights < 1 dampen it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FusionWeightsByProvider {
     vector?: number;
     fulltext?: number;
@@ -662,6 +666,7 @@ export interface SearchResultItem {
  * as no-ops to remain forward-compatible with future stages (e.g. a
  * 'permission-filtered' phase added later).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SearchStreamEvent =
     | {
         /**

@@ -842,6 +842,7 @@ export class ScheduledGeocodingAction extends BaseAction {
      * column cast to a bounded string, joined with the `||` composite delimiter. Single-column keys
      * reduce to one CAST. Exposed (protected) so the SQL shape is unit-testable per dialect.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildRecordIdExpression(entityInfo: EntityInfo, alias: string, dialect: SQLDialect): string {
         const parts = entityInfo.PrimaryKeys.map(pk => dialect.CastToBoundedString(`${alias}.${dialect.QuoteIdentifier(pk.Name)}`, 450));
         const glue = ` ${dialect.ConcatOperator()} ${dialect.QuoteStringLiteral('||')} ${dialect.ConcatOperator()} `;

@@ -37,6 +37,7 @@ export const DEFAULT_EXPIRATION_WARNING_WINDOW_MS = 30 * MS_PER_DAY;
 /**
  * Configuration governing how credential expiry is enforced.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialExpirationConfig {
     /**
      * What to do with an expired credential. Defaults to `'block'`.
@@ -77,6 +78,7 @@ export const DEFAULT_EXPIRATION_CONFIG: CredentialExpirationConfig = {
 /**
  * The result of evaluating a credential's expiry against the clock.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialExpirationEvaluation {
     /** Lifecycle state relative to now. */
     status: CredentialExpirationStatus;

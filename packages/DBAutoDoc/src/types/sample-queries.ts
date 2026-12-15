@@ -175,6 +175,7 @@ export interface SampleQueryGenerationSummary {
   queriesByComplexity: Record<QueryComplexity, number>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SampleQueryGenerationConfig {
   enabled: boolean;
   queriesPerTable: number;

@@ -37,6 +37,7 @@ import type {
 } from './softphone-types';
 
 /** Parsed identity of an inbound INVITE the coordinator needs to resolve the call to an agent. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InboundInviteInfo {
     /** The SIP `Call-ID` — the parking key + the bridge's inbound call id. */
     callId: string;

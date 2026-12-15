@@ -16,6 +16,7 @@
  */
 
 /** Options for {@link AdaptiveConcurrencyController}; all bounds are clamped into a sane order. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AdaptiveConcurrencyOptions {
     /** Starting cap. Defaults to {@link AdaptiveConcurrencyController.Min} (conservative ramp-up). */
     start?: number;
@@ -111,6 +112,7 @@ export class AdaptiveConcurrencyController {
 }
 
 /** Per-item outcome the worker fn reports back so the controller can adapt the cap. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AdaptiveItemOutcome {
     /** True if the call succeeded (drives additive increase). */
     ok: boolean;
@@ -119,6 +121,7 @@ export interface AdaptiveItemOutcome {
 }
 
 /** Aggregate result of a {@link RunAdaptive} pass over a batch of items. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AdaptiveRunResult {
     /** Number of items whose outcome reported `ok: true`. */
     succeeded: number;

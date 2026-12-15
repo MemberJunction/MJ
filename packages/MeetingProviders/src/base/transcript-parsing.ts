@@ -36,6 +36,7 @@ export interface ParsedTranscript {
     WordCount: number;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GoogleMeetTranscriptEntryInput {
     name?: string | null;
     participant?: string | null;

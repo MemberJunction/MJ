@@ -48,6 +48,7 @@ export interface IEntityRelationshipConfiguration {
  * concerns (group, default-expanded, badge) can sit beside `inclusion`
  * without a migration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityRelationshipUIConfiguration {
     /**
      * L1 inclusion on the parent form. Keyed conceptually by

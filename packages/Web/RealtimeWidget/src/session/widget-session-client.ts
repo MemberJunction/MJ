@@ -11,6 +11,7 @@ import { CreateProofOfPossessionJwt, CreateProofOfPossessionKey, type ProofOfPos
 import type { WidgetModality, WidgetSession, WidgetSessionResponse } from '../types.js';
 
 /** Injectable fetch so the client is unit-testable without a network. Defaults to global fetch. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FetchLike = (input: string, init?: RequestInit) => Promise<{
     ok: boolean;
     status: number;

@@ -54,6 +54,7 @@ export interface FKLookupGroup {
  * Labels for the dropdown's scope toggle. `primary` names the narrow population the strategy
  * offers first ("Customers"); `all` names the wide one ("All organizations").
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FKLookupScopeLabels {
   primary: string;
   all: string;

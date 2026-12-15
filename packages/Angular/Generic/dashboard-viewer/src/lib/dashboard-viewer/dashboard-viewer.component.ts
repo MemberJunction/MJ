@@ -114,6 +114,7 @@ export type DashboardLayoutReadyState =
     | 'ready'
     | 'error';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardLayoutLifecycleEvent {
     state: DashboardLayoutReadyState;
     dashboardId?: string;
@@ -137,6 +138,7 @@ export interface CardGridDragGhostState {
 }
 
 /** Event payload emitted when a Card Grid placement is reordered (and/or moved to a new row). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridPlacementReorderedEvent {
     placementId: string;
     targetIndex: number;
@@ -147,6 +149,7 @@ export interface CardGridPlacementReorderedEvent {
 }
 
 /** Event payload emitted when a Card Grid placement is resized in 1D or 2D. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CardGridPlacementResizedEvent {
     placementId: string;
     colSpan: number;

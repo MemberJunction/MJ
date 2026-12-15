@@ -26,6 +26,7 @@ const __dirname = path.dirname(__filename);
 /**
  * Health-check response shape returned by the sidecar's `GET /health` endpoint.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SidecarHealthResponse {
   /** Liveness/readiness status reported by the sidecar (e.g. `ok`). */
   status: string;
@@ -43,6 +44,7 @@ export type SidecarReadiness =
 /**
  * Constructor options for {@link MLSidecar}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLSidecarOptions {
   /**
    * Base URL of an already-running sidecar (e.g. `http://localhost:8000`). When

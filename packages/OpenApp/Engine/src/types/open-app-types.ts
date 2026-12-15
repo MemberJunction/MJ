@@ -168,6 +168,7 @@ export type DependenciesFromHead = 'all' | string[];
 /**
  * Options for the install command.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InstallOptions {
     /**
      * GitHub repository URL, or a `file:` locator for a folder in the consumer repository

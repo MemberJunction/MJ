@@ -91,6 +91,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
      * Resolve the key (company credential first, then `APOLLO_API_KEY`) and build both clients.
      * A protected seam so tests can substitute clients that never reach api.apollo.io.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateClients(companyID: string | null, contextUser: UserInfo): Promise<ApolloAccountClients | null> {
         const key = await ResolveApolloAPIKey(companyID, contextUser);
         if (!key) return null;
@@ -176,6 +177,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     }
 
     /** Enriches one account and, when contacts are configured, the people at its domain. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessSingleDomain(ctx: AccountRunContext, record: Record<string, unknown>): Promise<boolean> {
         const p = ctx.Params;
         const params: ProcessSingleDomainParams = {
@@ -263,6 +265,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
      * technologies it no longer reports as ended. Every save runs; a failure is counted, never
      * allowed to skip the rows after it.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async CreateAccountTechnologyRecords(params: ProcessSingleDomainParams, accountID: string | number, technologies: TechnologyMap[], md: IMetadataProvider, currentUser: UserInfo): Promise<boolean> {
         const ATEntity = params.AccountTechnologyEntity;
         if (!ATEntity || !technologies || technologies.length === 0) return true;
@@ -542,6 +545,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     // ─── Small helpers ───────────────────────────────────────────────────────
 
     /** True when the string parses as a date. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsValidDate(dateString: string): boolean {
         if (dateString && dateString.length > 0) {
             const date = new Date(dateString);
@@ -551,6 +555,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     }
 
     /** True for titles that are not decision-makers (members, students, volunteers). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsExcludedTitle(title: string): boolean {
         if (!title) return false;
         return this.excludeTitles.includes(title.trim().toLowerCase());

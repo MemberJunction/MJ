@@ -7,6 +7,7 @@ import type { DataQualityCheck } from './data-quality.js';
  */
 
 /** Bounds and thresholds for key verification. Every field has a documented default. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface KeyVerificationConfig {
     /** Run the probe at all. Default true — `false` makes every key Unprobed, not Verified. */
     enabled?: boolean;
@@ -89,6 +90,7 @@ export interface DataQualityConfig {
     thresholds?: DataQualityThresholds; // case-violation-ok-legacy-back-compat: config file keys are camelCase across DBAutoDoc
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DBAutoDocConfig {
   version: string;
   database: DatabaseConfig;
@@ -110,6 +112,7 @@ export interface DBAutoDocConfig {
  * Seed context providing high-level business information about the database.
  * This is injected into prompts to guide analysis but does NOT override AI output.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SeedContextConfig {
   file?: string;
   files?: string[];
@@ -129,6 +132,7 @@ export interface SeedContextConfig {
  * Ground truth descriptions ALWAYS take priority over AI-generated descriptions.
  * Tables/columns with ground truth are never overwritten by the analysis engine.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GroundTruthConfig {
   /** Database-level ground truth description */
   databaseDescription?: string;
@@ -138,12 +142,14 @@ export interface GroundTruthConfig {
   tables?: Record<string, TableGroundTruth>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaGroundTruth {
   description?: string;
   businessDomain?: string;
   notes?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableGroundTruth {
   description?: string;
   notes?: string;
@@ -152,11 +158,13 @@ export interface TableGroundTruth {
   columns?: Record<string, ColumnGroundTruth>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnGroundTruth {
   description?: string;
   notes?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseConfig {
   provider?: 'sqlserver' | 'mysql' | 'postgresql' | 'oracle'; // Default: sqlserver
   server: string;
@@ -175,6 +183,7 @@ export interface DatabaseConfig {
   idleTimeoutMillis?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AIConfig {
   provider: 'gemini' | 'openai' | 'anthropic' | 'groq' | 'mistral' | 'vertex' | 'azure' | 'cerebras' | 'openrouter' | 'xai' | 'bedrock';
   model: string;
@@ -214,6 +223,7 @@ export interface AIConfig {
 /**
  * Rate limiting configuration for LLM API calls.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RateLimitConfig {
   /** Max requests per minute (0 = unlimited). Provider defaults apply if not set. */
   requestsPerMinute?: number;
@@ -226,6 +236,7 @@ export interface RateLimitConfig {
 /**
  * Retry configuration for handling transient API failures (429 rate limits, network errors).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RetryConfig {
   /** Max number of retries before giving up (default: 5) */
   maxRetries?: number;
@@ -241,6 +252,7 @@ export interface RetryConfig {
  * Override settings for a specific purpose (e.g., FK pruning with a stronger model).
  * Only the fields specified here will override the defaults from AIConfig.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ModelOverride {
   model?: string;
   temperature?: number;
@@ -254,11 +266,13 @@ export interface ModelOverride {
  * Token pricing configuration for cost estimation.
  * Costs are specified in dollars per 1 million tokens.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TokenPricingConfig {
   inputCostPer1MTokens: number;   // Cost per 1M input tokens (e.g., 0.50 for Gemini 3 Flash)
   outputCostPer1MTokens: number;  // Cost per 1M output tokens (e.g., 3.00 for Gemini 3 Flash)
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisConfig {
   cardinalityThreshold: number;
   sampleSize: number;
@@ -312,6 +326,7 @@ export interface AnalysisConfig {
  * loop, no multi-pass expansion. If a future version reintroduces iteration,
  * `maxIterations` would join this config section.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OrganicKeyDetectionConfig {
   /** Enable the organic-key detection pass (default: false). */
   enabled: boolean;
@@ -398,6 +413,7 @@ export interface OrganicKeyDetectionConfig {
   outputFile?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SampleQueryGenerationConfig {
   enabled: boolean;                     // Enable sample query generation (default: false)
   queriesPerTable: number;              // Number of queries to generate per table (default: 5)
@@ -413,6 +429,7 @@ export interface SampleQueryGenerationConfig {
   maxRefinementAttempts?: number;       // Maximum refinement iterations per query (default: 1)
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RelationshipDiscoveryConfig {
   enabled: boolean;          // Enable automatic discovery (default: true)
 
@@ -472,6 +489,7 @@ export interface RelationshipDiscoveryConfig {
   indexBackedCandidates?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardrailsConfig {
   // Hard limits - stop execution when exceeded
   maxTokensPerRun?: number;        // Stop after N tokens total (default: unlimited)
@@ -504,23 +522,27 @@ export interface GuardrailsConfig {
   stopOnExceeded?: boolean;         // Stop immediately when limit exceeded (default: true)
 };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConvergenceConfig {
   maxIterations: number;
   stabilityWindow: number;
   confidenceThreshold: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BackpropagationConfig {
   enabled: boolean;
   maxDepth: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SanityCheckConfig {
   dependencyLevel: boolean;
   schemaLevel: boolean;
   crossSchema: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutputConfig {
   stateFile: string;
   outputDir?: string; // Base output directory for numbered runs
@@ -549,6 +571,7 @@ export const ERD_DEFAULTS = {
   minClusterSize: 4,
 } as const;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErdConfig {
   /** Default `full`. */
   mode?: ErdMode;
@@ -570,11 +593,13 @@ export interface ErdConfig {
   lookupTables?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaFilterConfig {
   include?: string[];
   exclude?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableFilterConfig {
   exclude?: string[];
 }

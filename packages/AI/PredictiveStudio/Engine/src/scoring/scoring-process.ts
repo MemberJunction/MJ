@@ -64,6 +64,7 @@ import {
  * Either way a `MJ: ML Model Scoring Bindings` row (`Mode='OnDemand'`) defines the
  * prediction feature.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateScoringProcessOptions {
   /** The `MJ: ML Models` id to score with. */
   modelId: string;
@@ -101,6 +102,7 @@ export interface CreateScoringProcessOptions {
  * `MJ: ML Model Scoring Bindings` row defines the prediction feature, so the
  * model-prediction form panel and "Models in Production" dashboard surface it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateScoringProcessResult {
   /** The saved on-demand `MJ: Record Processes` entity (`OnDemandEnabled=true`, no schedule). */
   recordProcess: MJRecordProcessEntity;

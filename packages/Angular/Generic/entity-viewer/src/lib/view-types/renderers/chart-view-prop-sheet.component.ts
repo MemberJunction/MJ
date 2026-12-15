@@ -21,6 +21,7 @@ export const DEFAULT_PIE_CHART_TOP_N = 8;
 /**
  * Serializable configuration persisted for a Chart view type (`ChartViewType`).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ChartViewConfig {
   /** Chart visualization type (`'bar' | 'line' | 'area' | 'pie' | 'donut' | 'combo' | 'scatter'`). */
   chartType?: ChartType;

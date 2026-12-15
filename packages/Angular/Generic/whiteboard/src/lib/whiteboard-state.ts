@@ -653,6 +653,7 @@ export interface WhiteboardPageRemovedEventArgs {
 }
 
 /** Compact page descriptor carried on scene deltas / summaries (model-facing). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardScenePage {
   id: string;
   name: string;
@@ -677,6 +678,7 @@ export interface WhiteboardChange {
 }
 
 /** Compact, model-facing representation of one item inside deltas / summaries. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardCompactItem {
   id: string;
   type: WhiteboardItemKind;
@@ -707,6 +709,7 @@ export interface WhiteboardCompactItem {
  * When `reset` is true the `items` array replaces the agent's entire view of the board
  * (emitted after undo/redo/load, or when the journal no longer reaches the caller's token).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardSceneDelta {
   op: 'scene-delta';
   seq: number;
@@ -722,6 +725,7 @@ export interface WhiteboardSceneDelta {
 }
 
 /** Full compact scene snapshot (popover stats + delta-reset payloads). ACTIVE page only. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardSceneSummary {
   op: 'scene-summary';
   seq: number;

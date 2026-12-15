@@ -1398,6 +1398,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * @param content - The content to hash
      * @returns SHA-256 hash as hex string
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CalculateContentHash(content: string): string {
         return createHash('sha256').update(content, 'utf8').digest('hex');
     }
@@ -1406,6 +1407,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * Extracts attributes from Content using ArtifactType ExtractRules and saves them
      * @protected
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ExtractAndSaveAttributes(): Promise<void> {
         if (!this.Content) {
             return; // Nothing to extract
@@ -1472,6 +1474,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * @returns Array of saved attribute entities
      * @protected
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SaveAttributeRecords(
         attributes: ExtractedAttributeItem[]
     ): Promise<MJArtifactVersionAttributeEntity[]> {
@@ -1575,6 +1578,7 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
      * @returns Array of ArtifactType entities from child to parent
      * @protected
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadArtifactTypeHierarchy(typeId: string): Promise<MJArtifactTypeEntity[]> {
         const hierarchy: MJArtifactTypeEntity[] = [];
         const md = resolveMetadataProvider(this.ProviderToUse, this.ContextCurrentUser);

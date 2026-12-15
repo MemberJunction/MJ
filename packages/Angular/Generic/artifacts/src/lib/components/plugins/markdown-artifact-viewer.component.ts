@@ -259,6 +259,7 @@ export interface FrozenBlockDriftComparison {
   FrozenRowCount: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DocsSelectionSnapshot {
   segmentId: string;
   listItemIndex?: number;

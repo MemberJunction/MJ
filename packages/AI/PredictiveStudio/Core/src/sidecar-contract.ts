@@ -59,6 +59,7 @@ export interface FeatureSchemaEntry {
  * model as its fitted preprocessing. Mirrors the sklearn
  * fit/transform split executed in the sidecar (plan §6.2).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PreprocessingOp {
   /**
    * The transform to apply. Examples from the plan: `impute`, `standardize`,
@@ -113,6 +114,7 @@ export type ImportanceKind = (typeof IMPORTANCE_KINDS)[number];
  * (`data_ref`) for very large training sets; inline is implemented first
  * (plan §3.1).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixData {
   /** Ordered column names (aligns with each row's value order). */
   columns: string[];
@@ -125,6 +127,7 @@ export interface MatrixData {
  * the frozen fitted preprocessing, the feature schema, and 1..N rows to score.
  * The sidecar **only applies** the frozen params — it never re-fits (plan §6.2).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PredictRequest {
   /** Base64-encoded serialized model artifact (mutually exclusive with `artifact_ref`). */
   artifact_b64?: string;
@@ -241,6 +244,7 @@ export interface MonitorCalibrateResponse {
  * (probability for classification, predicted value for regression); `class` is
  * the predicted label for classification problems.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Prediction {
   /** Numeric model output: probability (classification) or value (regression). */
   score: number;
@@ -264,6 +268,7 @@ export interface Prediction {
 }
 
 /** One signed per-record feature contribution: `value > 0` pushes the score up, `< 0` down. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PredictionContribution {
   /** The (post-preprocessing) feature/output-column name. */
   feature: string;
@@ -275,6 +280,7 @@ export interface PredictionContribution {
  * `POST /predict` response — predictions aligned positionally with the request
  * `rows`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PredictResponse {
   /** One prediction per input row, in request order. */
   predictions: Prediction[];

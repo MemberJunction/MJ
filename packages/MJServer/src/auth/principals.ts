@@ -30,6 +30,7 @@ export type ResolvablePrincipal = Pick<UserInfo, 'ID' | 'Name' | 'Email' | 'Type
 /** Which rung of the ladder produced the principal; `none` when no rung did. */
 export type PrincipalResolutionReason = 'name' | 'email' | 'system' | 'owner' | 'none';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PrincipalResolution<T extends ResolvablePrincipal> {
     /** The principal to act as, or null when this deployment offers none. */
     user: T | null;

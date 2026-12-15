@@ -54,6 +54,7 @@ export function IsGovernancePausedReason(reason: RunawayJsonValue | undefined): 
  * whenever `$.debug.paused` is written while the submitting `MJ: AI Agent Runs` checkpoint
  * has not yet persisted (`checkpointPersisted === false`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingGovernanceCheckpointContext {
     reason: RunawayPauseReason;
     reasonDetail: string;
@@ -77,6 +78,7 @@ export interface PendingGovernanceCheckpointContext {
  * Everything optional: the empty object is "no debugging", and a graph submitted before this existed
  * parses to exactly that.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphDebugState = {
     /** Nothing new is claimed while true. In-flight tasks finish naturally. */
     paused?: boolean;
@@ -125,6 +127,7 @@ export type TaskGraphDebugState = {
 };
 
 /** What the claim gate decided for one graph on one pass. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ClaimGateDecision =
     /** Not paused, no breakpoint in the eligible set — claim normally. */
     | { mode: 'open' }

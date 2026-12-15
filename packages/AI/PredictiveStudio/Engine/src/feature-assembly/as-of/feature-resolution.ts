@@ -38,10 +38,14 @@ export class FeatureResolver {
   private readonly byName = new Map<string, number>();
 
   protected constructor(
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly Unit: PredictionUnitSpec,
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly RowEntity: AssemblyEntityInfo,
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly Metadata: IAssemblyMetadata,
     exclusions: ProtocolExclusions,
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected readonly Pins: FeaturePinsByStep,
   ) {
     this.deny = new Set(exclusions.denyFields.map(NormalizeName));
@@ -100,6 +104,7 @@ export class FeatureResolver {
   }
 
   /** Dispatches one step to its kind's method. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveStep(step: FeatureStep): void {
     switch (step.Kind) {
       case 'select': return this.ResolveSelect(step);
@@ -148,6 +153,7 @@ export class FeatureResolver {
    * `llm-derived`: one `feature-value` column per persisted column, read from the Feature Pipeline version pinned for
    * the step; a deny-listed column is skipped. Encoding is declared per column, else categorical.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveLLMDerived(step: Extract<FeatureStep, { Kind: 'llm-derived' }>): void {
     const columns = (step.Columns || []).filter((col) => !this.isDenied(col));
     if (columns.length === 0) return;
@@ -156,6 +162,7 @@ export class FeatureResolver {
   }
 
   /** `model-prediction`: one `feature-value` column reading the binding's predictions of the pinned model; numeric unless declared. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveModelPrediction(step: Extract<FeatureStep, { Kind: 'model-prediction' }>): void {
     if (this.isDenied(step.FeatureName)) return;
     this.addFeatureValue(step.FeatureName, this.pinFor(step.Id, step.FeatureName), step.Encoding || 'numeric');
@@ -185,6 +192,7 @@ export class FeatureResolver {
   }
 
   /** `select`: one typed column per field, read from the row entity or (through a key field) another entity. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveSelect(step: Extract<FeatureStep, { Kind: 'select' }>): void {
     const entityName = step.Entity || this.RowEntity.Name;
     if (this.denySources.has(NormalizeName(entityName))) return;
@@ -211,6 +219,7 @@ export class FeatureResolver {
    * field on the unit row must exist, and a sum, mean or distinct must name a value field. A deny-listed child entity or
    * feature name skips the step.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveWindowedAggregate(step: Extract<FeatureStep, { Kind: 'windowed-aggregate' }>): void {
     if (this.denySources.has(NormalizeName(step.ChildEntity)) || this.isDenied(step.FeatureName)) return;
     // A sum, mean or distinct reads the value field; without one, distinct would count the text "null".
@@ -240,6 +249,7 @@ export class FeatureResolver {
   }
 
   /** `series`: a lag or rolling window the unit's Temporal Spec declares, by index; refused `series-without-key` on a `grain` unit, whose rows carry no series key. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ResolveSeries(step: Extract<FeatureStep, { Kind: 'series' }>): void {
     const t = this.Unit.temporal;
     const max = t ? (step.Feature.kind === 'lag' ? t.lags.length : t.rollingWindows.length) : 0;

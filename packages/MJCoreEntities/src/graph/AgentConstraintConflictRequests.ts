@@ -37,6 +37,7 @@ import {
 import type { AgentConstraintConflict, ApprovedConstraintKind } from './AgentConstraintConflictDetector';
 
 /** Structured metadata embedded in `ResponseSchema` for an owner-first D62 conflict request. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InstanceConstraintConflictSchemaPayload {
     readonly instanceAgentId: string;
     readonly instanceAgentName: string;
@@ -49,6 +50,7 @@ export interface InstanceConstraintConflictSchemaPayload {
 }
 
 /** Structured metadata embedded in `ResponseSchema` for a D62 steward dispute escalation request. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ConstraintDisputeSchemaPayload {
     readonly conflictRequestId: string;
     readonly instanceAgentId: string;

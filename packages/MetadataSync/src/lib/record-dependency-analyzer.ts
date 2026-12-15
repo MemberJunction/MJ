@@ -6,6 +6,7 @@ import type { CollectionPromotionResolver } from './collection-promotion';
 /**
  * Represents a flattened record with its context and dependencies
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlattenedRecord {
   record: RecordData;
   entityName: string;
@@ -33,6 +34,7 @@ export interface FlattenedRecord {
  * Represents a reverse dependency relationship
  * (which records depend on a given record)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReverseDependency {
   recordId: string;           // The record being referenced
   dependentId: string;        // The record that depends on it
@@ -44,6 +46,7 @@ export interface ReverseDependency {
 /**
  * Result of dependency analysis
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyAnalysisResult {
   sortedRecords: FlattenedRecord[];
   circularDependencies: string[][];

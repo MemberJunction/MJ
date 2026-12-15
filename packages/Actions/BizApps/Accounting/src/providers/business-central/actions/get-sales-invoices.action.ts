@@ -7,6 +7,7 @@ import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../consta
 /**
  * Interface for a Sales Invoice from Business Central
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCSalesInvoice {
     id: string;
     number: string;
@@ -38,6 +39,7 @@ export interface BCSalesInvoice {
     lines?: BCSalesInvoiceLine[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BCSalesInvoiceLine {
     id: string;
     lineNumber: number;

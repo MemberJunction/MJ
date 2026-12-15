@@ -8,6 +8,7 @@ import { IsTemplateDataCaptureMode, type TemplateDataCaptureMode, type TemplateD
  * Tracks how a malformed JSON response was repaired during prompt execution.
  * Stored transiently on the prompt run entity and persisted into ValidationSummary JSON.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface JSONRepairInfo {
     /** Whether the JSON was repaired */
     repaired: true;

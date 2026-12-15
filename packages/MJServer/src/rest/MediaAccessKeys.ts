@@ -31,6 +31,7 @@ export const MEDIA_UPLOAD_ACCESS_TOKEN_TYPE = 'media-upload';
 export const MEDIA_ACCESS_DEFAULT_TTL_HOURS = 4;
 
 /** The claims carried by a media-access token. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MediaAccessTokenClaims {
   /** The `MJ: Files` id this token grants streaming access to. */
   fileId: string;

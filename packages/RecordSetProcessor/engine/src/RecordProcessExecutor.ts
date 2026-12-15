@@ -59,6 +59,7 @@ export type RecordProcessExecutionScope =
     | RecordProcessCustomScopeOverride;
 
 /** Rate-limit settings parsed from `MJ: Record Processes.Configuration.runtime.rateLimit`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RecordProcessRateLimitConfig {
     /** Maximum batches/requests per minute forwarded to `RecordSetProcessor.RateLimit.RequestsPerMinute`. */
     requestsPerMinute: number;
@@ -73,6 +74,7 @@ export interface RecordProcessRateLimitConfig {
  *   (uses `agentId` when specified, otherwise `rp.AgentID`). Note that an agent-scoped ceiling
  *   aggregates across every tenant that runs that agent.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type RecordProcessSpendCeilingScope =
     | {
           kind: 'primary-scope';
@@ -104,6 +106,7 @@ export type RecordProcessSpendCeilingScope =
  * single in-flight batch can overshoot `maxUsdPerDay` by up to `BatchSize × per-run cost`. Size
  * `BatchSize` accordingly when tight spend caps matter.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RecordProcessSpendCeilingConfig {
     /** Maximum allowed USD spend within the rolling window (must be a finite number > 0). */
     maxUsdPerDay: number;
@@ -118,6 +121,7 @@ export interface RecordProcessSpendCeilingConfig {
  * For `WorkType = 'Agent'`, stamps `PrimaryScopeEntityName` and `PrimaryScopeRecordID` onto the agent's
  * input `data` (via `TrustReservedRunData: true`) unless overridden by `InputMapping`.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RecordProcessScopeConfig {
     entityName?: string;
     entityId?: string;
@@ -130,6 +134,7 @@ export interface RecordProcessScopeConfig {
  * Nesting under `runtime` keeps sibling work-type-specific keys (e.g. `ML Model`, `Clone`,
  * `FieldRules`) completely untouched and collision-free.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RecordProcessRuntimeConfig {
     rateLimit?: RecordProcessRateLimitConfig;
     spendCeiling?: RecordProcessSpendCeilingConfig;
@@ -583,6 +588,7 @@ export class RecordProcessExecutor {
      * The record cap of a dry run over the stored scope (`DryRunSampleSize`, else `processor?.DefaultDryRunSampleSize`);
      * undefined for a real run, a processor without a default sample size, or a caller-chosen scope or record.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DryRunMaxRecords(_rp: MJRecordProcessEntity, options: RunRecordProcessOptions, processor?: IRecordProcessor): number | undefined {
         if (options.DryRun !== true || options.Scope || options.SingleRecordID) {
             return undefined;

@@ -297,6 +297,7 @@ export abstract class HootSuiteBaseAction extends BaseSocialMediaAction {
 /**
  * HootSuite's REST envelope: the payload sits under `data`, with cursor paging under `cursor`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteResponse<T> {
     data: T;
     /** Opaque continuation token for the next page, absent on the last page. */
@@ -305,6 +306,7 @@ export interface HootSuiteResponse<T> {
 }
 
 /** Response from the OAuth2 token endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteTokenResponse {
     access_token: string;
     refresh_token?: string;
@@ -313,6 +315,7 @@ export interface HootSuiteTokenResponse {
 }
 
 /** Response from `POST /media`, which returns a pre-signed URL to PUT the bytes to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteMediaUpload {
     uploadUrl: string;
     mediaId: string;
@@ -320,12 +323,14 @@ export interface HootSuiteMediaUpload {
 }
 
 /** Response from `GET /media/{id}` while an upload is being processed. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteMediaStatus {
     id?: string;
     state: 'READY' | 'PROCESSING' | 'FAILED';
     downloadUrl?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteProfile {
     id: string;
     socialNetworkId: string;
@@ -336,6 +341,7 @@ export interface HootSuiteProfile {
     ownerId: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuitePost {
     id: string;
     socialProfileIds: string[];
@@ -351,6 +357,7 @@ export interface HootSuitePost {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HootSuiteAnalytics {
     postId: string;
     metrics: {

@@ -39,6 +39,7 @@
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentTask {
     /**
      * Simple agent-assigned identifier (e.g., "t1", "t2", "t3").
@@ -81,6 +82,7 @@ export type AgentTaskStatus = AgentTask['status'];
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskListChanges {
     /**
      * Add new tasks or update existing ones (matched by id).
@@ -109,6 +111,7 @@ export interface TaskListChanges {
  * };
  * ```
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ScratchpadDataChanges {
     /**
      * Merge/set top-level keys in scratchpad data (adds new keys or overwrites existing keys by name).
@@ -153,6 +156,7 @@ export interface ScratchpadDataChanges {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface AgentScratchpad {
     /**
      * Free-form text for reasoning notes, intermediate conclusions,
@@ -179,6 +183,7 @@ export interface AgentScratchpad {
  * Snapshot of scratchpad state for persistence in step InputData/OutputData.
  * This is the serialized form — notes as a string, tasks as a flat array, plus optional structured data.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ScratchpadSnapshot {
     /**
      * Current notes text, or empty string if no notes.

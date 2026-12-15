@@ -138,6 +138,7 @@ export class TrainingSnapshotBuilder {
   }
 
   /** The snapshot content: header, matrix rows (+ incumbent/slice cells), manifest in matrix order, provenance. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildContent(input: SnapshotBuildInput): SnapshotContent {
     const unitRows = new Map(input.UnitRead.Rows.map((r) => [r.RowID, r]));
     const labels = new Map(input.UnitRead.Rows.map((r) => [r.RowID, r.Label]));
@@ -168,6 +169,7 @@ export class TrainingSnapshotBuilder {
    * value was computed, so identical data would otherwise hash differently on every assembly); its own hash is
    * stored on the row and verified when the files are read back.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected Fingerprint(input: SnapshotBuildInput, files: SnapshotFileBytes): SnapshotHashes {
     const schemaColumns = input.Assembled.Columns.map((c) => ({ name: c.Name, encoding: c.Encoding, sourceColumn: c.SourceColumn }));
     const featureSchemaHash = SnapshotFiles.ComputeFeatureSchemaHash(schemaColumns);
@@ -195,6 +197,7 @@ export class TrainingSnapshotBuilder {
    * row references the winner's). Readers reach every file through the row's file IDs and the `MJ: Files` row's
    * stored key, never by rebuilding a key.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WriteFiles(store: ISnapshotFileStore, contentHash: string, files: SnapshotFileBytes): Promise<StoredSnapshotFiles> {
     const prefix = `predictive-studio/training-snapshots/${contentHash}`;
     const short = contentHash.slice(0, 12);
@@ -208,6 +211,7 @@ export class TrainingSnapshotBuilder {
   }
 
   /** The `MJ: ML Training Snapshots` row with every count the gates read, or the failed Save's CompleteMessage. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async SaveSnapshotRow(input: SnapshotBuildInput, content: SnapshotContent, stored: StoredSnapshotFiles, hashes: SnapshotHashes): Promise<SnapshotRowSave> {
     const s = await input.EntityFactory.getEntityObject<MJMLTrainingSnapshotEntity>('MJ: ML Training Snapshots', input.ContextUser);
     s.ContentHash = hashes.ContentHash;
@@ -239,6 +243,7 @@ export class TrainingSnapshotBuilder {
    * unique content hash is what refused this row, and that snapshot is the one identical content resolves to. When
    * none exists, the save failed for another reason and that reason is thrown.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async SnapshotSavedFirst(input: SnapshotBuildInput, contentHash: string, saveError: string): Promise<MJMLTrainingSnapshotEntity> {
     const existing = await input.ExistingByContentHash(contentHash);
     if (existing) return existing;

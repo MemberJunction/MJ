@@ -12,6 +12,7 @@
 export const DEFAULT_SEED_KEY_PASS_MAX_CHARS = 6000;
 
 /** The fields of a seed context this module reads; satisfied by both the config and state shapes. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SeedContextText {
   customInstructions?: string;
   keyPassMaxChars?: number;

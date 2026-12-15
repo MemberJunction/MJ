@@ -270,6 +270,7 @@ export class QueryEngine extends BaseEngine<QueryEngine> {
      * entities and dependencies, then the query again, over several seconds; waiting for the burst
      * to settle deletes the slots once instead of once per save.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get DefinitionEditSettleMs(): number {
         return QueryEngine.DefaultDefinitionEditSettleMs;
     }

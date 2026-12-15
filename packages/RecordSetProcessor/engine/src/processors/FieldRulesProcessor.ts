@@ -151,6 +151,7 @@ export class FieldRulesProcessor implements IRecordProcessor {
      * @param record the record the template reads
      * @param contextUser the user the render runs as; the template engine is shared, so it is never taken from the engine
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RenderEntityDocument(templateText: string, record: Record<string, unknown>, contextUser?: UserInfo): Promise<string> {
         const rendered = await TemplateEngineServer.Instance.RenderTemplateSimple(templateText, record, { autoescape: false, ContextUser: contextUser });
         if (!rendered.Success) {

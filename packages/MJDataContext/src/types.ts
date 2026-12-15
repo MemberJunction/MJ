@@ -340,6 +340,7 @@ export class DataContextItem {
      * the reader.
      * @param user the user the item's data will be served to
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MaySavedDataBeServedTo(user: UserInfo | null | undefined): boolean {
         if (this.Type === 'query' || this.Type === 'sql') {
             return false;
@@ -358,6 +359,7 @@ export class DataContextItem {
      * @param contextUser 
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromView(contextUser: UserInfo): Promise<boolean> {
         try {
             const rv = new RunView();
@@ -389,6 +391,7 @@ export class DataContextItem {
      * @param contextUser 
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromFullEntity(contextUser: UserInfo, provider?: IMetadataProvider): Promise<boolean> {
         try {
             const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -419,6 +422,7 @@ export class DataContextItem {
      * @param contextUser 
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromSingleRecord(contextUser: UserInfo, includeRelatedEntityData: boolean, maxRecordsPerRelationship: number, provider?: IMetadataProvider): Promise<boolean> {
         try {
             const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
@@ -475,6 +479,7 @@ export class DataContextItem {
      * @param contextUser 
      * @returns 
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromQuery(contextUser: UserInfo): Promise<boolean> {
         try {
             const rq = new RunQuery();
@@ -527,6 +532,7 @@ export class DataContextItem {
      * @param dataSource - the data source to use to execute the SQL statement - specified as an any type to allow for any type of data source to be used, but the actual implementation will be specific to the server side only
      * @param contextUser - the user that is requesting the data context (only required on server side operations, or if you want a different user's permissions to be used for the data context load)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadFromSQL(dataSource: any, contextUser: UserInfo): Promise<boolean> {
         throw new Error(`Not implemented in the base DataContextItem object. The server-side only sub-class of the DataContextItem object implements this method. 
                          Make sure you include @memberjunction/data-context-server in your project and use the DataContextItemServer class instead of DataContextItem. 

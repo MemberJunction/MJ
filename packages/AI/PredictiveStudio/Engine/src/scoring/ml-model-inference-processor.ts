@@ -1034,6 +1034,7 @@ interface BatchAssembly {
 }
 
 /** The structured payload a successful scoring run carries on its `RecordResult`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLInferenceResultPayload {
   /** The model that produced the prediction (lineage). */
   modelId: string;
@@ -1079,6 +1080,7 @@ export interface MLInferenceResultPayload {
 }
 
 /** The payload of a record a bound Record Process scored: its scoring run and its score (the Feature Value holds the rest). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MLBoundRecordPayload {
   /** The `MJ: ML Scoring Runs` row of the record's batch. */
   scoringRunId: string;

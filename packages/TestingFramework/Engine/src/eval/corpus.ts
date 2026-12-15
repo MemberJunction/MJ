@@ -22,6 +22,7 @@ import type { ChatMessage } from '@memberjunction/ai';
 import { EvaluateDecision, type DecisionEvaluation, type DecisionExpectation, type ExpectedAction } from './expectation';
 
 /** A parameter matcher as written in a golden file. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CorpusParamMatcher {
     matcher: 'exact' | 'regex' | 'oneOf' | 'contains' | 'nonEmpty' | 'numericTolerance' | 'typeOf' | 'absent';
     value?: unknown;
@@ -37,12 +38,14 @@ export interface CorpusParamMatcher {
 }
 
 /** One expected action in a golden file. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CorpusExpectedAction {
     name: string;
     params?: Record<string, CorpusParamMatcher>;
 }
 
 /** One expectation in a golden file. `anyOf` nests alternatives. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CorpusExpectation {
     kind: DecisionKind | 'anyOf';
     actions?: CorpusExpectedAction[];
@@ -60,6 +63,7 @@ export interface CorpusExpectation {
 }
 
 /** A corpus case, as it appears on disk. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CorpusCase {
     id: string;
     /** The agent whose prompt this case exercises. */

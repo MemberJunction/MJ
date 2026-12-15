@@ -124,6 +124,7 @@ export const XAI_REALTIME_PROFILE: OpenAIRealtimeProfile = {
  * the OpenAI provider) to keep this package's public surface self-contained per the no-re-exports
  * rule — structural typing makes the two interchangeable.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IxAIRealtimeConnection {
     /**
      * Registers a listener for a server event type (`'event'` for the catch-all firehose).

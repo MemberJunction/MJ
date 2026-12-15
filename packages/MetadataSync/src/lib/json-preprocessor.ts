@@ -5,6 +5,7 @@ import { METADATA_KEYWORDS, ExtractKeywordValue } from '../constants/metadata-ke
 /**
  * Include directive configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IncludeDirective {
   file: string;
   mode?: 'spread' | 'element';

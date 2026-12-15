@@ -53,6 +53,7 @@ import { CollectorSendResult, SendBundleToCollector, SendBundleToCollectorParams
 import { DiagnosticsSettings } from './settings.js';
 import { SessionTargetsCaller } from './clientCapture.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActiveDiagnosticSession {
   id: string;
   name: string;
@@ -104,6 +105,7 @@ interface PendingChunkBuffer {
 }
 
 /** The result of checking or redeeming a download token. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DownloadTokenCheck {
   valid: boolean;
   userId?: string;

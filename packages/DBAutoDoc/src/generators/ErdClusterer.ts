@@ -23,6 +23,7 @@ import { DatabaseDocumentation, TableDefinition } from '../types/state.js';
 import { ERD_DEFAULTS } from '../types/config.js';
 
 /** Mirrors the `output.erd` keys of config.json (camelCase) so a config object can be passed straight through. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ErdClustererOptions {
   hubMinInbound?: number;
   lookupMaxRows?: number;

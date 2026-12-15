@@ -15,6 +15,7 @@
  */
 
 /** The narrow shape of a pushed audio chunk the player consumes (mirrors the server envelope fields). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RemoteBrowserAudioChunkInput {
   /** The encoded audio slice as raw base64 (no `data:` prefix). */
   dataBase64: string;

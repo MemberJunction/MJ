@@ -87,6 +87,7 @@ export type TaskGraphRunConnectionSelectedEvent = {
  * component only renders what it is handed, which is the widgets-layer rule that keeps it embeddable
  * anywhere. Fields beyond these are ignored, so a newer server cannot break an older widget.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type TaskGraphRunFrame = {
     kind: string;
     taskId?: string;

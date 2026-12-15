@@ -8,6 +8,7 @@ import { MJGlobal } from '@memberjunction/global';
  * loads by — it must uniquely identify the chunk. The generated LAZY_FEATURE_CONFIG
  * uses the dynamic import specifier (e.g. '@memberjunction/ng-dashboards/ai-dashboards.module').
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LazyFeatureChunk {
   /** Stable, unique chunk identity. Also the label dev tools show for the chunk. */
   readonly chunkId: string;

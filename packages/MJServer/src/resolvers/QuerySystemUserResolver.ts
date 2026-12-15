@@ -563,6 +563,7 @@ export class MJQueryResolverExtended extends MJQueryResolver {
      * by the query's own save, which can succeed without writing anything (and so without the
      * query's row filters being checked).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static MayReplacePermissions(p: DatabaseProviderBase, user: UserInfo): boolean {
         const permissions = p.EntityByName('MJ: Query Permissions')?.GetUserPermisions(user);
         return permissions?.CanCreate === true && permissions?.CanDelete === true;

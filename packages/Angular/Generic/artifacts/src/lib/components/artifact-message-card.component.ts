@@ -8,6 +8,7 @@ import { ArtifactIconService } from '../services/artifact-icon.service';
 import { ArtifactPreviewResolverService } from '../services/artifact-preview-resolver.service';
 import { IArtifactPreviewComponent } from '../interfaces/artifact-viewer-plugin.interface';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ArtifactPreviewInputs = {
   artifactVersion?: MJArtifactVersionEntity;
 };

@@ -98,6 +98,7 @@ import { BuildGoogleEventBody, ToCalendarChange, ToCalendarEvent } from "./calen
  * **TEMPORARY INTERFACE**: This interface is part of the interim credential solution for 2.x patch release.
  * In a future release, this will be integrated with the comprehensive credential management system.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GmailCredentials extends ProviderCredentialsBase {
   /** Google OAuth2 Client ID */
   clientId?: string;

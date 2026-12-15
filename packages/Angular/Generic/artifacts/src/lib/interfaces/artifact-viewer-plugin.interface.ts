@@ -6,6 +6,7 @@ import { MJArtifactVersionEntity } from '@memberjunction/core-entities';
  * All artifact viewer plugins must implement this interface and be registered
  * with @RegisterClass decorator from @memberjunction/global.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IArtifactViewerPlugin {
   /**
    * The Angular component class that will be dynamically loaded to render the FULL artifact
@@ -68,6 +69,7 @@ export interface IArtifactViewerPluginPreviewStatics {
 /**
  * Metadata about an artifact for display purposes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactMetadata {
   title?: string;
   icon?: string;

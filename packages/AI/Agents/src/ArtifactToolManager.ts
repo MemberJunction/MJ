@@ -75,6 +75,7 @@ export interface ActiveRunTaint {
 /**
  * Optional persistence and execution context passed to {@link ArtifactToolManager.Initialize} (`A4`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolManagerOptions {
   /** Execution user context used to persist `MJ: Artifact Versions` on mutating tool calls. */
   contextUser?: UserInfo;
@@ -97,6 +98,7 @@ export interface ArtifactToolManagerOptions {
 /**
  * A single artifact tool invocation requested by the LLM.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolCall {
   /** Alpha-sequence artifact ID assigned at run start (A, B, ... Z, AA, AB, etc.) */
   artifactId: string;
@@ -171,6 +173,7 @@ interface PersistMutationOutcome {
   rollbackSnapshot?: PersistVersionRollbackSnapshot;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StoredToolResult {
   artifactId: string;
   tool: string;
@@ -186,6 +189,7 @@ export interface StoredToolResult {
   sourceName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactToolSnapshot {
   artifacts: Array<{ alphaId: string; name: string; typeName: string; artifactId?: string; versionNumber?: number }>;
   resultCount: number;

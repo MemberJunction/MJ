@@ -5,6 +5,7 @@ import { UpdateNotificationComponent } from './update-notification.component';
 /**
  * Options for configuring `MJServiceWorkerModule.forRoot()`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJServiceWorkerOptions {
     /**
      * Master enable flag — when `false`, no service worker is registered and

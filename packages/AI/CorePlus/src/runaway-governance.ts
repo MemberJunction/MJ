@@ -260,6 +260,7 @@ export type RunawayPauseReason =
     | 'ReadOnlySpiral';
 
 /** Persisted pending action entry preserved inside {@link PendingStepDecision}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingActionDecision {
     name: string;
     params: RunawayJsonObject;
@@ -267,6 +268,7 @@ export interface PendingActionDecision {
 }
 
 /** Persisted pending sub-agent invocation preserved inside {@link PendingStepDecision}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingSubAgentDecision {
     name: string;
     message: string;
@@ -286,6 +288,7 @@ export interface PendingLoopCursorState {
 }
 
 /** Full structured pending step decision persisted for deterministic zero-replay resumption. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingStepDecision {
     step: string;
     terminate: boolean;

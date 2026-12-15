@@ -34,6 +34,7 @@ import {
  * Configuration for a loaded encryption key, combining key, algorithm, and source data.
  * This is a convenience type that aggregates related encryption configuration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EncryptionKeyConfiguration {
     /** The encryption key entity */
     key: MJEncryptionKeyEntity;

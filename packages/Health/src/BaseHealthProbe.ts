@@ -90,6 +90,7 @@ export abstract class BaseHealthProbe {
    * @throws Whatever `fn` throws when `fn` fails and rollback succeeds. When the rollback itself
    *         fails (regardless of whether `fn` succeeded or failed), throws {@link HealthProbeRollbackError}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WithRolledBackTransaction<T>(context: HealthProbeContext, fn: (txProvider: DatabaseProviderBase) => Promise<T>): Promise<T> {
     const provider = context.DatabaseProvider;
     const scope = await provider.BeginEntityTransaction();

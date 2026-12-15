@@ -408,6 +408,7 @@ export class BaseEnginePropertyConfig extends BaseInfo {
 /**
  * Options for the ConfigEx method - provides a more flexible way to configure engines
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConfigExOptions {
     /**
      * Force refresh from server, bypassing all caches. Default: false
@@ -427,6 +428,7 @@ export interface ConfigExOptions {
  * Event emitted when engine data changes (e.g., after a refresh triggered by entity save/delete).
  * Subscribe to an engine's DataChange$ observable to react to data updates.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineDataChangeEvent {
     /**
      * The configuration that was refreshed. Contains PropertyName, EntityName, DatasetName, etc.
@@ -458,6 +460,7 @@ export interface EngineDataChangeEvent {
  * - 'notify': the array already reflects the event; observers still need a notification
  * - 'silent': a delete of a row absent from the array; no refresh and no notification
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type EntityEventDisposition =
     | { action: 'refresh' }
     | { action: 'notify'; changeType: 'add' | 'update' | 'delete' }
@@ -471,6 +474,7 @@ export type EntityEventDisposition =
 /**
  * Typed payload for remote-invalidate events received via cache invalidation subscription.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RemoteInvalidatePayload {
     primaryKeyValues: string | null;
     action: 'save' | 'delete';
@@ -482,6 +486,7 @@ export interface RemoteInvalidatePayload {
 /**
  * Tracks the load state and data for a single engine property (entity or dataset config).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EngineDataMapEntry {
     entityName?: string;
     datasetName?: string;

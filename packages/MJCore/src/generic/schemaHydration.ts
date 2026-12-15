@@ -13,6 +13,7 @@ import { EntityInfo } from './entityInfo';
  * This module is pure. It never talks to a provider.
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaHydrationOptions {
   /** Restrict to these schema names (case-insensitive). Omit to use every schema. */
   schemas?: readonly string[];

@@ -97,6 +97,7 @@ function resolveComponentSpecLanguage(componentSpec?: ComponentSpec): ComponentL
   return ResolveTsxLanguageInfo(componentSpec).language;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LintResult {
   success: boolean;
   violations: Violation[];
@@ -139,6 +140,7 @@ export interface FieldAccessViolationDetails {
 /** Structured, rule-specific context attached to a {@link Violation}. */
 export type ViolationDetails = FieldAccessViolationDetails;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Violation {
   rule: string;
   severity: 'critical' | 'high' | 'medium' | 'low';

@@ -2,6 +2,7 @@ import type { SQLDialect } from '@memberjunction/sqlglot-ts';
 
 export type { SQLDialect } from '@memberjunction/sqlglot-ts';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversionPipelineConfig {
   /** Source SQL content (string) or path to source SQL file */
   source: string;
@@ -35,6 +36,7 @@ export interface ConversionPipelineConfig {
   verifier?: IDatabaseVerifier;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatementResult {
   /** 0-based index of statement in source file */
   index: number;
@@ -54,6 +56,7 @@ export interface StatementResult {
   llmModel?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversionResult {
   /** Overall success */
   success: boolean;
@@ -81,6 +84,7 @@ export interface ConversionResult {
   durationMs: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuditReport {
   /** Source database object counts */
   source: DatabaseInventory;
@@ -92,6 +96,7 @@ export interface AuditReport {
   rowCountMismatches: RowCountMismatch[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseInventory {
   tables: string[];
   views: string[];
@@ -100,6 +105,7 @@ export interface DatabaseInventory {
   indexes: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RowCountMismatch {
   tableName: string;
   sourceCount: number;

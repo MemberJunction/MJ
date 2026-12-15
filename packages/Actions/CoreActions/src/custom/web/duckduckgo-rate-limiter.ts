@@ -1,6 +1,7 @@
 import { Observable, Subject, from, of, throwError, timer, EMPTY } from 'rxjs';
 import { concatMap, delay, retry, catchError, tap, timeout, mergeMap } from 'rxjs/operators';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RateLimitConfig {
     maxConcurrent: number;
     queueTimeout: number;

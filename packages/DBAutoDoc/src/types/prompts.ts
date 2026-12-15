@@ -2,6 +2,7 @@
  * Prompt-related types for DBAutoDoc
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptExecutionResult<T> {
   success: boolean;
   result?: T;
@@ -15,6 +16,7 @@ export interface PromptExecutionResult<T> {
   guardrailExceeded?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableAnalysisPromptResult {
   tableDescription: string;
   reasoning: string;
@@ -28,6 +30,7 @@ export interface TableAnalysisPromptResult {
 }
 
 /** LLM-proposed primary key — must pass deterministic eligibility check before acceptance */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PrimaryKeyPromptResult {
   /** Column name(s) that form the primary key. Use array for composite keys. */
   columns: string[];
@@ -35,6 +38,7 @@ export interface PrimaryKeyPromptResult {
   reasoning: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForeignKeyPromptResult {
   columnName: string;
   referencesSchema: string;
@@ -44,6 +48,7 @@ export interface ForeignKeyPromptResult {
 }
 
 /** Result from per-table FK pruning pass — proposes which FKs to remove */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FKPruningProposal {
   index: number;
   action: 'remove';
@@ -51,18 +56,21 @@ export interface FKPruningProposal {
 }
 
 /** Result from holistic FK pruning pass — final decision on proposed removals */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FKPruningFinalDecision {
   index: number;
   action: 'remove' | 'keep';
   reasoning: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParentTableInsight {
   parentTable: string;  // "schema.table" format
   insight: string;
   confidence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnDescriptionPromptResult {
   columnName: string;
   description: string;
@@ -77,6 +85,7 @@ export interface ColumnDescriptionPromptResult {
   };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BackpropagationPromptResult {
   needsRevision: boolean;
   revisedDescription?: string;
@@ -84,30 +93,35 @@ export interface BackpropagationPromptResult {
   confidence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaSanityCheckPromptResult {
   schemaDescription: string;
   inconsistencies: string[];
   suggestions: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossSchemaSanityCheckPromptResult {
   insights: string[];
   globalPatterns: string[];
   suggestions: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConvergenceCheckPromptResult {
   hasConverged: boolean;
   reasoning: string;
   recommendedActions: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SemanticComparisonPromptResult {
   tableMateriallyChanged: boolean;
   tableChangeReasoning: string;
   columnChanges: ColumnChangeResult[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnChangeResult {
   columnName: string;
   materiallyChanged: boolean;
@@ -115,6 +129,7 @@ export interface ColumnChangeResult {
 }
 
 // Dependency-Level Sanity Check Types
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyLevelSanityCheckResult {
   hasMaterialIssues: boolean;
   overallAssessment: string;
@@ -122,6 +137,7 @@ export interface DependencyLevelSanityCheckResult {
   crossTableObservations: CrossTableObservation[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableIssue {
   tableName: string;
   issueType: 'description' | 'business_purpose' | 'relationships' | 'terminology';
@@ -130,6 +146,7 @@ export interface TableIssue {
   suggestedFix: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossTableObservation {
   tables: string[];
   observation: string;
@@ -138,6 +155,7 @@ export interface CrossTableObservation {
 }
 
 // Schema-Level Sanity Check Types
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaLevelSanityCheckResult {
   hasMaterialIssues: boolean;
   schemaCoherence: 'excellent' | 'good' | 'fair' | 'poor';
@@ -148,6 +166,7 @@ export interface SchemaLevelSanityCheckResult {
   businessDomainSuggestions: BusinessDomainSuggestion[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaLevelIssue {
   issueType: 'consistency' | 'relationships' | 'business_domain' | 'naming' | 'architecture' | 'missing_pattern';
   severity: 'high' | 'medium' | 'low';
@@ -156,12 +175,14 @@ export interface SchemaLevelIssue {
   suggestedSchemaDescription?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArchitecturalPattern {
   pattern: 'audit_trail' | 'configuration' | 'lookup' | 'transaction' | 'versioning' | 'soft_delete' | 'hierarchy';
   tables: string[];
   description: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BusinessDomainSuggestion {
   suggestedDomain: string;
   reasoning: string;
@@ -169,6 +190,7 @@ export interface BusinessDomainSuggestion {
 }
 
 // Cross-Schema Sanity Check Types
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossSchemaSanityCheckResult {
   hasMaterialIssues: boolean;
   overallConsistency: 'excellent' | 'good' | 'fair' | 'poor';
@@ -179,6 +201,7 @@ export interface CrossSchemaSanityCheckResult {
   databaseLevelObservations: DatabaseLevelObservation[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CrossSchemaIssue {
   issueType: 'terminology' | 'shared_tables' | 'relationships' | 'business_domains' | 'naming' | 'duplication';
   severity: 'high' | 'medium' | 'low';
@@ -188,6 +211,7 @@ export interface CrossSchemaIssue {
   suggestedResolution: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TerminologyConflict {
   term: string;
   usages: Array<{
@@ -198,6 +222,7 @@ export interface TerminologyConflict {
   recommendedStandardization: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaIssue {
   schemaName: string;
   issueType: 'description' | 'business_domain' | 'relationships';
@@ -205,12 +230,14 @@ export interface SchemaIssue {
   suggestedFix: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DatabaseLevelObservation {
   observation: string;
   impact: string;
   recommendation: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PKPruningProposal {
   index: number;
   action: "keep" | "remove";

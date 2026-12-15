@@ -20,6 +20,7 @@
  * Alternatively, to make surgical changes review the documentation below for @see updateElements where you can make
  * small incremental additions/updates/removals to the payload which is more token efficient and cleaner.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type AgentPayloadChangeRequest<P = any> = {
     /**
      * A partial of P that includes all new elements added that were **not** previously present in

@@ -70,6 +70,7 @@ export interface ISipTrunkCarrier {
 }
 
 /** Settings for a Twilio Elastic SIP Trunk carrying calls to and from LiveKit SIP. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwilioElasticSipTrunkSettings {
     type: 'twilio-elastic-sip';
     /**

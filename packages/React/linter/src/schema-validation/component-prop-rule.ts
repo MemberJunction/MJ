@@ -40,6 +40,7 @@ import { SemanticValidatorRegistry } from './semantic-validators/semantic-valida
 import { ValidationContext } from './semantic-validators/validation-context';
 
 // Import types from type-rules
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Violation {
   rule: string;
   severity: 'critical' | 'high' | 'medium' | 'low';

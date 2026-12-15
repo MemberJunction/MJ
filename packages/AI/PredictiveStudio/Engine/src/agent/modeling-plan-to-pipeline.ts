@@ -30,6 +30,7 @@ import {
 import { AsOfSettingHasNoEffectError } from '../training/as-of-refusal';
 
 /** The resolved, ready-to-persist configuration for one `MJ: ML Training Pipelines` row. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineConfig {
   /** Human-readable pipeline name (derived from the plan's Goal). */
   name: string;

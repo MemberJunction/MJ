@@ -33,6 +33,7 @@ export const MAX_FK_LOOKUP_ROWS = 20;
 export const FK_LOOKUP_DEBOUNCE_MS = 200;
 
 /** Lookup option rendered in the inline foreign-key picker dropdown. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridFkLookupOption {
   value: string;
   label: string;
@@ -40,6 +41,7 @@ export interface GridFkLookupOption {
 }
 
 /** Parameters accepted by {@link MjGridFkCellEditorComponent.agInit} when mounted by AG Grid. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridFkCellEditorAgParams extends ICellEditorParams {
   relatedEntityName?: string;
   provider?: IMetadataProvider | null;

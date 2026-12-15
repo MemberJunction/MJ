@@ -25,6 +25,7 @@ import type { ChatMessage, ChatTool, ChatToolCall, ChatToolChoice } from './chat
 import { GetToolResultBlocks } from './chat.types';
 
 /** A tool declaration in the OpenAI-compatible request body. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleToolDeclaration {
     type: 'function';
     function: {
@@ -35,6 +36,7 @@ export interface OpenAICompatibleToolDeclaration {
 }
 
 /** The `tool_choice` field. The string forms pass through; only the named form is reshaped. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OpenAICompatibleToolChoice =
     | 'auto'
     | 'none'
@@ -50,6 +52,7 @@ export type OpenAICompatibleToolChoice =
  * directions, which is what lets one mapping serve every OpenAI-shaped provider — and it is honest
  * about what they are: a body providers are free to extend.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleToolCall {
     id: string;
     type: 'function';
@@ -61,6 +64,7 @@ export interface OpenAICompatibleToolCall {
 }
 
 /** One `tool`-role message carrying the result of one call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenAICompatibleToolResultMessage {
     role: 'tool';
     tool_call_id: string;
@@ -76,6 +80,7 @@ export interface OpenAICompatibleToolResultMessage {
  * `tool_calls` rides on the assistant turn; without it the `tool` messages answering those calls
  * are orphaned and the provider rejects the conversation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type OpenAICompatibleChatMessage =
     | { role: 'system'; content: string; [key: string]: unknown }
     | { role: 'user'; content: string; [key: string]: unknown }
@@ -85,6 +90,7 @@ export type OpenAICompatibleChatMessage =
 export type OpenAICompatibleMessage = OpenAICompatibleChatMessage | OpenAICompatibleToolResultMessage;
 
 /** The subset of a raw response tool call this module can read, whatever SDK produced it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RawOpenAICompatibleToolCall {
     id?: string;
     type?: string;

@@ -86,6 +86,7 @@ export const CODE_ONLY_HELPER_SEAMS: ReadonlySet<AgentHelperSeamKey> = new Set<A
 /**
  * Per-agent helper plugin configuration entry (`AIAgent.Configuration.helperPlugins`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentHelperPluginConfig {
     /** Which helper seam to override for this agent. */
     seam: AgentHelperSeamKey;
@@ -98,6 +99,7 @@ export interface AgentHelperPluginConfig {
 /**
  * Structured error-logging options for `BaseAgent.logError` / `BaseAgentMessagingHelper.LogError`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentLogErrorOptions {
     category?: string;
     metadata?: Record<string, unknown>;
@@ -141,6 +143,7 @@ export interface StoppedRunContinuation {
 /**
  * Extended progress step that includes additional metadata for execution tracking.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExtendedProgressStep = Parameters<AgentExecutionProgressCallback>[0] & {
     /** Timestamp when this progress step was recorded */
     timestamp: Date;
@@ -155,6 +158,7 @@ export type ExtendedProgressStep = Parameters<AgentExecutionProgressCallback>[0]
 /**
  * Parameters for creating an `MJ: AI Agent Run Steps` observability record.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateStepEntityParams {
     stepType: MJAIAgentRunStepEntityExtended['StepType'];
     /** Optional foreign key to `MJ: AI Agent Step Types` (`AIAgentStepType.ID`). */
@@ -185,6 +189,7 @@ export interface CreateStepEntityParams {
 /**
  * Options for `BaseAgent.ExecuteSingleAction`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExecuteSingleActionOptions {
     /**
      * When true, the run-scoped action circuit breaker is bypassed for this call.
@@ -218,6 +223,7 @@ export type ActionFailureClass = ActionCircuitBreakerReason | 'policy' | 'non-re
  * Compact representation of a single action's execution result, used for
  * building the markdown summary that goes into conversation messages.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionResultSummary {
     actionName: string;
     success: boolean;
@@ -237,6 +243,7 @@ export interface ActionResultSummary {
  * Resolved per-run configuration for structurally compressing inline action-result
  * payloads via `@memberjunction/context-crush`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionResultCrushConfig {
     /** Minimum stringified length of an object/array (or code string) value before crushing. */
     threshold: number;
@@ -292,6 +299,7 @@ export interface PausedRunOutcome {
 }
 
 /** Result returned by a single `ForEach` iteration. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForEachIterationResult {
     payload?: unknown;
     error?: LoopIterationError;
@@ -300,6 +308,7 @@ export interface ForEachIterationResult {
 }
 
 /** Aggregate result returned by `ExecuteForEachIterations`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ForEachLoopResults {
     results: BaseAgentNextStep[];
     errors: LoopIterationError[];
@@ -307,6 +316,7 @@ export interface ForEachLoopResults {
 }
 
 /** Result returned by a single `While` iteration. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhileIterationResult {
     payload?: unknown;
     error?: LoopIterationError;
@@ -314,6 +324,7 @@ export interface WhileIterationResult {
 }
 
 /** Aggregate result handed from `ExecuteWhileIterations` to `CompleteWhileLoop`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhileLoopResults {
     results: BaseAgentNextStep[];
     errors: LoopIterationError[];
@@ -347,6 +358,7 @@ export interface CooperativePauseState {
 }
 
 /** Legacy guardrail verdict shape returned by `HasExceededAgentRunGuardrails` and `CheckTreeBudgetLimit`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardrailVerdict {
     exceeded: boolean;
     type?: 'cost' | 'tokens' | 'iterations' | 'time';
@@ -373,6 +385,7 @@ export interface PauseNonDestructivelyDetails {
 }
 
 /** Parameter-aware consecutive failure record for one action in the run-scoped circuit breaker. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionFailureHistoryEntry {
     lastParamsString: string;
     identicalFailures: number;
@@ -451,6 +464,7 @@ export interface MemoryWriteSkip {
 /**
  * The agent-invariant "base" catalog cached (process-wide) on AIEngine and reused across runs/steps.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentBaseCatalog {
     uniqueActiveSubAgents: MJAIAgentEntityExtended[];
     subAgentCount: number;
@@ -501,6 +515,7 @@ export interface DecisionCallAllowance {
 export type DecisionLimitParam = 'decisionsMaxRequests' | 'decisionsMaxItems' | 'decisionsMaxCallsPerTurn';
 
 /** Per-instance memoization entry for runtime-state template delivery analysis. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RuntimeStateDeliveryCache {
     templateText: string;
     markers: readonly string[];
@@ -518,6 +533,7 @@ export const PARALLEL_SUBAGENT_CONCURRENCY_LIMIT = 5;
  * execution outcome with the metadata needed to merge results back into the
  * parent payload deterministically.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ParallelSubAgentExecution<SR> {
     request: AgentSubAgentRequest<unknown>;
     result: ExecuteAgentResult<SR>;
@@ -535,6 +551,7 @@ export interface ParallelSubAgentExecution<SR> {
 /**
  * Synchronously-prepared dispatch record for one parallel sub-agent.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParallelSubAgentDispatch {
     request: AgentSubAgentRequest<unknown>;
     subAgentEntity: MJAIAgentEntityExtended;
@@ -542,12 +559,14 @@ export interface ParallelSubAgentDispatch {
 }
 
 /** Validated target agent stored between `validateHandoffNextStep` and `executeHandoffStep`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedHandoffTarget {
     id: string;
     name: string;
 }
 
 /** Base iteration context for tracking ForEach and While loop execution in BaseAgent. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BaseIterationContext {
     loopType: 'ForEach' | 'While';
     collection?: unknown[];

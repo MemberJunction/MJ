@@ -78,6 +78,7 @@ export type TestHarnessMode = 'agent' | 'prompt' | 'workflow';
  * Represents a variable in the data context or template data for agent execution.
  * Used to pass dynamic data to agents during testing and execution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataContextVariable {
     /** Variable name used in agent prompts and templates */
     name: string;
@@ -91,6 +92,7 @@ export interface DataContextVariable {
  * Enhanced chat message interface extending the base ChatMessage from @memberjunction/ai.
  * Includes additional properties for streaming, timing, error handling, and content management.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationMessage extends ChatMessage {
     /** Unique identifier for this message */
     id: string;
@@ -128,6 +130,7 @@ export interface ConversationMessage extends ChatMessage {
  * Represents a saved conversation session with complete state information.
  * Includes all messages, context data, and metadata for restoration.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SavedConversation {
     /** Unique identifier for the saved conversation */
     id: string;

@@ -26,6 +26,7 @@ export type CreatePreAuthUploadUrlPayload = {
  * @property fullPath - Full path to the object (e.g., 'documents/report.pdf')
  *                      Requires path resolution which may involve multiple API calls
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GetObjectParams = {
   objectId?: string;
   fullPath?: string;
@@ -57,6 +58,7 @@ export type ByteRange = {
  * @property fullPath - Full path to the object (e.g., 'media/video.mp4'). Requires path resolution.
  * @property Range - Optional inclusive byte range. When omitted the whole object is streamed.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GetObjectStreamParams = {
   objectId?: string;
   fullPath?: string;
@@ -93,6 +95,7 @@ export type ObjectStreamResult = {
  * @property objectId - Provider-specific object ID
  * @property fullPath - Full path to the object
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type GetObjectMetadataParams = {
   objectId?: string;
   fullPath?: string;
@@ -113,6 +116,7 @@ export type GetObjectMetadataParams = {
  * @property cacheControl - Optional. Cache control directives for the object
  * @property customMetadata - Optional. Additional custom metadata as key-value pairs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type StorageObjectMetadata = {
   name: string;
   path: string;
@@ -145,6 +149,7 @@ export function BuildHttpRangeHeader(range: ByteRange): string {
  * @property objects - Array of StorageObjectMetadata for all objects/files found in the specified path
  * @property prefixes - Array of directory path strings found in the specified path
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type StorageListResult = {
   objects: StorageObjectMetadata[];
   prefixes: string[];
@@ -155,6 +160,7 @@ export type StorageListResult = {
  * These options allow for flexible, provider-agnostic search capabilities
  * while still leveraging native provider search features where available.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FileSearchOptions = {
   /**
    * Maximum number of results to return.
@@ -211,6 +217,7 @@ export type FileSearchOptions = {
  * Represents a single search result from a file storage provider.
  * Combines file metadata with search-specific information like relevance and excerpts.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FileSearchResult = {
   /**
    * Full path to the file including directory and filename.
@@ -280,6 +287,7 @@ export type FileSearchResult = {
 /**
  * The complete result set from a search operation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type FileSearchResultSet = {
   /**
    * Array of matching files.
@@ -359,6 +367,7 @@ export class StreamingNotSupportedError extends Error {
  * - Include decrypted credentials from database
  * - Or use initializeDriverWithAccountCredentials() utility
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StorageProviderConfig {
   /**
    * The ID of the FileStorageAccount entity this driver instance is operating for.

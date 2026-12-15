@@ -48,6 +48,7 @@ import { IsValidUUID } from '@memberjunction/global';
  * Extended RunViewResult carrying a non-enumerable reference to the resolved view entity
  * so downstream resolvers (e.g. RunViewResolver) do not re-query `MJ: User Views` a third time.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RunViewResultWithResolvedView<T = unknown> = RunViewResult<T> & {
   _resolvedViewEntity?: MJUserViewEntityExtended;
 };
@@ -710,6 +711,7 @@ export class ResolverBase {
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async MapFieldNamesToCodeNames(
     entityName: string,
     dataObject: any,
@@ -742,6 +744,7 @@ export class ResolverBase {
    * This is the inverse of MapFieldNamesToCodeNames and must be called before passing
    * GraphQL input to entity SetMany() or field lookups.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ReverseMapInputFieldNames(input: Record<string, unknown>): Record<string, unknown> {
     const mapped: Record<string, unknown> = {};
     for (const key of Object.keys(input)) {
@@ -787,6 +790,7 @@ export class ResolverBase {
    * as the rows it contains, so collecting the mapped copies (rather than mapping in place and
    * returning the original) is what makes this safe on cache-served input.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ArrayMapFieldNamesToCodeNames(entityName: string, dataObjectArray: any[], contextUser?: UserInfo, provider?: IMetadataProvider): Promise<any[]> {
     if (!dataObjectArray || dataObjectArray.length === 0) {
       return dataObjectArray;
@@ -913,6 +917,7 @@ export class ResolverBase {
    * against `EntityFieldInfo.Name` — the same key the denied set itself is built from. Sending
    * the one shape both sides already agree on avoids a second mapping that could drift.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildReadableFieldsTransportValue(
     entityInfo: EntityInfo,
     deniedReadFields: Set<string> | null | undefined
@@ -937,6 +942,7 @@ export class ResolverBase {
    * post-processing (decryption / datetime normalization) as the MJ-DB path. The caller is
    * responsible for the `CheckUserReadPermissions` gate beforehand.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadExternalRecordByKey<T>(
     entityName: string,
     compositeKey: CompositeKey,
@@ -970,6 +976,7 @@ export class ResolverBase {
    *   default) or field Names (raw provider rows, such as dataset item results)
    * @returns The filtered data object
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async FilterEncryptedFieldsForAPI(
     entityName: string,
     dataObject: Record<string, unknown>,
@@ -1021,6 +1028,7 @@ export class ResolverBase {
    * Filters encrypted fields for an array of data objects. `fieldKey` is as for
    * {@link FilterEncryptedFieldsForAPI}.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ArrayFilterEncryptedFieldsForAPI(
     entityName: string,
     dataObjectArray: Record<string, unknown>[],
@@ -1467,6 +1475,7 @@ export class ResolverBase {
    * is outside MemberJunction with no reader to project the row for, and these events fire for
    * server-internal saves too, whose objects hold every column.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EntityEventPayload(baseEntity: BaseEntity, changedFieldNames?: string[]): Record<string, unknown> {
     const entityInfo = baseEntity.EntityInfo;
     if (!entityInfo?.FieldLevelSecurityApplies && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
@@ -1484,6 +1493,7 @@ export class ResolverBase {
   }
 
   private static _priorEmittedData: {Entity: string, PKey: CompositeKey}[] = [];
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async EmitCloudEvent({ component, event, eventCode, args }: MJEvent) {
     if (ResolverBase._emit && event === MJEventType.ComponentEvent && eventCode === BaseEntity.BaseEventCode) {
       const extendedType = args instanceof BaseEntityEvent ? `.${args.type}` : '';
@@ -1527,6 +1537,7 @@ export class ResolverBase {
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckUserReadPermissions(entityName: string, userPayload: UserPayload | null, provider?: IMetadataProvider) {
     const md = provider ?? new Metadata();
     const entityInfo = md.EntityByName(entityName);
@@ -1592,6 +1603,7 @@ export class ResolverBase {
    * @param userPayload - The user payload from context
    * @throws AuthorizationError if API key lacks required scope
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CheckAPIKeyScopeAuthorization(
     scopePath: string,
     resource: string,
@@ -1898,6 +1910,7 @@ export class ResolverBase {
    * - Field filtering at source (Fix #7)
    * - Improved error handling (Fix #9)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async RunViewGenericInternal(
     provider: DatabaseProviderBase,
     viewInfo: MJUserViewEntityExtended,
@@ -2101,6 +2114,7 @@ export class ResolverBase {
    * 2. Processes views in parallel for independent operations
    * 3. Implements structured error logging
    */
+  // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
   protected async RunViewsGenericInternal(
     params: RunViewGenericParams[],
     wireInputs?: readonly Pick<RunDynamicViewInput, 'WireFormat'>[]
@@ -2451,9 +2465,11 @@ export class ResolverBase {
     return fallbackUsers?.find((u) => u.Email?.toLowerCase().trim() === normalizedTarget);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetUserFromEmail(email: string): UserInfo | undefined {
     return email ? this.findCachedUserByEmail(email) : undefined;
   }
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetUserFromPayload(userPayload: UserPayload): UserInfo | undefined {
     if (!userPayload) 
       return undefined;
@@ -2481,6 +2497,7 @@ export class ResolverBase {
    * this event reaches every connected client unprojected, so the row would otherwise be readable
    * by sessions that could not read the record or its restricted fields.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected PublishCacheInvalidation(entityObject: BaseEntity, action: 'save' | 'delete', userPayload: UserPayload): void {
     const entityName = entityObject.EntityInfo.Name;
     PubSubManager.Instance.Publish(CACHE_INVALIDATION_TOPIC, {
@@ -2507,6 +2524,7 @@ export class ResolverBase {
    * publishers (services, the liveness heartbeat) call the shared `PublishStatusUpdate()` function
    * directly with an explicit `ownerUserId`.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected PublishStatusUpdate(pubSub: PubSubEngine, sessionId: string, message: string | undefined, userPayload: UserPayload): void {
     PublishStatusUpdate(pubSub, {
       sessionId,
@@ -2577,6 +2595,7 @@ export class ResolverBase {
     ResolverBase.setSharedSubscription(sub);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ListenForEntityMessages(entityObject: BaseEntity, pubSub: PubSubEngine, userPayload: UserPayload) {
     const uniqueKey = entityObject?.EntityInfo?.Name;
     if (!uniqueKey) {
@@ -2620,6 +2639,7 @@ export class ResolverBase {
    * listener is shared by every caller in the process for that entity, so an event raised by an
    * object loaded for another user (or for the system user) is never relayed to this session.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EntityEventBelongsToSession(event: BaseEntityEvent, userPayload: UserPayload): boolean {
     const sessionUserId = userPayload?.userRecord?.ID;
     const objectUserId = event.baseEntity?.ContextCurrentUser?.ID;
@@ -2631,6 +2651,7 @@ export class ResolverBase {
    * payload is included only when it cannot carry record values: never for a delete (its payload
    * is the whole deleted row), an entity under field-level security, or `MJ: Record Changes`.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected EntityStatusMessage(event: BaseEntityEvent): string {
     const entityInfo = event.baseEntity.EntityInfo;
     const mayCarryPayload = event.type !== 'delete'
@@ -2702,6 +2723,7 @@ export class ResolverBase {
     return pairs.length > 0 ? CompositeKey.FromKeyValuePairs(pairs) : null;
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CreateRecord(entityName: string, input: any, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine) {
     return ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () => {
     // Check API key scope authorization for entity create operations
@@ -2758,11 +2780,14 @@ export class ResolverBase {
   }
 
   // Before/After CREATE Event Hooks for Sub-Classes to Override
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BeforeCreate(provider: DatabaseProviderBase, input: any): Promise<boolean> {
     return true;
   }
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AfterCreate(provider: DatabaseProviderBase, input: any) {}
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async UpdateRecord(entityName: string, input: any, provider: DatabaseProviderBase, userPayload: UserPayload, pubSub: PubSubEngine) {
     return ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () => {
     // Check API key scope authorization for entity update operations
@@ -2971,6 +2996,7 @@ export class ResolverBase {
    *
    * An entity guarded by read hooks always loads, so the hooks decide whether the caller may see the record.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected MustLoadTruthFromDatabase(
     entityInfo: EntityInfo,
     input: { OldValues___?: Array<{ Key: string; Value: unknown }> },
@@ -3011,6 +3037,7 @@ export class ResolverBase {
    * then hydrate the entity from the DATABASE (never from client OldValues), so denied fields hold
    * true values the client input never touches.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected AssertClientInputFieldSecurity(
     entityInfo: EntityInfo,
     userInfo: UserInfo,
@@ -3056,6 +3083,7 @@ export class ResolverBase {
    * the database before the save. Legitimate payload writes are unaffected: they happen
    * server-side (`SnapshotBuilder`, replay) and never through this resolver.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected StripRecordChangePayloadFromClientInput(
     entityInfo: EntityInfo,
     userInfo: UserInfo,
@@ -3104,6 +3132,7 @@ export class ResolverBase {
    * value. Both the OldValues comparison and the load-from-OldValues path use it: without it a date
    * old value becomes an Invalid Date and an unchanged date field reads as edited.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected ClientOldValueToFieldValue(field: EntityFieldInfo | undefined, raw: unknown): string | number | boolean | Date | null {
     return ClientOldValueToFieldValue(field, raw);
   }
@@ -3149,6 +3178,7 @@ export class ResolverBase {
     return JsonStringsEquivalent(left, right);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async TestAndSetClientOldValuesToDBValues<
     TOldVal,
     TNewVal,
@@ -3277,6 +3307,7 @@ export class ResolverBase {
    * record, so it holds no stored value, and holds a failed result with the not-found message.
    * Returns 'loaded' when the record loads and passes, and 'missing' when there is no record.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async LoadRecordForWrite(
     entity: BaseEntity,
     key: CompositeKey,
@@ -3300,6 +3331,7 @@ export class ResolverBase {
     return 'refused';
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async DeleteRecord(
     entityName: string,
     key: CompositeKey,
@@ -3356,14 +3388,18 @@ export class ResolverBase {
   }
 
   // Before/After DELETE Event Hooks for Sub-Classes to Override
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BeforeDelete(provider: DatabaseProviderBase, key: CompositeKey): Promise<boolean> {
     return true;
   }
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AfterDelete(provider: DatabaseProviderBase, key: CompositeKey) {}
 
   // Before/After UPDATE Event Hooks for Sub-Classes to Override
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BeforeUpdate(provider: DatabaseProviderBase, input: any): Promise<boolean> {
     return true;
   }
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AfterUpdate(provider: DatabaseProviderBase, input: any) {}
 }

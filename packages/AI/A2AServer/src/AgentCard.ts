@@ -11,6 +11,7 @@
 import type { UserInfo } from '@memberjunction/core';
 
 /** One entity the card advertises, with the operations allowed on it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCardEntityCapability {
     name: string;
     schema: string;
@@ -18,11 +19,13 @@ export interface AgentCardEntityCapability {
 }
 
 /** One agent (or the `_general` pseudo-agent) the card advertises, with its operations. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCardAgentCapability {
     name: string;
     operations: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCard {
     name: string;
     description: string;
@@ -47,6 +50,7 @@ export interface AgentCard {
 }
 
 /** The `a2aServerSettings` values the agent card reads. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentCardSettings {
     agentName?: string;
     agentDescription?: string;

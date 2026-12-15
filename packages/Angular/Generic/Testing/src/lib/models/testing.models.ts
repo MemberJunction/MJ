@@ -7,6 +7,7 @@
  * Represents a tag applied to a test run or test suite run.
  * Tags are stored as JSON arrays in the database.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestTag {
   /** The tag value (e.g., "Opus 4.5", "GPT-4", "Production Config") */
   value: string;
@@ -143,6 +144,7 @@ export class TagsHelper {
 /**
  * Analytics data point for charting
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunDataPoint {
   date: Date;
   passRate: number;
@@ -158,6 +160,7 @@ export interface TestRunDataPoint {
 /**
  * Aggregated analytics for a time period
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestAnalyticsSummary {
   period: string;
   totalRuns: number;
@@ -174,6 +177,7 @@ export interface TestAnalyticsSummary {
 /**
  * Comparison data between two test suite runs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunComparison {
   testId: string;
   testName: string;
@@ -197,6 +201,7 @@ export interface TestRunComparison {
 /**
  * Filter options for test analytics
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestAnalyticsFilter {
   dateRange?: {
     start: Date;
@@ -211,6 +216,7 @@ export interface TestAnalyticsFilter {
 /**
  * Data for a single cell in the test results matrix
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixCellData {
   /** Test run ID for navigation */
   testRunId: string;
@@ -231,6 +237,7 @@ export interface MatrixCellData {
 /**
  * Data for a column (suite run) in the test results matrix
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixColumnData {
   /** Suite run ID */
   suiteRunId: string;
@@ -249,6 +256,7 @@ export interface MatrixColumnData {
 /**
  * Data for a row (test) in the test results matrix
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixRowData {
   /** Test ID */
   testId: string;
@@ -259,6 +267,7 @@ export interface MatrixRowData {
 /**
  * Complete matrix data structure for the test results matrix component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestResultsMatrixData {
   /** Columns (suite runs) - most recent first */
   columns: MatrixColumnData[];

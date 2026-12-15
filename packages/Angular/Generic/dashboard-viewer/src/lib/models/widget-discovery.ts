@@ -225,6 +225,7 @@ interface WidgetClassConstructorWithMetadata {
  * Class constructor signature accepted by {@link DiscoverCompiledWidgets} (matches
  * concrete and abstract base classes such as `BaseDashboardPart`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WidgetBaseClassConstructor = {
     prototype: object;
     name: string;

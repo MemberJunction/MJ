@@ -31,6 +31,7 @@
 /**
  * Validation constraint for component properties (declarative validation rules)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PropertyConstraint {
   /**
    * Constraint validator type (e.g., 'subset-of-entity-fields', 'sql-where-clause', 'required-when')
@@ -62,6 +63,7 @@ export interface PropertyConstraint {
  * Custom type definition for complex objects (similar to TypeScript interfaces).
  * Enables lint-time validation of object literals passed as component props.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentTypeDefinition {
   /**
    * Human-readable description of this type
@@ -87,6 +89,7 @@ export interface ComponentTypeDefinition {
 /**
  * Defines a single property within a ComponentTypeDefinition
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentTypeProperty {
   /**
    * Property type (primitives, objects, arrays, unions, functions, or custom type names)
@@ -127,6 +130,7 @@ export interface ComponentTypeProperty {
 /**
  * Result of a constraint validation (validators return arrays of these to report violations)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConstraintViolation {
   /**
    * Violation type (e.g., 'invalid-field', 'type-mismatch', 'missing-required-property')

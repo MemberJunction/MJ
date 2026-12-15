@@ -16,6 +16,7 @@ import type { PdfOrientation } from '@memberjunction/ng-react';
  * consumer (conversations, dashboards, etc.) → ultimately the Explorer wrapper
  * where NavigationService lives.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NavigationRequest {
   /** Target application name (e.g., 'Data Explorer'). If omitted, stays in current app. */
   appName?: string;
@@ -60,6 +61,7 @@ export interface NavigationRequest {
  *   componentInputs: { dataRequirements: this.spec.dataRequirements }
  * }
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactViewerTab {
   /** Display label for the tab */
   label: string;
@@ -114,6 +116,7 @@ export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'w
 /**
  * User selection context emitted by artifact viewers (`NW-6`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactSelectionAnchor {
   domain: ArtifactSelectionDomain;
   heading?: string;

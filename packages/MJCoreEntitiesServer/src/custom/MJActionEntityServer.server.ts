@@ -528,6 +528,7 @@ export class MJActionEntityServer extends MJActionEntityExtended {
     /**
      * Prepares the data context for the prompt template
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PreparePromptData(): Promise<Record<string, any>> {
         const data: Record<string, any> = {
             userPrompt: this.UserPrompt,
@@ -586,6 +587,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Returns a simplified object with basic entity info: Name, Description and field list.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected PrepareEntityInfo(): any {
         // Use the entity's provider instead of creating new Metadata instance
         const md = this.ProviderToUse as any as IMetadataProvider;
@@ -606,6 +608,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Loads the parent action entity if this is a child action
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadParentAction(): Promise<MJActionEntityExtended | null> {
         if (!this.ParentID) return null;
 
@@ -621,6 +624,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Processes generated parameters and saves them to the database
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessGeneratedParameters(parameters: Array<any>): Promise<void> {
         // Use the entity's provider instead of creating new Metadata instance
         const md = this.ProviderToUse as any as IMetadataProvider;
@@ -726,6 +730,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Processes generated result codes and saves them to the database
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ProcessGeneratedResultCodes(resultCodes: Array<{ResultCode: string; Description: string; IsSuccess: boolean}>): Promise<void> {
         // Use the entity's provider instead of creating new Metadata instance
         const md = this.ProviderToUse as any as IMetadataProvider;
@@ -805,6 +810,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Validates the generated code
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async ValidateGeneratedCode(generatedCode: MJGeneratedCodeExtended, attemptsRemaining: number): Promise<MJGeneratedCodeExtended> {
         // For now, return the code as-is
         // TODO: Implement validation logic using a separate prompt
@@ -814,6 +820,7 @@ ${JSON.stringify(parentParams.map(p => {
     /**
      * Generates the libraries context for the prompt
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GenerateLibrariesContext(): 
         {
             Name: string;

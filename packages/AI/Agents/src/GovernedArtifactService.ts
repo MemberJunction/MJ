@@ -194,6 +194,7 @@ export class CompositeArtifactToolLibrary extends BaseArtifactToolLibrary {
   }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadedGovernedArtifactState {
   artifactId: string;
   ownerUserId?: string;
@@ -219,6 +220,7 @@ export interface LoadedGovernedArtifactState {
 import { LinkCreatedArtifactToDelegateRecord, ResolveCreateArtifactDelegation, type CreateGovernedArtifactOutcome, type CreateGovernedArtifactParams } from './governed-artifact-delegation';
 export type { CreateGovernedArtifactOutcome, CreateGovernedArtifactParams };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshAndSnapshotArtifactParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -231,6 +233,7 @@ export interface RefreshAndSnapshotArtifactParams {
   agentName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RefreshAndSnapshotArtifactOutcome {
   success: boolean;
   resultCode: 'SUCCESS' | 'NO_CHANGES' | 'PERMISSION_DENIED' | 'ARTIFACT_NOT_FOUND' | 'VERSION_NOT_FOUND' | 'FAILED';
@@ -252,6 +255,7 @@ export interface RefreshAndSnapshotArtifactOutcome {
   errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InspectGovernedArtifactParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -262,6 +266,7 @@ export interface InspectGovernedArtifactParams {
   agentName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InspectGovernedArtifactOutcome {
   success: boolean;
   artifactId?: string;
@@ -276,11 +281,13 @@ export interface InspectGovernedArtifactOutcome {
   errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactMutationOperation {
   tool: string;
   input?: ArtifactToolArgs;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MutateGovernedArtifactParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -292,6 +299,7 @@ export interface MutateGovernedArtifactParams {
   agentName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MutateGovernedArtifactOutcome {
   success: boolean;
   artifactId?: string;
@@ -305,6 +313,7 @@ export interface MutateGovernedArtifactOutcome {
   errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListWorkspaceArtifactsParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -315,6 +324,7 @@ export interface ListWorkspaceArtifactsParams {
   offset?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkspaceArtifactListItem {
   artifactId: string;
   versionId?: string;
@@ -329,6 +339,7 @@ export interface WorkspaceArtifactListItem {
   summaryPreview: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EmitPresenceParams {
   artifactId: string;
   phase: ArtifactAgentPresencePhase;

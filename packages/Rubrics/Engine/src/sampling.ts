@@ -6,6 +6,7 @@ export {
 import { KeepSample, RubricIdFromVersion } from '@memberjunction/rubrics-base';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SamplingLink {
     agentId: string;
     rubricId: string;
@@ -105,6 +106,7 @@ export class EvaluateSampledAgentRuns {
 
     }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRubricLinkRow {
     agentId: string;
     rubricId: string;
@@ -114,6 +116,7 @@ export interface AgentRubricLinkRow {
     evaluatorConfig?: unknown;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentRunRow {
     id: string;
     agentId: string;
@@ -162,6 +165,7 @@ export function ChunkIds(ids: string[], size: number): string[][] {
 }
 
 /** Links, completed runs, and evaluations already stored. The job reads these and does not query itself. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProductionSamplingCatalog {
     links(): Promise<AgentRubricLinkRow[]>;
     runs(filter?: { since?: string; agentIds?: string[] }): Promise<AgentRunRow[]>;

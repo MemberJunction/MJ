@@ -3,12 +3,14 @@
  * @module @memberjunction/react-runtime/utilities
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheEntry<T> {
   value: T;
   timestamp: number;
   size?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CacheOptions {
   maxSize?: number;          // Maximum number of entries
   maxMemory?: number;        // Maximum memory in bytes (estimated)

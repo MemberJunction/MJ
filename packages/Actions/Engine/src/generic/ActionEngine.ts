@@ -73,6 +73,7 @@ const MALFORMED_AUDIENCE_REASON = 'the audience naming them is malformed, so who
  * with this object bound as `ActionFilterContext` and signals its verdict either by returning
  * a boolean or by assigning `ActionFilterContext.result`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionFilterContext {
    /** The full parameters of the action run being gated, including Action, Params, and ContextUser. */
    params: RunActionParams;
@@ -301,6 +302,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * overrides should be used to tighten this for anything agent-facing.
     * Sub-classes can override to globally change the default.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected get DefaultActionTimeoutMS(): number {
       return 2 * 60 * 60 * 1000;
    }
@@ -381,6 +383,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * (e.g. when being run from a Runtime-action bridge that has its own
     * abort), we chain to it so either source can trigger cancellation.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async RunActionWithTimeout(params: RunActionParams, inputSnapshot?: string): Promise<ActionResult> {
       const actionTimeoutMS = params.Action.MaxExecutionTimeMS ?? this.DefaultActionTimeoutMS;
 
@@ -462,6 +465,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    }
    
 
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected GetActionParamsForAction(action: MJActionEntityExtended): ActionParam[] {
       const params: ActionParam[] = action.Params.Items.map((param: MJActionParamEntity) => {
          let value: any = null;
@@ -502,6 +506,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    /**
     * This method handles input validation. Subclasses can override this method to provide custom input validation.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async ValidateInputs(params: RunActionParams): Promise<boolean> {
       return true;
    }
@@ -509,6 +514,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
    /**
     * This method runs any filters for the action. Subclasses can override this method to provide custom filter logic.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async RunFilters(params: RunActionParams): Promise<boolean> {
       if (params.Filters) {
          for (let filter of params.Filters) {
@@ -543,6 +549,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     *
     * Subclasses can still override this method entirely to provide custom filter logic.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async RunSingleFilter(params: RunActionParams, filter: MJActionFilterEntity): Promise<boolean> {
       try {
          const registered = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseActionFilter, filter.ID);
@@ -683,6 +690,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * This is the pre-existing path — factored out of `InternalRunAction` so
     * the Type dispatch is readable.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async RunClassBasedAction(params: RunActionParams): Promise<ActionResultSimple> {
       const action = this.GetOrCreateActionInstance(params);
       if (!action) {
@@ -695,6 +703,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * Returns the memoized `BaseAction` instance for `params` (or creates it once via `CreateActionInstance`),
     * avoiding duplicate `ClassFactory.CreateInstance` calls across `CheckAudience`, `ValidateInputs`, and `RunClassBasedAction`.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected GetOrCreateActionInstance(params: RunActionParams): BaseAction | null {
       if (this._actionInstanceCache.has(params)) {
          return this._actionInstanceCache.get(params) ?? null;
@@ -708,6 +717,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * The registered class for a Custom / Generated action — keyed by its `DriverClass`, else its `Name` — or
     * null when nothing more specific than `BaseAction` is registered.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected CreateActionInstance(params: RunActionParams): BaseAction | null {
       const action = MJGlobal.Instance.ClassFactory.CreateInstance<BaseAction>(
          BaseAction,
@@ -731,6 +741,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * {@link AUDIENCE_UNSUPPORTED_RESULT_CODE} and writes no execution log row, since nothing ran. Protected so a
     * host can change the rule.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected CheckAudience(params: RunActionParams): ActionResult | null {
       const readers = ActionAudienceReaders(params.Audience, params.ContextUser);
       if (readers !== null && readers.length === 0) {
@@ -787,6 +798,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * overwritten when `OverridePolicy === 'StripAndInject'`), and authoritative server values are
     * injected with `Bound: true`.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected EnforceServerBoundScope(params: RunActionParams): ActionResult | null {
       const actionInstance =
          params.Action && params.Action.Type !== 'Runtime'
@@ -819,6 +831,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * Shapes the action result into a sanitized confirmation receipt when receipt-only chat return
     * shaping is active for this action or dispatch.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected ApplyReceiptOnlyChatReturnShaping(
       params: RunActionParams,
       simpleResult: ActionResultSimple
@@ -931,6 +944,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * use `input` + `libs`; any attempt to call `utilities.*` at runtime
     * rejects with a "handler not registered" error from the worker pool.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async RunRuntimeAction(params: RunActionParams): Promise<ActionResultSimple> {
       // Extract + validate the RuntimeActionConfiguration JSON blob. Uses
       // the strongly-typed accessor from @memberjunction/core-entities
@@ -1045,6 +1059,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * the `Params` column, so redaction here is what makes the column safe by construction. The values
     * are projected for the run's user before that (see {@link ProjectParamsForLog}).
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected SnapshotInputParams(params: RunActionParams): string {
       if (params.SkipActionLog || this.ResolveLoggingMode(params) === 'None' || !params.Params || params.Params.length === 0) {
          return '[]';
@@ -1065,6 +1080,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * rows). Without it a row's denied values would be persisted and reach anyone who can read the
     * log, a reach the field rules on the source entity never granted.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected ProjectParamsForLog(values: ActionParam[] | null | undefined, params: RunActionParams): ActionParam[] | null | undefined {
       return ProjectActionParamValuesForUser(values, params.ContextUser ?? this.ContextUser, params.Provider);
    }
@@ -1074,6 +1090,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * `LogValue` flag. Read from the shared ActionEngineBase cache rather than off `params.Action`,
     * which is typed as the plain entity and carries no params collection.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected ParamDefinitionsFor(params: RunActionParams): MJActionParamEntity[] {
       if (!params.Action) return [];
       if (typeof this.base?.GetParamsByActionID === 'function' && this.ActionParams === this.base.ActionParams) {
@@ -1086,6 +1103,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * How much of this run to log, from the Entity Action binding that dispatched it. Direct
     * invocations have no binding and therefore always log — the pre-existing behaviour.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected ResolveLoggingMode(params: RunActionParams): 'All' | 'FailuresOnly' | 'None' {
       return params.Provenance?.LoggingMode ?? 'All';
    }
@@ -1095,6 +1113,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * the binding's `LoggingMode`. `FailuresOnly` exists for high-frequency bindings whose successful
     * runs would otherwise dominate the log table; a failure is always written.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected ShouldLogOutcome(params: RunActionParams, result: ActionResult): boolean {
       if (params.SkipActionLog) {
          return false;
@@ -1106,6 +1125,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       return mode !== 'FailuresOnly' || !result.Success;
    }
 
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async StartActionLog(params: RunActionParams, saveRecord: boolean = true, inputSnapshot?: string): Promise<MJActionExecutionLogEntity> {
       // this is where the log entry for the action run will be created
       const md = params.Provider ?? new Metadata();
@@ -1139,6 +1159,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       return logEntity;
    }
 
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async EndActionLog(logEntity: MJActionExecutionLogEntity, params: RunActionParams, result: ActionResult): Promise<void> {
       // Capture the 'ended' state NOW (accurate EndedAt + final merged params); the queued UPDATE applies
       // + persists it only AFTER the 'started' INSERT commits (see _logQueue). Caller awaits neither save.
@@ -1178,6 +1199,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
       result.LogEntryPersisted = this._logQueue.Settled(logEntity);
    }
 
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected async StartAndEndActionLog(params: RunActionParams, result: ActionResult, inputSnapshot?: string): Promise<MJActionExecutionLogEntity> {
       // No separate INSERT — the single 'ended' UPDATE (force-persist on a never-inserted NewRecord) inserts.
       const logEntity: MJActionExecutionLogEntity = await this.StartActionLog(params, false, inputSnapshot);
@@ -1190,6 +1212,7 @@ export class ActionEngineServer extends BaseSingleton<ActionEngineServer> {
     * event, against which record. All four columns are NULL for a direct invocation, and that NULL is
     * meaningful — it is how "nobody configured this, some code called it" reads in the log.
     */
+   // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
    protected StampProvenance(logEntity: MJActionExecutionLogEntity, params: RunActionParams): void {
       const provenance = params.Provenance;
       if (!provenance) {

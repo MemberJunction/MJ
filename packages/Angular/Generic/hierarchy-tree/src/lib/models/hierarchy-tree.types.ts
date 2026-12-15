@@ -22,6 +22,7 @@ export type HierarchyNodeStyle = 'card' | 'compact';
  * Contains both domain entity data and layout/interactive state (expansion,
  * selection, highlight, descendant counts, and primary key composite mapping).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HierarchyNodeData<T = Record<string, unknown>> {
     /**
      * Unique string identifier for the node, typically the serialized primary key or single ID value.

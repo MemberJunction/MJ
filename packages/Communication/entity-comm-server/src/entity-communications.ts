@@ -28,11 +28,13 @@ export type RequestProvider = IMetadataProvider & IRunViewProvider;
 export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
 
     /** A RunView on the request's provider, or on the process default for an in-process caller that passed none. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RunViewFor(provider?: RequestProvider): RunView {
         return new RunView(provider); // global-provider-ok: falls back to the default only when no request provider was passed
     }
 
     /** Entity metadata from the request's provider, or from the process default for an in-process caller that passed none. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected EntityLookupFor(provider?: RequestProvider): Pick<IMetadataProvider, 'Entities' | 'EntityByName'> {
         return provider ?? new Metadata(); // global-provider-ok: falls back to the default only when no request provider was passed
     }
@@ -101,6 +103,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * recipient that was not skipped succeeded and at least one was sent, so a partial preview
      * still shows the messages that could be built.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SendToRecipients(params: EntityCommunicationParams, recipients: EntityCommunicationRecipient[], contextUser: UserInfo): Promise<EntityCommunicationResult> {
         const sendable = recipients.filter(r => !r.SkipReason).map(r => r.Recipient);
         const gatedMessage: Message = Object.assign(
@@ -139,6 +142,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     }
 
     /** One line per distinct skip reason, with how many recipients it applied to. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SummarizeSkips(recipients: EntityCommunicationRecipient[]): string[] {
         const counts = new Map<string, number>();
         for (const r of recipients) {
@@ -152,6 +156,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * Finds the provider and the entity's message type the request names, validating that the
      * provider can send (and schedule, when the message asks for it).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveEntityMessageType(params: EntityCommunicationParams): MJEntityCommunicationMessageTypeEntityExtended {
         const provider: MJCommunicationProviderEntityExtended = CommunicationEngine.Instance.Providers.find(p => p.Name.trim().toLowerCase() === params.ProviderName.trim().toLowerCase());
         if (!provider)
@@ -175,6 +180,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * entity. The provider narrows that list to the fields the user may read; the rows are stripped
      * again here so a denied field can never reach a message.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RunRecipientView(entityInfo: EntityInfo, runViewParams: RunViewParams, contextUser: UserInfo, provider?: RequestProvider): Promise<EntityCommunicationRecord[]> {
         const rvParams: RunViewParams = {
             ...runViewParams,
@@ -192,6 +198,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * Returns copies of `rows` without any field `contextUser` may not read on `entityInfo`, so a
      * template that references a denied field renders it empty.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected StripDeniedReadFields(entityInfo: EntityInfo, rows: EntityCommunicationRecord[], contextUser: UserInfo): EntityCommunicationRecord[] {
         if (!entityInfo.FieldLevelSecurityApplies)
             return rows;
@@ -206,6 +213,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * the acting user; related-entity data is read as that user. A record whose address field the
      * acting user cannot read is returned as a skipped recipient, with no address and no context data.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PopulateRecipientContextData(entityInfo: EntityInfo, entityMessageType: MJEntityCommunicationMessageTypeEntityExtended, message: Message, records: any[], contextUser?: UserInfo, provider?: RequestProvider): Promise<EntityCommunicationRecipient[]> {
         // we have now validated we are good on the message type requested...
         // next up we will figure out which field to use for the entity, starting at the entity level and then going to the record level, IF the entity has
@@ -268,6 +276,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * preference, the field naming the address field must be readable too: when it is denied the
      * record does not say which field holds the address.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsAddressFieldReadable(entityInfo: EntityInfo, addressField: string | undefined, deniedRead: Set<string>, recordLevelPref: boolean): boolean {
         if (recordLevelPref && deniedRead.has(entityInfo.PreferredCommunicationField.trim().toLowerCase()))
             return false;
@@ -276,6 +285,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
         return !deniedRead.has(String(addressField).trim().toLowerCase());
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PopulateSingleRecipientContextData(record: any, relatedData: {paramName: string, data: any[]}[], pkey: any, params: MJTemplateParamEntity[]): Promise<{[key: string]: any}> {
         // now, go through each template, and populate the context data for that param, but only do if we've not already processed that parameter since templates across Body/BodyHTML/Subject can share parameters
         const contextData = {};
@@ -318,6 +328,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * @param records 
      * @param contextUser the acting user; required, the read never falls back to the engine's own user
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetRelatedData(message: Message, recipients: any[], recipientPrimaryKeyFieldName: string, recipientPrimaryKeyNeedsQuotes: boolean, contextUser?: UserInfo, provider?: RequestProvider): Promise<{paramName: string, data: any[]}[]> {
         if (!contextUser)
             throw new Error('GetRelatedData requires the acting user');
@@ -375,6 +386,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * different meanings. It is okay for scenarios where there are > 1 template in use for a message to have different parameter names, but if they have the SAME parameter names
      * they must not have different settings.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ValidateTemplateContextParamAlignment(message: Message): boolean {
         // go through each template, and compare it's parameters to look for OVERLAP on param names with the other templates. If there is overlap
         // make sure the definitions are the same, if they are not, throw an error.

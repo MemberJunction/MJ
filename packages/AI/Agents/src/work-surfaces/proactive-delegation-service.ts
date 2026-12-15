@@ -180,6 +180,7 @@ export interface IProactiveHomeThreadDelivery {
 }
 
 /** Options accepted by {@link ExecuteOrProposeDelegation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExecuteOrProposeDelegationOptions {
     ownerUser: UserInfo;
     /** Chief of Staff agent ID (used for Home Thread resolution, parent relationship verification, and `policyCeilingAgentIDs`). */
@@ -198,6 +199,7 @@ export interface ExecuteOrProposeDelegationOptions {
 }
 
 /** Structured execution result returned by {@link ExecuteOrProposeDelegation}. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ExecuteOrProposeDelegationResult {
     decision: ProactiveOpportunityDecision;
     dispatched: boolean;

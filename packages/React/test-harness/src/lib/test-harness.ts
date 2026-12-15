@@ -3,6 +3,7 @@ import { ComponentExecutionOptions, ComponentExecutionResult, ComponentRunner } 
 import { AssertionHelpers } from './assertion-helpers';
 import { ComponentSpec } from '@memberjunction/interactive-component-types';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestHarnessOptions extends BrowserContextOptions {
   debug?: boolean;
   screenshotOnError?: boolean;

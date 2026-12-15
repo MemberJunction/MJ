@@ -83,6 +83,7 @@ export abstract class BaseModel {
      * Lifecycle hook invoked after {@link SetAdditionalSettings} or {@link ClearAdditionalSettings}.
      * Default implementation invalidates any cached SDK client built through {@link GetOrCreateClient}.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected OnAdditionalSettingsChanged(): void {
         this.InvalidateClient();
     }
@@ -93,6 +94,7 @@ export abstract class BaseModel {
      * or flat timeout keys (`headersTimeoutMs`, `bodyTimeoutMs`, `connectTimeoutMs`,
      * `keepAliveTimeoutMs`, `keepAliveMaxTimeoutMs`, `transportDisabled`).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveTransportOverrides(): LongRunningFetchDispatcherOptions | undefined {
         const settings = this._additionalSettings;
         if (!settings || typeof settings !== 'object') {
@@ -140,6 +142,7 @@ export abstract class BaseModel {
      * (applying any per-model overrides from {@link ResolveTransportOverrides}), or `undefined` when
      * no custom transport is active or configured.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get CustomFetch(): FetchFunction | undefined {
         return AITransportManager.Instance.ResolveFetch(this.ResolveTransportOverrides());
     }
@@ -152,6 +155,7 @@ export abstract class BaseModel {
      * `AITransportManager.Instance.Configure(...)` or `SetAdditionalSettings(...)` changes made
      * after model instantiation.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get BoundFetch(): FetchFunction {
         if (!this._boundFetch) {
             this._boundFetch = AITransportManager.Instance.CreateBoundFetch(() => this.ResolveTransportOverrides());
@@ -163,6 +167,7 @@ export abstract class BaseModel {
      * Returns `{ fetch: this.CustomFetch }` when a custom AI transport is configured, or `{}`
      * when unconfigured, so SDK constructor options never receive `{ fetch: undefined }`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildTransportClientOptions(): { fetch?: FetchFunction } {
         const customFetch = this.CustomFetch;
         return customFetch ? { fetch: customFetch } : {};
@@ -173,6 +178,7 @@ export abstract class BaseModel {
      * (automatically invoked by {@link OnAdditionalSettingsChanged}) clears the cached instance so
      * the next call rebuilds it with updated settings.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetOrCreateClient<TClient>(factory: () => TClient): TClient {
         if (!this._hasCachedClient) {
             this._cachedClient = factory();
@@ -185,6 +191,7 @@ export abstract class BaseModel {
      * Discards the cached SDK client created by {@link GetOrCreateClient}, forcing lazy
      * reconstruction on the next access.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected InvalidateClient(): void {
         this._cachedClient = undefined;
         this._hasCachedClient = false;

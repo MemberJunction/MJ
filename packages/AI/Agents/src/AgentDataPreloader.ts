@@ -20,6 +20,7 @@ import _ from 'lodash';
 /**
  * Details about a data source that failed to load
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FailedDataSource {
     /** Name of the data source that failed */
     name: string;
@@ -32,6 +33,7 @@ export interface FailedDataSource {
 /**
  * Result structure for preloaded data organized by destination
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PreloadedDataResult {
     data: Record<string, unknown>;
     context: Record<string, unknown>;

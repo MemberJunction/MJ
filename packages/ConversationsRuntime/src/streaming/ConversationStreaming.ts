@@ -26,6 +26,7 @@ import { IConversationsRuntimeContext } from '../context/IConversationsRuntimeCo
  * Completion event broadcast when an agent finishes. Includes enriched result data from
  * the server's fire-and-forget completion event.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CompletionEvent {
     conversationDetailId: string;
     agentRunId: string;
@@ -38,6 +39,7 @@ export interface CompletionEvent {
 /**
  * Live task-graph frame event bridged from `TaskGraphFrameBroadcaster` over `PUSH_STATUS_UPDATES_TOPIC`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphStreamEvent {
     Kind?: string;
     ParentTaskID?: string;
@@ -53,6 +55,7 @@ export interface TaskGraphStreamEvent {
 }
 
 /** Metadata structure for message progress updates. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessageProgressMetadata {
     /** Progress details (from RunAIAgentResolver). */
     progress?: {
@@ -74,6 +77,7 @@ export interface MessageProgressMetadata {
 }
 
 /** Single progress update for a message. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessageProgressUpdate {
     message: string;
     percentComplete?: number;

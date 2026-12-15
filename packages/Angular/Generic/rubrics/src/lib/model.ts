@@ -4,6 +4,7 @@ import { BandFor, DraftProblems, EvidenceJson, NodeSnapshotFromRecord, RubricSco
 export { BandFor, DraftProblems, EvidenceJson, WeightShares };
 
 /** One answer on the scoring form. Groups are not answered. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RubricFormAnswer {
     criterionId: string;
     scaleLevelId?: string | null;
@@ -220,6 +221,7 @@ function isAncestor(nodes: RubricNodeSnapshot[], ancestorId: string, nodeId: str
 
 const BUMP_ORDER = ['Patch', 'Minor', 'Major'] as const;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PublishPreview {
     computedBump: 'Major' | 'Minor' | 'Patch' | null;
     appliedBump: string | null;
@@ -335,6 +337,7 @@ export function ChosenPublishBump(requested: string | null | undefined): 'Major'
     return requested === 'Major' || requested === 'Minor' || requested === 'Patch' ? requested : null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiffRow {
     key: string;
     left: string | null;
@@ -386,6 +389,7 @@ function sideText(version: RubricVersionSnapshot, subject: string): string | nul
     return scale ? scale.scaleType : null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixColumn {
     id: string;
     name: string;
@@ -394,6 +398,7 @@ export interface MatrixColumn {
     scores: { key: string; normalizedScore: number | null; rationale?: string }[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MatrixModel {
     rows: { key: string; cells: { columnId: string; score: number | null; disagree: boolean }[] }[];
     humanMean: number | null;
@@ -674,6 +679,7 @@ function uniqueKey(nodes: RubricNodeSnapshot[], base: string): string {
     return `${base}-${n}`;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogCriterionInput {
     id: string;
     key: string;
@@ -684,6 +690,7 @@ export interface CatalogCriterionInput {
     isGate: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogVersionInput {
     id: string;
     rubricId: string;
@@ -694,6 +701,7 @@ export interface CatalogVersionInput {
     criteria: CatalogCriterionInput[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogRubricInput {
     id: string;
     name: string;
@@ -703,6 +711,7 @@ export interface CatalogRubricInput {
     scaleNames: Record<string, string>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CatalogRowView {
     id: string;
     name: string;

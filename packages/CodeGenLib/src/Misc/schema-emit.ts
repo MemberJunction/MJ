@@ -16,6 +16,7 @@ import { WriteFileIfChanged } from './file-write';
 
 export type DirtySchemaSet = Set<string> | 'all';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaEmitOptions {
   /**
    * When true (the default), emit one TypeScript file per schema plus a thin

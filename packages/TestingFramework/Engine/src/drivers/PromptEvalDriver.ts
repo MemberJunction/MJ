@@ -23,6 +23,7 @@ import type { PromptEvalActualOutput } from '../oracles/AgentDecisionOracle';
 import { OraclesWithNamedRubric } from '../oracles/rubric-resolution.js';
 
 /** One oracle to run, as it appears in the test's `Configuration`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptEvalOracleConfig {
     type: string;
     weight?: number;
@@ -30,6 +31,7 @@ export interface PromptEvalOracleConfig {
 }
 
 /** `Configuration` for a Prompt Eval test. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptEvalConfig {
     /** The prompt to run. Exactly one of `promptId` / `agentId` is required. */
     promptId?: string;
@@ -103,6 +105,7 @@ interface ComposedPromptEvalParams {
 }
 
 /** `InputDefinition` for a Prompt Eval test — the frozen state the model decides from. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptEvalInput {
     /** Prior conversation, including any action-result annotations for mid-loop cases. */
     conversationMessages?: ChatMessage[];

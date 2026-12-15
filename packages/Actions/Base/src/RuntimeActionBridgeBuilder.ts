@@ -25,6 +25,7 @@ export type BridgeHandlerMap = Record<string, BridgeHandler>;
  * `config` has already been Zod-validated by ActionEngine before the builder
  * is asked to build handlers — implementations can trust the shape.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BridgeContext {
     /** The MJ Action record being executed. */
     action: MJActionEntity;

@@ -114,6 +114,7 @@ export class MJAIAgentRunStepEntityExtended extends MJAIAgentRunStepEntity {
     /**
      * Based on the step type, for an existing record, it will load the related records automatically
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadRelatedData(): Promise<boolean> {
         try {
             if (this.ID?.length > 0 && this.TargetLogID?.length > 0) {

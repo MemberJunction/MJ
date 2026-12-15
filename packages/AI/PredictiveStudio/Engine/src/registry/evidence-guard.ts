@@ -61,6 +61,7 @@ export class PredictiveStudioEvidenceGuard {
   }
 
   /** The hook's body: `true` for an allowed save (a create, and every other entity), else the refusal message. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async Check(entity: BaseEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
     const name = entity.EntityInfo?.Name;
     if (name === 'MJ: ML Models') {
@@ -81,6 +82,7 @@ export class PredictiveStudioEvidenceGuard {
    *
    * @param authorised the fields the migration authorised for this save, already taken (a refused save leaves none behind)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CheckModel(model: MJMLModelEntity, authorised: readonly BackFilledEvidenceField[], contextUser: UserInfo | undefined): Promise<boolean | string> {
     const ctx = GuardContexts.ForSave(model.ProviderToUse, contextUser);
     if (ctx === null) return PredictiveStudioEvidenceGuard.unreadable(`ML Model ${model.ID}`, 'the provider cannot read the stored row');
@@ -98,6 +100,7 @@ export class PredictiveStudioEvidenceGuard {
   }
 
   /** An update of a training run: its `ValidationResults` unchanged unless the persisted run is still `Running`. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async CheckTrainingRun(run: MJMLTrainingRunEntity, contextUser: UserInfo | undefined): Promise<boolean | string> {
     const ctx = GuardContexts.ForSave(run.ProviderToUse, contextUser);
     if (ctx === null) return PredictiveStudioEvidenceGuard.unreadable(`ML Training Run ${run.ID}`, 'the provider cannot read the stored row');
@@ -117,6 +120,7 @@ export class PredictiveStudioEvidenceGuard {
    * The Delivery the row's stored training run gives, exactly as the trainer registers it, or why there is none. The
    * written delivery supplies only the stored file's `sizeBytes`, which no stored row holds.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async RebuildDelivery(model: MJMLModelEntity, stored: StoredModelEvidence, written: RegisteredDeliveryView, ctx: RegistryContext): Promise<RegisteredDeliveryView | string> {
     if (!stored.TrainingRunID) return 'the row names no training run';
     const run = await StoredRuns.Read(stored.TrainingRunID, ctx);

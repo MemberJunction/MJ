@@ -33,6 +33,7 @@ export class DataSourceInfo {
 /**
  * Configuration options for ComponentRegistryAPIServer
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentRegistryServerOptions {
   /**
    * Mode of operation for the server
@@ -57,6 +58,7 @@ export interface ComponentRegistryServerOptions {
 /**
  * Parameters for component feedback submission
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentFeedbackParams {
   /**
    * Name of the component
@@ -122,6 +124,7 @@ export interface ComponentFeedbackParams {
 /**
  * Response from feedback submission
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentFeedbackResponse {
   /**
    * Whether the feedback was successfully submitted
@@ -143,6 +146,7 @@ export interface ComponentFeedbackResponse {
  * Interface for custom feedback handlers
  * Implement this interface to provide custom feedback logic
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackHandler {
   /**
    * Submit component feedback

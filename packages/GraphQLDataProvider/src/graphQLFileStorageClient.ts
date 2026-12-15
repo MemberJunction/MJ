@@ -760,6 +760,7 @@ export interface CreateMediaAccessTokenClientResult {
 /**
  * Metadata for a storage object
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StorageObjectMetadata {
     /** The name of the object (filename) */
     name: string;
@@ -799,6 +800,7 @@ interface StorageObjectMetadataResponse {
 /**
  * Result from listing storage objects
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StorageListResult {
     /** Array of objects in the directory */
     objects: StorageObjectMetadata[];
@@ -809,6 +811,7 @@ export interface StorageListResult {
 /**
  * Result from creating a pre-authenticated upload URL
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreatePreAuthUploadUrlResult {
     /** Whether URL generation succeeded */
     success: boolean;
@@ -861,6 +864,7 @@ export interface UploadFileResult {
 /**
  * Result from copying an object between accounts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CopyBetweenAccountsResult {
     /** Whether the copy was successful */
     success: boolean;
@@ -881,6 +885,7 @@ export interface CopyBetweenAccountsResult {
 /**
  * Options for file search operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileSearchOptions {
     /** Maximum results per account */
     maxResultsPerAccount?: number;
@@ -893,6 +898,7 @@ export interface FileSearchOptions {
 /**
  * A single file search result
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileSearchResult {
     /** Path to the file */
     path: string;
@@ -932,6 +938,7 @@ interface FileSearchResultResponse {
 /**
  * Search results for a single account
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AccountSearchResult {
     /** The account ID */
     accountId: string;
@@ -968,6 +975,7 @@ interface AccountSearchResultResponse {
 /**
  * Result from searching across multiple accounts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchAcrossAccountsResult {
     /** Results grouped by account */
     accountResults: AccountSearchResult[];

@@ -2,6 +2,7 @@
  * Result from a limit clause: some platforms cap rows with a prefix (`TOP n`), others with a
  * suffix (`LIMIT n OFFSET m`, `OFFSET m ROWS FETCH NEXT n ROWS ONLY`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LimitClauseResult {
     /** SQL placed between SELECT and the column list (e.g., "TOP 10") */
     prefix: string;

@@ -17,6 +17,7 @@ import type { SQLParserDialect } from '@memberjunction/sql-dialect';
  * which syntax form produced the cap. The explicit `form` discriminant keeps
  * narrowing robust: a future variant cannot silently break an `in`-based guard.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type RowCapInfo =
     /** Numeric cap — comparable against a requested row limit. */
     | { form: 'numeric'; value: number; offset: number | null }

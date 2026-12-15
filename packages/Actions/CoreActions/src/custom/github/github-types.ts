@@ -63,6 +63,7 @@ export interface GitHubRepoCoordinate {
 /**
  * Permissions requested when minting a short-lived GitHub App installation token.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubInstallationPermissions {
     contents?: 'read' | 'write';
     pull_requests?: 'read' | 'write';
@@ -76,6 +77,7 @@ export interface GitHubInstallationPermissions {
 /**
  * A single file addition, modification, or deletion in an atomic Git Data API commit.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GitHubFileChange {
     /** Repository-relative file path (forward slashes, no leading slash). */
      path: string;

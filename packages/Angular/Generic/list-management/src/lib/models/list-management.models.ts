@@ -3,6 +3,7 @@ import { MJListEntity, MJListDetailEntity, MJListCategoryEntity } from '@memberj
 /**
  * Configuration for the ListManagementDialog component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListManagementDialogConfig {
   /**
    * Operation mode for the dialog
@@ -61,6 +62,7 @@ export interface ListManagementDialogConfig {
 /**
  * Result returned when the ListManagementDialog is closed
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListManagementResult {
   /**
    * Action taken by the user
@@ -104,6 +106,7 @@ export interface ListManagementResult {
 /**
  * Details of a list operation (add or remove)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListOperationDetail {
   /**
    * The list ID that was modified
@@ -124,6 +127,7 @@ export interface ListOperationDetail {
 /**
  * View model for displaying a list in the dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ListItemViewModel {
   /**
    * The underlying list entity
@@ -194,6 +198,7 @@ export type ListSortOption = 'name' | 'recent' | 'item-count';
 /**
  * Configuration for creating a new list inline
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateListConfig {
   /**
    * Name for the new list
@@ -219,6 +224,7 @@ export interface CreateListConfig {
 /**
  * Batch operation result for adding/removing records
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BatchOperationResult {
   /**
    * Number of successful operations
@@ -244,6 +250,7 @@ export interface BatchOperationResult {
 /**
  * Membership info for a single record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordMembershipInfo {
   /**
    * The record ID

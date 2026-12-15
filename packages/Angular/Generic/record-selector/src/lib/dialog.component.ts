@@ -62,6 +62,7 @@ export class RecordSelectorDialogComponent {
   protected _initialSelected: BaseEntity[] = [];
   protected _initialUnselected: BaseEntity[] = [];
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected RefreshInitialValues() {
     this._initialSelected = this.SelectedRecords.slice();
     this._initialUnselected = this.UnselectedRecords.slice();

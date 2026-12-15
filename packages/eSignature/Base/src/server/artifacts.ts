@@ -22,6 +22,7 @@ import { SignatureDocumentInput } from '../types';
  */
 
 /** Outcome of writing a signed document back to the Artifacts subsystem. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WriteSignedArtifactResult {
     /** New Artifact created to hold the signed document. */
     artifactId: string;

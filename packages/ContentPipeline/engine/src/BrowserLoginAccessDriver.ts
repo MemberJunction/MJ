@@ -120,6 +120,7 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
      * One request the login page makes: refused when its address may not be loaded; otherwise fetched here without
      * following redirects (see the file header), so no hop is loaded unchecked.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RouteLogin(route: Route, requests: APIRequestContext): Promise<void> {
         const sent = route.request();
         const url = sent.url();
@@ -168,16 +169,19 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
     }
 
     /** Refuse an address the login may not load: any host that resolves to a private or reserved address. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async AssertAllowed(url: string): Promise<void> {
         await AssertPublicUrl(url);
     }
 
     /** The browser to log in with: the Headless renderer's shared one. Overridable (a test, another pool). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected WithBrowser<T>(work: (browser: Browser) => Promise<T>): Promise<T> {
         return HeadlessPageRenderer.WithBrowser(work);
     }
 
     /** Drive the login page: pre-click, user name, continue, password, submit, confirm, then wait for the success sign. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async SignIn(page: Page, loginURL: string, credentials: { Username: string; Password: string }, request: AccessRequest): Promise<void> {
         const p = request.Parameters;
         const timeout = this.stepTimeout(request);

@@ -64,6 +64,7 @@ export type SessionEndReason = 'explicit' | 'error' | 'deadline' | 'unknown';
  * no voice/transcript/model fields — so future channel modalities (video,
  * screen-share, code editor, etc.) emit the same shape.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type SessionLifecycleEvent =
     | { kind: 'session-started'; sessionId: string; channelKinds: string[] }
     | { kind: 'session-channel'; sessionId: string; channelKind: string; state: SessionChannelState }

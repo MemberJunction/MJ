@@ -19,6 +19,7 @@ export type PivotCellVisualization = 'none' | 'heatmap' | 'databars';
 /**
  * Serializable value metric entry stored inside {@link PivotViewConfig}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PivotViewValueSpec {
   field: string;
   op: PivotAggregateOp;
@@ -39,6 +40,7 @@ export interface PivotDrilldownSelection {
 /**
  * Configuration persisted for a Pivot view type (`PivotViewType`).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PivotViewConfig {
   /** Primary row grouping field names (supports multi-level row hierarchies). */
   rowFields?: string[];

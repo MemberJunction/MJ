@@ -19,6 +19,7 @@
 import type { EntityInfo, EntityFieldInfo, IMetadataProvider } from '@memberjunction/core';
 
 /** Foreign-key target info, resolved at curation time. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CuratedFormFieldFK {
     /** Display name of the related entity, e.g. "Accounts". */
     entity: string;
@@ -36,6 +37,7 @@ export type CuratedFormFieldType =
     | 'foreign-key';
 
 /** A single field in the curated schema. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CuratedFormField {
     /** Database column name, e.g. "AccountID". */
     name: string;
@@ -60,6 +62,7 @@ export interface CuratedFormField {
 }
 
 /** Curated entity-level schema for form authoring / rendering. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CuratedFormSchema {
     /** Fully-qualified entity name, e.g. "MJ: Applications". */
     entityName: string;

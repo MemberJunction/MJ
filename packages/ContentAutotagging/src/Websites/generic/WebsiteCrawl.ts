@@ -245,11 +245,13 @@ export class WebsiteCrawl {
     }
 
     /** What one page is and which pages are visited. Called from the constructor: an override must not read its own fields. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateScope(options: CrawlOptions): CrawlScope {
         return new CrawlScope(options);
     }
 
     /** How each host is paced: one bucket per host. Called from the constructor, like {@link CreateScope}. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateRateLimiter(options: CrawlOptions, sleep: (ms: number) => Promise<void>): RateLimiter {
         return new RateLimiter({
             TokensPerSec: options.Politeness?.RequestsPerSecond ?? DEFAULT_CRAWL_REQUESTS_PER_SECOND,
@@ -592,6 +594,7 @@ export class WebsiteCrawl {
      * The page's in-scope links (with its sibling paths, unfollowed, for the start page when asked) and its canonical.
      * A subclass reads links its own way (links a script builds, a form's action) and may call this for the rest.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ParsePage(page: CrawlPage, siblings: boolean): ParsedPage {
         const $ = cheerio.load(page.Html);
         const base = page.FinalURL;
@@ -616,6 +619,7 @@ export class WebsiteCrawl {
     }
 
     /** An href resolved against the page and cleaned, or null when it is not a URL. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Resolve(href: string | undefined, base: string): string | null {
         if (!href) {
             return null;

@@ -7,6 +7,7 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
  * exists only for the specific dropdowns a user has actively customized. Most users
  * never customize anything, so the stored blob stays tiny (often empty).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LinkedFieldOption {
   /**
    * Related-entity field code name to search against. When unset, the dropdown

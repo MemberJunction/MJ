@@ -321,6 +321,7 @@ export type CanonProposalSourceInput =
     | { readonly Kind: 'Record'; readonly EntityID: string; readonly RecordID: string; readonly Role: CanonProposalSourceRole; readonly TrustTier: CanonProposalSourceTrustTier };
 
 /** Structured settlement metadata embedded in an `MJ: AI Agent Requests.ResponseSchema` JSON document. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CanonProposalSettlementMetadata {
     readonly proposalId: string;
     readonly proposalType: CanonProposalType;

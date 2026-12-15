@@ -58,6 +58,7 @@ import {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** One raw per-participant audio frame the native addon surfaces (inbound hearing + diarization). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetAudioFrame {
     /** Raw PCM bytes for this frame (`Uint8Array` view or standalone `ArrayBuffer`). */
     data: Uint8Array | ArrayBuffer;
@@ -70,6 +71,7 @@ export interface NativeMeetAudioFrame {
 }
 
 /** One participant as the native addon reports it. Mapped onto {@link GoogleMeetParticipant}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetParticipant {
     /** The native participant id. */
     participantId: string | number;
@@ -82,6 +84,7 @@ export interface NativeMeetParticipant {
 }
 
 /** The arguments the native addon's `join()` accepts. Mirrors {@link GoogleMeetJoinArgs} plus raw-audio opts. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetJoinArgs {
     /** The Meet meeting code / space id to join. */
     meetingCode: string;
@@ -96,6 +99,7 @@ export interface NativeMeetJoinArgs {
 }
 
 /** What the native addon's `join()` resolves to. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetJoinResult {
     /** The bot's own participant id in the joined conference. */
     botParticipantId: string | number;
@@ -108,6 +112,7 @@ export interface NativeMeetJoinResult {
  * but in the addon's own (lower-cased) vocabulary; this adapter maps between the two. VERIFY against the
  * native Google Meet media bot addon.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetClient {
     /** Joins the conference (async — the native join handshake is network-bound). */
     join(args: NativeMeetJoinArgs): Promise<NativeMeetJoinResult>;
@@ -136,6 +141,7 @@ export interface NativeMeetClient {
 }
 
 /** The native addon module surface — a factory that constructs a {@link NativeMeetClient}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NativeMeetingModule {
     /**
      * Constructs a native meeting client from resolved options (credentials already resolved upstream).

@@ -26,17 +26,20 @@ export interface SimpleViewingSortState {
 /**
  * Extended filter AST node supported by MemberJunction User Views and FilterPillBar.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type SimpleViewingRelatedTarget =
     | { kind: 'reverse'; relatedEntity: string; joinField: string }
     | { kind: 'forward'; relatedEntity: string; field: string }
     | { kind: 'polymorphic'; relatedEntity: string; recordIdField: string; entityIdField?: string };
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SimpleViewingRelatedFilterNode {
     related: SimpleViewingRelatedTarget;
     quantifier: 'any' | 'none';
     where?: SimpleCompositeFilterDescriptor | SimpleViewingFilterAstNode | null;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SimpleViewingListFilterNode {
     list: { listId: string };
     quantifier: 'any' | 'none';
@@ -80,12 +83,14 @@ export interface SimpleFilterPillOptions {
     ResolveListName?: (listId: string) => string | undefined;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SimpleViewSelector {
     viewId?: string;
     viewName?: string;
     entityName?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SimpleViewColumnInfo {
     ID?: string;
     Name: string;
@@ -127,6 +132,7 @@ export interface SimpleUserViewInfo {
     AlternateBaseView?: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface SimpleExecuteViewParams {
     viewId?: string;
     viewName?: string;

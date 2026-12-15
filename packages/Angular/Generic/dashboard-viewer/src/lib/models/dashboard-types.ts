@@ -29,6 +29,7 @@ export type DashboardLayoutMode = 'golden-layout' | 'card-grid';
  * The layout contains EVERYTHING - both geometry AND panel configurations.
  * Panel data is embedded in each component's componentState within the layout tree.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardConfig {
     /**
      * Golden Layout configuration - THE SINGLE SOURCE OF TRUTH
@@ -61,6 +62,7 @@ export function ResolveDashboardLayoutMode(config: DashboardConfig | null | unde
 /**
  * Dashboard-level settings
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardSettings {
     /** Visual theme */
     theme: 'light' | 'dark';
@@ -96,6 +98,7 @@ export const DEFAULT_DASHBOARD_SETTINGS: DashboardSettings = {
  * Complete panel data stored in Golden Layout's componentState.
  * This is the ONLY place panel configuration lives.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardPanel {
     /** Unique panel identifier */
     id: string;
@@ -119,6 +122,7 @@ export interface DashboardPanel {
  * This is intentionally generic to support pluggable panel types - new types can be
  * added via metadata without requiring code changes to this interface.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PanelConfig {
     /** Type discriminator - must match DashboardPartType.Name */
     type: string;
@@ -133,6 +137,7 @@ export interface PanelConfig {
 /**
  * Event emitted when a panel interacts with content
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PanelInteractionEvent {
     /** Panel that emitted the event */
     panelId: string;
@@ -145,6 +150,7 @@ export interface PanelInteractionEvent {
 /**
  * Event emitted when dashboard configuration changes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardConfigChangedEvent {
     /** Updated configuration */
     config: DashboardConfig;
@@ -155,6 +161,7 @@ export interface DashboardConfigChangedEvent {
 /**
  * Event emitted when layout changes (resize, move, etc.)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LayoutChangedEvent {
     /** Updated layout - Golden Layout's native format */
     layout: ResolvedLayoutConfig;
@@ -180,6 +187,7 @@ export type DashboardNavRequest =
 /**
  * Base interface for navigation requests
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BaseNavRequest {
     /** Type discriminator for the navigation request */
     type: string;
@@ -192,6 +200,7 @@ export interface BaseNavRequest {
 /**
  * Request to open a specific entity record by entity name and ID
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenEntityRecordNavRequest extends BaseNavRequest {
     type: 'OpenEntityRecord';
     /** Entity name */
@@ -205,6 +214,7 @@ export interface OpenEntityRecordNavRequest extends BaseNavRequest {
 /**
  * Request to navigate to another dashboard
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenDashboardNavRequest extends BaseNavRequest {
     type: 'OpenDashboard';
     /** Dashboard ID */
@@ -216,6 +226,7 @@ export interface OpenDashboardNavRequest extends BaseNavRequest {
 /**
  * Request to navigate to a query
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenQueryNavRequest extends BaseNavRequest {
     type: 'OpenQuery';
     /** Query ID */
@@ -229,6 +240,7 @@ export interface OpenQueryNavRequest extends BaseNavRequest {
 /**
  * Request to navigate to another application
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenApplicationNavRequest extends BaseNavRequest {
     type: 'OpenApplication';
     /** Application name or ID */
@@ -241,6 +253,7 @@ export interface OpenApplicationNavRequest extends BaseNavRequest {
  * Request to navigate to a specific nav item within an application.
  * Supports setting URL query parameters after navigation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OpenNavItemNavRequest extends BaseNavRequest {
     type: 'OpenNavItem';
     /** Application name (e.g., 'Data Explorer'). If omitted, stays in current app. */
@@ -254,6 +267,7 @@ export interface OpenNavItemNavRequest extends BaseNavRequest {
 /**
  * Event wrapper for navigation requests emitted from dashboard parts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardNavRequestEvent {
     /** The navigation request */
     request: DashboardNavRequest;
@@ -268,6 +282,7 @@ export interface DashboardNavRequestEvent {
 /**
  * Result of configuration validation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationResult {
     /** Whether the configuration is valid */
     valid: boolean;
@@ -277,11 +292,13 @@ export interface ValidationResult {
     warnings: ValidationWarning[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationError {
     field: string;
     message: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationWarning {
     field: string;
     message: string;

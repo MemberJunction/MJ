@@ -173,6 +173,7 @@ export class OfficeConnectPanelComponent extends BaseAngularComponent implements
      * parent component or test; otherwise calls `window.location.replace(url)`. Protected so subclasses
      * in tests can also override directly.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected LeaveFor(url: string): void {
         if (this.NavigateToUrl.observed) {
             this.NavigateToUrl.emit(url);

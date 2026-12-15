@@ -26,6 +26,7 @@ export type SearchScopePermissionSource =
     | 'PrincipalNotActivatable'    // A supplied agent/skill principal the caller may not wield, or that would not load
     | 'NoGrant';                   // No applicable row found
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EffectivePermission {
     /** True when the principal can at least read the scope's metadata. */
     readonly Allowed: boolean;

@@ -8,6 +8,7 @@ import { HttpClient, HttpError, IsHttpError } from '@memberjunction/network-util
  * Typeform API response structures
  */
 /** The Typeform form definition returned by `/forms` and `/forms/{id}`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypeformForm {
     id: string;
     title?: string;
@@ -25,6 +26,7 @@ export interface TypeformForm {
     workspace?: { href?: string; name?: string };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypeformResponseItem {
     landing_id: string;
     token: string;
@@ -72,6 +74,7 @@ export interface TypeformResponseItem {
     }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TypeformResponsesResult {
     total_items: number;
     page_count: number;

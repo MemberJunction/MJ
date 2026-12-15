@@ -69,6 +69,7 @@ export class LookupConstraintValues {
     }
 
     /** One view row as an allowed value; none when its match column is empty. `row` is a runtime-shaped simple row (see {@link Load}). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static ToValueRow(row: Record<string, unknown>, matchField: string, displayFields: string[]): LookupValueRow[] {
         const match = row[matchField];
         if (match === null || match === undefined || String(match).trim() === '') {
@@ -81,6 +82,7 @@ export class LookupConstraintValues {
     }
 
     /** @throws Error naming the first field that is not a plain identifier. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected static AssertIdentifiers(fields: string[], entity: string): void {
         const bad = fields.find((f) => !LookupConstraintValues.IDENTIFIER.test(f));
         if (bad !== undefined) {

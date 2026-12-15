@@ -3,6 +3,7 @@ import { InjectionToken } from '@angular/core';
 /**
  * Configuration for which optional fields are shown in the form
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackFieldConfig {
   /** Show steps to reproduce field for bugs (default: true) */
   showStepsToReproduce?: boolean;
@@ -37,6 +38,7 @@ export interface FeedbackFieldConfig {
  * Note: Feedback is submitted via GraphQL mutation (SubmitFeedback) to the
  * standard MJ GraphQL endpoint. No separate API endpoint configuration is needed.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FeedbackConfig {
   /** Application name shown in feedback details (required) */
   appName: string;

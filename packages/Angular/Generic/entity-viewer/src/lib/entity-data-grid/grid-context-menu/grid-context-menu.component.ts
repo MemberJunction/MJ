@@ -31,6 +31,7 @@ export type GridContextMenuAction =
   | 'hide-column';
 
 /** Event payload emitted on menu item activation. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridContextMenuActionEvent {
   action: GridContextMenuAction;
   fieldName: string;

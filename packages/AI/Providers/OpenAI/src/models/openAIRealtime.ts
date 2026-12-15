@@ -151,6 +151,7 @@ interface GARealtimeResponseUsage {
  * feature gates — so protocol/feature work lands here once and flows to every compatible provider,
  * while providers that have NOT confirmed a GA feature keep it gated off (a one-line flip later).
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface OpenAIRealtimeProfile {
     /** The {@link ClientRealtimeSessionConfig.Provider} key the browser uses to pick its client driver. */
     providerKey: string;

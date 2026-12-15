@@ -1,6 +1,7 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 
 /** Per-tab config understood by <mj-tab-nav>. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TabConfig {
   /** Unique key — emitted via (TabChange) when this tab is clicked. */
   key: string;

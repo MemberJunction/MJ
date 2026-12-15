@@ -483,11 +483,13 @@ export interface IClonePreset {
 /**
  * Declarative entity lifecycle policy stored in `MJ: Entities.Configuration.Lifecycle`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityLifecycleConfiguration {
     stateMachine?: IEntityStateMachineConfiguration;
     writeAuthority?: IEntityWriteAuthorityConfiguration;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IStateTransitionRuleConfiguration {
     from: string | '*';
     to: string;
@@ -499,6 +501,7 @@ export interface IStateTransitionRuleConfiguration {
     errorMessage?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityStateMachineConfiguration {
     statusField: string;
     initialStates?: string[];
@@ -513,6 +516,7 @@ export interface IEntityStateMachineConfiguration {
     fieldFreezeExemptOperations?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IEntityWriteAuthorityConfiguration {
     mode: 'Standard' | 'AppendOnly' | 'ServerOperationOnly';
     perOperationMode?: Partial<Record<'Create' | 'Update' | 'Delete', 'Standard' | 'AppendOnly' | 'ServerOperationOnly'>>;
@@ -523,6 +527,7 @@ export interface IEntityWriteAuthorityConfiguration {
 /**
  * Declarative document auto-numbering policy stored in `MJ: Entities.Configuration.AutoNumber`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IDocumentNumberPolicyConfiguration {
     targetField: string;
     sequenceKey?: string;
@@ -544,6 +549,7 @@ export interface IDocumentNumberPolicyConfiguration {
 /**
  * Declarative cross-entity parent-state lock policy stored in `MJ: Entities.Configuration.CrossEntityPolicies`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IDeclarativeParentStateLockConfiguration {
     kind?: 'ParentStateLock';
     policyKey?: string;

@@ -7,6 +7,7 @@ import { ACCOUNTING_VERBS, ERP_INTEGRATION, ErpPluginKey } from '../../../consta
 /**
  * Standard transaction interface
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Transaction {
     id: string;
     transactionType: string;
@@ -23,6 +24,7 @@ export interface Transaction {
     metadata: Record<string, any>; // Store original QB data
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TransactionLine {
     id: string;
     lineNumber: number;

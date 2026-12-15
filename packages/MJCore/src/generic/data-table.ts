@@ -3,6 +3,7 @@ import { MJColumnDescriptor } from './column-descriptors';
 /**
  * A named, pre-computed aggregation or metric.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataComputation {
     /** Display name: "Total Revenue", "Average Order Value" */
     name: string;
@@ -24,6 +25,7 @@ export interface DataComputation {
  * Metadata about how a DataTable's data was produced.
  * Every field is optional — populate what's available.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataTableMetadata {
     /** SQL that produced this data (if source is 'query') */
     sql?: string;

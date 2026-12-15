@@ -49,6 +49,7 @@ export interface WidgetGuestSessionSource {
   Refresh(currentToken: string): Promise<WidgetGuestSession>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetControllerDeps {
   runtime: RealtimeSessionRuntime;
   /** Builds the auth adapter for an api-url and (when the credential can be renewed) a renewer. */
@@ -66,6 +67,7 @@ export interface WidgetControllerDeps {
 }
 
 /** The outcome of a host-initiated channel call. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetChannelResult {
   success: boolean;
   /** What the channel returned, when it did. */

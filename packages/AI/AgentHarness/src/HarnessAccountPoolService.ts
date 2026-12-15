@@ -160,6 +160,7 @@ export function ParseOsDefaultSlotVendor(slotId: string): HarnessPoolVendor | nu
 }
 
 /** Persisted per-account slot record in `<poolDir>/pool.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountSlotRecord {
     slotId: string;
     vendor: HarnessPoolVendor;
@@ -182,6 +183,7 @@ export interface HarnessAccountSlotRecord {
 }
 
 /** Persisted operational state overlay for synthetic `os-default-<vendor>` slots. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessOsDefaultSlotState {
     enabled?: boolean;
     weight?: number;
@@ -195,6 +197,7 @@ export interface HarnessOsDefaultSlotState {
 }
 
 /** Schema of `<poolDir>/pool.json` (`version: 1`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountPoolFile {
     version: 1;
     strategy: HarnessAccountSelectionStrategy;
@@ -205,6 +208,7 @@ export interface HarnessAccountPoolFile {
 }
 
 /** Per-lease file written under `<poolDir>/leases/<leaseId>.json`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountLeaseRecord {
     leaseId: string;
     slotId: string;
@@ -216,6 +220,7 @@ export interface HarnessAccountLeaseRecord {
 }
 
 /** Active slot lease returned by {@link HarnessAccountPoolService.AcquireSlotLease}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountLease extends HarnessAccountLeaseRecord {
     /** Snapshot of the leased slot record. */
     slot: HarnessAccountSlotRecord;
@@ -246,6 +251,7 @@ export type HarnessVendorBinaryProbe = (
 export type HarnessSlotAuthDisplayStatus = 'Ready' | 'Binary Missing' | 'Needs Login';
 
 /** Result of probing whether a slot has usable CLI subscription credentials on disk or via token. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessSlotAuthStatus {
     authenticated: boolean;
     indicatorPath: string | null;
@@ -257,6 +263,7 @@ export interface HarnessSlotAuthStatus {
 }
 
 /** Enriched slot view returned by {@link HarnessAccountPoolService.ListSlots} and {@link HarnessAccountPoolService.GetSlot}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountSlotStatus extends HarnessAccountSlotRecord {
     authenticated: boolean;
     authIndicatorPath: string | null;
@@ -272,6 +279,7 @@ export interface HarnessAccountSlotStatus extends HarnessAccountSlotRecord {
 }
 
 /** Optional configuration overrides for {@link HarnessAccountPoolService} operations. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HarnessAccountPoolOptions {
     /** Explicit pool directory override (defaults to `MJ_HARNESS_ACCOUNT_POOL_DIR` or `~/.mj/harness-accounts`). */
     poolDir?: string;
@@ -302,6 +310,7 @@ export interface HarnessAccountPoolOptions {
 }
 
 /** Parameters for {@link HarnessAccountPoolService.AddSlot}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AddHarnessAccountSlotParams {
     vendor: HarnessPoolVendor | string;
     label?: string;
@@ -315,6 +324,7 @@ export interface AddHarnessAccountSlotParams {
 }
 
 /** Parameters for {@link HarnessAccountPoolService.AcquireSlotLease}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AcquireSlotLeaseParams {
     vendor: HarnessPoolVendor | string;
     strategy?: HarnessAccountSelectionStrategy;
@@ -326,6 +336,7 @@ export interface AcquireSlotLeaseParams {
 }
 
 /** Interactive login command descriptor for a CLI vendor. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InteractiveLoginCommandSpec {
     command: string;
     args: string[];

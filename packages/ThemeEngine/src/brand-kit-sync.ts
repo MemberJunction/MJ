@@ -113,6 +113,7 @@ export interface ThemeBrandKitInput {
 }
 
 /** Deterministic token overrides and seed updates extracted from a resolved BrandKit snapshot. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface BrandKitThemeOverrides {
   seedsPatch: Partial<ThemeSeeds>;
   semanticOverrides: Record<string, string>;
@@ -120,6 +121,7 @@ export interface BrandKitThemeOverrides {
 }
 
 /** Options controlling `ThemeEngine.ResolveThemeWithBrandKit`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolveThemeWithBrandKitOptions {
   /** Explicit resolver override (defaults to the registered global BrandKit resolver). */
   brandKitResolver?: BrandKitResolver | null;
@@ -130,6 +132,7 @@ export interface ResolveThemeWithBrandKitOptions {
 }
 
 /** Full resolved theme payload including derived OKLCH ramps, deterministic BrandKit overrides, and emitted overlay CSS. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolvedThemeWithBrandKit {
   derived: DerivedTheme;
   seeds: ThemeSeeds;

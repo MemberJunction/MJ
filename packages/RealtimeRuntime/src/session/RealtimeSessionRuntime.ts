@@ -639,6 +639,7 @@ function timingFieldsOf(result: RealtimeTimingResultFields): RealtimeClientTimin
  * included: omit one and the session behaves exactly as the all-in-one entry point does when that
  * parameter is omitted.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface RealtimeSessionRunOptions {
   /**
    * The conversation the host asked its OWN mint for, or null/omitted when it asked the server to

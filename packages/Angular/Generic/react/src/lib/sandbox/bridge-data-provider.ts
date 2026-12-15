@@ -158,6 +158,7 @@ export interface SandboxRemoteOperations {
 /**
  * Extended {@link ComponentUtilities} surface adding policy-gated `ops` for sandboxed components.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SandboxComponentUtilities extends ComponentUtilities {
   ops: SandboxRemoteOperations;
 }

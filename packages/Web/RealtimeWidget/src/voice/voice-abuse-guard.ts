@@ -9,6 +9,7 @@
  */
 
 /** Configurable ceilings for one voice session. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VoiceAbuseLimits {
     /** Hard cap on a single voice session's wall-clock duration (minutes). */
     maxSessionMinutes: number;

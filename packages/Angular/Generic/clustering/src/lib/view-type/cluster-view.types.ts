@@ -8,6 +8,7 @@ import { ClusterAlgorithm, ClusterPoint } from '../clustering.types';
  * This is the plug-in-owned config shape referenced opaquely by the host as
  * `Record<string, unknown>`; the Cluster renderer + prop-sheet interpret it with this type.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ClusterViewConfig {
   /** Clustering algorithm. */
   algorithm: ClusterAlgorithm;

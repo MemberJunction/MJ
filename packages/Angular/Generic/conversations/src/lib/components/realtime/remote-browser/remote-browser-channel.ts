@@ -416,7 +416,9 @@ export class RemoteBrowserChannel extends BaseRealtimeChannelClient<RemoteBrowse
    * Protected so tests can shrink them; production polls every 2.5s for up to 5 minutes (a goal loop
    * past 5 min keeps running server-side, the model just gets a "still running" note).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GoalPollIntervalMs = 2500;
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GoalPollTimeoutMs = 5 * 60 * 1000;
 
   public get ChannelName(): string {

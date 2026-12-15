@@ -94,6 +94,7 @@ export class MatchedSetDeltaBuilder {
      * The comparison engine for one build: the shared engine, or, when the source is unsaved, one
      * that supplies the source's row from memory.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateComparisonEngine(unsavedSource?: BaseEntity): RecordComparisonEngine {
         return unsavedSource
             ? new UnsavedSourceComparisonEngine(this.ToComparisonRow(unsavedSource))
@@ -104,6 +105,7 @@ export class MatchedSetDeltaBuilder {
      * An unsaved record's values as a comparison row: scalars as they are, other values (dates)
      * stringified as `toStringValue` stringifies a loaded value, and empty as null.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ToComparisonRow(record: BaseEntity): Record<string, RecordFieldValue> {
         const row: Record<string, RecordFieldValue> = {};
         for (const [fieldName, value] of Object.entries(record.GetAll())) {

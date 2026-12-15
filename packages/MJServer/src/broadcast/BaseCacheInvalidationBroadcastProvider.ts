@@ -26,6 +26,7 @@ export type CacheInvalidationBroadcastTopology =
  * Configuration options for the cache invalidation broadcast subsystem.
  * Configured under `cacheSettings.broadcast` in `mj.config.cjs` or via `MJ_CACHE_BROADCAST_*` env vars.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CacheBroadcastProviderConfig {
     /**
      * Driver key registered with `@RegisterClass(BaseCacheInvalidationBroadcastProvider, key)`.
@@ -277,6 +278,7 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
     /**
      * Advances the internal monotonic sequence number if `sequence` is greater than `_currentSequence`.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AdvanceCurrentSequence(sequence: number): void {
         this._currentSequence = Math.max(this._currentSequence, sequence);
     }
@@ -517,6 +519,7 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
      * Used by `RedisStreamBroadcastProvider` to record cluster-sequenced events arriving from
      * Redis Streams without duplicating ring-buffer math.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected RecordSequencedInvalidation(
         sequence: number,
         payload: CacheInvalidationPayload,
@@ -565,6 +568,7 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
      * ordered sequence of invalidation entries. Shared by `GetChangesSince` (in-memory ring buffer)
      * and `RedisStreamBroadcastProvider.GetChangesSinceAsync` (Redis Stream `XRANGE`).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected BuildCatchUpResponseFromPayloads(
         sinceSequence: number,
         currentSequence: number,
@@ -686,6 +690,7 @@ export abstract class BaseCacheInvalidationBroadcastProvider {
      * Cloud multiplexer providers override this to forward role-bucketed payloads to their
      * external pub/sub infrastructure.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected abstract OnInvalidationRecorded(payload: CacheInvalidationPayload): Promise<void>;
 
     /**

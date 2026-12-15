@@ -104,6 +104,7 @@ export interface RetryWindowHold {
 }
 
 /** Optional seams for {@link PipelineAutoTrainer} (all default to production implementations). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PipelineAutoTrainerOptions {
   /** Trains the pipeline (single-flight) and returns its run and model. */
   train?: AutoTrainTrainFn;
@@ -231,6 +232,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    * @throws AutoTrainWithheldError when the resumed publish is withheld again and no Published model is left
    * @throws Error when a stored row cannot be read
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResumeTransientRefusal(pipelineId: string, request: AutoTrainRequest, ctx: GateContext): Promise<string | null> {
     const recordProcessId = request.recordProcessId;
     if (recordProcessId === null || !IsValidUUID(recordProcessId)) return null;
@@ -254,6 +256,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    *
    * @throws Error when a stored row cannot be read
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WithinRetryWindow(pipelineId: string, retryAfterHours: number, ctx: GateContext): Promise<RetryWindowHold | null> {
     if (retryAfterHours <= 0) return null;
     const r = await StoredRowReads.Run<Pick<MJMLModelPublishRecordEntity, 'ID' | 'ModelID' | 'TrainingRunID' | 'Reason' | 'RecordedAt'>>(
@@ -282,6 +285,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    *
    * @throws AutoTrainWithheldError when the publish is withheld, or training is in flight, and no Published model is left
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async TrainAndPublish(pipelineId: string, request: AutoTrainRequest, ctx: GateContext): Promise<string> {
     let trained: AutoTrainedRun;
     try {
@@ -298,6 +302,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    * The automated publisher of one request: the trainer's gate, and notifications that send withheld outcomes unless
    * the process set `notifyOnWithheld: false` (§5.7 R4 (d)).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected PublisherFor(request: AutoTrainRequest): AutomatedPublisher {
     const clock: GateClock = { Now: () => this.now().getTime(), Sleep: SYSTEM_CLOCK.Sleep };
     return new AutomatedPublisher(this.gate, new PublishNotifications(clock, { NotifyWithheld: request.notifyOnWithheld !== false }));
@@ -309,6 +314,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    *
    * @throws AutoTrainWithheldError naming the refusal when no Published model is left ({@link WithheldErrorOf})
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ServedModelOf(outcome: PublishOutcome | EvaluateOutcome, trainingRunId: string, pipelineId: string, ctx: GateContext): Promise<string> {
     if (outcome.Kind === 'published' || outcome.Kind === 'already-published') return outcome.ModelID;
     const withheld = await this.WithheldErrorOf(outcome, trainingRunId, ctx);
@@ -326,6 +332,7 @@ export class PipelineAutoTrainer implements IModelAutoTrainer {
    *
    * @throws Error when the run or the model cannot be read
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WithheldErrorOf(
     outcome: Exclude<PublishOutcome | EvaluateOutcome, { readonly Kind: 'published' | 'already-published' }>, trainingRunId: string, ctx: GateContext,
   ): Promise<AutoTrainWithheldError> {

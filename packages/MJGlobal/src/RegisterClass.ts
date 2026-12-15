@@ -10,6 +10,7 @@ import { StampClassName } from './ClassUtils';
  * Adding a field here is the right way to extend the registration contract
  * going forward — no more "yet another positional parameter."
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegisterClassOptions {
     /** Discriminator key used to look up registrations by `GetRegistration` etc. */
     key?: string | null;

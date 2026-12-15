@@ -103,6 +103,7 @@ export function CountsContributeToAggregate(eventType: IntegrationProgressEventT
  * the reader into the run result's `warnings[]` rollup (with a `warningCount`).
  * Unlike errors, warnings never fail the run.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SyncWarning {
     /** Stable, machine-matchable warning code (e.g. 'FIELD_TRUNCATED'). */
     code: string;
@@ -115,6 +116,7 @@ export interface SyncWarning {
 }
 
 /** A single event in the progress.jsonl stream (one line, JSON-encoded). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationProgressEvent {
     /** ISO 8601 timestamp. */
     ts: string;
@@ -148,6 +150,7 @@ export interface IntegrationProgressEvent {
 }
 
 /** manifest.json — written once at run start. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationRunManifest {
     runID: string;
     runKind: IntegrationRunKind;
@@ -179,6 +182,7 @@ export interface IntegrationRunManifest {
 }
 
 /** result.json — written once at run end (success or failure). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationRunResult {
     runID: string;
     completedAt: string;
@@ -219,6 +223,7 @@ export interface IntegrationRunResult {
 }
 
 /** Snapshot returned by the reader API for a single run. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationRunSnapshot {
     manifest: IntegrationRunManifest;
     latestEvent?: IntegrationProgressEvent;
@@ -234,6 +239,7 @@ export interface IntegrationRunSnapshot {
 }
 
 /** Filter shape for the reader's ListRuns API. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationRunFilter {
     runKind?: IntegrationRunKind;
     integrationID?: string;

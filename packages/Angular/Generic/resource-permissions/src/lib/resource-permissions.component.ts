@@ -313,6 +313,7 @@ export class ResourcePermissionsComponent extends BaseAngularComponent implement
     this.cdr?.markForCheck();
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected GetEngine(): ResourcePermissionEngine {
     return <ResourcePermissionEngine>ResourcePermissionEngine.GetProviderInstance(this.ProviderToUse, ResourcePermissionEngine);
   }

@@ -4,6 +4,7 @@
 
 import type { MetadataKeyword } from '../constants/metadata-keywords';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationResult {
     isValid: boolean;
     errors: ValidationError[];
@@ -11,6 +12,7 @@ export interface ValidationResult {
     summary: ValidationSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationError {
     type: 'entity' | 'field' | 'value' | 'reference' | 'dependency' | 'circular' | 'validation';
     severity: 'error';
@@ -22,6 +24,7 @@ export interface ValidationError {
     details?: any;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationWarning {
     type: 'nesting' | 'naming' | 'bestpractice' | 'performance' | 'validation';
     severity: 'warning';
@@ -159,6 +162,7 @@ export class ValidationWarningClass extends Error {
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileValidationResult {
     file: string;
     entityCount: number;
@@ -166,12 +170,14 @@ export interface FileValidationResult {
     warnings: ValidationWarning[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityDependency {
     entityName: string;
     dependsOn: Set<string>;
     file: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationOptions {
     verbose: boolean;
     outputFormat: 'human' | 'json';
@@ -191,6 +197,7 @@ export interface ValidationOptions {
  */
 export type ReferenceType = MetadataKeyword;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParsedReference {
     type: ReferenceType;
     value: string;

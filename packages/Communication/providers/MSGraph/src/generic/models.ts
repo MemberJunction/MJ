@@ -1,3 +1,4 @@
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MSGraphGetResponse<T> = {
     "@odata.context": string,
     value: T

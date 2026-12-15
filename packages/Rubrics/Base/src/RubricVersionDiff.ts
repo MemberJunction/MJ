@@ -4,6 +4,7 @@ import type { RubricNodeSnapshot, RubricVersionSnapshot, VersionBump, VersionCha
 const RANK: Record<'Patch' | 'Minor' | 'Major', number> = { Patch: 1, Minor: 2, Major: 3 };
 
 /** A version number used to choose the base a new draft or publish is measured against. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VersionNumberRow {
     id: string;
     status: string;

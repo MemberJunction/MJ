@@ -241,6 +241,7 @@ export function NormalizeModelTierName(value: string | null | undefined): Rhythm
 /**
  * Inputs for seeding a newly created `MJ: User Routines` row's `AgentConfigurationID`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SeedRoutineAgentConfigurationParams {
     explicitAgentConfigurationID?: string | null;
     templateDefaultAgentConfigurationID?: string | null;
@@ -397,6 +398,7 @@ export async function LookupActiveRhythmTemplateForWorkstream(params: {
 /**
  * Inputs for resolving the effective `AgentConfigurationID` on a rhythm wake.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveWakeAgentConfigurationParams {
     routine: Pick<MJUserRoutineEntity, 'AgentConfigurationID' | 'TargetID' | 'WakeConfiguration' | 'WakeConfigurationObject'>;
     wakeConfig?: MJUserRoutineEntity_IRoutineWakeConfiguration | null;
@@ -497,6 +499,7 @@ export async function ResolveWakeAgentConfigurationID(
 /**
  * Inputs for resolving a user/agent supplied configuration UUID or tier name.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveAgentConfigurationInputParams {
     agentConfigurationID?: string | null;
     modelTier?: string | null;

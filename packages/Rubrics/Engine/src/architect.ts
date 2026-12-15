@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { RubricNodeSnapshot, RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ImportedCriterion {
     key: string;
     parentKey: string | null;

@@ -80,6 +80,7 @@ interface LoadedResource {
  * Options for loading libraries
  * @deprecated Use LibraryLoadOptions from library-config instead
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryLoadOptions {
   /** Load core libraries (lodash, d3, Chart.js, dayjs) */
   loadCore?: boolean;
@@ -94,6 +95,7 @@ export interface LibraryLoadOptions {
 /**
  * Result of loading libraries
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LibraryLoadResult {
   React: any;
   ReactDOM: any;

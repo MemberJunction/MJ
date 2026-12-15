@@ -74,6 +74,7 @@ const PRE_AUTH_HANDSHAKE_PROVIDER_KEYS: ReadonlySet<string> = new Set<string>([
 ]);
 
 /** Provider-specific secret fields that may be present on decrypted `MJ: Credentials` values. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InboundCredentialSecrets extends ProviderCredentialsBase {
     authToken?: string;
     inboundSharedSecret?: string;

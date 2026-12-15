@@ -39,6 +39,7 @@ const _noForgottenValues: _InTheUnionButNotListed extends never ? true : never =
 /**
  * Response structure for Loop Agent Type
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface LoopAgentResponse<P = any> {
     /**
      * Task completion status. true = terminate loop, false = continue

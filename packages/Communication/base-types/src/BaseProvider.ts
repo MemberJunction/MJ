@@ -1699,6 +1699,7 @@ export abstract class BaseCommunicationProvider {
      * Returns the name of this provider for use in error messages.
      * Override in subclasses to provide a more descriptive name.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected get ProviderName(): string {
         return this.constructor.name;
     }

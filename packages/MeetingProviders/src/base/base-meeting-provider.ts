@@ -213,12 +213,14 @@ export abstract class BaseMeetingProvider {
      * the platform API (e.g. `UserAccessToken` for `UserOAuth`, or `client_id` / `client_secret` /
      * `account_id` for `OrgCredential`).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract ValidateCredential(
         provider: MJMeetingProviderEntity,
         credential: ResolvedMeetingCredential
     ): boolean;
 
     /** Platform-specific create call. */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract DoCreateMeeting(
         provider: MJMeetingProviderEntity,
         input: NormalizedPlatformMeetingInput,
@@ -231,6 +233,7 @@ export abstract class BaseMeetingProvider {
      * Platform-specific lookup returning the meeting's authoritative host email for base-class
      * ownership verification before `DoUpdateMeeting` / `DoDeleteMeeting` under `OrgCredential`.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract DoGetMeetingOwner(
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
@@ -239,6 +242,7 @@ export abstract class BaseMeetingProvider {
     ): Promise<ProviderMeetingOwnerLookup>;
 
     /** Platform-specific update call. */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract DoUpdateMeeting(
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
@@ -248,6 +252,7 @@ export abstract class BaseMeetingProvider {
     ): Promise<void>;
 
     /** Platform-specific delete/cancel call (implementations should treat 404 as idempotent success). */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract DoDeleteMeeting(
         provider: MJMeetingProviderEntity,
         providerMeetingId: string,
@@ -400,6 +405,7 @@ export abstract class BaseMeetingProvider {
     /**
      * Parses `provider.DefaultConfiguration` JSON safely into a typed config object (F26 consolidation).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected ParseProviderConfig<TConfig extends object>(provider: MJMeetingProviderEntity): TConfig {
         const raw = provider.DefaultConfiguration;
         if (!raw || !raw.trim()) {
@@ -415,6 +421,7 @@ export abstract class BaseMeetingProvider {
     /**
      * Reads the first non-empty key from an org-credential values map (F26 consolidation).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected ReadOrgCredentialValue(
         values: Readonly<Record<string, string>> | undefined,
         ...keys: string[]
@@ -434,6 +441,7 @@ export abstract class BaseMeetingProvider {
     /**
      * Parses HTTP `Retry-After` (delta seconds or HTTP-date) into milliseconds (F26 consolidation).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected ParseRetryAfterMs(response: Response): number | undefined {
         const raw = response.headers?.get('Retry-After')?.trim();
         if (!raw) {
@@ -454,6 +462,7 @@ export abstract class BaseMeetingProvider {
      * Classifies whether an upstream HTTP error status is safe to retry (F26 consolidation).
      * Non-idempotent creates retry `429` or `503` with explicit `Retry-After` only.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected IsRetryableHttpStatus(
         status: number,
         isIdempotent: boolean,
@@ -472,6 +481,7 @@ export abstract class BaseMeetingProvider {
      * Logs sanitized upstream provider error text server-side and returns a caller-safe
      * {@link MeetingProviderOperationError} with no raw upstream body leakage (F26).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected BuildSanitizedHttpError(
         actionLabel: string,
         response: Response,
@@ -509,6 +519,7 @@ export abstract class BaseMeetingProvider {
      * Executes a provider `fetch` call and translates network errors into a classified
      * {@link MeetingProviderOperationError} (F26 consolidation).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async PerformProviderFetch(
         url: string,
         init: RequestInit,

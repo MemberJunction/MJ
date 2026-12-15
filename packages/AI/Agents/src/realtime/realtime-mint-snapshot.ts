@@ -27,6 +27,7 @@ import { BaseSingleton, MJLruCache, NormalizeUUID } from '@memberjunction/global
  * `realtimeMintSnapshot` key, so a credential refresh for a direct session can still succeed after the
  * request lands on another MJAPI instance or after a restart.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface PersistedRealtimeMintSnapshot {
     coAgentID?: string;
     /** The agent the session was minted to voice. A refresh re-checks `CanRun` on it, never on the owner-editable `targetAgentID`. */
@@ -57,6 +58,7 @@ export interface PersistedRealtimeMintSnapshot {
  * The full mint snapshot, stored in {@link RealtimeMintSnapshotRegistry} on the instance that minted the session (or
  * re-minted it from the persisted copy), including `relayTicketId` for in-place relay lifetime extension.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface InMemoryRealtimeMintSnapshot extends PersistedRealtimeMintSnapshot {
     sessionParams: RealtimeSessionParams;
     relayTicketId?: string;

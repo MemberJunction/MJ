@@ -33,6 +33,7 @@ export const FormEventNames = {
 export type FormEventName = typeof FormEventNames[keyof typeof FormEventNames];
 
 /** Args for `BeforeSave`. Component fills `dirtyFields` with the typed diff. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormBeforeSaveArgs extends CancelableEventArgs {
     dirtyFields: Record<string, unknown>;
 }
@@ -50,11 +51,13 @@ export type FormBeforeDeleteArgs = CancelableEventArgs;
 export type FormAfterDeleteArgs = AfterEventArgs;
 
 /** Args for `EditModeChangeRequested`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormEditModeChangeRequestedArgs extends CancelableEventArgs {
     requestedMode: 'view' | 'edit';
 }
 
 /** Args for `FieldChanged`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormFieldChangedArgs extends BaseEventArgs {
     fieldName: string;
     oldValue: unknown;
@@ -62,12 +65,14 @@ export interface FormFieldChangedArgs extends BaseEventArgs {
 }
 
 /** Args for `DirtyStateChanged`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormDirtyStateChangedArgs extends BaseEventArgs {
     isDirty: boolean;
     dirtyFieldCount: number;
 }
 
 /** Args for `ValidationChanged`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormValidationChangedArgs extends BaseEventArgs {
     isValid: boolean;
     errors?: string[];

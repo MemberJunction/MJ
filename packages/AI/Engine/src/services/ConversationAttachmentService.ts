@@ -41,6 +41,7 @@ import { createBase64DataUrl, parseBase64DataUrl } from '@memberjunction/ai';
 /**
  * Input for adding a new attachment
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AddAttachmentInput {
     /** Base64 data URL or raw base64 string */
     data: string;
@@ -59,6 +60,7 @@ export interface AddAttachmentInput {
 /**
  * Result of adding an attachment
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AddAttachmentResult {
     /** Whether the operation succeeded */
     success: boolean;
@@ -71,6 +73,7 @@ export interface AddAttachmentResult {
 /**
  * Attachment data with content for AI consumption
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AttachmentWithData {
     attachment: MJConversationDetailAttachmentEntity;
     /** The full content as data URL or pre-auth download URL */

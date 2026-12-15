@@ -180,6 +180,7 @@ export type PeerChangeOperation = 'Create' | 'Update' | 'Delete';
 /**
  * Field-level diff entry parsed from `RecordChange.ChangesJSON`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PeerRecordFieldChange {
     fieldName: string;
     oldValue: string | number | boolean | null;
@@ -327,6 +328,7 @@ export interface PeerApplyBatchResponse {
 /**
  * Result of Pass 2 deferred nullable foreign-key application (`ApplyDeferredForeignKeys`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PeerDeferredFKApplyResult {
     updatedCount: number;
     errorCount: number;

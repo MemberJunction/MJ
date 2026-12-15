@@ -1,5 +1,6 @@
 import type { EntityInfo, EntityRelationshipInfo } from '@memberjunction/core';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedCollectionInfo {
   relatedEntity: string;
   joinField: string;

@@ -77,6 +77,7 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
 const RATE_WINDOW_MS = 60 * 60 * 1000;
 
 /** The raw `telephony.outbound` config block (all fields optional; defaults apply). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutboundPolicySettings {
     /** Destination prefixes a call may go to (E.164, e.g. `+1`). An EMPTY list refuses every destination. */
     allowedPrefixes?: string[];
@@ -93,6 +94,7 @@ export type TransferTargetKind = 'number' | 'user' | 'agent';
  * One raw `telephony.transferTargets` entry: a named place the agent may hand a live call to. The agent names a target,
  * never a number, an email or an agent id.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TransferTargetSettings {
     /** What the agent calls it (e.g. `Front desk`). */
     name: string;

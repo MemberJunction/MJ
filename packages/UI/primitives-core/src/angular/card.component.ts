@@ -129,6 +129,7 @@ export class MJCardComponent {
     return readOwnCssVar(this.computedProps().CssVars, name);
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnActivate(): void {
     const state = this.computedProps();
     if (!state.IsInteractive || state.IsDisabled) {
@@ -142,6 +143,7 @@ export class MJCardComponent {
     this.AfterActivate.emit({ Reason: 'user' });
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected OnKeyActivate(event: Event): void {
     const state = this.computedProps();
     if (!state.IsInteractive || state.IsDisabled) {

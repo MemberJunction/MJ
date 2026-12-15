@@ -39,6 +39,7 @@ export type CarryForwardToolFamilyValue = typeof CarryForwardToolFamily[keyof ty
  * the NEXT run. Write sites construct this type and the reader parses into a Partial of it,
  * so the two sides cannot drift without a compile error.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CarryForwardToolStepOutput {
     /** Structured carry-forward discriminator — StepName is display-only */
     toolFamily: CarryForwardToolFamilyValue;
@@ -81,6 +82,7 @@ export interface StoppedRunStepRecord {
 }
 
 /** Identifies one tool call within a rendered result section. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolResultSectionParts {
     /** The tool name, e.g. `getMessageBySequence` */
     tool: string;

@@ -343,6 +343,7 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
     }
   }
 
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async CaptureActiveFrame(): Promise<string | null> {
     const capturer = ChannelFrameCapture.Instance.Capturer;
     if (

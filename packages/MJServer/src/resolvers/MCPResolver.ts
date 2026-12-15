@@ -432,6 +432,7 @@ export type MCPOAuthEventType =
 /**
  * Payload interface for OAuth subscription events
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MCPOAuthEventPayload {
     eventType: MCPOAuthEventType;
     connectionId: string;

@@ -166,6 +166,7 @@ export function buildGraphCreateCallRequest(args: TeamsJoinArgs): GraphCreateCal
 }
 
 /** One Graph call participant as the participants collection / `participantsUpdated` notification reports it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphCallParticipant {
     /** The Graph participant id (`participant.id`) — stable for the participant's presence in the call. */
     id: string;

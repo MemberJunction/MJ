@@ -4,11 +4,13 @@
 
 import { TableDefinition } from './state.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DependencyGraph {
   nodes: Map<string, TableNode>;
   levels: TableNode[][];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableNode {
   schema: string;
   table: string;
@@ -19,6 +21,7 @@ export interface TableNode {
   tableDefinition?: TableDefinition;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BackpropagationTrigger {
   sourceTable: string;
   targetTable: string;
@@ -26,6 +29,7 @@ export interface BackpropagationTrigger {
   confidence: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConvergenceResult {
   converged: boolean;
   reason: string;
@@ -33,6 +37,7 @@ export interface ConvergenceResult {
   suggestions?: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisMetrics {
   tablesAnalyzed: number;
   columnsAnalyzed: number;
@@ -46,6 +51,7 @@ export interface AnalysisMetrics {
   iterationCount: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableAnalysisContext {
   schema: string;
   table: string;
@@ -78,6 +84,7 @@ export interface TableAnalysisContext {
  * Pre-filter result for a single column identified as a potential enum.
  * Injected into the table-analysis prompt so the LLM can make a verdict.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnumCandidateContext {
   columnName: string;
   values: string[];
@@ -90,6 +97,7 @@ export interface EnumCandidateContext {
   variantsFolded?: number; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TableGroundTruthContext {
   tableDescription?: string;
   tableNotes?: string;
@@ -98,12 +106,14 @@ export interface TableGroundTruthContext {
   columnNotes?: Record<string, string>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ParentTableDescription {
   schema: string;
   table: string;
   description: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisResult {
   success: boolean;
   tableDescription?: string;
@@ -115,6 +125,7 @@ export interface AnalysisResult {
   tokensUsed: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ColumnDescriptionResult {
   columnName: string;
   description: string;
@@ -127,6 +138,7 @@ export interface ColumnDescriptionResult {
  * LLM's assessment of whether a column is an enum/value-list.
  * Returned as part of the table-analysis prompt response.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValueListResult {
   isEnum: boolean;
   type: 'List' | 'ListOrUserEntry';

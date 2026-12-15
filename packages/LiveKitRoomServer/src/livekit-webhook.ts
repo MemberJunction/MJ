@@ -31,6 +31,7 @@ export interface LiveKitRoomWebhookEvent {
 }
 
 /** The part of the SDK receiver the parser uses (so tests inject a fake). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WebhookReceiverLike {
   receive(body: string, authHeader?: string): Promise<{
     event: string;

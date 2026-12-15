@@ -84,6 +84,7 @@ export class FillContainer implements OnInit, OnDestroy {
    * Outputs a debug message if OutputDebugInfo is enabled
    * @param message The message to output
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static OutputDebugMessage(message: string): void {
     if (FillContainer.OutputDebugInfo) {
       console.log(message);

@@ -17,6 +17,7 @@ import { EvaluateWellFormed, type WellFormedConfig } from '../eval/wellFormed';
  * normalized calls. Anything richer would couple the oracles to a driver, and the whole point of
  * §2.1 is that the same evaluation runs under a different runner unchanged.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromptEvalActualOutput {
     turn: RawTurn;
     finishReason?: string | null;

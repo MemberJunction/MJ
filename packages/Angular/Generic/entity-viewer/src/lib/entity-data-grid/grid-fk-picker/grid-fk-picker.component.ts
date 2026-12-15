@@ -31,6 +31,7 @@ export const QUICK_ADD_FK_MAX_ROWS = 25; // UI dropdown ergonomics: caps autocom
 export const QUICK_ADD_FK_DEBOUNCE_MS = 200; // Input responsiveness: coalesces rapid typing before querying server
 
 /** Option rendered inside `<mj-grid-fk-picker>`. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface GridFkPickerOption {
   value: string;
   label: string;

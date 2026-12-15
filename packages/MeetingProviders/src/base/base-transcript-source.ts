@@ -330,6 +330,7 @@ export abstract class BaseTranscriptSource {
      * bounded retry). Concrete platform drivers (`ZoomTranscriptSource`, `TeamsTranscriptSource`,
      * `GoogleMeetTranscriptSource`) override this method to pin their occurrence identifier.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async ResolveMeetingInstance(
         request: TranscriptMeetingRequest,
         _credential: ResolvedMeetingCredential | null,
@@ -349,6 +350,7 @@ export abstract class BaseTranscriptSource {
      * echoing unverified caller-supplied attendee arrays or querying an ambiguous recurring ID).
      * Returning an empty array fails closed.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract FetchMeetingParticipants(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential,
@@ -360,6 +362,7 @@ export abstract class BaseTranscriptSource {
      * Checks whether a completed transcript is ready for the pinned meeting instance.
      * Return `null` when the transcript is not yet generated so base-class retry applies.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract FindTranscript(
         request: TranscriptMeetingRequest,
         credential: ResolvedMeetingCredential | null,
@@ -370,6 +373,7 @@ export abstract class BaseTranscriptSource {
     /**
      * Downloads and normalizes the transcript identified by `reference`.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected abstract FetchTranscript(
         reference: TranscriptSourceReference,
         credential: ResolvedMeetingCredential | null,
@@ -877,6 +881,7 @@ export abstract class BaseTranscriptSource {
     /**
      * Shared org-credential field reader consolidated from platform subclasses (F26).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected ReadOrgCredentialValue(
         values: Readonly<Record<string, string>> | undefined,
         ...keys: string[]
@@ -896,6 +901,7 @@ export abstract class BaseTranscriptSource {
     /**
      * Shared ISO-8601 duration computation consolidated from platform subclasses (F26).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected ComputeIsoDurationMs(
         startIso: string | null | undefined,
         endIso: string | null | undefined
@@ -911,6 +917,7 @@ export abstract class BaseTranscriptSource {
      * Shared participant deduplication helper consolidated from platform subclasses (F26).
      * Deduplicates by normalized email and external user ID while preserving first-seen entries.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected DeduplicateParticipants(
         rawParticipants: readonly MeetingParticipantInfo[]
     ): MeetingParticipantInfo[] {
@@ -941,6 +948,7 @@ export abstract class BaseTranscriptSource {
      * Logs sanitized upstream provider error details server-side and returns a caller-safe error
      * containing only the provider display name, action label, and HTTP status (F26).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected BuildSanitizedProviderError(
         actionLabel: string,
         status: number,

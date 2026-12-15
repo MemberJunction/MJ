@@ -25,6 +25,7 @@ export const INVITE_TOKEN_PREFIX = 'mj_ml_';
 const REDEEM_PATH = '/magic-link/redeem?format=json';
 
 /** The provider seam: production configures `GraphQLDataProvider`, specs use a fake. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthProviderPort {
   /** True when an authenticated principal is already held (by the host application, or a prior hold). */
   isConfigured(): boolean;
@@ -37,8 +38,10 @@ export interface AuthProviderPort {
 }
 
 /** The HTTP seam for redemption — narrow on purpose so URL/response handling stays testable. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type HttpPostPort = (url: string, body: Readonly<Record<string, string>>) => Promise<{ ok: boolean; json: unknown }>;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetAuthAdapterDeps {
   /** MJAPI root. Null in a host app that already configured auth. */
   apiUrl?: string | null;
@@ -58,12 +61,14 @@ interface RedeemResponse {
 }
 
 /** Why a credential could not be held — a stable code plus words a visitor can act on. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HoldFailure {
   code: 'no-api-url' | 'redeem-failed' | 'provider-rejected';
   message: string;
 }
 
 /** The outcome of {@link WidgetAuthAdapter.Hold}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type HoldResult = { held: true; jwt: string | null } | { held: false; failure: HoldFailure };
 
 /** Shown when the anonymous session cannot be renewed. Magic-link sessions have NO refresh path by MJ's design. */

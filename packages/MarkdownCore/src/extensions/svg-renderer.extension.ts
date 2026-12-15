@@ -7,6 +7,7 @@ import { MarkedExtension, Tokens } from 'marked';
  * `.svg-rendered` wrapper, while a native path (React Native + react-native-svg)
  * can consume {@link svgContent} directly.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SvgCodeBlockToken extends Tokens.Generic {
   /** Discriminant identifying this custom block token. */
   type: 'svgCodeBlock';

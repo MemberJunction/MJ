@@ -5,6 +5,7 @@ import { LoadSyncConfig } from '../config';
 import { configManager } from '../lib/config-manager';
 import { JsonWriteHelper } from '../lib/json-write-helper';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileResetOptions {
   sections?: 'both' | 'primaryKey' | 'sync';
   dryRun?: boolean;
@@ -12,6 +13,7 @@ export interface FileResetOptions {
   verbose?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileResetCallbacks {
   onProgress?: (message: string) => void;
   onLog?: (message: string) => void;
@@ -19,6 +21,7 @@ export interface FileResetCallbacks {
   onConfirm?: (message: string) => Promise<boolean>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FileResetResult {
   processedFiles: number;
   modifiedFiles: number;

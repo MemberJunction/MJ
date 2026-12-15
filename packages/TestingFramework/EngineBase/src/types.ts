@@ -6,6 +6,7 @@
 /**
  * Log message from test execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestLogMessage {
   /**
    * Timestamp when the message was logged
@@ -31,6 +32,7 @@ export interface TestLogMessage {
 /**
  * Progress callback for test execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestProgress {
   /**
    * Current execution step
@@ -69,6 +71,7 @@ export interface TestRunVariables {
 /**
  * Options for running a single test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunOptions {
   /**
    * Verbose logging
@@ -156,6 +159,7 @@ export interface TestRunOptions {
 /**
  * Options for running a test suite
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SuiteRunOptions extends TestRunOptions {
   /**
    * Run tests in parallel
@@ -229,6 +233,7 @@ export interface SuiteRunOptions extends TestRunOptions {
 /**
  * Oracle evaluation result
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OracleResult {
   /**
    * Oracle type that produced this result
@@ -268,6 +273,7 @@ export interface OracleResult {
 /**
  * Result from running a single test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunResult {
   /**
    * Test Run ID
@@ -399,6 +405,7 @@ export interface TestRunResult {
  * cross-attempt memo are the same seam, and splitting them across branches would
  * fork `ComputerUseTestDriver` for no gain.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PriorAttemptSummary {
   /** 1-based attempt number. */
   attempt: number;
@@ -423,6 +430,7 @@ export interface PriorAttemptSummary {
  * Mirrors the engine's replay counts so a report's replay-health panel and the
  * "is replay lying to us?" check can be computed without the full step list.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReplayTelemetry {
   /** The replay sub-tier the run dispatched into. */
   tier: 'replay' | 'replay-with-heal';
@@ -441,6 +449,7 @@ export interface ReplayTelemetry {
 /**
  * Result from running a test suite
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestSuiteRunResult {
   /**
    * Suite Run ID
@@ -534,6 +543,7 @@ export interface ScoringWeights {
 /**
  * Validation result for test configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationResult {
   /**
    * Whether validation passed
@@ -554,6 +564,7 @@ export interface ValidationResult {
 /**
  * Validation error
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationError {
   /**
    * Error category
@@ -579,6 +590,7 @@ export interface ValidationError {
 /**
  * Validation warning
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationWarning {
   /**
    * Warning category
@@ -601,6 +613,7 @@ export interface ValidationWarning {
  * Stored as JSON in the RunContextDetails field of TestRun and TestSuiteRun entities.
  * Enables cross-server aggregation and detailed environment tracking.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunContextDetails {
   /**
    * Operating system type (e.g., "darwin", "linux", "win32")
@@ -703,6 +716,7 @@ export type TestVariableValueSource =
 /**
  * A possible value for a static variable
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestVariablePossibleValue {
   /**
    * The actual value
@@ -724,6 +738,7 @@ export interface TestVariablePossibleValue {
  * Definition of a single test variable.
  * Stored in TestType.VariablesSchema.variables array.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestVariableDefinition {
   /**
    * Unique name for the variable (e.g., "AIConfiguration", "Temperature")
@@ -771,6 +786,7 @@ export interface TestVariableDefinition {
  * Variables schema for a TestType.
  * Stored in TestType.VariablesSchema JSON column.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestTypeVariablesSchema {
   /**
    * Version of the schema format (for future migrations)
@@ -786,6 +802,7 @@ export interface TestTypeVariablesSchema {
 /**
  * Override settings for a variable at the test level
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestVariableOverride {
   /**
    * Whether this variable is exposed for this test.
@@ -813,6 +830,7 @@ export interface TestVariableOverride {
  * Variable configuration for a specific Test.
  * Stored in Test.Variables JSON column.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestVariablesConfig {
   /**
    * Variables exposed by this test (subset of type's variables).
@@ -827,6 +845,7 @@ export interface TestVariablesConfig {
  * Variable values for a TestSuite.
  * Stored in TestSuite.Variables JSON column.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestSuiteVariablesConfig {
   /**
    * Variable values to apply to all tests in this suite.
@@ -841,6 +860,7 @@ export interface TestSuiteVariablesConfig {
  * Resolved variables with metadata.
  * Used during test execution and stored in TestRun.ResolvedVariables.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedTestVariables {
   /**
    * The resolved values
@@ -871,6 +891,7 @@ export type TestVariableValue = string | number | boolean | Date;
  * The engine persists each item as a TestRunOutput entity record.
  * Supports any media type — images, video, audio, text, JSON, HTML, etc.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunOutputItem {
   /**
    * Name matching TestRunOutputType.Name (e.g., "Screenshot", "Log", "Video")

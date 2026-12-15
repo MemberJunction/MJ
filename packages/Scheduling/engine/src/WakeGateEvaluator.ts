@@ -53,6 +53,7 @@ export type RoutineTier2DecisionConfig = NonNullable<
 /**
  * Snapshot of a monitored entity's watermark collected during Tier 0 evaluation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EntityWatermarkSnapshot {
     /** Monitored MJ entity name. */
     entityName: string;
@@ -73,6 +74,7 @@ export interface EntityWatermarkSnapshot {
 /**
  * Full outcome of evaluating the 3-Tier Wake Gate for a routine.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WakeGateEvaluationResult {
     /** True when the routine should wake and execute its target; false when it should skip this sweep. */
     shouldWake: boolean;
@@ -91,6 +93,7 @@ export interface WakeGateEvaluationResult {
 /**
  * Optional collaborators injectable for deterministic unit testing without a live database or LLM.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WakeGateEvaluatorDependencies {
     /** Custom watermark collector for Tier 0 tests. */
     collectWatermark?: (

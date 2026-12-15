@@ -27,6 +27,7 @@ import type { ObservedDecision } from './decision';
 const DISPATCHABLE_STEP_TYPES = new Set<string>(LOOP_NEXT_STEP_TYPES);
 
 /** What the harness knows about the turn beyond the decision itself. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WellFormedInput {
     decision: ObservedDecision;
     /** The provider's `finish_reason`, when the driver captured one. */
@@ -35,6 +36,7 @@ export interface WellFormedInput {
     executionError?: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WellFormedConfig {
     /**
      * Whether an envelope was required on this turn.
@@ -62,6 +64,7 @@ const DEFAULT_UNACCEPTABLE_FINISH_REASONS = [
     'max_tokens'
 ];
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WellFormedResult {
     passed: boolean;
     score: number;

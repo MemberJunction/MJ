@@ -12,6 +12,7 @@
 import { Base64ToBytes, BytesToBase64 } from './BinaryEncoding';
 
 /** The public half of a proof key, as a JWK with only the members RFC 7638 hashes. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProofPublicJwk {
     kty: 'EC';
     crv: 'P-256';

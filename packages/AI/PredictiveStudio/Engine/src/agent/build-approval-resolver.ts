@@ -247,6 +247,7 @@ export class BuildApprovalResolver {
   }
 
   /** Rule 1: the request is the first one the session's orchestrator Plan step raised. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static CreatedByOrchestratorRun(request: RequestRow, requests: readonly RequestRow[], session: readonly SessionRun[], step: PlanStepRow | null, run: MJAIAgentRunEntity): boolean {
     const origin = session.find((r) => UUIDsEqual(r.ID, request.OriginatingAgentRunID ?? ''));
     if (!origin || !UUIDsEqual(origin.AgentID, run.AgentID) || !step) return false;
@@ -260,6 +261,7 @@ export class BuildApprovalResolver {
    * moved it to an approving answer ({@link PlanApprovalAnswer.IsApproval}). Returns the newest such update (the answering
    * save), or null.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static AnsweredInSeparateSave(changes: readonly RequestChangeRow[]): AnsweringSave | null {
     const ordered = [...changes].sort((a, b) => new Date(a.ChangedAt).getTime() - new Date(b.ChangedAt).getTime());
     const create = ordered[0];
@@ -278,6 +280,7 @@ export class BuildApprovalResolver {
   }
 
   /** Rule 3: null when the answering save is the session person's own, else the user it names (or the saver). */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ResponderIsSessionPerson(answer: AnsweringSave, request: RequestRow, run: MJAIAgentRunEntity): string | null {
     const responder = JsonParse.JsonString(answer.Row, 'ResponseByUserID');
     if (!responder) return answer.UserID;
@@ -289,6 +292,7 @@ export class BuildApprovalResolver {
   }
 
   /** Rule 4: null when `user` may create rows of both entities, else the first one it may not. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static ResponderMayBuild(user: UserInfo, provider: IMetadataProvider): BuildApprovalPermissionEntity | null {
     for (const name of BuildApprovalResolver.PERMISSION_ENTITIES) {
       const entity = provider.EntityByName(name);
@@ -298,6 +302,7 @@ export class BuildApprovalResolver {
   }
 
   /** Rule 5: null when the presented plan is the current one and the card was not edited, else the refusal. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static PlanHashMatches(finalPayload: string | null, planHash: string, answer: AnsweringSave, step: PlanStepRow | null, requestId: string): AgentBuildApprovalRefusal | null {
     const presented = BuildApprovalResolver.jsonObject(finalPayload);
     const approvedHash = presented ? JsonParse.JsonString(presented, 'PlanHash') ?? '' : '';
@@ -311,6 +316,7 @@ export class BuildApprovalResolver {
   }
 
   /** Consumption: the ID of the request's claim, or null when it is unclaimed. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected static async NotClaimed(requestId: string, provider: IMetadataProvider, contextUser: UserInfo): Promise<string | null> {
     return (await BuildApprovalClaims.ForRequest(requestId, provider, contextUser))?.ID ?? null;
   }

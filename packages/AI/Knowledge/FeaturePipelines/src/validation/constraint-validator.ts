@@ -7,6 +7,7 @@
 import { GetValueAtPath } from '@memberjunction/global';
 import type { ValueConstraint, ResolvedConstraint, ViolationPolicy } from '../spec/value-constraint.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OutputValidationResult {
   valid: boolean;
   value: unknown;
@@ -15,6 +16,7 @@ export interface OutputValidationResult {
   coerced?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ValidationOptions {
   resolved?: ResolvedConstraint | null;
   targetFieldTSType?: string;

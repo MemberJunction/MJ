@@ -4,6 +4,7 @@ import { EditorView } from '@codemirror/view';
 /**
  * Configuration for a single toolbar button
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolbarButton {
   /** Unique identifier for the button */
   id: string;
@@ -28,6 +29,7 @@ export interface ToolbarButton {
 /**
  * Group of toolbar buttons
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolbarButtonGroup {
   /** Unique identifier for the group */
   id: string;
@@ -40,6 +42,7 @@ export interface ToolbarButtonGroup {
 /**
  * Main toolbar configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolbarConfig {
   /** Whether the toolbar is enabled (defaults to false) */
   enabled: boolean;
@@ -56,6 +59,7 @@ export interface ToolbarConfig {
 /**
  * Event emitted when a toolbar button is clicked
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ToolbarActionEvent {
   /** ID of the button that was clicked */
   buttonId: string;

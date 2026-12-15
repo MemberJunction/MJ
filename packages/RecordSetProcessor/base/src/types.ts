@@ -185,6 +185,7 @@ export interface ProcessRunResult extends ProcessRunSummary {
 }
 
 /** Preview outcome for a single resolved tag. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TagWriteBackPreview {
     tagText: string;
     resolvedTagID?: string;
@@ -197,6 +198,7 @@ export interface TagWriteBackPreview {
 }
 
 /** Outcome of the engine's `ApplyOutputMapping`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WriteBackResult {
     /** True if the processed record's fields were actually updated (false on a dry-run, and when every mapped field already held its value). */
     updatedRecord: boolean;
@@ -245,6 +247,7 @@ export interface WriteBackValuePreview {
 }
 
 /** The `MJ: Process Run Details.ResultPayload` of a record a write-back work type (Infer, Action, Agent) processed. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WriteBackRunPayload {
     /** The work's output, before the output mapping was applied. `unknown`: its shape belongs to whichever work type ran. */
     output?: unknown;

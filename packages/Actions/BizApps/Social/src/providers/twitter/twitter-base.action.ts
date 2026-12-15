@@ -541,6 +541,7 @@ export abstract class TwitterBaseAction extends BaseSocialMediaAction {
  * The Twitter/X v2 API envelope: the payload sits under `data`, with paging and result counts
  * under `meta` and any partial failures under `errors`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterApiResponse<T> {
     data: T;
     meta?: {
@@ -554,6 +555,7 @@ export interface TwitterApiResponse<T> {
 }
 
 /** Response from the OAuth2 token endpoint. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterTokenResponse {
     access_token: string;
     refresh_token?: string;
@@ -563,6 +565,7 @@ export interface TwitterTokenResponse {
 }
 
 /** Response from the v1.1 `media/upload.json` INIT command. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterMediaUploadResponse {
     media_id_string: string;
     media_id?: number;
@@ -571,6 +574,7 @@ export interface TwitterMediaUploadResponse {
 }
 
 /** Response from the v1.1 `media/upload.json` STATUS command. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterMediaStatusResponse {
     processing_info?: {
         state: 'pending' | 'in_progress' | 'failed' | 'succeeded';
@@ -580,6 +584,7 @@ export interface TwitterMediaStatusResponse {
     };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterUser {
     id: string;
     name: string;
@@ -590,6 +595,7 @@ export interface TwitterUser {
     verified?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateTweetData {
     text: string;
     media?: {
@@ -605,6 +611,7 @@ export interface CreateTweetData {
     quote_tweet_id?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Tweet {
     id: string;
     text: string;
@@ -653,6 +660,7 @@ export interface Tweet {
     }>;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterMetrics {
     impression_count: number;
     engagement_count: number;
@@ -666,6 +674,7 @@ export interface TwitterMetrics {
     video_view_count?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TwitterSearchParams {
     query: string;
     start_time?: string;

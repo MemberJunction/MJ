@@ -6,6 +6,7 @@
 import type { IntegrationTier } from './tiers';
 
 /** Per-selector knobs the driver reads off a check-bundle selection. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationCheckSelectionConfig {
     /** Include the bundle's RequiresMutation checks (the original RUN_MUTATION_TESTS gate). */
     runMutationTests?: boolean;
@@ -18,6 +19,7 @@ export interface IntegrationCheckSelectionConfig {
 }
 
 /** One check-BUNDLE selection inside an integration Test's Configuration. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationCheckSelection {
     /** Bundle name resolved at runtime via IntegrationCheckRegistry.GetBundle, e.g.
      *  "server-cache" / "runquery-cache" / "client-cache". Free-text, like the
@@ -29,6 +31,7 @@ export interface IntegrationCheckSelection {
 }
 
 /** Shape parsed off MJTestEntity.Configuration for the Integration Test type. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntegrationTestConfig {
     /** Ordered list of check BUNDLES to run in ONE Execute() against one bootstrapped
      *  context. Order is load-bearing both across bundles and WITHIN each bundle: the

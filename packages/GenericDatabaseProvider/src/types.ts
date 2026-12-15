@@ -14,6 +14,7 @@
  * declared order and needs no `.` after the schema name; the SQL logger needs the `.` and skips a
  * name preceded by a word character, `$`, `@` or `#`.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlSchemaPlaceholder {
   /** The schema name as it appears in captured SQL, e.g. `__mj_BizAppsAccounting` */
   schema: string;
@@ -24,6 +25,7 @@ export interface SqlSchemaPlaceholder {
 /**
  * Configuration options for SQL logging sessions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SqlLoggingOptions {
   /** Whether to format output as a flyway migration file with schema placeholders */
   formatAsMigration?: boolean;

@@ -429,6 +429,7 @@ export class PredictiveStudioPipelineBuilder {
    *
    * @throws Error naming why the pipeline gets no unit (and the pipeline's ID when deleting it failed)
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BindUnit(spec: ModelingPlanSpec, pipeline: MJMLTrainingPipelineEntity, provider: IMetadataProvider, user: UserInfo): Promise<void> {
     const reason = spec.UnitDraft ? await PredictiveStudioPipelineBuilder.bindDraftUnit(spec.UnitDraft, pipeline, provider, user) : await PredictiveStudioPipelineBuilder.bindMigratedUnit(pipeline, provider, user);
     if (reason === null) return;
@@ -535,6 +536,7 @@ export class PredictiveStudioPipelineBuilder {
    * {@link ProtocolDefaults}) with the approved draft's non-guard members over it and the caller's promotion setting
    * over that ({@link ProtocolDraftFor}), before the version is saved (versions are immutable).
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async BindProtocol(
     pipeline: MJMLTrainingPipelineEntity, unit: PredictionUnitSpec, draft: ProtocolDraftMembers | undefined, candidates: number, promotion: ProtocolPromotionSetting | null,
     provider: IMetadataProvider, user: UserInfo,
@@ -796,6 +798,7 @@ export class PredictiveStudioPipelineBuilder {
   }
 
   /** The lifecycle gate the build evaluates and publishes through (production: {@link LifecycleGate}). Overridable so tests inject one. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateLifecycleGate(): LifecycleGate {
     return new LifecycleGate();
   }
@@ -804,6 +807,7 @@ export class PredictiveStudioPipelineBuilder {
    * The automated publisher a build that publishes goes through, over the build's gate (production:
    * {@link AutomatedPublisher} with its production notifications). Overridable so tests inject one.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CreateAutomatedPublisher(gate: LifecycleGate): AutomatedPublisher {
     return new AutomatedPublisher(gate);
   }

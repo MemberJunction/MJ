@@ -6,6 +6,7 @@ import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { UserInfo, RunView } from '@memberjunction/core';
 import { MJUserEntity } from '@memberjunction/core-entities';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserSearchResult {
     id: string;
     name: string;

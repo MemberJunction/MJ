@@ -117,6 +117,7 @@ export function getRunQuerySQLFilterNames(): string[] {
  * Represents a custom SQL filter that can be used in Nunjucks templates
  * for safe SQL query construction in RunQuery operations
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RunQuerySQLFilter {
     /**
      * The name of the filter as used in templates (e.g., "sqlString")

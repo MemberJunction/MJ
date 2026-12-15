@@ -43,21 +43,25 @@ export type DecisionKind =
 export type DecisionEncoding = 'envelope' | 'native' | 'text' | 'none';
 
 /** What calling a control-flow tool decides. Sub-agent entries carry the agent's name. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ControlToolRole = { kind: 'subAgent'; name: string } | { kind: 'payloadChange' } | { kind: 'chat' } | { kind: 'taskComplete' };
 
 /** One action invocation, normalized across both encodings. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ObservedAction {
     name: string;
     params: Record<string, unknown>;
 }
 
 /** One sub-agent dispatch. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ObservedSubAgent {
     name: string;
     message?: string;
 }
 
 /** The normalized decision: everything a corpus case is allowed to assert against. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ObservedDecision {
     kind: DecisionKind;
     encoding: DecisionEncoding;
@@ -98,6 +102,7 @@ export interface ObservedDecision {
 }
 
 /** What the harness observed on the wire, before normalization. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RawTurn {
     /** The model's text output, if any. */
     text?: string | null;

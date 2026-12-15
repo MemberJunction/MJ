@@ -31,6 +31,7 @@ import type {
 // ──────────────────────────────────────────────────────────────────────────────
 
 /** A single NCCO endpoint as the SDK's outbound-call payload expects it (`{ type, number }`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageEndpointLike {
     /** Endpoint type — `'phone'` for the dialed party / caller-id. */
     type: string;
@@ -39,6 +40,7 @@ export interface VonageEndpointLike {
 }
 
 /** The `OutboundCall` object the SDK's `createOutboundCall(...)` accepts (the subset we send). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageOutboundCallLike {
     /** Destination endpoints — a one-element `phone` array for a single-party dial. */
     to: VonageEndpointLike[];
@@ -53,18 +55,21 @@ export interface VonageOutboundCallLike {
 }
 
 /** The created-call resource `createOutboundCall(...)` resolves to (we read only `uuid`). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageCallResponseLike {
     /** The created call's UUID. */
     uuid: string;
 }
 
 /** The DTMF result `playDTMF(...)` resolves to (we don't currently read it). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageDtmfResponseLike {
     /** The DTMF-send status string. */
     status: string;
 }
 
 /** The subset of the SDK's Voice client (`vonage.voice`) we drive. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageVoiceClientLike {
     /** Places an outbound call; resolves the created call resource (carrying `uuid`). */
     createOutboundCall(call: VonageOutboundCallLike): Promise<VonageCallResponseLike>;
@@ -77,6 +82,7 @@ export interface VonageVoiceClientLike {
 }
 
 /** The subset of a constructed `Vonage` SDK client we drive — its `voice` accessor. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageRestClientLike {
     /** The Voice-API client. */
     voice: VonageVoiceClientLike;
@@ -93,6 +99,7 @@ export type VonageModuleConstructor = new (
 ) => VonageRestClientLike;
 
 /** The credentials object the `Vonage` constructor accepts (the subset we populate). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VonageCredentialsLike {
     /** Vonage Application ID (UUID) — the JWT-auth identity for the Voice API. */
     applicationId?: string;

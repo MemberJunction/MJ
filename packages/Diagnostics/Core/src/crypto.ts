@@ -20,6 +20,7 @@ const ENVELOPE_VERSION = 0x01;
 const MAX_HEADER_BYTES = 16384;
 const HKDF_INFO_BYTES = new TextEncoder().encode('mjdiag-v1-aead');
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticKeyPair {
     algorithm: 'X25519' | 'Ed25519';
     keyId: string;
@@ -27,6 +28,7 @@ export interface DiagnosticKeyPair {
     privateKeyBase64: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EncryptedEnvelopeHeader {
     version: 1;
     algorithm: 'X25519-HKDF-SHA256-AES256GCM';
@@ -156,6 +158,7 @@ export function BuildEnvelopeSenderSignatureString(
     return `mjdiag-sender-v1:${recipientKeyId}:${ephemeralPublicKeyBase64}:${manifestSha256 ?? ''}`;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EncryptDiagnosticBundleOptions {
     recipientKeyId: string;
     recipientPublicKeyBase64: string;
@@ -292,6 +295,7 @@ export async function EncryptDiagnosticBundle(
     return envelope;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EnvelopeHeaderInspectionResult {
     valid: boolean;
     reasonCode?: string;
@@ -394,6 +398,7 @@ export interface DecryptDiagnosticBundleOptions {
     RequireSenderSignature?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DecryptDiagnosticBundleResult {
     valid: boolean;
     reasonCode?: string;

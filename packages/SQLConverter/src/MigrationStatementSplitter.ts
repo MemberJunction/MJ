@@ -33,6 +33,7 @@ export type StatementKind =
   | 'noise'            // PRINT/SET/USE/IF @@ERROR/empty — drop
   | 'unknown';         // unclassified — report
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StatementBatch {
   kind: StatementKind;
   /** Original SQL of the batch (verbatim, GO stripped). */

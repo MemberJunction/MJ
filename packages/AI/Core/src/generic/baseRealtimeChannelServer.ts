@@ -167,6 +167,7 @@ export abstract class BaseRealtimeChannelServer {
      * The bound session context, available from {@link Initialize} until {@link Dispose}.
      * `null` outside that window — guard with `?.` in any code that can run early/late.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected Context: RealtimeChannelServerContext | null = null;
 
     /**
@@ -275,6 +276,7 @@ export abstract class BaseRealtimeChannelServer {
      * Subclass hook invoked from {@link Initialize} once {@link Context} is bound — allocate any
      * per-session state here. Default: no-op.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected OnInitialize(): void {
         // default: nothing to initialize
     }

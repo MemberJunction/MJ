@@ -2,6 +2,7 @@ import { Injectable, ViewContainerRef } from '@angular/core';
 import { MJDialogService, MJDialogRef } from '@memberjunction/ng-ui-components';
 import { ProfileDialogComponent } from '../../profile/profile-dialog.component';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProfileDialogOpenOptions {
     avatarUrl?: string | null;
     avatarIconClass?: string | null;

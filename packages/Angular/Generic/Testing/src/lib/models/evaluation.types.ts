@@ -5,6 +5,7 @@
 /**
  * User preferences for which evaluation metrics to display
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationPreferences {
   /** Show execution status (Completed, Error, Timeout, etc.) */
   showExecution: boolean;
@@ -86,6 +87,7 @@ export function getDisplayStatus(status: string): string {
 /**
  * Extended test run data with human feedback included
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TestRunWithFeedback {
   // Identity
   id: string;
@@ -121,6 +123,7 @@ export interface TestRunWithFeedback {
 /**
  * Aggregated evaluation metrics for a set of test runs
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EvaluationMetrics {
   // Overall counts
   totalRuns: number;
@@ -337,6 +340,7 @@ export function getPrimaryDisplayValue(
 /**
  * Items needing review, sorted by priority
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface NeedsReviewItem {
   run: TestRunWithFeedback;
   priority: 'high' | 'medium' | 'low';

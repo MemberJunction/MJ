@@ -28,6 +28,7 @@ import { TimelineGroup } from './timeline-group';
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeEventArgs {
   /**
    * Set to `true` to cancel the default behavior.
@@ -40,6 +41,7 @@ export interface BeforeEventArgs {
  * Base interface for all "After" event arguments.
  * Indicates whether the operation completed successfully.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterEventArgs {
   /**
    * Whether the operation completed successfully.
@@ -64,6 +66,7 @@ export interface AfterEventArgs {
  *
  * @typeParam T - The type of the source record (defaults to `any`)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimelineEventArgs<T = any> {
   /**
    * The timeline event being interacted with.
@@ -195,6 +198,7 @@ export interface AfterEventCollapseArgs<T = any>
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeEventHoverArgs<T = any>
   extends BeforeEventArgs, TimelineEventArgs<T> {
   /**
@@ -211,6 +215,7 @@ export interface BeforeEventHoverArgs<T = any>
  *
  * @typeParam T - The type of the source record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterEventHoverArgs<T = any>
   extends AfterEventArgs, TimelineEventArgs<T> {
   /**
@@ -241,6 +246,7 @@ export interface AfterEventHoverArgs<T = any>
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeActionClickArgs<T = any>
   extends BeforeEventArgs, TimelineEventArgs<T> {
   /**
@@ -269,6 +275,7 @@ export interface BeforeActionClickArgs<T = any>
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterActionClickArgs<T = any>
   extends AfterEventArgs, TimelineEventArgs<T> {
   /**
@@ -284,6 +291,7 @@ export interface AfterActionClickArgs<T = any>
 /**
  * Base interface for time segment event arguments.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TimeSegmentEventArgs {
   /**
    * The segment being interacted with.
@@ -368,6 +376,7 @@ export interface AfterSegmentCollapseArgs
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BeforeLoadArgs extends BeforeEventArgs {
   /**
    * The groups that will be loaded.
@@ -405,6 +414,7 @@ export interface BeforeLoadArgs extends BeforeEventArgs {
  * }
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterLoadArgs extends AfterEventArgs {
   /**
    * Total number of events loaded in this operation.
@@ -436,6 +446,7 @@ export interface AfterLoadArgs extends AfterEventArgs {
  *
  * @typeParam T - The type of the source record
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface KeyboardNavigationArgs<T = any> {
   /**
    * The currently focused event (if any).
@@ -483,6 +494,7 @@ export interface AfterKeyboardNavigateArgs<T = any>
 /**
  * Arguments for scroll-related events.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ScrollEventArgs {
   /**
    * Current scroll position (pixels from top).
@@ -516,6 +528,7 @@ export interface BeforeScrollLoadMoreArgs
  * Arguments for the `afterScrollLoadMore` event.
  * Emitted after virtual scroll load completes.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AfterScrollLoadMoreArgs
   extends AfterEventArgs, ScrollEventArgs {
   /**

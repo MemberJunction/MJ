@@ -34,6 +34,7 @@ import {
 } from '@memberjunction/viewing-core';
 
 /** DisplayState payload preserving all active view-type defaultMode keys (grid, cards, timeline, chart, pivot, kanban, calendar, map, etc.). */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type ValidatedUserViewDisplayState = Omit<MJUserViewEntity_IDisplayState, 'defaultMode'> & {
     defaultMode: string;
 };
@@ -53,6 +54,7 @@ export type UserViewJsonValue = UserViewJsonScalar | UserViewJsonObject | UserVi
 export type UserViewColumnInput = string | Partial<MJUserViewEntity_IGridColumnSetting>;
 
 /** Non-exported internal sort input accepted by Create/Update User View. */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type UserViewSortInput =
     | string
     | Array<{ field?: string; direction?: string; dir?: string }>;

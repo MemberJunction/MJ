@@ -85,6 +85,7 @@ export const MEMORY_NOTE_CALIBRATION_KEY: DecisionCalibrationKey = Object.freeze
 /**
  * Shape of a candidate note evaluated by the decision gate.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryNoteCandidate {
     readonly type: 'Preference' | 'Constraint' | 'Context' | 'Issue' | string;
     readonly content: string;
@@ -98,6 +99,7 @@ export interface MemoryNoteCandidate {
 }
 
 /** One turn of the conversation a note came from, as the gate's state quotes it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryNoteExcerptTurn {
     readonly role: string;
     readonly text: string;
@@ -127,6 +129,7 @@ export interface MemoryNoteConversationGrouping<T extends MemoryNoteCandidate = 
 /**
  * Projection of a candidate note in the decision state payload.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MemoryNoteStateItem {
     readonly type: string;
     readonly scope: string;
@@ -136,6 +139,7 @@ export interface MemoryNoteStateItem {
 /**
  * Decision state object sent with the decision prompt.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type MemoryNoteDecisionState = {
     readonly notes: Record<string, MemoryNoteStateItem>;
     readonly conversationExcerpt?: string;

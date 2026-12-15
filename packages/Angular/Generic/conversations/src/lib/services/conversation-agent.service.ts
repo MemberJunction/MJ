@@ -43,6 +43,7 @@ const MAX_AGENT_ARTIFACT_VERSIONS = 40;
  * lookup for an older row silently missed. Retained as an exported type for API
  * compatibility; new code should not build one.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactLookupContext {
   agentRunsByDetailId: Map<string, MJAIAgentRunEntityExtended>;
   artifactsByDetailId: Map<string, LazyArtifactInfo[]>;
@@ -57,6 +58,7 @@ export interface ArtifactLookupContext {
  * parsed to something that is not a JSON object; callers treat all three the same as "no prior
  * artifact", which is already a legal agent input.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AgentPayloadSource {
   artifactId: string;
   versionId: string;
@@ -68,6 +70,7 @@ export interface AgentPayloadSource {
  * Result from intent check - indicates whether to continue with agent
  * and which artifact version to use as payload
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface IntentCheckResult {
   decision: 'YES' | 'NO' | 'UNSURE';
   reasoning: string;

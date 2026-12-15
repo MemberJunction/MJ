@@ -60,6 +60,7 @@ import {
 /**
  * Context for test driver execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DriverExecutionContext {
   /**
    * Test definition
@@ -143,6 +144,7 @@ export interface DriverExecutionContext {
 /**
  * Result from a single turn in multi-turn test
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TurnResult {
   /**
    * Turn number (1-indexed)
@@ -183,6 +185,7 @@ export interface TurnResult {
 /**
  * Result from driver execution
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DriverExecutionResult {
   /**
    * Optional sub-category or variant label for the test target.
@@ -329,6 +332,7 @@ export interface DriverExecutionResult {
 /**
  * Oracle evaluation input
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OracleInput {
   /**
    * The test being evaluated

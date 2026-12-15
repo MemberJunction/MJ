@@ -94,6 +94,7 @@ export class DocumentationEngine extends BaseEngine<DocumentationEngine> {
         }
     }
 
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async GetContent(url: string, rootSelector?: string): Promise<string> {
         const html = await this.fetchDocumentation(url);
         return this.parseDocumentation(html, rootSelector);

@@ -14,6 +14,7 @@ import { CredentialEditPanelComponent } from '../panels/credential-edit-panel/cr
 /**
  * Configuration options for opening the credential dialog
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialDialogOptions {
     /** The credential to edit, or null for creating a new credential */
     credential?: MJCredentialEntity | null;
@@ -30,6 +31,7 @@ export interface CredentialDialogOptions {
 /**
  * Result returned when the dialog closes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialDialogResult {
     /** Whether a credential was saved or deleted */
     success: boolean;

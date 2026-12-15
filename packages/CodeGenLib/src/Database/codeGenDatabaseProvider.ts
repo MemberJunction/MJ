@@ -122,6 +122,7 @@ export type CodeGenQueryRow = any;
  * Normalizes the result shapes from different database drivers (mssql, pg, etc.)
  * into a single interface that the orchestrator code can rely on.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CodeGenQueryResult {
     /** The array of rows returned by the query. Empty array if no rows. */
     recordset: CodeGenQueryRow[];
@@ -251,6 +252,7 @@ export interface CodeGenConnection {
  * "owner" user used as the audit principal for generated rows, and a
  * human-readable connection-info string for log output.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DataSourceResult {
     /** The configured per-platform metadata provider (SQL Server or PostgreSQL). */
     provider: IMetadataProvider;
@@ -282,6 +284,7 @@ export type CRUDType = (typeof CRUDType)[keyof typeof CRUDType];
  * time but which doesn't exist — i.e. a silent generation gap that would
  * otherwise be invisible until the first user-driven mutation crashed.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CRUDValidationMissing {
     /** Entity.Name (e.g. "MJ: AI Agents") */
     entity: string;
@@ -298,6 +301,7 @@ export interface CRUDValidationMissing {
 /**
  * Result from full-text search SQL generation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FullTextSearchResult {
     /** The complete SQL string for creating the FTS objects */
     sql: string;
@@ -380,6 +384,7 @@ export function ExcludedBaseViewFieldNames(entityName: string, configuredEntries
     return out;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BaseViewGenerationContext {
     /** Entity to generate the view for */
     entity: EntityInfo;
@@ -400,6 +405,7 @@ export interface BaseViewGenerationContext {
 /**
  * Options for cascade delete generation.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CascadeDeleteContext {
     /** The parent entity being deleted */
     parentEntity: EntityInfo;
@@ -800,6 +806,7 @@ export abstract class CodeGenDatabaseProvider {
      * outright, and a `CREATE INDEX` that fails on every run is worse than a comment saying why the
      * index is absent (#5985).
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ForeignKeyIndexSkipReason(_f: EntityFieldInfo): string | null {
         return null;
     }
@@ -2588,6 +2595,7 @@ export abstract class CodeGenDatabaseProvider {
  * produce. The runtime selects fields by name, so each of these makes the entity
  * unreadable — and a grid renders that as "no data" rather than an error.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FieldResolutionGap {
     /** Entity.Name (e.g. "MJ: Entities") */
     entity: string;
@@ -2605,6 +2613,7 @@ export interface FieldResolutionGap {
  * Result of a phased per-entity SQL execution. Reports which phase (if any)
  * failed so the caller can aggregate a per-entity diagnostic without bisecting.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PhasedExecutionResult {
     /** True only when every requested phase succeeded. */
     success: boolean;

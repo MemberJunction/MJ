@@ -53,6 +53,7 @@ export type DecisionStepRun = {
  * What a Decision step's output carries in place of an answer a condition may not act on: why it is
  * held, and never the answer itself. {@link ResolveDecisionStepAnswers} reads the reason back.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type HeldDecisionAnswer = {
     /** Why the answer is held, in the words a hold reports: below its `minConfidence`, or missing. */
     held: string;

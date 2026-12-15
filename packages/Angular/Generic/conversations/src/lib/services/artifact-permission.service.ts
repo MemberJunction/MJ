@@ -10,6 +10,7 @@ type CollectionGrantRow = Pick<MJCollectionPermissionEntity, 'CollectionID'>;
 type CollectionArtifactRow = Pick<MJCollectionArtifactEntity, 'ArtifactVersionID'>;
 type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID'>;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactPermission {
     id: string;
     artifactId: string;
@@ -23,11 +24,13 @@ export interface ArtifactPermission {
     sharedAt: Date;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EffectivePermission extends ArtifactPermission {
     source: 'owner' | 'explicit' | 'collection';
     collectionName?: string; // If inherited from collection
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ArtifactPermissionSet {
     canRead: boolean;
     canEdit: boolean;

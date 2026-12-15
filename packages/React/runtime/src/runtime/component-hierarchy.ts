@@ -20,6 +20,7 @@ import { MJComponentLibraryEntity } from '@memberjunction/core-entities';
 /**
  * Result of a hierarchy registration operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HierarchyRegistrationResult {
   success: boolean;
   registeredComponents: string[];
@@ -32,6 +33,7 @@ export interface HierarchyRegistrationResult {
 /**
  * Error information for component registration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentRegistrationError {
   componentName: string;
   error: string;
@@ -41,6 +43,7 @@ export interface ComponentRegistrationError {
 /**
  * Options for hierarchy registration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HierarchyRegistrationOptions {
   /** Component styles to apply to all components */
   styles?: ComponentStyles;

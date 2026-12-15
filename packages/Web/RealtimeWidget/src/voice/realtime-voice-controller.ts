@@ -26,6 +26,7 @@ import { LoadWidgetWhiteboardChannel } from './channels/whiteboard-channel.js';
 LoadWidgetWhiteboardChannel();
 
 /** What the realtime mint returns to the client (the provider driver name + its session config). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VoiceMintResult {
     /** Driver key for ClassFactory.CreateInstance(BaseRealtimeClient, Provider) — e.g. 'openai'. */
     provider: string;

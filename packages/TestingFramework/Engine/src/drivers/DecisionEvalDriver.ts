@@ -244,6 +244,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
      * conversation manager. Throws when the prompt is missing. Overridable, so a test can run the
      * driver without an engine.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadEnvironment(config: DecisionEvalConfig, context: DriverExecutionContext): Promise<DecisionEvalEnvironment> {
         await AIEngine.Instance.Config(false, context.contextUser);
         const prompt = this.findDecisionPrompt(config.promptName ?? DEFAULT_DECISION_PROMPT_NAME);
@@ -265,6 +266,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
      * when the provider can run it. Throws when the prompt or the conversation manager is missing.
      * Overridable, so a test can run the driver without an engine or a provider.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadDiscoveryEnvironment(config: DiscoveryEvalConfig, context: DriverExecutionContext): Promise<DiscoveryEvalEnvironment> {
         await AIEngine.Instance.Config(false, context.contextUser);
         const promptName = config.promptName ?? DEFAULT_DECISION_PROMPT_NAME;
@@ -291,6 +293,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
      *
      * @param failoverAllowed Whether the runner may fail over.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CreateRunner(failoverAllowed: boolean): DecisionEvalRunner {
         return failoverAllowed ? new AIDecisionRunner() : new PinnedDecisionRunner();
     }

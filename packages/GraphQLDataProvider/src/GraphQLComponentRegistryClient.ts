@@ -6,6 +6,7 @@ import { ComponentSpec } from "@memberjunction/interactive-component-types";
 /**
  * Parameters for getting a component from registry
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GetRegistryComponentParams {
     /**
      * Registry name (globally unique)
@@ -36,6 +37,7 @@ export interface GetRegistryComponentParams {
 /**
  * Response from GetRegistryComponent with hash and caching metadata
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentSpecWithHash {
     /**
      * The component specification (undefined if not modified)
@@ -61,6 +63,7 @@ export interface ComponentSpecWithHash {
 /**
  * Parameters for searching registry components
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SearchRegistryComponentsParams {
     /**
      * Optional registry name filter
@@ -101,6 +104,7 @@ export interface SearchRegistryComponentsParams {
 /**
  * Search result for registry components
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RegistryComponentSearchResult {
     /**
      * Array of matching components
@@ -126,6 +130,7 @@ export interface RegistryComponentSearchResult {
 /**
  * Dependency tree for a component
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentDependencyTree {
     /**
      * Component ID

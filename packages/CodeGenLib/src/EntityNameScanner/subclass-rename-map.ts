@@ -15,6 +15,7 @@ export type SubclassRenameCategory =
     | 'angular-form'
     | 'angular-form-anomaly';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SubclassRenameEntry {
     oldClassName: string;
     newClassName: string;

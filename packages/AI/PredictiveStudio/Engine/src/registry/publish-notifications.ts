@@ -152,6 +152,7 @@ export class PublishNotifications {
    *
    * @throws Error when a read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ResolveRecipient(initiator: Actor, ctx: GateContext): Promise<PublishNotificationRecipient> {
     switch (initiator.kind) {
       case 'human':
@@ -172,6 +173,7 @@ export class PublishNotifications {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReadModelSubject(modelId: string, ctx: GateContext): Promise<PublishNotificationSubject | null> {
     const model = await this.readOne<Pick<MJMLModelEntity, 'ID' | 'Pipeline' | 'Version'>>('MJ: ML Models', modelId, ['ID', 'Pipeline', 'Version'], ctx);
     if (model === null) return null;
@@ -183,6 +185,7 @@ export class PublishNotifications {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async ReadRun(trainingRunId: string, ctx: GateContext): Promise<PublishNotificationRunColumns | null> {
     return this.readOne<PublishNotificationRunColumns>('MJ: ML Training Runs', trainingRunId, ['ID', 'PipelineID', 'Pipeline', 'ResultingModelID'], ctx);
   }
@@ -193,6 +196,7 @@ export class PublishNotifications {
    *
    * @throws Error when the read fails
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async AlreadySent(userId: string, key: PublishNotificationConfiguration, ctx: GateContext): Promise<boolean> {
     const r = await StoredRowReads.Run<Pick<MJUserNotificationEntity, 'ID'>>(
       {
@@ -212,6 +216,7 @@ export class PublishNotifications {
    *
    * @throws Error naming the save's message when the row is not saved
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected async WriteNotification(userId: string, key: PublishNotificationConfiguration, content: PublishNotificationContent, ctx: GateContext): Promise<void> {
     const row = await ctx.Provider.GetEntityObject<MJUserNotificationEntity>('MJ: User Notifications', ctx.ContextUser);
     row.NewRecord();
@@ -226,6 +231,7 @@ export class PublishNotifications {
   }
 
   /** The UTC calendar day (`YYYY-MM-DD`) the clock reads now. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected Today(): string {
     return new Date(this.clock.Now()).toISOString().slice(0, 10);
   }

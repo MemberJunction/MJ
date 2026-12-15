@@ -47,6 +47,7 @@ export type ComponentJsxTransform = 'react' | 'react-jsx';
 /**
  * Detailed compilation & syntax-constraint metadata for TSX components (P6).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentTsxMetadata {
     /**
      * Requires `code` to use only erasable TypeScript syntax (disallows `enum`,
@@ -74,6 +75,7 @@ export interface ComponentTsxMetadata {
 /**
  * Normalized language resolution output for a {@link ComponentSpec}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface ResolvedComponentLanguageInfo {
     language: ComponentLanguage;
     isTsx: boolean;
@@ -87,6 +89,7 @@ export interface ResolvedComponentLanguageInfo {
  * Minimal structural projection of `ComponentSpec` language fields used by
  * pure resolvers and runtime validators.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ComponentLanguageSpecProjection {
     language?: ComponentLanguage;
     erasableSyntaxOnly?: boolean;

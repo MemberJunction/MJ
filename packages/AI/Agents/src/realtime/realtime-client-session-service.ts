@@ -3247,6 +3247,7 @@ export class RealtimeClientSessionService {
      * @param platform The platform MJ Credentials resolved for the session; see {@link resolveVendorAndInstantiate}.
      * @returns The resolution, or `null` when no candidate shows an avatar.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveAvatarRealtimeModel(
         coAgent: MJAIAgentEntityExtended,
         resolve?: AIAPIKeyResolver,
@@ -3700,6 +3701,7 @@ export class RealtimeClientSessionService {
      * @param modelID The resolved model.
      * @param modelVendorID The resolved model-vendor row; its vendor scopes the persona bindings.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveSessionAvatar(
         input: PrepareClientSessionInput,
         coAgent: MJAIAgentEntityExtended,

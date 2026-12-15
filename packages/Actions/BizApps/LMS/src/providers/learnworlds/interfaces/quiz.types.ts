@@ -26,6 +26,7 @@ export interface GetQuizResultsResult {
   Summary: QuizResultsSummary;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormattedQuizResult {
   id: string;
   userId: string;
@@ -57,6 +58,7 @@ export interface FormattedQuizResult {
   metrics?: QuizMetrics;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormattedQuestion {
   questionNumber: number;
   questionId: string;
@@ -71,6 +73,7 @@ export interface FormattedQuestion {
  */
 export type QuizAnswerValue = string | number | boolean | string[] | undefined;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FormattedAnswer {
   questionNumber: number;
   questionId?: string;
@@ -84,6 +87,7 @@ export interface FormattedAnswer {
   answeredAt?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QuizMetrics {
   correctAnswers: number;
   incorrectAnswers: number;
@@ -91,6 +95,7 @@ export interface QuizMetrics {
   accuracyRate: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface QuizResultsSummary {
   totalResults: number;
   passedResults: number;

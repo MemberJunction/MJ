@@ -32,12 +32,14 @@ import type { EdgeOverrideVerdict, StepTarget, TaskGraphDebugState } from '../de
 // CodeGen emits matching types; the metadata is the source of truth for the generated bases.
 
 /** Input for `TaskGraph.Pause` and `TaskGraph.Resume`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphPauseInput {
     /** Parent task ID identifying the workflow run. */
     parentTaskID: string;
 }
 
 /** Input for `TaskGraph.Step`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphStepInput {
     parentTaskID: string;
     /** `'one'` (default) releases the next eligible step, `'wave'` the current frontier, a task ID exactly that step. */
@@ -45,6 +47,7 @@ export interface TaskGraphStepInput {
 }
 
 /** Input for `TaskGraph.SetBreakpoints`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphSetBreakpointsInput {
     parentTaskID: string;
     /** The full breakpoint set — replaces what was there. Empty clears all breakpoints. */
@@ -52,6 +55,7 @@ export interface TaskGraphSetBreakpointsInput {
 }
 
 /** Input for `TaskGraph.OverrideEdge`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphOverrideEdgeInput {
     parentTaskID: string;
     /** The `MJ: Task Dependencies` row being answered. */
@@ -61,6 +65,7 @@ export interface TaskGraphOverrideEdgeInput {
 }
 
 /** Input for `TaskGraph.SkipTask`, `TaskGraph.ForceCompleteTask` and `TaskGraph.UpdateTaskInput`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphTaskInterventionInput {
     taskID: string;
     /** ForceCompleteTask: the output downstream paths evaluate against. UpdateTaskInput: the new input. */
@@ -68,6 +73,7 @@ export interface TaskGraphTaskInterventionInput {
 }
 
 /** Output of the debug control verbs — what happened and the debug state now in force. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TaskGraphDebugControlOutput {
     success: boolean;
     /** The graph's debug state after the verb (pause/step/breakpoints/overrides). */

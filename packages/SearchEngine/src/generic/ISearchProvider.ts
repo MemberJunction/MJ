@@ -215,6 +215,7 @@ export abstract class BaseSearchProvider {
      * @param scopeConstraints - The per-scope constraints passed to `Search`, if any
      * @param indexType - The `IndexType` this provider serves (e.g. `'Elasticsearch'`)
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ScopedExternalIndexRows(
         scopeConstraints: ScopeConstraints | undefined,
         indexType: string

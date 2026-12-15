@@ -428,6 +428,7 @@ export abstract class BaseGraphEdgeProvider<TConfig = Record<string, unknown>> {
      * Log that a per-step read hit its row cap, so a truncated neighborhood is visible rather than
      * silently partial.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected LogTruncation(providerName: string, source: string, maxRows: number, graphName: string): void {
         LogStatus(
             `${providerName}: the per-step read of "${source}" in graph "${graphName}" reached its ${maxRows}-row cap; ` +
@@ -436,6 +437,7 @@ export abstract class BaseGraphEdgeProvider<TConfig = Record<string, unknown>> {
     }
 
     /** Format IDs as an escaped SQL `IN (...)` literal list (Finding 237). */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected FormatIdList(ids: Iterable<string>): string {
         return FormatSqlInList(ids);
     }
@@ -444,6 +446,7 @@ export abstract class BaseGraphEdgeProvider<TConfig = Record<string, unknown>> {
      * Evaluate one loaded `MJ: Actions` row through `ActionCanonMemberAdapter` (D53) and cache the
      * admission result (`AdmittedActionRow` or `null`) without any type casts (Findings 236 & 237).
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async AdmitActionRow<TExtra extends keyof MJActionEntityType = never>(
         row: ActionProviderRow<TExtra>,
         adapter: BaseCanonMemberAdapter,
@@ -468,6 +471,7 @@ export abstract class BaseGraphEdgeProvider<TConfig = Record<string, unknown>> {
      * Shared `MJ: Actions` loader & D53 admission helper used across U2 derived providers
      * (Findings 235, 236, 237). Logs errors on failed `RunView` and marks unreadable/rejected IDs `null`.
      */
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async LoadAndAdmitActions<TExtra extends keyof MJActionEntityType = never>(
         ids: UUIDSet,
         adapter: BaseCanonMemberAdapter,

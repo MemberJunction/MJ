@@ -12,6 +12,7 @@ import { ActionResultSimple } from '@memberjunction/actions-base';
 /**
  * ViewBox configuration for SVG canvas dimensions and padding
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ViewBox {
     /** Final pixel width of the SVG */
     width: number;
@@ -24,6 +25,7 @@ export interface ViewBox {
 /**
  * Font specification for text rendering
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FontSpec {
     /** Font family stack (e.g., 'Inter, Arial, sans-serif') */
     family?: string;
@@ -38,6 +40,7 @@ export interface FontSpec {
 /**
  * Color palette configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type Palette =
     | { type: 'named'; name: 'mjDefault' | 'gray' | 'pastel' | 'highContrast' }
     | {
@@ -51,6 +54,7 @@ export type Palette =
 /**
  * Branding and visual identity configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Branding {
     /** Color palette to use */
     palette?: Palette;
@@ -65,6 +69,7 @@ export interface Branding {
 /**
  * Accessibility configuration for WCAG compliance
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface Accessibility {
     /** Title for <title> element */
     title?: string;
@@ -79,6 +84,7 @@ export interface Accessibility {
 /**
  * Animation configuration (primarily for web display)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnimationOptions {
     /** Enable animations (default: false for print-first) */
     enabled?: boolean;
@@ -95,6 +101,7 @@ export interface AnimationOptions {
 /**
  * Interactivity configuration (requires inline JS)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InteractivityOptions {
     /** Enable interactivity (default: false) */
     enabled?: boolean;
@@ -117,6 +124,7 @@ export interface InteractivityOptions {
 /**
  * Export and rendering controls
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ExportControls {
     /** Inline CSS in <style> tag (default: true) */
     embedCSS?: boolean;
@@ -137,6 +145,7 @@ export interface ExportControls {
 /**
  * Base configuration shared by all SVG actions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionBase {
     /** ViewBox dimensions and padding */
     viewBox: ViewBox;
@@ -157,6 +166,7 @@ export interface ActionBase {
 /**
  * Standardized result from SVG actions
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SVGActionResult extends ActionResultSimple {
     /** SVG XML string ready to embed */
     svg?: string;
@@ -182,6 +192,7 @@ export type FlowNodeKind = 'start' | 'end' | 'process' | 'decision' | 'input' | 
 /**
  * Node in a flowchart
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlowNode {
     /** Unique node identifier */
     id: string;
@@ -202,6 +213,7 @@ export interface FlowNode {
 /**
  * Edge connecting flowchart nodes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlowEdge {
     /** Source node ID */
     from: string;
@@ -216,6 +228,7 @@ export interface FlowEdge {
 /**
  * Layout configuration for flowcharts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface FlowLayout {
     /** Layout direction */
     direction?: 'TB' | 'LR' | 'RL' | 'BT';
@@ -228,6 +241,7 @@ export interface FlowLayout {
 /**
  * Node in an org chart
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OrgNode {
     /** Unique node identifier */
     id: string;
@@ -246,6 +260,7 @@ export interface OrgNode {
 /**
  * Attribute in an entity
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERAttribute {
     /** Attribute name */
     name: string;
@@ -260,6 +275,7 @@ export interface ERAttribute {
 /**
  * Table/Entity in ER diagram
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERTable {
     /** Unique table identifier */
     id: string;
@@ -272,6 +288,7 @@ export interface ERTable {
 /**
  * Relationship between entities
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ERRelation {
     /** Source table ID */
     from: string;
@@ -288,6 +305,7 @@ export interface ERRelation {
 /**
  * Word with weight for cloud/tag visualization
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WordItem {
     /** The word/term */
     text: string;
@@ -298,6 +316,7 @@ export interface WordItem {
 /**
  * Word cloud layout configuration
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CloudLayout {
     /** Rotation strategy */
     rotate?: 'none' | 'few' | 'mixed';
@@ -318,6 +337,7 @@ export interface CloudLayout {
 /**
  * Node in a network graph
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphNode {
     /** Unique node identifier */
     id: string;
@@ -332,6 +352,7 @@ export interface GraphNode {
 /**
  * Edge connecting graph nodes
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GraphEdge {
     /** Optional edge identifier */
     id?: string;
@@ -353,6 +374,7 @@ export type NetworkLayoutType = 'force' | 'radial' | 'tree' | 'grid';
 /**
  * Physics simulation parameters for force-directed layouts
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PhysicsParams {
     /** Charge/repulsion strength (negative = repel) */
     charge?: number;
@@ -365,6 +387,7 @@ export interface PhysicsParams {
 /**
  * Decision tree node (hierarchical)
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DecisionNode {
     /** Unique node identifier */
     id: string;

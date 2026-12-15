@@ -51,6 +51,7 @@ const CI_ENV_VARS = [
 ] as const;
 
 /** Inputs to {@link ResolveInteractivity}. Every field is injectable for tests. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InteractivityInput {
   /**
    * The `--interactive` / `--no-interactive` flag value, when the caller passed one.
@@ -85,6 +86,7 @@ export type InteractivityReason =
   | 'tty-detected';
 
 /** The decision plus the rule that produced it. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InteractivityDecision {
   interactive: boolean;
   reason: InteractivityReason;
@@ -204,6 +206,7 @@ export class NonInteractiveError extends Error {
 }
 
 /** Options for {@link ResolveOrPrompt}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveOrPromptOptions<T> {
   /**
    * The value already supplied by a flag. Any value other than `undefined` wins

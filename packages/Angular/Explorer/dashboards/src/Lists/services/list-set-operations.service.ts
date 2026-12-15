@@ -26,6 +26,7 @@ function normalizeRecordId(raw: string | null | undefined): string {
  * passes these in instead of raw `MJListEntity`s now that views are
  * supported; the service handles cache-keying + record-ID resolution.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SetOperand {
   kind: OperandKind;
   /** ID of the underlying MJ List or MJ User View. */
@@ -61,6 +62,7 @@ export function OperandCacheKey(kind: OperandKind, id: string): string {
 /**
  * Represents a set (list or view) in the Venn diagram
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VennSet {
   /** Stable cache key. Use `OperandCacheKey()` to construct. */
   operandKey: string;
@@ -77,6 +79,7 @@ export interface VennSet {
 /**
  * Represents an intersection region in the Venn diagram
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VennIntersection {
   /**
    * IDs of lists that participate in this intersection
@@ -112,6 +115,7 @@ export interface VennIntersection {
 /**
  * Complete Venn data for visualization
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface VennData {
   sets: VennSet[];
   intersections: VennIntersection[];
@@ -127,6 +131,7 @@ export type SetOperation = 'union' | 'intersection' | 'difference' | 'symmetric_
 /**
  * Result of a set operation
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SetOperationResult {
   operation: SetOperation;
   inputSetIds: string[];

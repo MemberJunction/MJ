@@ -38,6 +38,7 @@ export interface IClientToolSource {
  * Inputs to {@link ResolveClientTools}. The caller supplies whichever tiers it has;
  * each is optional. Precedence is fixed (see {@link ResolveClientTools}).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolveClientToolsInput {
     /** Agent whose tools are being resolved (used only for the static source lookup). */
     agentId: string;

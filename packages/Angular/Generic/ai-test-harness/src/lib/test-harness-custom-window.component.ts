@@ -5,6 +5,7 @@ import { MJAIAgentEntityExtended, MJAIPromptEntityExtended } from '@memberjuncti
 import { Metadata } from '@memberjunction/core';
 import { AITestHarnessComponent } from './ai-test-harness.component';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CustomWindowData {
     agentId?: string;
     agent?: MJAIAgentEntityExtended;

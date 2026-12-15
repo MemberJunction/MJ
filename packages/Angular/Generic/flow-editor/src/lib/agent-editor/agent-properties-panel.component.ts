@@ -1322,26 +1322,31 @@ export class AgentPropertiesPanelComponent {
   // ── Template Helpers ──────────────────────────────────────
 
   /** Safely extract string value from an input/textarea/select change event */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected InputValue(event: Event): string {
     return (event.target as HTMLInputElement).value;
   }
 
   /** Safely extract checked state from a checkbox change event */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected CheckedValue(event: Event): boolean {
     return (event.target as HTMLInputElement).checked;
   }
 
   /** Blurs the event's target, so Enter commits a field the way leaving it does. */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BlurTarget(event: Event): void {
     (event.target as HTMLElement).blur();
   }
 
   /** Safely extract numeric value from a number input event */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected NumericValue(event: Event): number {
     return +(event.target as HTMLInputElement).value;
   }
 
   /** Format JSON for display */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected FormatJsonDisplay(value: string | null | undefined): string {
     if (!value) return '';
     try {

@@ -70,6 +70,7 @@ function shareTab(a: BaseResourceComponent, b: BaseResourceComponent): boolean {
   return tabId !== '' && tabId === b.getTabId();
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TabQueryParamUpdateGuard {
     resourceType?: string | null;
     driverClass?: string | null;

@@ -5,6 +5,7 @@
  */
 
 /** Every string the widget renders itself. `{agent}` is replaced with the agent's display name. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetStrings {
   start: string;
   consentGreeting: string;

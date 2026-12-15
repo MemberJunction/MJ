@@ -178,6 +178,7 @@ export interface IArtifactStore {
  * default; pass `experimentSessionIterationId` to hang the run off a generic
  * Experiment Session Iteration (plan §4.4) during an agent-driven search.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrainModelInput {
   /** Id of the `MJ: ML Training Pipelines` row to train. */
   pipelineId: string;
@@ -213,6 +214,7 @@ export interface TrainModelInput {
  * stateless and lets a caller vary implementations per call (e.g. a different
  * artifact store per tenant).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrainingDeps {
   /** Entity-creation seam. */
   entityFactory: IEntityFactory;
@@ -260,6 +262,7 @@ export interface TrainingDeps {
  * Result of a successful (or recorded-failed) training orchestration — the
  * produced model and the run that produced it.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TrainModelResult {
   /**
    * The immutable `MJ: ML Models` row produced (Draft status), or null when the run's gate decision ships no artifact

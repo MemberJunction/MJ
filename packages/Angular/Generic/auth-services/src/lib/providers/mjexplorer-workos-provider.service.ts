@@ -28,6 +28,7 @@ type WorkOSClient = Awaited<ReturnType<typeof createClient>>;
  * Resolved configuration for the WorkOS AuthKit client.
  * Provided via the `'workosConfig'` injection token (see `angularProviderFactory`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WorkOSAuthConfig {
   /** WorkOS AuthKit client ID (e.g. `client_01H...`). Required. */
   clientId: string;

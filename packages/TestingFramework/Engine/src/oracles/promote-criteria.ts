@@ -6,6 +6,7 @@ import type { OracleConfig, OracleInput } from '../types';
 /** The reusable binary scale. Created once and shared by every promoted draft. */
 export const BINARY_SCALE_NAME = 'Binary (Met / Not met)';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromotedCriterion {
     key: string;
     name: string;
@@ -16,6 +17,7 @@ export interface PromotedCriterion {
 }
 
 /** A draft rubric that copies the inline judge. The version stays Draft. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromotedRubric {
     name: string;
     description: string;
@@ -27,10 +29,12 @@ export interface PromotedRubric {
     criteria: PromotedCriterion[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type PromoteCriteriaPlan =
     | { ok: true; rubric: PromotedRubric }
     | { ok: false; message: string };
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PromoteCriteriaStore {
     saveRubric(input: { name: string; description: string }): Promise<string>;
     ensureBinaryScale(): Promise<string>;

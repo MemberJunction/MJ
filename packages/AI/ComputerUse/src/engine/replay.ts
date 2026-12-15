@@ -204,6 +204,7 @@ export function targetSelector(step: TraceStep): string | undefined {
     return TargetSelector(step);
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface GuardResult {
     pass: boolean;
     reason: string;
@@ -479,6 +480,7 @@ export function evaluatePostcondition(
 /** Confidence at/above which a heal is accepted (mabl's gate). */
 export const DEFAULT_HEAL_CONFIDENCE_THRESHOLD = 0.6;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface HealResolution {
     /** The re-resolved selector, when a confident match exists. */
     selector?: string;

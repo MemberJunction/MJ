@@ -4,6 +4,7 @@ import { ActionGalleryComponent, ActionGalleryConfig } from './action-gallery.co
 import { MJActionEntity } from '@memberjunction/core-entities';
 import { Observable, Subject } from 'rxjs';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ActionGalleryDialogConfig extends ActionGalleryConfig {
   title?: string;
   width?: number;

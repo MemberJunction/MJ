@@ -4,6 +4,7 @@ import { ComputeSurfaceProps, type SurfaceInputProps } from '../core/index.js';
 import { MergeCssVarStyle } from './style-utils.js';
 
 /** Props for the plain Web React `Surface` binding. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SurfaceProps extends SurfaceInputProps {
   children?: ReactNode;
   className?: string;

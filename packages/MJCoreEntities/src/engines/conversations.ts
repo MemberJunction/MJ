@@ -389,6 +389,7 @@ export function ComparePermissionLevels(
  * Builder cockpit) should pass `applicationScope: 'Application'` plus an
  * `applicationId` so the conversation doesn't pollute the main chat list.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateConversationOptions {
     /**
      * Where this conversation surfaces in the UI:
@@ -446,6 +447,7 @@ export interface CreateConversationOptions {
 /**
  * Filter options for {@link ConversationEngine.LoadAnchoredConversations}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadAnchoredConversationsOptions {
     /** Whether to include resolved threads (`IsResolved = 1`). Defaults to `true`. */
     includeResolved?: boolean;
@@ -463,6 +465,7 @@ export interface LoadAnchoredConversationsOptions {
  * Parameters for creating a new anchored comment thread on a record or sub-target
  * via {@link ConversationEngine.CreateAnchoredConversation}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreateAnchoredConversationParams {
     /** Display name for the thread (defaults to anchor display label or record comment title). */
     name?: string;
@@ -505,6 +508,7 @@ export interface ResolvedEvidenceSummary {
  * Parameters for creating a new `MJ: Field Suggestions` comment thread on a record field
  * via {@link ConversationEngine.CreateFieldSuggestion}.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface CreateFieldSuggestionParams {
     /** Target entity ID (`MJ: Entities.ID`). */
     linkedEntityId: string;
@@ -721,6 +725,7 @@ export function ComputeAnchoredCommentCounts(
  * kept assignment-compatible with `AgentChatMessageMetadata`; if you add a field here,
  * mirror it there.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export type ConversationContextMetadata = {
     /** `ConversationDetail.Sequence` of the row this message came from */
     sequence?: number;
@@ -1091,6 +1096,7 @@ export type ConversationDetailComplete = MJConversationDetailEntityType & {
 /**
  * Parsed conversation detail with typed related data.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConversationDetailParsed extends MJConversationDetailEntityType {
     agentRuns: AgentRunJSON[];
     artifacts: ArtifactJSON[];

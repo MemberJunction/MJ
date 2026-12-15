@@ -79,6 +79,7 @@ export type WidgetErrorCode =
  * what a page author writes, not MemberJunction's PascalCase class-member convention. The same goes for the
  * event `detail` shapes below — they are a web-platform contract.
  */
+// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
 export interface WidgetConfig {
   /** MJAPI root. Required for every mode except `host` and `launcher`-with-a-configured-provider. */
   apiUrl: string | null;
@@ -176,6 +177,7 @@ export const WIDGET_EVENTS = {
 
 export type WidgetEventName = (typeof WIDGET_EVENTS)[keyof typeof WIDGET_EVENTS];
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetReadyDetail {
   /** How the widget will authenticate. */
   mode: WidgetAuthMode;
@@ -183,6 +185,7 @@ export interface WidgetReadyDetail {
   autoStart: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSessionStartedDetail {
   sessionId: string;
   agentId: string | null;
@@ -191,17 +194,20 @@ export interface WidgetSessionStartedDetail {
   channels: string[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSessionEndedDetail {
   sessionId: string | null;
   reason: WidgetEndReason;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetPhaseChangedDetail {
   phase: WidgetPhase;
   previous: WidgetPhase;
 }
 
 /** The server-confirmed identity, on `mj-verified`. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetVerifiedDetail {
   sessionId: string;
   /** The email address the person proved they control. */
@@ -216,6 +222,7 @@ export interface WidgetVerifiedDetail {
   recovered: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetSessionEventDetail {
   type: string;
   sessionId: string;
@@ -223,12 +230,14 @@ export interface WidgetSessionEventDetail {
   payload: JSONObject;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetChannelOpenedDetail {
   channel: string;
   instance: string;
   inputs: JSONObject;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetChannelEventDetail {
   channel: string;
   instance: string;
@@ -238,6 +247,7 @@ export interface WidgetChannelEventDetail {
   occurredAt: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetChannelOutputDetail {
   channel: string;
   instance: string;
@@ -246,6 +256,7 @@ export interface WidgetChannelOutputDetail {
 }
 
 /** One video source the agent can or could see (a whiteboard, a shared screen, a rendered component). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetPerceptionSource {
   sourceId: string;
   label: string;
@@ -258,11 +269,13 @@ export interface WidgetPerceptionSource {
 }
 
 /** Raised when the agent's view of a source is switched on or off, whoever did it (the person, the page, the server's policy). */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetPerceptionChangedDetail extends WidgetPerceptionSource {
   /** Every source, with its state after the change. */
   sources: WidgetPerceptionSource[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WidgetErrorDetail {
   code: WidgetErrorCode;
   message: string;
@@ -289,6 +302,7 @@ export interface WidgetEventDetailMap {
 }
 
 /** One event the controller wants dispatched: its name and typed detail. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WidgetOutboundEvent = {
   [K in WidgetEventName]: { name: K; detail: WidgetEventDetailMap[K] };
 }[WidgetEventName];

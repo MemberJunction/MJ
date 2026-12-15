@@ -26,31 +26,37 @@ import {
 } from '@aws-sdk/client-bedrock-runtime';
 
 /** Bedrock prompt-caching checkpoint block. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockCachePointBlock {
   cachePoint: { type: 'default' };
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockTextBlock {
   type: 'text';
   text: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockMediaSource {
   type: 'base64';
   media_type: string;
   data: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockImageBlock {
   type: 'image';
   source: BedrockMediaSource;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockDocumentBlock {
   type: 'document';
   source: BedrockMediaSource;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockToolResultBlock {
   type: 'tool_result';
   tool_use_id?: string;
@@ -65,11 +71,13 @@ export type BedrockContentBlock =
   | BedrockToolResultBlock
   | BedrockCachePointBlock;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockFormattedMessage {
   role: 'user' | 'assistant' | 'system';
   content: string | BedrockContentBlock[];
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface BedrockAnthropicRequestBody {
   anthropic_version: string;
   max_tokens: number;

@@ -14,6 +14,7 @@
  * - `'EntityRecordVersions'` → any schema, that exact table name
  */
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ExcludeTableEntry = {
   schema: string;
   table: string;

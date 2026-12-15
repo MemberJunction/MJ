@@ -217,6 +217,7 @@ function pathContains(patternPath: string, actualPath: string): boolean {
 // ─── Recording ─────────────────────────────────────────
 
 /** Options for {@link recordTrace}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RecordTraceOptions {
     /** The passing run to distill (assumed to have passed {@link isRecordableRun}). */
     result: ComputerUseResult;
@@ -1045,6 +1046,7 @@ export type ReplayTier = 'replay' | 'replay-with-heal' | 'llm';
 /** Default heal-rate at/above which a test is demoted from replay to the LLM tier. */
 export const DEFAULT_HEAL_RATE_DEMOTE_THRESHOLD = 0.5;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TierDecisionInput {
     /** The recorded trace for this test, or null/undefined when none exists. */
     trace?: ComputerUseTrace | null;
@@ -1064,6 +1066,7 @@ export interface TierDecisionInput {
     healRateThreshold?: number;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TierDecision {
     tier: ReplayTier;
     reason: string;
@@ -1133,12 +1136,14 @@ export type TraceStepDiffKind =
     | 'method-changed'  // the action verb changed — meaningful
     | 'url-changed';    // the step's entry URL changed — meaningful
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TraceStepDiff {
     index: number;
     kind: TraceStepDiffKind;
     detail: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface TraceDiff {
     /** True when the fresh derivation matches the recording step-for-step (no drift). */
     identical: boolean;

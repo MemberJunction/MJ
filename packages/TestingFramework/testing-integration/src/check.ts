@@ -191,6 +191,7 @@ export interface FlsClientFixture {
 }
 
 /** An accumulator of `{ entity, id }` rows a mutating bundle created and must delete in FK-safe order. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CreatedRow {
     entity: string;
     id: string;

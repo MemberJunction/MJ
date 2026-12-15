@@ -290,6 +290,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       });
     }
 
+    // case-violation-ok-legacy-back-compat: Published protected extension point — renaming breaks external subclasses
     protected async LoadUsers(provider: DatabaseProviderBase, whereClause?: string): Promise<UserInfo[] | undefined> {
       const systemUser = await this.resolveSystemUserForCacheLoad(provider);
       return RLSSessionContext.Instance.RunWithUser(systemUser, async () => {

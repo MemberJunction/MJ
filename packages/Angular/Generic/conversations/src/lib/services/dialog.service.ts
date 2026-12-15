@@ -4,12 +4,14 @@ import { Observable } from 'rxjs';
 import { InputDialogComponent } from '../components/dialogs/input-dialog.component';
 import { RatingDialogComponent } from '../components/dialogs/rating-dialog.component';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DialogButton {
   text: string;
   primary?: boolean;
   action: () => void;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface InputDialogOptions {
   title: string;
   message: string;
@@ -26,6 +28,7 @@ export interface InputDialogOptions {
   cancelText?: string;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ConfirmDialogOptions {
   title: string;
   message: string;
@@ -34,6 +37,7 @@ export interface ConfirmDialogOptions {
   dangerous?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RatingDialogOptions {
   title?: string;
   message?: string;
@@ -46,6 +50,7 @@ export interface RatingDialogOptions {
   requireConsent?: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface RatingDialogResult {
   rating: number;
   comments: string;

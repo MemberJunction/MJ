@@ -7,6 +7,7 @@ import { SchemaNameMatches } from '../Misc/schema-emit';
  *
  * `schema` accepts an exact name or a `%` wildcard (`bsd_%` matches `bsd_crm`).
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface SchemaOutputOverride {
   schema: string;
   EntitySubClasses?: string;

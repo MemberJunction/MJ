@@ -240,6 +240,7 @@ export class RecommendationEngineBase extends BaseEngine<RecommendationEngineBas
    * a composite key needs one `(F1=.. AND F2=..)` term per record, since no single column can be
    * compared against a multi-column value.
    */
+  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
   protected BuildPrimaryKeyFilter(entity: EntityInfo, recordIDs: Array<string | number>): string {
     if (entity.PrimaryKeys.length === 1) {
       const quote: string = entity.FirstPrimaryKey.NeedsQuotes ? "'" : ''; // first-pk-ok: guarded by PrimaryKeys.length === 1 above

@@ -27,6 +27,7 @@ export type VectorMetadataFieldConfig = NonNullable<VectorMetadataConfig['Fields
 export type VectorEntityName = NonNullable<MJContentSourceEntity_IContentSourceConfiguration['VectorEntityName']>;
 
 /** Vector-storage settings for one item, from {@link ResolveContentVectorStorageConfig}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ResolvedVectorStorageConfig {
     vectorIDStrategy: VectorIDStrategy;
     chunkTextStorage: ChunkTextStorage;
@@ -109,7 +110,7 @@ export class ContentVectorMetadataBuilder {
     /** Declarations already reported as unresolvable. */
     private readonly unresolvableDeclarations = new Set<string>();
 
-    constructor(protected readonly Provider: IMetadataProvider) {}
+    constructor(protected readonly Provider: IMetadataProvider) {}  // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
 
     /** The metadata for one vector. */
     public Build(
@@ -154,6 +155,7 @@ export class ContentVectorMetadataBuilder {
      * Adds the identity keys: `Entity` (or `ContentSourceID` when {@link CanOmitEntityMetadataKey}
      * allows), plus `RecordID` / `ContentItemID` / `Sequence` except under 'explicit'.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddContentSystemMetadata(
         meta: ContentVectorMetadata,
         target: ContentVectorTarget,
@@ -180,6 +182,7 @@ export class ContentVectorMetadataBuilder {
      * When `Entity` was omitted, ensures `ContentSourceID` is still a non-empty string; a configured
      * rule such as `StoreAs: 'boolean'` would otherwise break attribution.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected EnforceAttributionKey(
         meta: ContentVectorMetadata,
         target: ContentVectorTarget,
@@ -206,6 +209,7 @@ export class ContentVectorMetadataBuilder {
      * Whether this vector may omit `Entity` and let search resolve it from the source's declaration.
      * Every condition must hold: a match search cannot attribute is dropped, not shown unlabelled.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected CanOmitEntityMetadataKey(config: ResolvedVectorStorageConfig, explicit: boolean, isItemLevel: boolean): boolean {
         // Trimmed, because the reader trims before deciding whether a declaration exists.
         const declared = config.vectorEntityName?.trim();
@@ -225,6 +229,7 @@ export class ContentVectorMetadataBuilder {
      * Whether a declared entity resolves and is chunk-level. Fails safe: vectors written without
      * `Entity` can only be fixed by a re-embed. Family membership is left to the reader's security check.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DeclarationWillResolve(declared: string): boolean {
         const entity = this.Provider.EntityByName(declared);
         if (!entity) {
@@ -246,6 +251,7 @@ export class ContentVectorMetadataBuilder {
      * Whether an entity is {@link CHUNK_ENTITY_NAME} or a subtype. Walks `ParentID` through this
      * builder's provider, not `EntityInfo.ParentChain`, which uses the global provider.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected IsChunkLevelEntity(entity: EntityInfo): boolean {
         const visited = new Set<string>();
         let current: EntityInfo | undefined = entity;
@@ -277,6 +283,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** The curated default content metadata set (when no FieldStrategy is set). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddCuratedMetadata(meta: ContentVectorMetadata, item: MJContentItemEntity, metaCfg: VectorMetadataConfig | undefined): void {
         const limit = this.DefaultTruncation(metaCfg);
         meta['ContentSourceID'] = item.ContentSourceID;
@@ -287,6 +294,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** Add the strategy-selected ContentItem fields, with per-field StoreAs coercion + truncation. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddStrategyDisplayFields(
         meta: ContentVectorMetadata,
         all: Record<string, unknown>,
@@ -304,6 +312,7 @@ export class ContentVectorMetadataBuilder {
      * The ContentItem fields for the strategy: 'include'/'explicit' take fields marked Included;
      * 'all'/'exclude' take the eligible set (no PKs, UUIDs, binary, __mj_*) minus Included:false.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected GetContentDisplayFields(entityInfo: EntityInfo | undefined, metaCfg: VectorMetadataConfig | undefined): EntityFieldInfo[] {
         if (!entityInfo) return [];
         const strategy = metaCfg?.FieldStrategy;
@@ -327,6 +336,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** Store one field's value with its configured/typed coercion (epoch/number/boolean/UUID/string). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected SetCoercedFieldValue(
         meta: ContentVectorMetadata,
         field: EntityFieldInfo,
@@ -359,6 +369,7 @@ export class ContentVectorMetadataBuilder {
      * The key a field is written under: its `MetadataKey` when set, else its name. A `MetadataKey` naming one of
      * the identity keys is refused (logged, and the field left out): it would break attribution of the vector.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected MetadataKeyFor(field: EntityFieldInfo, metaCfg: VectorMetadataConfig | undefined): string | null {
         const mapped = metaCfg?.Fields?.[field.Name]?.MetadataKey?.trim();
         if (!mapped) {
@@ -372,6 +383,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** Per-field truncation: explicit override → field MaxLength (if small) → configured default. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected ResolveMetadataTruncationLimit(field: EntityFieldInfo, metaCfg: VectorMetadataConfig | undefined): number {
         const fieldCfg = metaCfg?.Fields?.[field.Name];
         if (fieldCfg?.TruncationLimit != null && fieldCfg.TruncationLimit > 0) return fieldCfg.TruncationLimit;
@@ -380,12 +392,14 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** `VectorMetadata.DefaultTruncationLimit`, or the default the JSONType documents. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected DefaultTruncation(metaCfg: VectorMetadataConfig | undefined): number {
         const configured = metaCfg?.DefaultTruncationLimit;
         return configured != null && configured > 0 ? configured : DOCUMENTED_DEFAULT_TRUNCATION;
     }
 
     /** Add the content entity's icon: default on under a set strategy, opt-in under 'explicit'. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddEntityIconMetadata(
         meta: ContentVectorMetadata,
         entityInfo: EntityInfo | undefined,
@@ -397,6 +411,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** Add __mj_UpdatedAt for recency: default on under a set strategy, opt-in under 'explicit'. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddUpdatedAtMetadata(
         meta: ContentVectorMetadata,
         all: Record<string, unknown>,
@@ -408,6 +423,7 @@ export class ContentVectorMetadataBuilder {
     }
 
     /** Add the item's tags: default on, opt-in under 'explicit'. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AddTagsMetadata(
         meta: ContentVectorMetadata,
         tags: readonly string[] | undefined,

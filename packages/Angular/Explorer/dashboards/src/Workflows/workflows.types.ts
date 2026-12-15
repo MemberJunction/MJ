@@ -157,6 +157,7 @@ export type PendingPersonDecision = {
 };
 
 /** What the front door hands back when the author approves and commits. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type WorkflowDraftRequest = {
     Mode: WorkflowStartMode;
     Name: string;

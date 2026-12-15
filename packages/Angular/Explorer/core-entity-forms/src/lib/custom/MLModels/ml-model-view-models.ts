@@ -4,6 +4,7 @@
  */
 import { ImportanceDisplay } from '@memberjunction/predictive-studio-core';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PSFeatureBar {
   name: string;
   value: string;
@@ -11,6 +12,7 @@ export interface PSFeatureBar {
   warning: boolean;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PSMetricDisplay {
   key: string;
   label: string;

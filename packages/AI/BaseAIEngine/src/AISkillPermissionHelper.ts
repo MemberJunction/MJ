@@ -10,6 +10,7 @@ import { AIEngineBase } from "./BaseAIEngine";
 /**
  * Effective permissions for a user on a specific AI skill.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface EffectiveSkillPermissions {
     canView: boolean;
     canRun: boolean;

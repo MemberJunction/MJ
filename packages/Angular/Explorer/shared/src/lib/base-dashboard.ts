@@ -3,6 +3,7 @@ import { CompositeKey, LogError } from '@memberjunction/core';
 import { MJDashboardEntityExtended, ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent } from './base-resource-component';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DashboardConfig {
   dashboard: MJDashboardEntityExtended;
   userState?: any;

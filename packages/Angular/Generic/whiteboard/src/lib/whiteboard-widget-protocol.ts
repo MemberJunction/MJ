@@ -170,11 +170,13 @@ export interface WhiteboardWidgetActionInfo {
  * The minimal surface of a frame window the protocol posts commands to. A real
  * `contentWindow` satisfies it; tests pass a stub.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardWidgetTarget {
   postMessage(message: WhiteboardWidgetCommandMessage, targetOrigin: string): void;
 }
 
 /** The wire shape of one host → widget command. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface WhiteboardWidgetCommandMessage {
   [WHITEBOARD_WIDGET_COMMAND_MARKER]: true;
   /** Correlation id, echoed by the reply. */

@@ -128,6 +128,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
     }
 
     /** Loads a single Active Infer Record Process by ID. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPipelineByID(recordProcessID: string, p: StewardRunParams): Promise<MJRecordProcessEntity | null> {
         const rv = await RunView.FromMetadataProvider(p.Provider).RunView<MJRecordProcessEntity>({
             EntityName: 'MJ: Record Processes',
@@ -143,6 +144,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
     }
 
     /** The Active Infer Record Processes. */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async LoadPipelines(p: StewardRunParams): Promise<MJRecordProcessEntity[]> {
         const rv = await RunView.FromMetadataProvider(p.Provider).RunView<MJRecordProcessEntity>({
             EntityName: 'MJ: Record Processes',
@@ -161,6 +163,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * on to its backfill; a failing one is recorded `held` or `refused`). One processor serves every plan of the pass,
      * so the pipeline's lookup constraints are read once.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async StewardPipeline(rp: MJRecordProcessEntity, p: StewardRunParams): Promise<StewardOutcome[]> {
         const processor = InferProcessor.FromRecordProcess(rp, p.Provider);
         const out: StewardOutcome[] = [];
@@ -190,6 +193,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
     }
 
     /** The registry's plan for the pipeline's current pin (registers a new pin as a Candidate). */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async PlanFor(rp: MJRecordProcessEntity, processor: InferProcessor, p: StewardRunParams): Promise<FeaturePipelineStewardPlan> {
         const ctx: RecordProcessorContext = { ContextUser: p.ContextUser, Provider: p.Provider, RecordProcessID: rp.ID, EntityID: rp.EntityID, DryRun: true };
         return FeaturePipelineVersionService.Instance.PlanUnattended({
@@ -232,6 +236,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * are retried on the next pass. Deferred (`held`) while another run of the pipeline is running. The lease is renewed
      * on a timer while the run is awaited, so its cadence does not depend on how long a batch takes.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async Backfill(rp: MJRecordProcessEntity, plan: Extract<ActionablePlan, { Kind: 'backfill' }>, p: StewardRunParams): Promise<StewardOutcome> {
         const running = await this.RunningProcessRun(rp.ID, p);
         if (running) {
@@ -273,6 +278,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * Whether a backfill run attempted every record: it completed, or it ended `Failed` (a failed record) after
      * processing every record. A failed run of no records failed before the first record.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected AttemptedEveryRecord(run: ProcessRunResult, recordCount: number): boolean {
         if (run.Status === 'Completed') {
             return true;
@@ -284,6 +290,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * The non-dry run of the pipeline still in progress, if any: the most recently checkpointed `Running` run, read
      * fresh. One not checkpointed within {@link STALE_RUN_MS} (so neither is any other) is stale: warned and ignored.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async RunningProcessRun(recordProcessID: string, p: StewardRunParams): Promise<RunningProcessRun | null> {
         const rv = await RunView.FromMetadataProvider(p.Provider).RunView<RunningProcessRun>({
             EntityName: 'MJ: Process Runs',
@@ -313,6 +320,7 @@ export class FeaturePipelineVersionSteward extends BaseSingleton<FeaturePipeline
      * The latest run of the golden-set test since the plan's date or the test's last change, whichever is later, if
      * any. Expects the test engine configured.
      */
+    // case-violation-ok-legacy-back-compat: Legacy protected member (>14d) — renaming breaks existing subclasses
     protected async EvaluationSince(testID: string, since: Date, p: StewardRunParams): Promise<EvaluationRun | null> {
         const test = TestEngine.Instance.GetTestByID(testID);
         const from = new Date(Math.max(since.getTime(), test?.__mj_UpdatedAt?.getTime() || 0));

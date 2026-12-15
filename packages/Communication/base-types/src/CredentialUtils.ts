@@ -41,6 +41,7 @@
  * });
  * ```
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ProviderCredentialsBase {
     /**
      * When true, environment variable fallback is DISABLED for this request.
@@ -161,6 +162,7 @@ export function validateRequiredCredentials(
  * This interface is designed to be forward-compatible with the 3.0 credential
  * system's `ResolvedCredential` interface.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface CredentialResolutionResult<T extends Record<string, unknown>> {
     /**
      * The resolved credential values

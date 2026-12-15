@@ -9,6 +9,7 @@ import { BaseSingleton } from '@memberjunction/global';
 import { IsValidContributorSectionKey, type DiagnosticFidelity, type DiagnosticMode, type DiagnosticScrubberProfile } from './types.js';
 import { ScrubValue } from './scrubber.js';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface DiagnosticContributionContext {
     sessionId: string;
     userId?: string;

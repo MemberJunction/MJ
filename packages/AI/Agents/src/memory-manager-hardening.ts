@@ -768,6 +768,7 @@ export async function LoadExpiredPendingNotes(
     }
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface LoadedConversationOrigin {
     conversationId: string;
     userId: string | null;
@@ -782,6 +783,7 @@ export interface AuthoritativeExtractionOrigin {
     AgentRunId: string | null;
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AuthoritativeExtractionOptions {
     loadedConversations?: ReadonlyMap<string, LoadedConversationOrigin>;
     allowedRunIds?: ReadonlySet<string>;

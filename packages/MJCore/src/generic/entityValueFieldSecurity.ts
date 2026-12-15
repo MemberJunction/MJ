@@ -6,6 +6,7 @@ import { RecordChangeFieldSecurityProjector, RecordChangeMetadataSource } from '
 /**
  * Options for {@link ProjectEntityValuesForUser} and {@link ProjectEntityValueRowsForUser}.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ProjectEntityValuesOptions = {
     /**
      * Append {@link ReadableFieldsTransportKey} naming the fields this caller MAY read.
@@ -275,6 +276,7 @@ export const ClientInputTransportKeys: readonly string[] = [
 ];
 
 /** Options for {@link AssertClientInputWritableForUser}. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export type ClientInputGateOptions = {
     /** Extra non-field keys this transport legitimately sends, accepted alongside {@link ClientInputTransportKeys}. */
     additionalAllowedKeys?: readonly string[];

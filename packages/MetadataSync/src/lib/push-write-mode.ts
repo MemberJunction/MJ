@@ -22,6 +22,7 @@ export type PushWriteMode = 'shared' | 'isolated';
 /** Default number of JSON-root graphs run at once in an isolated directory. */
 export const DEFAULT_PARALLEL_BATCH_SIZE = 10;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushWriteModeInput {
   /** CLI `--isolated-transactions` / `--no-isolated-transactions`. Undefined when not passed. */
   isolatedFlag?: boolean;
@@ -34,6 +35,7 @@ export interface PushWriteModeInput {
 /** Where a directory's mode came from, for the log line. */
 export type PushWriteModeSource = 'flag' | 'entity' | 'root' | 'default';
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PushDirectoryMode {
   mode: PushWriteMode;
   source: PushWriteModeSource;

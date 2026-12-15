@@ -82,6 +82,7 @@ interface CapturedDataResult {
 /**
  * Event emitted by React components
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface ReactComponentEvent {
   type: string;
   payload: any;
@@ -90,6 +91,7 @@ export interface ReactComponentEvent {
 /**
  * State change event emitted when component state updates
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface StateChangeEvent {
   path: string;
   value: any;
@@ -98,6 +100,7 @@ export interface StateChangeEvent {
 /**
  * User settings changed event emitted when component saves user preferences
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface UserSettingsChangedEvent {
   settings: Record<string, any>;
   componentName?: string;

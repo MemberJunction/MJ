@@ -30,6 +30,7 @@ export type MJNodeType =
     | 'mj_raw_sql';
 
 /** A {{ variable | filter1 | filter2 }} expression */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJTemplateExpr {
     type: 'mj_template_expr';
     /** The variable name (e.g., "Region", "MinActivityCount") */
@@ -41,6 +42,7 @@ export interface MJTemplateExpr {
 }
 
 /** A single Nunjucks filter with optional arguments */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJFilter {
     /** Filter name (e.g., "sqlString", "sqlNumber", "default") */
     name: string;
@@ -49,6 +51,7 @@ export interface MJFilter {
 }
 
 /** A {{query:"path/Name(params)"}} composition reference */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCompositionRef {
     type: 'mj_composition_ref';
     /** Category path segments (e.g., "Engagement Analytics") */
@@ -62,6 +65,7 @@ export interface MJCompositionRef {
 }
 
 /** A single parameter in a composition reference */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCompositionParam {
     /** Parameter key name */
     key: string;
@@ -72,6 +76,7 @@ export interface MJCompositionParam {
 }
 
 /** A {% if %}...{% elif %}...{% else %}...{% endif %} block */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJConditionalBlock {
     type: 'mj_conditional';
     /** Ordered branches: first is the if, middle are elifs, last may be else */
@@ -81,6 +86,7 @@ export interface MJConditionalBlock {
 }
 
 /** A single branch within a conditional block */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJBranch {
     /** Condition expression string, or null for {% else %} */
     condition: string | null;
@@ -89,6 +95,7 @@ export interface MJBranch {
 }
 
 /** A {% for x in arr %}...{% endfor %} loop */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJLoopBlock {
     type: 'mj_loop';
     /** Loop variable name (e.g., "status") */
@@ -102,6 +109,7 @@ export interface MJLoopBlock {
 }
 
 /** A {# comment #} */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJComment {
     type: 'mj_comment';
     /** Comment text (without delimiters) */
@@ -111,6 +119,7 @@ export interface MJComment {
 }
 
 /** A {% set var = expr %} assignment */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJSetBlock {
     type: 'mj_set';
     /** Variable name being assigned */
@@ -126,6 +135,7 @@ export interface MJSetBlock {
  * May be incomplete SQL (e.g., "AND Status = {{ Status | sqlString }}").
  * Stored as raw text with extracted MJ tokens.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJSQLFragment {
     /** Original raw SQL text (may contain MJ tokens) */
     raw: string;
@@ -134,6 +144,7 @@ export interface MJSQLFragment {
 }
 
 /** Unparseable SQL text preserved verbatim */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJRawSQL {
     type: 'mj_raw_sql';
     /** The raw SQL text */
@@ -159,6 +170,7 @@ export type MJTokenType =
     | 'SQL_TEXT';
 
 /** A single lexer token with position tracking */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJToken {
     /** Token type */
     type: MJTokenType;
@@ -182,6 +194,7 @@ export type MJTokenParsedContent =
     | MJSQLTextContent;
 
 /** Parsed content for MJ_TEMPLATE_EXPR tokens */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJTemplateExprContent {
     kind: 'template_expr';
     variable: string;
@@ -189,6 +202,7 @@ export interface MJTemplateExprContent {
 }
 
 /** Parsed content for MJ_COMPOSITION_REF tokens */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCompositionRefContent {
     kind: 'composition_ref';
     categoryPath: string;
@@ -197,6 +211,7 @@ export interface MJCompositionRefContent {
 }
 
 /** Parsed content for block tags (if/elif/else/endif/for/endfor) */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJBlockTagContent {
     kind: 'block_tag';
     /** The condition expression for if/elif, loop variable for for, null for else/endif/endfor */
@@ -208,12 +223,14 @@ export interface MJBlockTagContent {
 }
 
 /** Parsed content for MJ_COMMENT tokens */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJCommentContent {
     kind: 'comment';
     text: string;
 }
 
 /** Parsed content for MJ_SET tokens */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJSetContent {
     kind: 'set';
     variable: string;
@@ -221,6 +238,7 @@ export interface MJSetContent {
 }
 
 /** Parsed content for SQL_TEXT tokens */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJSQLTextContent {
     kind: 'sql_text';
     text: string;
@@ -239,6 +257,7 @@ export type PlaceholderContext =
     | 'boolean';    // Used for sqlBoolean
 
 /** A single placeholder entry in the position map */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlaceholderEntry {
     /** The placeholder string inserted into SQL (e.g., "'__MJT_001__'", "42001") */
     placeholder: string;
@@ -249,6 +268,7 @@ export interface PlaceholderEntry {
 }
 
 /** Result of placeholder substitution */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PlaceholderSubstitutionResult {
     /** Clean SQL with all MJ tokens replaced by SQL-safe placeholders */
     cleanSQL: string;
@@ -263,6 +283,7 @@ export interface PlaceholderSubstitutionResult {
 // ═══════════════════════════════════════════════════
 
 /** Result of the full MJ SQL parsing pipeline */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJParseResult {
     /** All MJ tokens found in the SQL, in source order */
     tokens: MJToken[];
@@ -296,6 +317,7 @@ export type SQLClauseContext =
     | 'unknown';     // Could not determine context
 
 /** An annotation mapping a placeholder in the AST to its original MJ node */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJASTAnnotation {
     /** Dot-separated path in the AST (e.g., "where.right", "columns[0].expr") */
     path: string;
@@ -314,6 +336,7 @@ export interface MJASTAnnotation {
 }
 
 /** Result of walking the AST to annotate MJ placeholder positions */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MJASTWalkResult {
     /** All annotations found, in walk order */
     annotations: MJASTAnnotation[];

@@ -29,6 +29,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 /**
  * Represents a pending attachment that hasn't been uploaded yet
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PendingAttachment {
   /** Local ID for tracking */
   id: string;

@@ -1,6 +1,7 @@
 import type { PubSubReceivedRecord } from '../gateway/PubSubGateway';
 
 /** Standard Google Cloud Pub/Sub HTTP Push message shape. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubPushMessagePayload {
     data?: string;
     messageId?: string;
@@ -13,6 +14,7 @@ export interface PubSubPushMessagePayload {
 }
 
 /** Standard Google Cloud Pub/Sub HTTP Push request JSON body. */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface PubSubPushEnvelope {
     message: PubSubPushMessagePayload;
     subscription?: string;

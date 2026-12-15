@@ -567,6 +567,7 @@ export interface SandboxTransportAdapter {
  * Minimal structural contract satisfied by browser `MessagePort`, Node `worker_threads.MessagePort`,
  * and test doubles.
  */
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface MessagePortLike {
   postMessage(message: JsonValue | SandboxMessage): void;
   addEventListener?(type: 'message', listener: (event: { data: RuntimeValue }) => void): void;

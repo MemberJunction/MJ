@@ -42,6 +42,7 @@ import { IncrementalAnalysisTracker } from '../incremental/IncrementalAnalysisTr
 /** Tables sampled between state saves; an interrupted run resumes from the last multiple. */
 const SAMPLING_CHECKPOINT_INTERVAL = 25;
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface AnalysisOptions {
   config: DBAutoDocConfig;
   resumeFromState?: string; // Path to existing state file to resume from
@@ -62,6 +63,7 @@ export interface AnalysisOptions {
   pruningOnly?: boolean; // case-violation-ok-legacy-back-compat: added to a camelCase interface; its siblings and the state/config/prompt keys are camelCase
 }
 
+// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
 export interface OrchestratorResult {
   success: boolean;
   state: DatabaseDocumentation;
