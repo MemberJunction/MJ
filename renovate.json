@@ -5,8 +5,9 @@
     "github-actions is off here only because Dependabot already keeps this repository's Actions current (.github/dependabot.yml). Turn it on and drop Dependabot's github-actions block together, never both.",
     "ignorePaths is not merged with the inherited value, so the config:recommended defaults are restated before MJ's own entries.",
     "Every package-lock.json in this repository sits outside the pnpm workspace. Renovate updates one only where an .npmrc beside it sets min-release-age (docs-site); the rest are ignored here. constraints.npm keeps Renovate on an npm that enforces that setting: 11.10 is the first, and older versions ignore it.",
-    "constraints.npm must be one exact version, never a range. To resolve a range Renovate downloads every release of the npm package, a 26 MB document; that request timed out on the runner, and Renovate ends the whole run on a registry error, so no pull request was created or rebuilt. An exact version is installed as written, with no lookup. A test checks that it is exact and at least 11.10.0.",
-    "customManagers keeps that version current: it reads the constraints.npm line of this file and takes new versions from the GitHub releases of npm/cli, not from the npm registry, so it never needs the document that timed out. Renovate then opens a pull request for a newer npm like any other update, after the same release-age wait, and a person approves it."
+    "Renovate's own renovate-config manager reads constraints.npm as a dependency and looks up the npm package in the registry. Its release list is a 26 MB document; that request timed out on the runner, and Renovate ends the whole run on a registry error, so no pull request was created or rebuilt. The first packageRules entry turns that lookup off. It happens whether the value is a range or an exact version.",
+    "customManagers keeps the version current in its place: it reads npm from the constraints block of this file and takes new versions from the GitHub releases of npm/cli, not from the npm registry, so it never needs the document that timed out. Renovate then opens a pull request for a newer npm like any other update, after the same release-age wait, and a person approves it.",
+    "constraints.npm is one exact version, never a range. Renovate installs an exact version as written; for a range it asks the registry for the same document when it installs npm. A test checks that the version is exact and at least 11.10.0, that the lookup is off, and that the custom manager still matches."
   ],
   "extends": ["local>MemberJunction/MJ//renovate/default"],
   "github-actions": {
@@ -29,6 +30,12 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "Renovate's renovate-config manager would look up every tool constraint in this file in the tool's own registry; for constraints.npm that is the request that timed out and ended the run. Off: customManagers above tracks the npm version from GitHub releases.",
+      "matchManagers": ["renovate-config"],
+      "matchDepTypes": ["tool-constraint"],
+      "enabled": false
+    },
     {
       "description": "The npm version Renovate itself runs for npm lockfiles (constraints.npm). A person always approves, because this is the npm that writes docs-site/package-lock.json from then on. No label is set here, so a major version keeps the shared policy's Tier 2 label along with its Dependency Dashboard approval.",
       "matchManagers": ["custom.regex"],
