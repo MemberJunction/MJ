@@ -18,7 +18,9 @@ class TestSQLServerProvider extends DatabaseProviderBase {
     protected BuildChildDiscoverySQL(): string { return ''; }
     protected BuildHardLinkDependencySQL(): string { return ''; }
     protected BuildSoftLinkDependencySQL(): string { return ''; }
-    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: '' }; }
+    /** The SQL a save generates; only the no-rows message carries it. */
+    public saveSQL = '';
+    protected async GenerateSaveSQL(): Promise<SaveSQLResult> { return { fullSQL: this.saveSQL }; }
     protected GenerateDeleteSQL(): DeleteSQLResult { return { fullSQL: '' }; }
     protected BuildRecordChangeSQL(): { sql: string; parameters?: unknown[] } | null { return null; }
     protected BuildSiblingRecordChangeSQL(): string { return ''; }
@@ -76,7 +78,15 @@ class TestSQLServerProvider extends DatabaseProviderBase {
         this.saveSteps.push('beforeSaveHook');
     }
 
-    override async ExecuteSQL<T>(): Promise<Array<T>> { return this.saveRows as unknown as Array<T>; }
+    /** When set, ExecuteSQL fails with this error, as a provider does when the database refuses a statement. */
+    public executeError: Error | null = null;
+
+    override async ExecuteSQL<T>(): Promise<Array<T>> {
+        if (this.executeError) {
+            throw this.executeError;
+        }
+        return this.saveRows as unknown as Array<T>;
+    }
 }
 
 class TestPostgreSQLProvider extends DatabaseProviderBase {
@@ -388,6 +398,69 @@ describe('DatabaseProviderBase', () => {
             // Replay returns entity.GetAll() which has data, so ValidateDeleteResult runs
             // (but our mock may not satisfy it fully; the key thing is RLS didn't block it)
             expect(result).toBeDefined();
+        });
+    });
+
+    describe('failed saves and deletes: what the caller sees', () => {
+        const DB_MESSAGE = "Violation of UNIQUE KEY constraint 'UQ_Widget_Name'. The duplicate key value is (Doomed).";
+        /** The message SQLServerDataProvider gives a failed statement. */
+        const PROVIDER_ERROR =
+            `Error executing SQL\n    Error: ${DB_MESSAGE}\n` +
+            "    Query: DECLARE @Name NVARCHAR(100) = N'Doomed' EXEC [__mj].spUpdateWidget @Name=@Name\n" +
+            '    Parameters: None';
+        const mockUser = new UserInfo(null, { ID: 'u-1', Name: 'Test' });
+
+        function createMockEntity(isSaved: boolean): { entity: BaseEntity; recorded: () => { Message: string } } {
+            const register = vi.fn();
+            const entityInfo = {
+                Name: 'TestEntity',
+                AllowCreateAPI: true,
+                AllowUpdateAPI: true,
+                AllowDeleteAPI: true,
+                TrackRecordChanges: false,
+                Fields: [],
+                PrimaryKeys: [{ Name: 'ID', CodeName: 'ID', NeedsQuotes: true }],
+            } as unknown as EntityInfo;
+            const entity = {
+                EntityInfo: entityInfo,
+                IsSaved: isSaved,
+                Dirty: true,
+                Fields: [{ Name: 'ID', Value: 'test-id' }],
+                ResultHistory: [],
+                RegisterResultHistoryEntry: register,
+                PrimaryKeys: [{ Name: 'ID', Value: 'test-id' }],
+                TransactionGroup: null,
+                RegisterTransactionPreprocessing: vi.fn(),
+                GetAll: () => ({ ID: 'test-id' }),
+                Get: () => 'test-id',
+                RaiseReadyForTransaction: vi.fn(),
+            } as unknown as BaseEntity;
+            return { entity, recorded: () => register.mock.calls[0][0] };
+        }
+
+        it('a failed save records the database message without the SQL; the thrown error keeps it for the log', async () => {
+            sqlServer.executeError = new Error(PROVIDER_ERROR);
+            const { entity, recorded } = createMockEntity(true);
+
+            await expect(sqlServer.Save(entity, mockUser, new EntitySaveOptions())).rejects.toThrow('Query:');
+            expect(recorded().Message).toBe(DB_MESSAGE);
+        });
+
+        it('a save that returns no rows records the message without the inline SQL', async () => {
+            sqlServer.saveRows = [];
+            sqlServer.saveSQL = "EXEC [__mj].spUpdateWidget @Name=N'Doomed'";
+            const { entity, recorded } = createMockEntity(true);
+
+            await expect(sqlServer.Save(entity, mockUser, new EntitySaveOptions())).rejects.toThrow();
+            expect(recorded().Message).toBe('SQL Error: Error updating record, no MATCHING rows found within the database:');
+        });
+
+        it('a failed delete records the database message without the SQL', async () => {
+            sqlServer.executeError = new Error(PROVIDER_ERROR);
+            const { entity, recorded } = createMockEntity(true);
+
+            expect(await sqlServer.Delete(entity, new EntityDeleteOptions(), mockUser)).toBe(false);
+            expect(recorded().Message).toBe(DB_MESSAGE);
         });
     });
 

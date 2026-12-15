@@ -7,6 +7,7 @@ import { dispatchRemoteOperationInProcess } from "./remoteOperationDispatch";
 import { TransactionItem } from "./transactionGroup";
 import { CompositeKey } from "./compositeKey";
 import { LogError } from "./logging";
+import { SaveErrorMessageForUser } from "./constraintErrorRedaction";
 import { AggregateResult, EntityRecordNameInput, EntityRecordNameResult, RunReportResult, RunQueryResult } from "./interfaces";
 import { QueryExecutionSpec } from "./queryExecutionSpec";
 import { RunReportParams } from "./runReport";
@@ -1493,7 +1494,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         } catch (e) {
             this.OnResumeRefresh();
             entityResult.EndedAt = new Date();
-            entityResult.Message = (e as Error).message;
+            // The caller gets the failure without the executed SQL; LogError writes the original
+            // to the server log.
+            entityResult.Message = SaveErrorMessageForUser((e as Error).message);
             LogError(e);
             throw e;
         }
@@ -1626,7 +1629,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
             }
         } catch (e) {
             LogError(e);
-            entityResult.Message = (e as Error).message;
+            // A delete's SQL writes the full record to the audit trail, so the caller gets the same
+            // treatment as a failed save.
+            entityResult.Message = SaveErrorMessageForUser((e as Error).message);
             entityResult.Success = false;
             entityResult.EndedAt = new Date();
             return false;
