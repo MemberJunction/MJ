@@ -475,8 +475,8 @@ function MessageRenderer({
             {message.artifactId ? (
                 <ArtifactMessageCard
                     ArtifactID={message.artifactId}
-                    Name={ArtifactNameFor(artifacts, message.artifactId)}
-                    TypeName={ArtifactTypeFor(artifacts, message.artifactId)}
+                    Name={artifactNameFor(artifacts, message.artifactId)}
+                    TypeName={artifactTypeFor(artifacts, message.artifactId)}
                 />
             ) : null}
             {message.SuggestedResponses.length > 0 ? (
@@ -499,12 +499,12 @@ function MessageRenderer({
  * the message's own `ArtifactID` is enough to open the viewer. Degrading to "Artifact" is better
  * than hiding something the agent made.
  */
-function ArtifactNameFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
+function artifactNameFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
     return artifacts.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null;
 }
 
 /** The artifact's type name, used for the card's icon and subtitle. */
-function ArtifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
+function artifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
     return artifacts.find((a) => UUIDsEqual(a.ID, id))?.ArtifactType ?? null;
 }
 

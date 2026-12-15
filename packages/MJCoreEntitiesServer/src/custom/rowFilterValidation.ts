@@ -67,7 +67,7 @@ export function IsRegisteredRowFilterToken(token: string): boolean {
 }
 
 /** The refusal message for a `{{token}}` outside the registered vocabulary. */
-function UnregisteredTokenMessage(token: string): string {
+function unregisteredTokenMessage(token: string): string {
     return (
         `Token {{${token}}} is not in the registered vocabulary ` +
         `({{User*}}, {{ScopeResourceID}}, {{ScopeResourceType}}, {{ActingOrganizationID}}, ` +
@@ -112,7 +112,7 @@ export function ValidateRowFilterTextAgainstEntity(filterText: string, entity: E
     //    the identifier scan.
     let stripped = filterText.replace(/\{\{(\w+)\}\}/g, (_full, token: string) => {
         if (!IsRegisteredRowFilterToken(token)) {
-            errors.push(UnregisteredTokenMessage(token));
+            errors.push(unregisteredTokenMessage(token));
         }
         return "''"; // replace with an empty string literal so surrounding quotes stay balanced
     });
@@ -338,7 +338,7 @@ export function ScreenRoleRowFilterText(filterText: string): string[] {
     const tokens = new Set([...filterText.matchAll(/\{\{(\w+)\}\}/g)].map(m => m[1]));
     for (const token of tokens) {
         if (!IsRegisteredRowFilterToken(token)) {
-            errors.push(UnregisteredTokenMessage(token));
+            errors.push(unregisteredTokenMessage(token));
         }
     }
     return errors;

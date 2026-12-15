@@ -74,11 +74,11 @@ export function CompileUrlPatterns(patterns: readonly string[] | undefined): Url
     if (blank.length > 0) {
         LogStatus(`Website crawl: ignoring the URL pattern(s) ${blank.map((p) => `'${p}'`).join(', ')}: an empty regular expression would match every URL`);
     }
-    return entries.filter((p) => !blank.includes(p)).map(CompileUrlPattern);
+    return entries.filter((p) => !blank.includes(p)).map(compileUrlPattern);
 }
 
 /** One include/exclude entry: a substring, or a regular expression when written `re:<pattern>`. */
-function CompileUrlPattern(pattern: string): UrlMatcher {
+function compileUrlPattern(pattern: string): UrlMatcher {
     if (!pattern.startsWith(REGEX_PREFIX)) {
         return (url: string) => url.includes(pattern);
     }

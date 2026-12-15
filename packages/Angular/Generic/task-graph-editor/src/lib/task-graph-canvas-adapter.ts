@@ -447,10 +447,10 @@ export function TaskSubtitle(task: TaskGraphSpecNode, type: TaskGraphRenderType 
         case 'ActionTask':   return ConfigOf(task, 'Action')?.actionName || 'No action chosen yet';
         case 'PromptTask':   return ConfigOf(task, 'Prompt')?.promptName || 'No prompt chosen yet';
         // A loop's subtitle is what it REPEATS — the one fact that makes the node readable.
-        case 'ForEachTask':  return LoopBodyLabel(ConfigOf(task, 'ForEach')) ?? 'Repeats for each item';
-        case 'WhileTask':    return LoopBodyLabel(ConfigOf(task, 'While')) ?? 'Repeats until its condition is false';
+        case 'ForEachTask':  return loopBodyLabel(ConfigOf(task, 'ForEach')) ?? 'Repeats for each item';
+        case 'WhileTask':    return loopBodyLabel(ConfigOf(task, 'While')) ?? 'Repeats until its condition is false';
         case 'ExternalTask': return ConfigOf(task, 'External')?.domain || 'Completed by an outside system';
-        case 'WaitTask':     return WaitLabel(ConfigOf(task, 'Wait'));
+        case 'WaitTask':     return waitLabel(ConfigOf(task, 'Wait'));
         // Only a genuinely unassigned node reaches this now. It used to catch Prompt, ForEach,
         // While and External too — so a fully-configured loop displayed "No agent chosen yet",
         // which reads as a broken step rather than an unrecognised one.
@@ -459,13 +459,13 @@ export function TaskSubtitle(task: TaskGraphSpecNode, type: TaskGraphRenderType 
 }
 
 /** What a Wait step waits for, in words. */
-function WaitLabel(wait: { until?: string; durationSeconds?: number } | null | undefined): string {
-    if (typeof wait?.durationSeconds === 'number') return `Waits ${DurationLabel(wait.durationSeconds)}`;
+function waitLabel(wait: { until?: string; durationSeconds?: number } | null | undefined): string {
+    if (typeof wait?.durationSeconds === 'number') return `Waits ${durationLabel(wait.durationSeconds)}`;
     if (wait?.until) return `Waits until ${wait.until}`;
     return 'Waits for a moment in time';
 }
 
-function DurationLabel(seconds: number): string {
+function durationLabel(seconds: number): string {
     const units: [number, string][] = [[86400, 'day'], [3600, 'hour'], [60, 'minute']];
     for (const [size, name] of units) {
         if (seconds >= size && seconds % size === 0) {
@@ -477,7 +477,7 @@ function DurationLabel(seconds: number): string {
 }
 
 /** What a loop repeats, when it says. */
-function LoopBodyLabel(
+function loopBodyLabel(
     op: { action?: { name: string }; subAgent?: { name: string }; prompt?: { name: string } } | null | undefined,
 ): string | null {
     if (!op) return null;
@@ -540,7 +540,7 @@ export function ProjectUntakenConnection(
     showConditions: boolean = false,
 ): FlowConnection {
     const cond = dep.condition?.trim();
-    const label = cond && showConditions ? `✕ ${TruncateCondition(cond, 24)}` : '✕ Skipped';
+    const label = cond && showConditions ? `✕ ${truncateCondition(cond, 24)}` : '✕ Skipped';
     return {
         ID: edgeId(dep.tempId, toTempId),
         SourceNodeID: dep.tempId,
@@ -571,7 +571,7 @@ export function ProjectConnection(
     const conditional = !!dep.condition?.trim();
     const forced = override === 'true' || override === 'false';
     const conditionLabel = dep.condition?.trim()
-        ? TruncateCondition(dep.condition.trim())
+        ? truncateCondition(dep.condition.trim())
         : undefined;
 
     return {
@@ -684,7 +684,7 @@ function isTraveledEdge(
     return true;
 }
 
-function TruncateCondition(text: string, max: number = 28): string {
+function truncateCondition(text: string, max: number = 28): string {
     return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 

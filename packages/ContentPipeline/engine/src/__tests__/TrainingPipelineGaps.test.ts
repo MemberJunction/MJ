@@ -97,10 +97,10 @@ describe('Training pipeline MJ-side gap fixes', () => {
 
     it('W1: SegmentStage windows textless video via FixedWindowSegmenter clamped to model clip cap', async () => {
         class TestMediaSegmentStage extends SegmentStage {
-            protected override async ProbeMediaDuration(): Promise<number | null> {
+            protected override async probeMediaDuration(): Promise<number | null> {
                 return 300_000; // 5 minutes
             }
-            protected override async ResolveMediaClipCapMs(): Promise<number | null> {
+            protected override async resolveMediaClipCapMs(): Promise<number | null> {
                 return 115_000; // Gemini 120s - 5s safety margin
             }
         }
@@ -122,7 +122,7 @@ describe('Training pipeline MJ-side gap fixes', () => {
 
     it('W1: SegmentStage clamps TranscriptSegmenter MaxChapterMs to embedding model clip cap', async () => {
         class TestAudioTranscriptSegmentStage extends SegmentStage {
-            protected override async ResolveMediaClipCapMs(): Promise<number | null> {
+            protected override async resolveMediaClipCapMs(): Promise<number | null> {
                 return 75_000; // Gemini 80s - 5s margin
             }
         }
@@ -230,7 +230,7 @@ describe('Training pipeline MJ-side gap fixes', () => {
         }));
 
         class CustomDiscoverStage extends DiscoverStage {
-            protected override async ResolveWalkSource() {
+            protected override async resolveWalkSource() {
                 return resolveSpy();
             }
         }
@@ -539,7 +539,7 @@ describe('Training pipeline MJ-side gap fixes', () => {
         const calls: string[] = [];
         let probedCopyDurationMs = 125_000;
         class FakeFfmpegProcessor extends FfmpegMediaClipProcessor {
-            protected override async TryStreamCopy() {
+            protected override async tryStreamCopy() {
                 calls.push('copy');
                 return new Uint8Array([1, 2, 3]);
             }
@@ -547,7 +547,7 @@ describe('Training pipeline MJ-side gap fixes', () => {
                 calls.push('probe');
                 return probedCopyDurationMs;
             }
-            protected override async TranscodeClip() {
+            protected override async transcodeClip() {
                 calls.push('transcode');
                 return new Uint8Array([4, 5, 6]);
             }
@@ -585,10 +585,10 @@ describe('Training pipeline MJ-side gap fixes', () => {
 
     it('SegmentStage omits un-sliced parent mediaBlocks/embedContent on fixed-window timed chunks when fileID is present', async () => {
         class TestWindowSegmentStage extends SegmentStage {
-            protected override async ProbeMediaDuration(): Promise<number | null> {
+            protected override async probeMediaDuration(): Promise<number | null> {
                 return 200_000;
             }
-            protected override async ResolveMediaClipCapMs(): Promise<number | null> {
+            protected override async resolveMediaClipCapMs(): Promise<number | null> {
                 return 100_000;
             }
         }

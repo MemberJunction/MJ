@@ -80,8 +80,7 @@ export const DEFAULT_BRAND_GENERATION_POLICY: Readonly<EffectiveBrandGenerationP
  * Supplying `brandKitVersionId` pins to that exact immutable version; omitting it follows
  * `BrandKit.CurrentPublishedVersionID` (or synthesizes from the live kit when unpublished).
  */
-// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
-export interface ResolveBrandKitOptions {
+export interface ResolveBrandKitOptions {  // case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
     /** Resolve the default/active Brand Kit belonging to this `MJ: Brands` ID. */
     brandId?: string | null;
     /** Resolve this specific `MJ: Brand Kits` ID. */
@@ -118,8 +117,7 @@ export interface ResolvedBrandKit {
 /**
  * Options for publishing a new immutable snapshot via {@link BrandKitEngine.PublishBrandKitVersion}.
  */
-// case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
-export interface PublishBrandKitVersionOptions {
+export interface PublishBrandKitVersionOptions {  // case-violation-ok-legacy-back-compat: Published exported type contract — renaming breaks external consumers
     /** `MJ: Brand Kits` ID to snapshot and publish. */
     brandKitId: string;
     /** Optional human-readable notes describing what changed in this version. */

@@ -24,7 +24,7 @@ export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
  * question with a different cutoff — see {@link RejectsSamplingParams}.
  */
 export function UsesAdaptiveThinking(model: string): boolean {
-    const version = ParseClaudeVersion(model);
+    const version = parseClaudeVersion(model);
     if (!version) return false;
     return version.major >= 5 || (version.major === 4 && version.minor >= 6);
 }
@@ -49,7 +49,7 @@ export function UsesAdaptiveThinking(model: string): boolean {
  */
 export function RejectsSamplingParams(model: string): boolean {
     if (model.toLowerCase().includes('mythos-preview')) return true;
-    const version = ParseClaudeVersion(model);
+    const version = parseClaudeVersion(model);
     if (!version) return false;
     return version.major >= 5 || (version.major === 4 && version.minor >= 7);
 }
@@ -60,7 +60,7 @@ export function RejectsSamplingParams(model: string): boolean {
  * The first numeric token is the major version and the second, when present, the minor; a trailing 8-digit date
  * is not a version. Returns `undefined` for a name with no version number.
  */
-function ParseClaudeVersion(model: string): { major: number; minor: number } | undefined {
+function parseClaudeVersion(model: string): { major: number; minor: number } | undefined {
     const tokens = model.toLowerCase().replace(/^claude-/, '').split('-').filter((t) => !/^\d{8}$/.test(t));
     const numeric = tokens.filter((t) => /^\d+$/.test(t)).map((t) => Number.parseInt(t, 10));
     if (numeric.length === 0) return undefined;

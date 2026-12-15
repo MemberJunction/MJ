@@ -481,7 +481,7 @@ export function MapBreakpointStepIDs(stepIDs: readonly string[] | undefined, tas
 }
 
 /** A JSON object from a payload column, or `{}` for empty or unparseable text. */
-function SafeParseObject(raw: string | null | undefined): Record<string, unknown> {
+function safeParseObject(raw: string | null | undefined): Record<string, unknown> {
     if (!raw) return {};
     try {
         const parsed: unknown = JSON.parse(raw);
@@ -2426,7 +2426,7 @@ export class TaskGraphService {
         if (!(await parent.Load(parentID))) {
             throw new Error(`Could not load parent task ${parentID} to seed breakpoints`);
         }
-        const bag = SafeParseObject(parent.InputPayload);
+        const bag = safeParseObject(parent.InputPayload);
         const debug = bag.debug && typeof bag.debug === 'object' && !Array.isArray(bag.debug) ? bag.debug as Record<string, unknown> : {};
         bag.debug = { ...debug, breakpoints: taskIDs };
         parent.InputPayload = JSON.stringify(bag);

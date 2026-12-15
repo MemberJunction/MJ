@@ -48,12 +48,12 @@ export async function RunLLMEnrichment(
     try {
         await AIEngine.Instance.Config(false, contextUser, metadataProvider);
 
-        const aiPrompt = FindEnrichmentPrompt();
+        const aiPrompt = findEnrichmentPrompt();
         if (!aiPrompt) {
             return null;
         }
 
-        return await ExecuteEnrichmentPrompt(aiPrompt, sql, entityMetadata, contextUser);
+        return await executeEnrichmentPrompt(aiPrompt, sql, entityMetadata, contextUser);
     } catch (e) {
         console.warn('LLM enrichment error, using heuristic descriptions:', e);
         return null;
@@ -64,7 +64,7 @@ export async function RunLLMEnrichment(
  * Locates the AI prompt used for SQL parameter extraction enrichment.
  * Returns undefined if not found, with a console warning.
  */
-function FindEnrichmentPrompt(): ReturnType<typeof AIEngine.Instance.Prompts.find> {
+function findEnrichmentPrompt(): ReturnType<typeof AIEngine.Instance.Prompts.find> {
     const aiPrompt = AIEngine.Instance.Prompts.find(
         p => p.Name === PROMPT_NAME && p.Category === PROMPT_CATEGORY,
     );
@@ -80,8 +80,8 @@ function FindEnrichmentPrompt(): ReturnType<typeof AIEngine.Instance.Prompts.fin
  * Executes the enrichment prompt via AIPromptRunner and returns the parsed result.
  * Returns null if execution fails or produces no result.
  */
-async function ExecuteEnrichmentPrompt(
-    aiPrompt: NonNullable<ReturnType<typeof FindEnrichmentPrompt>>,
+async function executeEnrichmentPrompt(
+    aiPrompt: NonNullable<ReturnType<typeof findEnrichmentPrompt>>,
     sql: string,
     entityMetadata: EntityMetadataEntry[],
     contextUser: UserInfo,
@@ -124,19 +124,19 @@ export function MergeParametersWithLLM(
 ): ExtractedParameter[] {
     const llmParams = llmResult?.parameters ?? [];
 
-    return deterministicParams.map(dp => BuildMergedParameter(dp, llmParams, passthroughContext, parameterHints));
+    return deterministicParams.map(dp => buildMergedParameter(dp, llmParams, passthroughContext, parameterHints));
 }
 
 /**
  * Builds a single merged parameter from deterministic, LLM, and passthrough sources.
  */
-function BuildMergedParameter(
+function buildMergedParameter(
     dp: MJParameterInfo,
     llmParams: ExtractedParameter[],
     passthroughContext: Map<string, PassthroughParamContext>,
     parameterHints: Map<string, string>,
 ): ExtractedParameter {
-    const llmMatch = FindLLMMatch(dp.name, llmParams);
+    const llmMatch = findLLMMatch(dp.name, llmParams);
     const ptContext = passthroughContext.get(dp.name.toLowerCase());
     const hintValue = parameterHints.get(dp.name) ?? parameterHints.get(dp.name.toLowerCase());
 
@@ -146,11 +146,11 @@ function BuildMergedParameter(
 
     return {
         name: dp.name,
-        type: ResolveParameterType(dp, llmMatch),
+        type: resolveParameterType(dp, llmMatch),
         isRequired: dp.isRequired,
         description: llmMatch?.description ?? inheritedDescription ?? GenerateParameterDescription(dp),
         usage: llmMatch?.usage ?? dp.usageLocations,
-        DefaultValue: ResolveDefaultValue(dp, llmMatch),
+        DefaultValue: resolveDefaultValue(dp, llmMatch),
         SampleValue: hintValue ?? llmMatch?.SampleValue ?? ptContext?.SampleValue ?? GenerateSampleValue(dp),
     };
 }
@@ -158,7 +158,7 @@ function BuildMergedParameter(
 /**
  * Finds the matching LLM parameter by case-insensitive name comparison.
  */
-function FindLLMMatch(
+function findLLMMatch(
     paramName: string,
     llmParams: ExtractedParameter[],
 ): ExtractedParameter | undefined {
@@ -169,7 +169,7 @@ function FindLLMMatch(
 /**
  * Resolves the parameter type, falling back to LLM or 'string' when deterministic type is unknown.
  */
-function ResolveParameterType(
+function resolveParameterType(
     dp: MJParameterInfo,
     llmMatch: ExtractedParameter | undefined,
 ): ExtractedParameter['type'] {
@@ -184,7 +184,7 @@ function ResolveParameterType(
  * For array-typed parameters, ensures the default is a valid JSON array string
  * so downstream consumers (e.g., queryParameterProcessor) can parse it safely.
  */
-function ResolveDefaultValue(
+function resolveDefaultValue(
     dp: MJParameterInfo,
     llmMatch: ExtractedParameter | undefined,
 ): string | null {

@@ -18,7 +18,7 @@
  * so history lines read identically regardless of which path rendered them.
  * (Internal to the format module — all consumers go through FormatSequencedHistoryLine.)
  */
-function NormalizeHistoryRoleLabel(role: string | null | undefined): string {
+function normalizeHistoryRoleLabel(role: string | null | undefined): string {
     switch ((role || '').trim().toLowerCase()) {
         case 'assistant':
         case 'ai':
@@ -37,5 +37,5 @@ function NormalizeHistoryRoleLabel(role: string | null | undefined): string {
  * Callers own any per-message or total-size capping — this function only owns the shape.
  */
 export function FormatSequencedHistoryLine(sequence: number | undefined, role: string | null | undefined, text: string): string {
-    return `[seq ${sequence}] ${NormalizeHistoryRoleLabel(role)}: ${text}`;
+    return `[seq ${sequence}] ${normalizeHistoryRoleLabel(role)}: ${text}`;
 }

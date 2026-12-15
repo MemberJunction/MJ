@@ -42,7 +42,7 @@ export default class AppList extends Command {
       }
 
       this.log(chalk.bold('\nInstalled Open Apps:\n'));
-      this.log(FormatAppTable(apps, flags.verbose));
+      this.log(formatAppTable(apps, flags.verbose));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
@@ -53,14 +53,14 @@ export default class AppList extends Command {
 }
 
 /** Formats installed apps into a fixed-width table string with color-coded status. */
-function FormatAppTable(
+function formatAppTable(
   apps: InstalledAppRow[],
   verbose?: boolean
 ): string {
   const lines: string[] = [];
   const header = verbose
-    ? PadColumns(['Name', 'Version', 'Status', 'Schema', 'Publisher'])
-    : PadColumns(['Name', 'Version', 'Status']);
+    ? padColumns(['Name', 'Version', 'Status', 'Schema', 'Publisher'])
+    : padColumns(['Name', 'Version', 'Status']);
   const separator = '-'.repeat(header.length);
 
   lines.push(header);
@@ -69,8 +69,8 @@ function FormatAppTable(
   for (const app of apps) {
     const statusColor = app.Status === 'Active' ? chalk.green : app.Status === 'Error' ? chalk.red : chalk.yellow;
     const row = verbose
-      ? PadColumns([app.Name, app.Version, statusColor(app.Status), app.SchemaName ?? '-', app.Publisher])
-      : PadColumns([app.Name, app.Version, statusColor(app.Status)]);
+      ? padColumns([app.Name, app.Version, statusColor(app.Status), app.SchemaName ?? '-', app.Publisher])
+      : padColumns([app.Name, app.Version, statusColor(app.Status)]);
     lines.push(row);
   }
 
@@ -78,7 +78,7 @@ function FormatAppTable(
 }
 
 /** Pads an array of column values to fixed widths for table alignment. */
-function PadColumns(values: string[]): string {
+function padColumns(values: string[]): string {
   const widths = [30, 12, 12, 20, 30];
   return values.map((v, i) => v.padEnd(widths[i] ?? 20)).join('  ');
 }

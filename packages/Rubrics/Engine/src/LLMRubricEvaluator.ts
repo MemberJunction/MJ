@@ -116,7 +116,7 @@ export class LLMRubricEvaluator extends BaseRubricEvaluator {
         const costAccumulator = { total: 0, hasCost: false };
         const runner = PromptServiceRunner(context, promptRunIds, costAccumulator);
         const mode = settings.Mode ?? this.mode;
-        const samples = SampleCount(settings.Samples);
+        const samples = sampleCount(settings.Samples);
         const evaluator = new LLMRubricEvaluator(runner, mode, settings.SubjectBudget);
         const result = samples > 1
             ? await evaluator.EvaluateSamples(context.Version, context.Content, samples, criteria, context.Subject)
@@ -379,7 +379,7 @@ export async function RenderCriteriaText(
 }
 
 /** Samples as a whole number of runs, at least one and at most {@link MAX_RUBRIC_SAMPLES}. */
-function SampleCount(samples: number | undefined): number {
+function sampleCount(samples: number | undefined): number {
     if (samples === undefined || samples === null || !Number.isFinite(samples)) return 1;
     return Math.min(MAX_RUBRIC_SAMPLES, Math.max(1, Math.floor(samples)));
 }

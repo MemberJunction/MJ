@@ -38,10 +38,10 @@ export function SumSectionIndicators(
   let CommentCount = 0;
   for (const set of sets) {
     if (!set) continue;
-    DirtyCount += CountOrZero(set.DirtyCount);
-    ErrorCount += CountOrZero(set.ErrorCount);
-    WarningCount += CountOrZero(set.WarningCount);
-    CommentCount += CountOrZero(set.CommentCount);
+    DirtyCount += countOrZero(set.DirtyCount);
+    ErrorCount += countOrZero(set.ErrorCount);
+    WarningCount += countOrZero(set.WarningCount);
+    CommentCount += countOrZero(set.CommentCount);
   }
   if (CommentCount > 0) {
     return { DirtyCount, ErrorCount, WarningCount, CommentCount };
@@ -53,14 +53,14 @@ export function SumSectionIndicators(
 export function SectionIndicatorsAreEmpty(set: Partial<FormSectionIndicators> | null | undefined): boolean {
   if (!set) return true;
   return (
-    CountOrZero(set.DirtyCount) === 0 &&
-    CountOrZero(set.ErrorCount) === 0 &&
-    CountOrZero(set.WarningCount) === 0 &&
-    CountOrZero(set.CommentCount) === 0
+    countOrZero(set.DirtyCount) === 0 &&
+    countOrZero(set.ErrorCount) === 0 &&
+    countOrZero(set.WarningCount) === 0 &&
+    countOrZero(set.CommentCount) === 0
   );
 }
 
-function CountOrZero(value: number | undefined): number {
+function countOrZero(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
@@ -91,7 +91,7 @@ export interface ParsedValidationSource {
 }
 
 /** `Foo[3]` → `{ name: 'Foo', index: 3 }`; `Foo` → `{ name: 'Foo' }`. */
-function SplitSubscript(segment: string): { name: string; index?: number } {
+function splitSubscript(segment: string): { name: string; index?: number } {
   const match = segment.match(/^(.*?)\[(\d+)\]$/);
   if (!match) return { name: segment };
   return { name: match[1], index: Number(match[2]) };
@@ -109,8 +109,8 @@ export function ParseValidationSource(source: string | null | undefined): Parsed
   if (!raw) return { Source: '', Field: '' };
 
   const segments = raw.split('.');
-  const first = SplitSubscript(segments[0]);
-  const last = SplitSubscript(segments[segments.length - 1]);
+  const first = splitSubscript(segments[0]);
+  const last = splitSubscript(segments[segments.length - 1]);
 
   if (segments.length === 1 && first.index === undefined) {
     return { Source: raw, Field: first.name };
@@ -135,7 +135,7 @@ export interface SectionValidationScope {
   CollectionNames?: readonly string[];
 }
 
-function Normalize(value: string | null | undefined): string {
+function normalize(value: string | null | undefined): string {
   return (value ?? '').trim().toLowerCase();
 }
 
@@ -160,13 +160,13 @@ export function SectionOwnsValidationSource(
   if (!parsed.Source) return false;
 
   if (parsed.Collection === undefined) {
-    const field = Normalize(parsed.Field);
-    return (scope.FieldNames ?? []).some((name) => Normalize(name) === field);
+    const field = normalize(parsed.Field);
+    return (scope.FieldNames ?? []).some((name) => normalize(name) === field);
   }
 
-  const collection = Normalize(parsed.Collection);
-  if ((scope.CollectionNames ?? []).some((name) => Normalize(name) === collection)) return true;
-  return Normalize(sectionKey) === collection;
+  const collection = normalize(parsed.Collection);
+  if ((scope.CollectionNames ?? []).some((name) => normalize(name) === collection)) return true;
+  return normalize(sectionKey) === collection;
 }
 
 /**

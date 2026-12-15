@@ -43,7 +43,7 @@ interface AITestHarnessPrefs {
     StartingPayloadOpen: boolean;
 }
 
-function ReadHarnessPrefs(raw: string | undefined): AITestHarnessPrefs {
+function readHarnessPrefs(raw: string | undefined): AITestHarnessPrefs {
     const defaults: AITestHarnessPrefs = { StartingPayloadOpen: false };
     if (!raw) return defaults;
     try {
@@ -221,7 +221,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         try {
             const saved = ReadPaneSizePair(UserInfoEngine.Instance.GetSetting(AITestHarnessComponent.SPLIT_KEY));
             if (saved) this.HarnessSplitSizes = saved;
-            this.StartingPayloadOpen = ReadHarnessPrefs(
+            this.StartingPayloadOpen = readHarnessPrefs(
                 UserInfoEngine.Instance.GetSetting(AITestHarnessComponent.PREFS_KEY),
             ).StartingPayloadOpen;
         } catch {

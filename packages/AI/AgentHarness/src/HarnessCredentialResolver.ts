@@ -198,7 +198,7 @@ export async function ExtractHarnessCredentialSecret(
         typeof parsed.privateKey === 'string' &&
         parsed.privateKey.trim().length > 0
     ) {
-        return MintSandboxGitHubAppToken(
+        return mintSandboxGitHubAppToken(
             {
                 appId: parsed.appId.trim(),
                 installationId: parsed.installationId.trim(),
@@ -791,7 +791,7 @@ function stripBearerPrefix(value: string): string {
 // Internal GitHub App JWT & Installation Token Helper
 // ============================================================================
 
-async function MintSandboxGitHubAppToken(
+async function mintSandboxGitHubAppToken(
     config: {
         appId: string;
         installationId: string;
@@ -826,7 +826,7 @@ async function MintSandboxGitHubAppToken(
 
     // Scope installation token to specific repository names when allowedRepositories contains exact repos
     const body: Record<string, unknown> = {};
-    const repoNames = ExtractExactRepoNames(config.allowedRepositories);
+    const repoNames = extractExactRepoNames(config.allowedRepositories);
     if (repoNames) {
         body.repositories = repoNames;
     }
@@ -857,7 +857,7 @@ async function MintSandboxGitHubAppToken(
     return data.token;
 }
 
-function ExtractExactRepoNames(rawAllowlist: unknown): string[] | undefined {
+function extractExactRepoNames(rawAllowlist: unknown): string[] | undefined {
     let patterns: string[] = [];
     if (Array.isArray(rawAllowlist)) {
         patterns = rawAllowlist.map((v) => String(v).trim()).filter(Boolean);

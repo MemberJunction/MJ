@@ -60,7 +60,7 @@ export async function OfferTemplateUser(manifest: MJAppManifest, context: Templa
     if (!spec) return;
     const callbacks = context.Callbacks;
     try {
-        const template = await FindUser(context, spec.email);
+        const template = await findUser(context, spec.email);
         if (!template || !template.IsTemplate) {
             callbacks?.OnWarn?.(
                 PHASE,
@@ -69,15 +69,15 @@ export async function OfferTemplateUser(manifest: MJAppManifest, context: Templa
             return;
         }
         const preset = spec.preset ?? 'template';
-        await CopyForInstaller(manifest, context, template.ID, spec.email, preset, spec.description);
-        await OfferForNewUsers(manifest, context, spec.email, preset, spec.newUsers ?? 'offer');
+        await copyForInstaller(manifest, context, template.ID, spec.email, preset, spec.description);
+        await offerForNewUsers(manifest, context, spec.email, preset, spec.newUsers ?? 'offer');
     } catch (err) {
         callbacks?.OnWarn?.(PHASE, `Could not set up ${manifest.displayName}'s template user: ${err instanceof Error ? err.message : String(err)}`);
     }
 }
 
 /** Creates the installer's user as a copy of the template, if we learn who they are. */
-async function CopyForInstaller(
+async function copyForInstaller(
     manifest: MJAppManifest,
     context: TemplateUserContext,
     templateId: string,
@@ -86,13 +86,13 @@ async function CopyForInstaller(
     description: string | undefined
 ): Promise<void> {
     const callbacks = context.Callbacks;
-    const identity = await ResolveInstallerIdentity(manifest, context, description);
+    const identity = await resolveInstallerIdentity(manifest, context, description);
     const later = `mj user clone --from ${templateEmail} --email <you> --first <First> --last <Last>`;
     if (!identity) {
         callbacks?.OnLog?.(`To give someone ${manifest.displayName}'s template setup later: ${later}`);
         return;
     }
-    if (await FindUser(context, identity.Email)) {
+    if (await findUser(context, identity.Email)) {
         callbacks?.OnWarn?.(
             PHASE,
             `${identity.Email} already has a user, and a copy is always a new user. Sign in with another email, or remove that user and run: ${later}`
@@ -132,7 +132,7 @@ async function CopyForInstaller(
 }
 
 /** Who to create: from the environment, else by asking (interactive installs only). */
-async function ResolveInstallerIdentity(
+async function resolveInstallerIdentity(
     manifest: MJAppManifest,
     context: TemplateUserContext,
     description: string | undefined
@@ -163,7 +163,7 @@ async function ResolveInstallerIdentity(
 }
 
 /** Makes the template the one MJAPI copies at first sign-in, as `newUsers` (and the environment) say. */
-async function OfferForNewUsers(
+async function offerForNewUsers(
     manifest: MJAppManifest,
     context: TemplateUserContext,
     templateEmail: string,
@@ -171,7 +171,7 @@ async function OfferForNewUsers(
     newUsers: 'offer' | 'always' | 'never'
 ): Promise<void> {
     const callbacks = context.Callbacks;
-    const fromEnv = ParseYesNo(process.env[TEMPLATE_USER_ENV.ForNewUsers]);
+    const fromEnv = parseYesNo(process.env[TEMPLATE_USER_ENV.ForNewUsers]);
     let apply: boolean;
     if (fromEnv !== undefined) apply = fromEnv;
     else if (newUsers === 'always') apply = true;
@@ -196,7 +196,7 @@ async function OfferForNewUsers(
 }
 
 /** The user with this email, if any. */
-async function FindUser(context: TemplateUserContext, email: string): Promise<UserRow | undefined> {
+async function findUser(context: TemplateUserContext, email: string): Promise<UserRow | undefined> {
     const result = await RunView.FromMetadataProvider(context.DatabaseProvider).RunView<UserRow>(
         {
             EntityName: 'MJ: Users',
@@ -220,7 +220,7 @@ export function NamesFromEmail(email: string): { FirstName: string; LastName: st
 }
 
 /** "1"/"true"/"yes" → true, "0"/"false"/"no" → false, anything else → undefined. */
-function ParseYesNo(value: string | undefined): boolean | undefined {
+function parseYesNo(value: string | undefined): boolean | undefined {
     const v = value?.trim().toLowerCase();
     if (v === '1' || v === 'true' || v === 'yes') return true;
     if (v === '0' || v === 'false' || v === 'no') return false;

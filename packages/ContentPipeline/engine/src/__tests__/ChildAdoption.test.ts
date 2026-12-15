@@ -151,7 +151,7 @@ describe('an adoption never closes a loop', () => {
 
     it('stops looking past AdoptionAncestryDepth, which a subclass may change, and then does not adopt', async () => {
         class ShallowCommitter extends WorkingRecordCommitter {
-            protected override readonly AdoptionAncestryDepth = 2;
+            protected override readonly adoptionAncestryDepth = 2;
         }
         const parents = { C: 'B', B: 'TOP', TOP: null };
         const provider = (committerOver(null, 'ROW-1', parents) as unknown as { provider: unknown }).provider;

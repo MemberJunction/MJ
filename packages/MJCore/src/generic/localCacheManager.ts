@@ -14,7 +14,7 @@ import { BufferedEntityChange, EntityEventBatch, EntityEventBatchSet } from "./e
 import type { EntityInfo } from "./entityInfo";
 
 /** Verbose-only status logging — hidden unless verbose logging is enabled */
-function LogStatusVerbose(message: string): void {
+function logStatusVerbose(message: string): void {
     LogStatusEx({ message, verboseOnly: true });
 }
 
@@ -843,7 +843,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await storageProvider.SetItem(probeKey, sentinel, CacheCategory.Default);
             const readBack = await storageProvider.GetItem<typeof sentinel>(probeKey, CacheCategory.Default);
             const shares = readBack === sentinel;
-            LogStatusVerbose(
+            logStatusVerbose(
                 `[CACHE-INIT] Storage provider "${storageProvider.constructor?.name ?? 'unknown'}" did not declare ` +
                 `SharesReferences; probed it as ${shares} (freeze-on-write ${shares ? 'ENABLED' : 'disabled'}).`
             );
@@ -1030,7 +1030,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // Persist the registry to the new provider
         await this.persistRegistry();
 
-        LogStatusVerbose(`LocalCacheManager.SetStorageProvider: Migrated ${migratedCount}/${entries.length} entries to new storage provider`);
+        logStatusVerbose(`LocalCacheManager.SetStorageProvider: Migrated ${migratedCount}/${entries.length} entries to new storage provider`);
     }
 
     // ========================================================================
@@ -1620,7 +1620,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const entityPrefix = entityName + '|';
         const remoteFingerprints = allKeys.filter(k => k.startsWith(entityPrefix));
         if (remoteFingerprints.length > 0) {
-            LogStatusVerbose(`LocalCacheManager: found ${remoteFingerprints.length} remote cached fingerprint(s) for "${entityName}" via storage provider`);
+            logStatusVerbose(`LocalCacheManager: found ${remoteFingerprints.length} remote cached fingerprint(s) for "${entityName}" via storage provider`);
             const result = new Set(remoteFingerprints);
             // Populate local index so subsequent lookups are O(1) instead of hitting Redis again
             for (const fp of result) {
@@ -1642,7 +1642,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * data stays consistent, not just engine-managed data.
      */
     private subscribeToBaseEntityEvents(): void {
-        LogStatusVerbose('LocalCacheManager: Subscribed to BaseEntity events for universal cache invalidation');
+        logStatusVerbose('LocalCacheManager: Subscribed to BaseEntity events for universal cache invalidation');
         MJGlobal.Instance.GetEventListener(false).subscribe((mjEvent) => {
             if (mjEvent.event !== MJEventType.ComponentEvent) return;
             if (mjEvent.eventCode !== BaseEntity.BaseEventCode) return;
@@ -1727,7 +1727,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         key.LoadFromEntityInfoAndRecord(baseEntity.EntityInfo, record);
         if (key.KeyValuePairs.length === 0 || key.KeyValuePairs.some(kv => kv.Value == null)) return;
 
-        LogStatusVerbose(`LocalCacheManager: BaseEntity ${entityEvent.type} event for "${entityName}" PK=${key.ToConcatenatedString()}, updating ${fingerprints.size} cached fingerprint(s)`);
+        logStatusVerbose(`LocalCacheManager: BaseEntity ${entityEvent.type} event for "${entityName}" PK=${key.ToConcatenatedString()}, updating ${fingerprints.size} cached fingerprint(s)`);
 
         const fingerprintSnapshot = [...fingerprints];
         const nowISO = new Date().toISOString();
@@ -2228,7 +2228,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         // entityInfo was looked up above for the AllowCaching check
         if (!entityInfo) {
-            LogStatusVerbose(`LocalCacheManager: remote-invalidate — entity "${entityName}" not found in metadata, invalidating caches`);
+            logStatusVerbose(`LocalCacheManager: remote-invalidate — entity "${entityName}" not found in metadata, invalidating caches`);
             for (const fp of [...fingerprints]) {
                 await this.InvalidateRunViewResult(fp);
             }
@@ -2237,7 +2237,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         const primaryKeys = entityInfo.PrimaryKeys;
         if (!primaryKeys || primaryKeys.length === 0) {
-            LogStatusVerbose(`LocalCacheManager: remote-invalidate — no PKs for "${entityName}", invalidating ${fingerprints.size} cached fingerprint(s)`);
+            logStatusVerbose(`LocalCacheManager: remote-invalidate — no PKs for "${entityName}", invalidating ${fingerprints.size} cached fingerprint(s)`);
             for (const fp of [...fingerprints]) {
                 await this.InvalidateRunViewResult(fp);
             }
@@ -2251,14 +2251,14 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (action === 'delete') {
             const key = this.parseCompositeKeyFromJSON(payload?.primaryKeyValues);
             if (!key) {
-                LogStatusVerbose(`LocalCacheManager: remote-invalidate (delete) — no PK values for "${entityName}", invalidating caches`);
+                logStatusVerbose(`LocalCacheManager: remote-invalidate (delete) — no PK values for "${entityName}", invalidating caches`);
                 for (const fp of fingerprintSnapshot) {
                     await this.InvalidateRunViewResult(fp);
                 }
                 return;
             }
 
-            LogStatusVerbose(`LocalCacheManager: remote-invalidate (delete) for "${entityName}" PK=${key.ToConcatenatedString()}, removing from ${fingerprints.size} cached fingerprint(s)`);
+            logStatusVerbose(`LocalCacheManager: remote-invalidate (delete) for "${entityName}" PK=${key.ToConcatenatedString()}, removing from ${fingerprints.size} cached fingerprint(s)`);
             for (const fingerprint of fingerprintSnapshot) {
                 try {
                     // Subset slot (MaxRows/StartRow): removing a row would shrink it below the
@@ -2293,7 +2293,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 const key = this.buildCompositeKeyFromRow(recordData, primaryKeys.map(pk => pk.Name));
                 if (key.KeyValuePairs.some(kv => kv.Value == null)) return;
 
-                LogStatusVerbose(`LocalCacheManager: remote-invalidate (save) for "${entityName}" PK=${key.ToConcatenatedString()}, updating ${fingerprints.size} cached fingerprint(s)`);
+                logStatusVerbose(`LocalCacheManager: remote-invalidate (save) for "${entityName}" PK=${key.ToConcatenatedString()}, updating ${fingerprints.size} cached fingerprint(s)`);
 
                 const rowComplete = LocalCacheManager.RowHasEveryField(entityInfo, recordData)
                     && !LocalCacheManager.RowContainsPlaintextEncryptedField(entityInfo, recordData); // per row, not per slot
@@ -2325,7 +2325,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
 
         // Fallback: no record data or unrecognized action — invalidate
-        LogStatusVerbose(`LocalCacheManager: remote-invalidate (${action || 'unknown'}) for "${entityName}", invalidating ${fingerprints.size} cached fingerprint(s)`);
+        logStatusVerbose(`LocalCacheManager: remote-invalidate (${action || 'unknown'}) for "${entityName}", invalidating ${fingerprints.size} cached fingerprint(s)`);
         for (const fp of fingerprintSnapshot) {
             await this.InvalidateRunViewResult(fp);
         }
@@ -2411,7 +2411,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // EITHER direction — upserting grows them past the caller's own row limit and removing
         // shrinks them below it. Drop the slot and let the next read repopulate it from the DB.
         if (this.isSubsetFingerprint(fingerprint)) {
-            LogStatusVerbose(`LocalCacheManager: Invalidating subset (MaxRows/StartRow) cache "${fingerprint.substring(0, 60)}"`);
+            logStatusVerbose(`LocalCacheManager: Invalidating subset (MaxRows/StartRow) cache "${fingerprint.substring(0, 60)}"`);
             await this.InvalidateRunViewResult(fingerprint);
         } else if (this.hasAggregates(fingerprint.split('|'))) {
             // Aggregates go stale on EITHER mutation, so this must precede the delete branch.
@@ -2419,10 +2419,10 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             // predicate), which is why delete otherwise maintains in place — but a cached
             // COUNT/SUM/MAX computed by the DB cannot be adjusted in JS, so the slot would serve
             // rows=6 alongside COUNT(*)=7. Drop it and let the next read recompute (H2, delete half).
-            LogStatusVerbose(`LocalCacheManager: Invalidating aggregate-bearing cache "${fingerprint.substring(0, 60)}"`);
+            logStatusVerbose(`LocalCacheManager: Invalidating aggregate-bearing cache "${fingerprint.substring(0, 60)}"`);
             await this.InvalidateRunViewResult(fingerprint);
         } else if (eventType === 'delete') {
-            LogStatusVerbose(`LocalCacheManager: Removing entity ${keyStr} from cache "${fingerprint.substring(0, 60)}"`);
+            logStatusVerbose(`LocalCacheManager: Removing entity ${keyStr} from cache "${fingerprint.substring(0, 60)}"`);
             const maintained = await this.RemoveSingleEntity(fingerprint, key, nowISO);
             await this.invalidateIfNotMaintained(fingerprint, maintained);
         } else if (!this.isFilteredFingerprint(fingerprint) || this.isStructuredFilterOnlyFingerprint(fingerprint)) {
@@ -2434,22 +2434,22 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 !LocalCacheManager.RowHasEveryField(baseEntity.EntityInfo, entityData) ||
                 LocalCacheManager.RowContainsPlaintextEncryptedField(baseEntity.EntityInfo, entityData)
             ) {
-                LogStatusVerbose(`LocalCacheManager: Invalidating "${fingerprint.substring(0, 60)}" — the saved row is missing columns or holds decrypted plaintext`);
+                logStatusVerbose(`LocalCacheManager: Invalidating "${fingerprint.substring(0, 60)}" — the saved row is missing columns or holds decrypted plaintext`);
                 await this.InvalidateRunViewResult(fingerprint);
                 return;
             }
             if (!this.isFilteredFingerprint(fingerprint) || this.matchesStructuredFilterOnlyFingerprint(fingerprint, entityData)) {
-                LogStatusVerbose(`LocalCacheManager: Upserting entity ${keyStr} in cache "${fingerprint.substring(0, 60)}"`);
+                logStatusVerbose(`LocalCacheManager: Upserting entity ${keyStr} in cache "${fingerprint.substring(0, 60)}"`);
                 const maintained = await this.UpsertSingleEntity(fingerprint, entityData, key, nowISO);
                 await this.invalidateIfNotMaintained(fingerprint, maintained);
             } else {
-                LogStatusVerbose(`LocalCacheManager: Removing non-matching entity ${keyStr} from structured-filtered cache "${fingerprint.substring(0, 60)}"`);
+                logStatusVerbose(`LocalCacheManager: Removing non-matching entity ${keyStr} from structured-filtered cache "${fingerprint.substring(0, 60)}"`);
                 const maintained = await this.RemoveSingleEntity(fingerprint, key, nowISO);
                 await this.invalidateIfNotMaintained(fingerprint, maintained);
             }
         } else {
             // Filtered cache: conservatively invalidate (can't verify filter match)
-            LogStatusVerbose(`LocalCacheManager: Invalidating filtered cache "${fingerprint.substring(0, 60)}"`);
+            logStatusVerbose(`LocalCacheManager: Invalidating filtered cache "${fingerprint.substring(0, 60)}"`);
             await this.InvalidateRunViewResult(fingerprint);
         }
     }
@@ -2645,7 +2645,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (maintained) {
             return;
         }
-        LogStatusVerbose(`LocalCacheManager: slot "${fingerprint.substring(0, 60)}" could not be maintained in place — invalidating so peers reload`);
+        logStatusVerbose(`LocalCacheManager: slot "${fingerprint.substring(0, 60)}" could not be maintained in place — invalidating so peers reload`);
         await this.InvalidateRunViewResult(fingerprint);
     }
 
@@ -2721,7 +2721,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      */
     public DispatchCacheChange(event: CacheChangedEvent): void {
         const sourceShort = event.SourceServerId ? event.SourceServerId.substring(0, 8) : 'unknown';
-        LogStatusVerbose(`LocalCacheManager: DispatchCacheChange received — action="${event.Action}", key="${event.CacheKey}", source="${sourceShort}"`);
+        logStatusVerbose(`LocalCacheManager: DispatchCacheChange received — action="${event.Action}", key="${event.CacheKey}", source="${sourceShort}"`);
 
         if (event.Action === 'category_cleared') {
             // Every registered callback watches a RunView slot (engine configs and RunView
@@ -3661,7 +3661,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
             // Maintain entity→fingerprint reverse index for universal cache invalidation
             this.addToEntityIndex(fingerprint);
-            LogStatusVerbose(`LocalCacheManager.SetRunViewResult: Cached ${results.length} rows for "${fingerprint.substring(0, 60)}" (${sizeBytes} bytes)`);
+            logStatusVerbose(`LocalCacheManager.SetRunViewResult: Cached ${results.length} rows for "${fingerprint.substring(0, 60)}" (${sizeBytes} bytes)`);
         } catch (e) {
             LogError(`LocalCacheManager.SetRunViewResult failed: ${e}`);
         }
@@ -3962,7 +3962,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             // plain query instead of correctness or availability. Note `f:*` is allowlisted in
             // hasNarrowingSegment itself, so ordinary full-width client slots still merge.
             if (this.isSubsetFingerprint(fingerprint) || this.hasAggregates(fpParts) || this.hasNarrowingSegment(fpParts)) {
-                LogStatusVerbose(`LocalCacheManager.ApplyDifferentialUpdate: refusing to merge into a subset/narrowing slot "${fingerprint.substring(0, 60)}" — invalidating instead`);
+                logStatusVerbose(`LocalCacheManager.ApplyDifferentialUpdate: refusing to merge into a subset/narrowing slot "${fingerprint.substring(0, 60)}" — invalidating instead`);
                 await this.InvalidateRunViewResult(fingerprint);
                 return null;
             }
@@ -4163,7 +4163,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             try {
                 const cached = await this.readRunViewSlot(fingerprint, 'maintain');
                 if (!cached) {
-                    LogStatusVerbose(`LocalCacheManager.ApplyRowChanges: No cached data found for fingerprint "${fingerprint.substring(0, 60)}" — skipping (cache will be populated on next RunView)`);
+                    logStatusVerbose(`LocalCacheManager.ApplyRowChanges: No cached data found for fingerprint "${fingerprint.substring(0, 60)}" — skipping (cache will be populated on next RunView)`);
                     return false;
                 }
                 const pkFieldNames = changes[0].Key.KeyValuePairs.map(kv => kv.FieldName);

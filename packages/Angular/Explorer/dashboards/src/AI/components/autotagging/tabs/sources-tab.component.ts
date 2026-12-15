@@ -45,7 +45,7 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
     private navigationService = inject(NavigationService, { optional: true });
 
     /** Protected override hook for server D43 sole-source pre-delete checks in unit tests (Findings 599 & 1156; non-public). */
-    protected CheckCanonSoleSourceHandler:
+    protected checkCanonSoleSourceHandler:
         | ((entityName: string, recordId: string) => Promise<CanonSoleSourceWarningClientResult>)
         | null = null;
 
@@ -507,7 +507,7 @@ export class ClassifySourcesTabComponent extends BaseAngularComponent {
         const evalRes = await EvaluateContentSourceCanonDeleteWarning({
             SourceID: card.ID,
             Provider: this.ProviderToUse,
-            CheckHandler: this.CheckCanonSoleSourceHandler,
+            CheckHandler: this.checkCanonSoleSourceHandler,
         });
         if (evalRes.ShouldShowWarningDialog) {
             this.PendingDeleteSourceCard = card;

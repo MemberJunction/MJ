@@ -461,13 +461,13 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const target = payload.TargetDefinition;
     const entity = (target?.Unit?.GrainEntity || target?.EntityName || '').trim();
     if (!entity) return null;
-    if (!this.entityRowCounts.has(entity)) this.entityRowCounts.set(entity, await this.CountEntityRows(entity, params));
+    if (!this.entityRowCounts.has(entity)) this.entityRowCounts.set(entity, await this.countEntityRows(entity, params));
     const rows = this.entityRowCounts.get(entity) ?? null;
     return rows !== null && rows < ProfileVerdict.MIN_RESOLVED_ROWS ? { Entity: entity, Rows: rows } : null;
   }
 
   /** How many rows `entityName` holds, read as the run's user; null when it cannot be counted (an unknown name, a failed read). */
-  protected async CountEntityRows(entityName: string, params: ExecuteAgentParams): Promise<number | null> {
+  protected async countEntityRows(entityName: string, params: ExecuteAgentParams): Promise<number | null> {
     const ctx = this.contextOf(params);
     if (!ctx || !ctx.Provider.EntityByName(entityName)) return null;
     const result = await RunView.FromMetadataProvider(ctx.Provider).RunView({ EntityName: entityName, ResultType: 'count_only' }, ctx.ContextUser);
@@ -508,7 +508,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * Preflight readiness check for storage and the Python ML sidecar (`PredictiveStudioReadiness.Check`), overridable
    * in unit tests whose fake provider serves no storage engine.
    */
-  protected async CheckReadiness(params: ExecuteAgentParams): Promise<ReadinessResult> {
+  protected async checkReadiness(params: ExecuteAgentParams): Promise<ReadinessResult> {
     const ctx = this.contextOf(params);
     if (!ctx) return { Ready: true };
     return PredictiveStudioReadiness.Check(ctx.Provider, ctx.ContextUser);
@@ -518,7 +518,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
   private async firstTurn<P>(params: ExecuteAgentParams, config: AgentConfiguration, stepCount: number): Promise<BaseAgentNextStep<P>> {
     const busy = await this.TakeSessionTurn(params);
     if (busy !== null) return this.sessionBusyReply<P>(params, busy);
-    const readiness = await this.CheckReadiness(params);
+    const readiness = await this.checkReadiness(params);
     if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), this.payloadOf(params, null));
     const approved = await this.approvedBuildBeforePrompt<P>(params);
     if (approved !== null) return approved;
@@ -857,7 +857,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * `present-plan` row (whose `ResultingPayloadHash` is the presented plan's hash) is appended.
    */
   private async presentPlanStep<P>(params: ExecuteAgentParams, payload: PredictiveStudioBuilderPayload, previous: BaseAgentNextStep<P>, message?: string): Promise<BaseAgentNextStep<P>> {
-    const readiness = await this.CheckReadiness(params);
+    const readiness = await this.checkReadiness(params);
     if (readiness.Ready === false) return this.replyStep<P>(params, PredictiveStudioReadiness.FormatMessage(readiness.Missing), payload);
     const planId = payload.PlanId || this.CurrentRunID || payload.PlanHash || '';
     const call: AgentDecisionToolCall = { action: PRESENT_PLAN_CALL, paramsHash: AgentControlPath.PlanHash(payload), result: { PlanId: planId } };
@@ -987,11 +987,11 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * answers its health probe. A managed sidecar this process never started did not stop — the failure (a refusal before
    * `Start()`, on a cold MJAPI) keeps its own reason (F-031). Overridable so a test substitutes the sidecar.
    */
-  protected async SidecarHasStopped(): Promise<boolean> {
+  protected async sidecarHasStopped(): Promise<boolean> {
     return PredictiveStudioModelDevAgent.SidecarStopped(MLSidecarProvider.Instance.GetSidecar());
   }
 
-  /** {@link SidecarHasStopped} over a sidecar's state; the probe runs only for a sidecar that could have stopped. */
+  /** {@link sidecarHasStopped} over a sidecar's state; the probe runs only for a sidecar that could have stopped. */
   public static async SidecarStopped(sidecar: SidecarStopState): Promise<boolean> {
     if (!sidecar.IsRemote && !sidecar.HasStarted) return false;
     return !(await sidecar.Reachable());
@@ -1003,7 +1003,7 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
    * here; a build's already has one. Null when the sidecar answers (the failure was the profile's or the build's own).
    */
   private async sidecarStoppedStep<P>(params: ExecuteAgentParams, result: BaseAgentNextStep<P>, stage: 'profile' | 'build', logReport: boolean): Promise<BaseAgentNextStep<P> | null> {
-    if (!(await this.SidecarHasStopped())) return null;
+    if (!(await this.sidecarHasStopped())) return null;
     const payload = this.payloadOf(params, result);
     const message = `The ML sidecar stopped during the ${stage}, so this turn failed. Start the sidecar and ask again.`;
     if (logReport) {

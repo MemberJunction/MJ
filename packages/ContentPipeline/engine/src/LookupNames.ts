@@ -87,18 +87,18 @@ export class LookupNames {
     private async find(entityName: LookupEntityName, rules: readonly ((row: LookupRow) => boolean)[]): Promise<LookupRow | null> {
         const engine = KnowledgeHubMetadataEngine.Instance;
         await engine.Config(false, this.contextUser, this.provider);
-        let row = FirstMatch(LOOKUP_SOURCES[entityName](engine), rules);
+        let row = firstMatch(LOOKUP_SOURCES[entityName](engine), rules);
         if (!row && !this.refreshed) {
             this.refreshed = true;
             await engine.Config(true, this.contextUser, this.provider);
-            row = FirstMatch(LOOKUP_SOURCES[entityName](engine), rules);
+            row = firstMatch(LOOKUP_SOURCES[entityName](engine), rules);
         }
         return row;
     }
 }
 
 /** The first row the first rule that matches anything finds: rules in order of precedence, each across every row. */
-function FirstMatch(rows: readonly LookupRow[], rules: readonly ((row: LookupRow) => boolean)[]): LookupRow | null {
+function firstMatch(rows: readonly LookupRow[], rules: readonly ((row: LookupRow) => boolean)[]): LookupRow | null {
     for (const rule of rules) {
         const row = rows.find(rule);
         if (row) {

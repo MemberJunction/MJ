@@ -429,7 +429,7 @@ function entityRow(ctx: IntegrationCheckContext, queryID: string, queryName: str
     };
 }
 
-const CREATED_FIELDS = (): FieldSpec[] => [
+const cREATED_FIELDS = (): FieldSpec[] => [
     { Name: 'ID', Type: types().Guid, Nullable: false, Source: ['MJ: Users', 'ID'], Description: 'The user\'s ID.' },
     { Name: 'UserName', Type: types().Text100, Nullable: false, Source: ['MJ: Users', 'Name'], Description: 'The user\'s display name.' },
     { Name: 'Email', Type: types().Text100, Nullable: false, Source: ['MJ: Users', 'Email'], Description: 'Where the user gets mail.' },
@@ -586,7 +586,7 @@ function recordIDs(rows: readonly BaseEntity[], collection: string): void {
 async function checkQal3Fields(ctx: IntegrationCheckContext): Promise<void> {
     const id = requireMainID();
     const rows = await readRows(ctx, id);
-    const expected = CREATED_FIELDS().map((spec, index) => fieldRow(ctx, id, MAIN_NAME, spec, index + 1));
+    const expected = cREATED_FIELDS().map((spec, index) => fieldRow(ctx, id, MAIN_NAME, spec, index + 1));
     assertRows(rows.Fields, expected, r => String(r.Name), 'QAL3 field');
     recordIDs(rows.Fields, 'Fields');
 }
@@ -641,11 +641,11 @@ async function annotateOverWire(ctx: IntegrationCheckContext, id: string): Promi
     Assert(await nameSearch!.Save(), `QAL6: annotating NameSearch over GraphQL failed: ${nameSearch!.LatestResult?.CompleteMessage}`);
 }
 
-const EDITED_FIELDS = (): FieldSpec[] => [
-    CREATED_FIELDS()[0], CREATED_FIELDS()[1],
+const eDITED_FIELDS = (): FieldSpec[] => [
+    cREATED_FIELDS()[0], cREATED_FIELDS()[1],
     { Name: 'IsActive', Type: types().Bit, Nullable: false, Source: ['MJ: Users', 'IsActive'], Description: 'Whether the user may sign in.' },
-    { ...CREATED_FIELDS()[3], Annotations: { ComputationDescription: 'COUNT(*) of the user\'s role rows.', IsSummary: true, SummaryDescription: 'Roles per user.' } },
-    CREATED_FIELDS()[4],
+    { ...cREATED_FIELDS()[3], Annotations: { ComputationDescription: 'COUNT(*) of the user\'s role rows.', IsSummary: true, SummaryDescription: 'Roles per user.' } },
+    cREATED_FIELDS()[4],
 ];
 
 const EDITED_PARAMETERS: ParameterSpec[] = [
@@ -677,7 +677,7 @@ async function checkQal6UpdateOverGraphQL(ctx: IntegrationCheckContext): Promise
     const result = await updateOverWire(ctx, { ID: id, SQL: sqlFor(editedSQL(targetPath())) });
     Assert(result.Success, `QAL6: UpdateQueryExtended failed: ${result.ErrorMessage ?? '(no message)'}`);
     const rows = await readRows(ctx, id);
-    assertRows(rows.Fields, EDITED_FIELDS().map((spec, index) => fieldRow(ctx, id, MAIN_NAME, spec, index + 1)), r => String(r.Name), 'QAL6 field');
+    assertRows(rows.Fields, eDITED_FIELDS().map((spec, index) => fieldRow(ctx, id, MAIN_NAME, spec, index + 1)), r => String(r.Name), 'QAL6 field');
     assertRows(rows.Parameters, EDITED_PARAMETERS.map(spec => parameterRow(id, MAIN_NAME, spec)), r => String(r.Name), 'QAL6 parameter');
     assertIDsKept(rows);
     assertMutationRowsMatch(result.Fields, rows.Fields, FIELD_COLUMNS, 'QAL6 Fields');
@@ -778,7 +778,7 @@ async function checkQal11RealRefresh(ctx: IntegrationCheckContext): Promise<void
     AssertEqual(output.dryRun, false, 'QAL11: the output says it was not a dry run');
     AssertEqual(describeReport(onlyReport(output, 'QAL11')), TAMPERED_REPORT, 'QAL11: the refresh reports what it corrected');
     const field = await userNameRow(ctx, id);
-    assertRow(field, fieldRow(ctx, id, MAIN_NAME, EDITED_FIELDS()[1], 2), 'QAL11 field UserName');
+    assertRow(field, fieldRow(ctx, id, MAIN_NAME, eDITED_FIELDS()[1], 2), 'QAL11 field UserName');
     const changedRows = SnapshotDifference(before, await snapshot(ctx, id)).split(' ; ').filter(n => n.length > 0);
     AssertEqual(changedRows.length, 1, `QAL11: only the tampered row is written (${changedRows.join(' ; ')})`);
     Assert(changedRows[0].includes(`MJ: Query Fields#${field.ID}`), `QAL11: the written row is UserName's, got: ${changedRows[0]}`);

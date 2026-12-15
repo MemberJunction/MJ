@@ -49,7 +49,7 @@ type FrameCapableProvider = IMetadataProvider & {
     };
 };
 
-function AsFrameSource(provider: IMetadataProvider): FrameCapableProvider | null {
+function asFrameSource(provider: IMetadataProvider): FrameCapableProvider | null {
     const candidate = provider as FrameCapableProvider;
     return typeof candidate.TaskGraphFrames === 'function' ? candidate : null;
 }
@@ -341,7 +341,7 @@ export class TaskGraphDebuggerComponent extends BaseAngularComponent implements 
 
     private attachFrames(parentTaskID: string): void {
         this.detachFrames();
-        const source = AsFrameSource(this.ProviderToUse);
+        const source = asFrameSource(this.ProviderToUse);
         if (!source) return;
         this.frameSub = source.TaskGraphFrames(parentTaskID).subscribe({
             next: (frame) => this.onFrame(frame),

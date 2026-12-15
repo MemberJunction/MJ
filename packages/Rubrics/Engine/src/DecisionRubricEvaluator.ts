@@ -80,7 +80,7 @@ export function ScoreQuestionForCriterion(criterion: RubricCriterionPromptData, 
     if (criterion.Scale?.Type === 'Numeric') {
         const values = NumericScoreValues(criterion.Scale);
         if (!values) return null;
-        return { Kind: 'Score', Instructions: withRubric(`${text}\n\n${NumericScaleLine(criterion.Scale)}`), Levels: values.map(NumericLabel) };
+        return { Kind: 'Score', Instructions: withRubric(`${text}\n\n${numericScaleLine(criterion.Scale)}`), Levels: values.map(NumericLabel) };
     }
     if (criterion.Scale?.Type !== 'Levels' || criterion.Levels.length < 2) return null;
     return { Kind: 'Score', Instructions: withRubric(text), Levels: criterion.Levels.map(level => level.Label) };
@@ -200,7 +200,7 @@ export async function RunRubricDecisionPass(input: RubricDecisionPassInput): Pro
             unanswered.push(leaf.key);
             continue;
         }
-        const chosen = CandidateFromAnswer(input.Version, leaf, criterion, question, answer);
+        const chosen = candidateFromAnswer(input.Version, leaf, criterion, question, answer);
         const calibrated = chosen.confidence === null
             ? null
             : AIEngineBase.Instance.CalibrateDecisionProbability({ Use: RUBRIC_DECISION_USE, Question: leaf.key }, chosen.confidence, answeredBy);
@@ -209,14 +209,14 @@ export async function RunRubricDecisionPass(input: RubricDecisionPassInput): Pro
             Key: leaf.key,
             RawConfidence: chosen.confidence,
             Calibrated: calibrated !== null,
-            Candidate: { ...chosen.candidate, confidence, rationale: Rationale(chosen.described, confidence, calibrated !== null) },
+            Candidate: { ...chosen.candidate, confidence, rationale: rationale(chosen.described, confidence, calibrated !== null) },
         });
     }
     return { Answered: answered, NotAsked: notAsked, Unanswered: unanswered, PromptRunID: output.PromptRunID ?? null, ...answeredBy };
 }
 
 /** The candidate one answer gives a leaf, before calibration, and how to describe what it chose. */
-function CandidateFromAnswer(
+function candidateFromAnswer(
     version: RubricVersionSnapshot, leaf: RubricNodeSnapshot, criterion: RubricCriterionPromptData, question: ScoreQuestion, answer: ScoreAnswer,
 ): { candidate: RubricCandidate; confidence: number | null; described: string } {
     if (criterion.Scale?.Type === 'Numeric') {
@@ -238,7 +238,7 @@ function CandidateFromAnswer(
     };
 }
 
-function Rationale(described: string, confidence: number | null, calibrated: boolean): string {
+function rationale(described: string, confidence: number | null, calibrated: boolean): string {
     if (confidence === null) return `Decision model ${described}.`;
     return `Decision model ${described} with ${calibrated ? 'calibrated ' : ''}probability ${confidence.toFixed(2)}.`;
 }
@@ -317,7 +317,7 @@ export function NumericLabel(value: number): string {
     return String(tidy(value));
 }
 
-function NumericScaleLine(scale: RubricScalePromptData): string {
+function numericScaleLine(scale: RubricScalePromptData): string {
     const step = scale.Step !== null && scale.Step > 0 ? ` in steps of ${NumericLabel(scale.Step)}` : '';
     return `Score it from ${NumericLabel(scale.Min ?? 0)} to ${NumericLabel(scale.Max ?? 0)}${step}; ${scale.HigherIsBetter ? 'higher' : 'lower'} is better. The levels are values on that scale.`;
 }

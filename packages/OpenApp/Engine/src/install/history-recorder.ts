@@ -54,7 +54,7 @@ export async function RecordAppInstallation(
     entity.NewRecord();
   }
 
-  SetAppFields(entity, manifest, contextUser, initialStatus, subpath, repositoryUrl);
+  setAppFields(entity, manifest, contextUser, initialStatus, subpath, repositoryUrl);
 
   if (transactionGroup) {
     entity.TransactionGroup = transactionGroup;
@@ -73,7 +73,7 @@ export async function RecordAppInstallation(
  * Sets all app fields on an entity object from a manifest.
  * Shared between new installs and reinstalls.
  */
-function SetAppFields(
+function setAppFields(
   entity: MJOpenAppEntity,
   manifest: MJAppManifest,
   contextUser: UserInfo,

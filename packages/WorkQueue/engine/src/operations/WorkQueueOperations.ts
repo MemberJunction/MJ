@@ -24,7 +24,7 @@ const OPERATIONS_LOG = new MJWorkLogger('[WorkQueue:Operations]');
  * user); `user` here only loads metadata when nothing has configured the engine yet, and is the ACTOR recorded on
  * replay/discard.
  */
-async function ServiceFor(provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueOperatorService> {
+async function serviceFor(provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueOperatorService> {
     await WorkQueueEngine.Instance.Config(false, user, provider);
     return new WorkQueueOperatorService(WorkQueueEngine.Instance, OPERATIONS_LOG);
 }
@@ -36,7 +36,7 @@ export class WorkQueueGetSubscriptionStatsServerOperation extends WorkQueueGetSu
     }
 
     protected override async InternalExecute(input: WorkQueueGetSubscriptionStatsInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueGetSubscriptionStatsOutput> {
-        return (await ServiceFor(provider, user)).GetSubscriptionStats(input);
+        return (await serviceFor(provider, user)).GetSubscriptionStats(input);
     }
 }
 
@@ -47,7 +47,7 @@ export class WorkQueueListDeadLettersServerOperation extends WorkQueueListDeadLe
     }
 
     protected override async InternalExecute(input: WorkQueueListDeadLettersInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueListDeadLettersOutput> {
-        return (await ServiceFor(provider, user)).ListDeadLetters(input);
+        return (await serviceFor(provider, user)).ListDeadLetters(input);
     }
 }
 
@@ -58,7 +58,7 @@ export class WorkQueueListPartitionsServerOperation extends WorkQueueListPartiti
     }
 
     protected override async InternalExecute(input: WorkQueueListPartitionsInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueListPartitionsOutput> {
-        return (await ServiceFor(provider, user)).ListPartitions(input);
+        return (await serviceFor(provider, user)).ListPartitions(input);
     }
 }
 
@@ -69,7 +69,7 @@ export class WorkQueueReplayDeadLetterServerOperation extends WorkQueueReplayDea
     }
 
     protected override async InternalExecute(input: WorkQueueReplayDeadLetterInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueReplayDeadLetterOutput> {
-        return (await ServiceFor(provider, user)).ReplayDeadLetter(input, user);
+        return (await serviceFor(provider, user)).ReplayDeadLetter(input, user);
     }
 }
 
@@ -80,7 +80,7 @@ export class WorkQueueDiscardDeliveryServerOperation extends WorkQueueDiscardDel
     }
 
     protected override async InternalExecute(input: WorkQueueDiscardDeliveryInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueDiscardDeliveryOutput> {
-        return (await ServiceFor(provider, user)).DiscardDelivery(input, user);
+        return (await serviceFor(provider, user)).DiscardDelivery(input, user);
     }
 }
 
@@ -91,7 +91,7 @@ export class WorkQueueGetBacklogServerOperation extends WorkQueueGetBacklogOpera
     }
 
     protected override async InternalExecute(input: WorkQueueGetBacklogInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueGetBacklogOutput> {
-        return (await ServiceFor(provider, user)).GetBacklog(input);
+        return (await serviceFor(provider, user)).GetBacklog(input);
     }
 }
 
@@ -102,7 +102,7 @@ export class WorkQueueValidateBindingsServerOperation extends WorkQueueValidateB
     }
 
     protected override async InternalExecute(input: WorkQueueValidateBindingsInput, provider: IMetadataProvider, user: UserInfo): Promise<WorkQueueValidateBindingsOutput> {
-        return (await ServiceFor(provider, user)).ValidateBindings(input);
+        return (await serviceFor(provider, user)).ValidateBindings(input);
     }
 }
 

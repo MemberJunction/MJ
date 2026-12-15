@@ -879,7 +879,7 @@ export async function CheckCo18SearchResultsProjected(ctx: IntegrationCheckConte
 }
 
 /** A same-length wrong guess for `value`: every digit changed, or the first letter when it has no digits. */
-function WrongGuessFor(value: string): string {
+function wrongGuessFor(value: string): string {
     const wrong = /\d/.test(value) ? value.replace(/\d/g, (d) => String((Number(d) + 1) % 10)) : `x${value.slice(1)}`;
     Assert(wrong !== value, 'CO20: the wrong guess must differ from the stored value');
     return wrong;
@@ -1034,7 +1034,7 @@ export async function CheckCo20AnchoredCommentsProtected(ctx: IntegrationCheckCo
         //    names the field: a comment that names (or, per Stage 2, discusses) a field the author cannot read
         //    is refused by design, for a right and a wrong guess alike, and that refusal is not an oracle.
         const right = await postReaderGuess(ctx, r.Fx, flsEntity, 'Right', `Could it be ${r.Markers.Email}?`, guesses);
-        const wrong = await postReaderGuess(ctx, r.Fx, flsEntity, 'Wrong', `Could it be ${WrongGuessFor(r.Markers.Email)}?`, guesses);
+        const wrong = await postReaderGuess(ctx, r.Fx, flsEntity, 'Wrong', `Could it be ${wrongGuessFor(r.Markers.Email)}?`, guesses);
         AssertEqual(
             JSON.stringify(right),
             JSON.stringify(wrong),

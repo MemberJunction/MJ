@@ -582,7 +582,7 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   private loadedLayoutPrefs: DataExplorerLayoutPrefsV1 | null = null;
 
   @ViewChild('recordDrawerHost', { read: ViewContainerRef })
-  protected set RecordDrawerHostRef(vcr: ViewContainerRef | undefined) {
+  protected set recordDrawerHostRef(vcr: ViewContainerRef | undefined) {
     if (this.recordDrawerHostVcr === vcr) {
       return;
     }

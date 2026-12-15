@@ -24,7 +24,7 @@ export interface SyncState {
 
 const STATE_DIR = path.join(os.homedir(), '.mj', 'sync-state');
 
-const EMPTY_STATE = (rootDir: string): SyncState => ({
+const eMPTY_STATE = (rootDir: string): SyncState => ({
   rootDir,
   pushTimestamps: {},
   pullTimestamps: {},
@@ -40,7 +40,7 @@ export class SyncStateManager {
     this.rootDir = rootDir;
     const hash = crypto.createHash('sha256').update(rootDir).digest('hex').slice(0, 12);
     this.statePath = path.join(STATE_DIR, `${hash}.json`);
-    this.state = EMPTY_STATE(rootDir);
+    this.state = eMPTY_STATE(rootDir);
   }
 
   /** Load state from ~/.mj/sync-state/. Gracefully handles missing or corrupt files. */
@@ -56,7 +56,7 @@ export class SyncStateManager {
         };
       }
     } catch {
-      this.state = EMPTY_STATE(this.rootDir);
+      this.state = eMPTY_STATE(this.rootDir);
     }
   }
 

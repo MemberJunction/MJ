@@ -79,19 +79,19 @@ export async function ResolveRealtimeCoAgentID(
 
     const targetAgent = targetAgentID ? (AIEngine.Instance.Agents ?? []).find((a) => UUIDsEqual(a.ID, targetAgentID)) : undefined;
 
-    const fromAgent = ResolveMetadataDefault(targetAgent?.DefaultCoAgentID, `agent '${targetAgent?.Name}' (DefaultCoAgentID)`);
+    const fromAgent = resolveMetadataDefault(targetAgent?.DefaultCoAgentID, `agent '${targetAgent?.Name}' (DefaultCoAgentID)`);
     if (fromAgent) {
         return fromAgent;
     }
 
     const agentType = targetAgent?.TypeID ? (AIEngine.Instance.AgentTypes ?? []).find((t) => UUIDsEqual(t.ID, targetAgent.TypeID)) : undefined;
-    const typeDefault = agentType ? await FindTypeDefaultCoAgentID(agentType.ID, contextUser, provider) : undefined;
-    const fromType = ResolveMetadataDefault(typeDefault, `agent type '${agentType?.Name}' (AIAgentCoAgent type-default row)`);
+    const typeDefault = agentType ? await findTypeDefaultCoAgentID(agentType.ID, contextUser, provider) : undefined;
+    const fromType = resolveMetadataDefault(typeDefault, `agent type '${agentType?.Name}' (AIAgentCoAgent type-default row)`);
     if (fromType) {
         return fromType;
     }
 
-    return ResolveGlobalCoAgentID();
+    return resolveGlobalCoAgentID();
 }
 
 /**
@@ -155,7 +155,7 @@ export function FindValidCoAgent(candidateID: string): { agent?: MJAIAgentEntity
  * Validates one metadata-level co-agent default (chain steps 2/3): the id when valid; logs and returns `null`
  * (caller falls through) when set but invalid; `null` silently when absent.
  */
-function ResolveMetadataDefault(candidateID: string | null | undefined, source: string): string | null {
+function resolveMetadataDefault(candidateID: string | null | undefined, source: string): string | null {
     if (!candidateID) {
         return null;
     }
@@ -175,7 +175,7 @@ function ResolveMetadataDefault(candidateID: string | null | undefined, source: 
  * Type `'CoAgent'` whose `TargetAgentTypeID` matches, `IsDefault` first, lowest `Sequence` breaking ties. Reads
  * the provider-scoped {@link AIEngineBase} cache. Tolerant: a failed read logs and returns `undefined`.
  */
-async function FindTypeDefaultCoAgentID(agentTypeID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | undefined> {
+async function findTypeDefaultCoAgentID(agentTypeID: string, contextUser: UserInfo, provider: IMetadataProvider): Promise<string | undefined> {
     try {
         const engine = AIEngineBase.GetProviderInstance<AIEngineBase>(provider, AIEngineBase) as AIEngineBase;
         await engine.Config(false, contextUser, provider);
@@ -193,12 +193,12 @@ async function FindTypeDefaultCoAgentID(agentTypeID: string, contextUser: UserIn
 }
 
 /** Chain step 4: the seeded Realtime Co-Agent by name, with the deprecated pre-rename fallback. */
-function ResolveGlobalCoAgentID(): string {
-    const coAgent = FindAgentByName(REALTIME_CO_AGENT_NAME);
+function resolveGlobalCoAgentID(): string {
+    const coAgent = findAgentByName(REALTIME_CO_AGENT_NAME);
     if (coAgent) {
         return coAgent.ID;
     }
-    const legacy = FindAgentByName(LEGACY_REALTIME_CO_AGENT_NAME);
+    const legacy = findAgentByName(LEGACY_REALTIME_CO_AGENT_NAME);
     if (legacy) {
         LogStatus(
             `Realtime co-agent resolution: resolved the global co-agent via its DEPRECATED legacy name ` +
@@ -210,7 +210,7 @@ function ResolveGlobalCoAgentID(): string {
 }
 
 /** Case/whitespace-insensitive agent lookup by Name in {@link AIEngine}'s cached agents. */
-function FindAgentByName(name: string): MJAIAgentEntityExtended | undefined {
+function findAgentByName(name: string): MJAIAgentEntityExtended | undefined {
     const wanted = name.toLowerCase();
     return (AIEngine.Instance.Agents ?? []).find((a) => a.Name?.trim().toLowerCase() === wanted);
 }

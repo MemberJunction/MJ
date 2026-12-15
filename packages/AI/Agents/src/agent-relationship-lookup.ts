@@ -14,7 +14,7 @@ import { IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
  * The parent's `BaseAgentID` inheritance chain as IDs, the parent itself first. An agent the engine
  * hasn't loaded has no chain, so it is just the parent.
  */
-function GetParentChainIDs(parentAgentId: string): string[] {
+function getParentChainIDs(parentAgentId: string): string[] {
     const engine = AIEngine.Instance;
     const chain =
         typeof engine.GetAgentInheritanceChain === 'function' ? engine.GetAgentInheritanceChain(parentAgentId) : [];
@@ -37,7 +37,7 @@ export function FindActiveAgentRelationship(
         return undefined;
     }
     const rowsByParent = IndexByUUID(candidates, (r) => r.AgentID);
-    for (const agentId of GetParentChainIDs(parentAgentId)) {
+    for (const agentId of getParentChainIDs(parentAgentId)) {
         const row = rowsByParent.Get(agentId);
         if (row) {
             return row;
@@ -58,7 +58,7 @@ export function FindChatHandlingRelationship(
     subAgent: MJAIAgentEntityExtended
 ): MJAIAgentRelationshipEntity | undefined {
     const parentID = subAgent.ParentID;
-    if (parentID != null && new UUIDSet(GetParentChainIDs(parentAgent.ID)).Has(parentID)) {
+    if (parentID != null && new UUIDSet(getParentChainIDs(parentAgent.ID)).Has(parentID)) {
         return undefined;
     }
     return FindActiveAgentRelationship(parentAgent.ID, subAgent.ID);

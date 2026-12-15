@@ -72,8 +72,7 @@ export type JSONObjectLike = Record<string, unknown>;
  * {@link firstMessage} are WIRE-level (filed onto the resolved driver's config bag by
  * {@link GetProviderVoiceSettings}).
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeVoicePersona {
+export interface RealtimeVoicePersona {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** Overall vocal tone (e.g. "warm and upbeat"). */
     tone?: string;
     /** Speaking style guidance (e.g. "concise sentences, no filler words"). */
@@ -120,8 +119,7 @@ export interface RealtimeVoicePersona {
 }
 
 /** Voice configuration: a persona plus per-provider native voice settings. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeVoiceConfig {
+export interface RealtimeVoiceConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** The provider-agnostic persona (tone / speaking style), prompt-level. */
     default?: RealtimeVoicePersona;
     /**
@@ -133,8 +131,7 @@ export interface RealtimeVoiceConfig {
 }
 
 /** Progress-narration tuning. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeNarrationConfig {
+export interface RealtimeNarrationConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** Minimum gap (ms) between spoken progress updates. Must be a positive finite number. */
     paceMs?: number;
 }
@@ -144,8 +141,7 @@ export interface RealtimeNarrationConfig {
  * Absent / `enabled !== true` ⇒ the agent asks for no avatar. The user's camera and screen share do not depend on it;
  * they start only when the user turns them on.
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeVideoConfig {
+export interface RealtimeVideoConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /**
      * Whether the agent asks for a live avatar. Default (absent / non-boolean): `false`. When `true`, and the call can
      * show an avatar (a browser call, or a meeting whose host publishes it into the room), a session with no explicit
@@ -200,8 +196,7 @@ export interface RealtimeVideoConfig {
  * - **Per target agent** (the voiced agent's `TypeConfiguration`): {@link RealtimeTurnTakingConfig.mode}.
  * - **Room-wide** (the Realtime agent TYPE's `DefaultConfiguration`): {@link RealtimeTurnTakingConfig.moderator}.
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeTurnTakingConfig {
+export interface RealtimeTurnTakingConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /**
      * This agent's participation style in a MULTI-agent room:
      * - `'proactive'` (default): may jump in unaddressed when the moderator judges it relevant.
@@ -221,8 +216,7 @@ export interface RealtimeTurnTakingConfig {
 }
 
 /** The room-wide turn-moderator settings (see {@link RealtimeTurnTakingConfig.moderator}). Absent fields fall back to {@link REALTIME_MODERATOR_DEFAULTS}. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeModeratorConfig {
+export interface RealtimeModeratorConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** The moderator AI Prompt — an `MJ: AI Prompts` **ID** (authored as `@lookup:` in metadata, stored as the resolved ID). */
     promptId?: string;
     /** How many recent diarized turns the moderator sees. Default 30; clamped to ≤ 50. */
@@ -284,8 +278,7 @@ export type RealtimeDisclosurePolicy = 'silent' | 'mention' | 'hand-voice';
  * **union-accumulated** across cascade layers (type, co-agent, target, app) plus dynamic
  * (channel-registered) additions — NOT array-replaced — by {@link accumulateAllowedAgents}.
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeAllowedAgent {
+export interface RealtimeAllowedAgent {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** The target agent's `MJ: AI Agents` ID (loop or flow — transparent to the co-agent). */
     agentId: string;
     /** Friendly label used in the manifest / disclosure narration ("Skip", "Query Builder"). */
@@ -305,8 +298,7 @@ export interface RealtimeAllowedAgent {
  * - Allowed actions must be explicitly enumerated in `actionNames`, or specified as `['*']` to allow all.
  * - `'*'` is never defaulted; it must be explicitly authored.
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeDirectActionsConfig {
+export interface RealtimeDirectActionsConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /**
      * Whether direct action invocation is enabled for this agent.
      * Default: false.
@@ -326,8 +318,7 @@ export interface RealtimeDirectActionsConfig {
 }
 
 /** The `realtime` section of a co-agent's effective configuration. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeConfigSection {
+export interface RealtimeConfigSection {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** Preferred realtime model — an `MJ: AI Models` Name OR ID. Degrades gracefully when unsatisfiable. */
     modelPreference?: string;
     /** Voice persona + per-provider voice settings. */
@@ -395,8 +386,7 @@ export interface RealtimeConfigSection {
  * feature keys ({@link GetSessionTuningSettings} projects these onto the flat bag keys the
  * drivers consume). Every field is optional; absent fields contribute NOTHING to the bag.
  */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeSessionTuningConfig {
+export interface RealtimeSessionTuningConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /**
      * MJ-normalized effort level (the `ChatParams.effortLevel` vocabulary: numeric 1–100 or a
      * named level). Providers with reasoning realtime models (OpenAI gpt-realtime-2.x) map it to
@@ -531,8 +521,7 @@ export function GetModelCatalogSessionSettings(config: AIModelConfiguration | nu
 }
 
 /** The fully-normalized effective configuration for a Realtime co-agent. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface RealtimeCoAgentConfig {
+export interface RealtimeCoAgentConfig {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** The realtime section; absent when no layer supplied one. */
     realtime?: RealtimeConfigSection;
 }
@@ -714,8 +703,7 @@ export type IgnoredRealtimeConfigReason =
     | 'wrong-type';
 
 /** One thing in an override payload that the effective-config layer will discard. */
-// case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
-export interface IgnoredRealtimeConfigKey {
+export interface IgnoredRealtimeConfigKey {  // case-violation-ok-legacy-back-compat: Legacy exported type contract (>14d) — renaming breaks consumers
     /** Dotted path as the caller wrote it, e.g. `caliber` or `realtime.modelPreference`. */
     readonly path: string;
     /** Why it will not survive. */

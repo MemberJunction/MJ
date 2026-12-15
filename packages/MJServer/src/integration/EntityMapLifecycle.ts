@@ -48,7 +48,7 @@ export async function DisableUnselectedEntityMaps(
             LogError(`[EntityMapLifecycle] Failed to disable entity map for '${em.ExternalObjectName}': ${em.LatestResult?.CompleteMessage ?? 'unknown error'}`);
             continue;
         }
-        await SetFieldMapsStatus(em.ID, 'Inactive', contextUser, md);
+        await setFieldMapsStatus(em.ID, 'Inactive', contextUser, md);
         disabled.push(em.ExternalObjectName ?? em.ID);
     }
     return disabled;
@@ -74,7 +74,7 @@ export async function SetEntityMapEnabled(
         LogError(`[EntityMapLifecycle] Failed to set entity map ${entityMapID} enabled=${enabled}: ${em.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         return false;
     }
-    await SetFieldMapsStatus(entityMapID, enabled ? 'Active' : 'Inactive', contextUser, md);
+    await setFieldMapsStatus(entityMapID, enabled ? 'Active' : 'Inactive', contextUser, md);
     return true;
 }
 
@@ -89,11 +89,11 @@ export async function ReenableFieldMapsForEntityMap(
     contextUser: UserInfo,
     md: IMetadataProvider,
 ): Promise<number> {
-    return SetFieldMapsStatus(entityMapID, 'Active', contextUser, md);
+    return setFieldMapsStatus(entityMapID, 'Active', contextUser, md);
 }
 
 /** Sets every field map of an entity map to the given status (skips rows already there). */
-async function SetFieldMapsStatus(
+async function setFieldMapsStatus(
     entityMapID: string,
     status: 'Active' | 'Inactive',
     contextUser: UserInfo,

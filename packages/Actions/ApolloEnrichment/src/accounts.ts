@@ -68,10 +68,10 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
         let clients: ApolloAccountClients;
         try {
             const resolved = await this.CreateClients(parsed.data.companyID, params.ContextUser);
-            if (!resolved) return Failure('CONFIGURATION_ERROR', 'Apollo.io API key not found in configuration');
+            if (!resolved) return failure('CONFIGURATION_ERROR', 'Apollo.io API key not found in configuration');
             clients = resolved;
         } catch (error) {
-            return Failure('CONFIGURATION_ERROR', MessageOf(error));
+            return failure('CONFIGURATION_ERROR', messageOf(error));
         }
 
         const ctx: AccountRunContext = { Clients: clients, Md: params.Provider ?? Metadata.Provider, User: params.ContextUser, Params: parsed.data };
@@ -79,11 +79,11 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             return await this.processAllAccountRecords(ctx, 1);
         } catch (error) {
             if (error instanceof ApolloRateLimitError) {
-                return Failure('RATE_LIMIT_EXCEEDED', `Apollo.io rate limit (${error.Window}) reached; run again later.`);
+                return failure('RATE_LIMIT_EXCEEDED', `Apollo.io rate limit (${error.Window}) reached; run again later.`);
             }
-            if (error instanceof ApolloAuthError) return Failure('CONFIGURATION_ERROR', error.message);
+            if (error instanceof ApolloAuthError) return failure('CONFIGURATION_ERROR', error.message);
             LogError('Unexpected error in ApolloAccountsEnrichmentAction', undefined, error);
-            return Failure('FAILED', `Unexpected error: ${MessageOf(error)}`);
+            return failure('FAILED', `Unexpected error: ${messageOf(error)}`);
         }
     }
 
@@ -103,14 +103,14 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     private extractAndValidateParameters(params: RunActionParams): { success: true; data: AccountEnrichmentParams } | { success: false; error: ActionResultSimple } {
         const accountEntityFieldsParam = this.getRequiredParam(params, 'AccountEntityFieldMappings');
         if (!accountEntityFieldsParam) {
-            return { success: false, error: Failure('VALIDATION_ERROR', 'Missing required parameter: AccountEntityFieldMappings') };
+            return { success: false, error: failure('VALIDATION_ERROR', 'Missing required parameter: AccountEntityFieldMappings') };
         }
         let accountEntityFields: AccountEntityFields;
         try {
             accountEntityFields = this.parseJSONParam<AccountEntityFields>(accountEntityFieldsParam.Value);
             if (!accountEntityFields) throw new Error('Parsed AccountEntityFieldMappings is empty');
         } catch {
-            return { success: false, error: Failure('VALIDATION_ERROR', 'Invalid AccountEntityFieldMappings parameter: must be valid JSON or object') };
+            return { success: false, error: failure('VALIDATION_ERROR', 'Invalid AccountEntityFieldMappings parameter: must be valid JSON or object') };
         }
         const companyRaw = params.Params.find((p) => p.Name.trim().toLowerCase() === 'companyid')?.Value;
         return {
@@ -157,7 +157,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     private async processAllAccountRecords(ctx: AccountRunContext, executionCount: number): Promise<ActionResultSimple> {
         const rv = RunView.FromMetadataProvider(ctx.Md);
         const result = await rv.RunView<Record<string, unknown>>({ EntityName: ctx.Params.accountEntityFields.EntityName, ExtraFilter: ctx.Params.accountEntityFields.Filter }, ctx.User);
-        if (!result.Success) return Failure('FAILED', result.ErrorMessage);
+        if (!result.Success) return failure('FAILED', result.ErrorMessage);
         if (result.Results.length === 0) {
             LogStatus('+++ Completed domain enrichment, no records left to process.');
             return { Success: true, Message: 'ApolloAccountsEnrichment executed successfully.', ResultCode: 'SUCCESS' };
@@ -171,7 +171,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             const ok = await this.ProcessSingleDomain(ctx, record);
             if (!ok) failures++;
         }
-        if (failures > 0) return Failure('FAILED', `ApolloAccountsEnrichment finished with ${failures} of ${result.Results.length} accounts failing; see the log.`);
+        if (failures > 0) return failure('FAILED', `ApolloAccountsEnrichment finished with ${failures} of ${result.Results.length} accounts failing; see the log.`);
         LogStatus(`--- Checking for remaining records... (execution ${executionCount + 1}/${MAX_EXECUTIONS})`);
         return this.processAllAccountRecords(ctx, executionCount + 1);
     }
@@ -188,7 +188,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             ContactEntity: p.contactEntityFields ?? null,
             ContactEducationHistoryEntity: p.contactEducationHistoryEntityFields ?? null,
         };
-        const domain = StringOf(record[p.accountEntityFields.DomainField]);
+        const domain = stringOf(record[p.accountEntityFields.DomainField]);
         if (!domain) {
             LogStatus('  > Account has no domain; stamping it without a lookup');
             return this.updateAccountEnrichedTimestamp(params, record, ctx.Md, ctx.User);
@@ -216,7 +216,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     private async updateAccountWithOrganizationData(organization: OrganizationEnrichmentOrganization, params: ProcessSingleDomainParams, record: Record<string, unknown>, md: IMetadataProvider, currentUser: UserInfo): Promise<boolean> {
         try {
             const a = params.AccountEntity;
-            const accountEntity = await md.GetEntityObject<BaseEntity>(a.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, a.EntityName), record), currentUser);
+            const accountEntity = await md.GetEntityObject<BaseEntity>(a.EntityName, CompositeKey.FromEntityRecord(entityOf(md, a.EntityName), record), currentUser);
             this.setFieldIfExists(accountEntity, a.AddressField, organization.street_address);
             this.setFieldIfExists(accountEntity, a.CityField, organization.city);
             this.setFieldIfExists(accountEntity, a.StateProvinceField, organization.state);
@@ -242,7 +242,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     private async updateAccountEnrichedTimestamp(params: ProcessSingleDomainParams, record: Record<string, unknown>, md: IMetadataProvider, currentUser: UserInfo): Promise<boolean> {
         try {
             const a = params.AccountEntity;
-            const accountEntity = await md.GetEntityObject<BaseEntity>(a.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, a.EntityName), record), currentUser);
+            const accountEntity = await md.GetEntityObject<BaseEntity>(a.EntityName, CompositeKey.FromEntityRecord(entityOf(md, a.EntityName), record), currentUser);
             accountEntity.Set(a.EnrichedAtField, new Date());
             const saveResult = await accountEntity.Save();
             if (!saveResult) LogError(`Error updating account record with enriched timestamp: ${accountEntity.LatestResult?.CompleteMessage ?? 'no details'}`);
@@ -280,7 +280,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             const matched = new Set<Record<string, unknown>>();
             let bSuccess = true;
             for (const technology of technologies) {
-                const row = existing.Results.find((r) => SameText(r[ATEntity.CategoryField], technology.category) && SameText(r[ATEntity.TechnologyField], technology.name));
+                const row = existing.Results.find((r) => sameText(r[ATEntity.CategoryField], technology.category) && sameText(r[ATEntity.TechnologyField], technology.name));
                 if (row) {
                     matched.add(row);
                     continue;
@@ -305,7 +305,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     private async endUnmatchedTechnologies(ATEntity: AccountTechnologyEntityFields, rows: Record<string, unknown>[], md: IMetadataProvider, currentUser: UserInfo): Promise<boolean> {
         let bSuccess = true;
         for (const record of rows) {
-            const entity = await md.GetEntityObject<BaseEntity>(ATEntity.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, ATEntity.EntityName), record), currentUser);
+            const entity = await md.GetEntityObject<BaseEntity>(ATEntity.EntityName, CompositeKey.FromEntityRecord(entityOf(md, ATEntity.EntityName), record), currentUser);
             entity.Set(ATEntity.EndedUseAtField, new Date());
             const saved = await entity.Save();
             if (!saved) LogError(`Error updating Account Technology record: ${entity.LatestResult?.CompleteMessage ?? 'no details'}`);
@@ -343,7 +343,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
     /** The `Technologies` entity's key for a name within a category, creating the row when absent. 0 on error. */
     private async getOrCreateTechnologyId(name: string, categoryId: number | string, md: IMetadataProvider, currentUser: UserInfo): Promise<number | string> {
         try {
-            const info = EntityOf(md, 'Technologies');
+            const info = entityOf(md, 'Technologies');
             const rv = RunView.FromMetadataProvider(md);
             const existing = await rv.RunView<Record<string, unknown>>({ EntityName: 'Technologies', ExtraFilter: `[Name] = '${EscapeSQLString(name)}' AND ${FieldPredicate(md, 'Technologies', 'CategoryID', categoryId)}` }, currentUser);
             if (!existing.Success) {
@@ -483,7 +483,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
             return null;
         }
         if (existing.Results.length > 0) {
-            return md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, CEntity.EntityName), existing.Results[0]), ctx.User);
+            return md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(entityOf(md, CEntity.EntityName), existing.Results[0]), ctx.User);
         }
         LogStatus(`   > Creating new contact record for ${match.FirstName} ${match.LastName}`);
         const contactEntity = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, ctx.User);
@@ -524,7 +524,7 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
         const md = ctx.Md;
         let row: BaseEntity;
         if (existingRow) {
-            row = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(EntityOf(md, CEntity.EntityName), existingRow), ctx.User);
+            row = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, CompositeKey.FromEntityRecord(entityOf(md, CEntity.EntityName), existingRow), ctx.User);
         } else {
             row = await md.GetEntityObject<BaseEntity>(CEntity.EntityName, ctx.User);
             row.NewRecord();
@@ -564,23 +564,23 @@ export class ApolloEnrichmentAccountsAction extends BaseAction {
 
 // ─── Module helpers ──────────────────────────────────────────────────────────
 
-function Failure(code: string, message: string): ActionResultSimple {
+function failure(code: string, message: string): ActionResultSimple {
     return { Success: false, Message: message, ResultCode: code };
 }
 
-function MessageOf(error: unknown): string {
+function messageOf(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
 
-function StringOf(value: unknown): string | null {
+function stringOf(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function SameText(a: unknown, b: string): boolean {
+function sameText(a: unknown, b: string): boolean {
     return typeof a === 'string' && a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
-function EntityOf(md: IMetadataProvider, entityName: string): EntityInfo {
+function entityOf(md: IMetadataProvider, entityName: string): EntityInfo {
     const info = md.EntityByName(entityName);
     if (!info) throw new Error(`Entity '${entityName}' was not found`);
     return info;

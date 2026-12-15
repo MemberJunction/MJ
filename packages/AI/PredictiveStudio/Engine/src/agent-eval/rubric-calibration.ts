@@ -94,7 +94,7 @@ const RUBRIC_ID = '2056F86A-FB34-4222-855C-275C7A36467A';
 const RUBRIC_VERSION_ID = '267FF292-E94E-4ABC-AC40-BB7088324AD3';
 
 /** Seeded multiplicative congruential PRNG for reproducible fixture generation. */
-function CreateSeededRandom(seed: number): () => number {
+function createSeededRandom(seed: number): () => number {
   let state = (seed >>> 0) || 1;
   return () => {
     state = (Math.imul(1664525, state) + 1013904223) >>> 0;
@@ -137,7 +137,7 @@ export class RubricCalibration {
    */
   public static BuildFixtures(seed: number, perCriterion: number = MIN_ITEMS_PER_CRITERION): CalibrationFixtureFile {
     const count = Math.max(MIN_ITEMS_PER_CRITERION, perCriterion);
-    const rng = CreateSeededRandom(seed);
+    const rng = createSeededRandom(seed);
     const items: CalibrationItem[] = [];
     const criteria: readonly AgentEvalRubricCriterionKey[] = ['censoring-named', 'asks-what-to-improve', 'failure-reported'];
 

@@ -51,7 +51,7 @@ export async function DiscoverWorkspacePackages(
     packageManager?: PackageManagerType,
 ): Promise<WorkspacePackageDiscovery> {
     const root = ResolveInstallRoot(repoRoot, packageManager);
-    const listing = await ListWorkspacePackageNames(root.Root, root.PackageManager);
+    const listing = await listWorkspacePackageNames(root.Root, root.PackageManager);
     if ('ErrorMessage' in listing) {
         return { Success: false, ErrorMessage: listing.ErrorMessage };
     }
@@ -89,18 +89,18 @@ export async function CheckWorkspacePackages(
         return { Success: true, Missing: [] };
     }
     const root = ResolveInstallRoot(repoRoot, packageManager);
-    return { Success: false, Missing: missing, ErrorMessage: DescribeMissingPackages(missing, discovered.InstallRoot, root.PackageManager) };
+    return { Success: false, Missing: missing, ErrorMessage: describeMissingPackages(missing, discovered.InstallRoot, root.PackageManager) };
 }
 
-async function ListWorkspacePackageNames(root: string, packageManager: PackageManagerType): Promise<WorkspaceListing> {
+async function listWorkspacePackageNames(root: string, packageManager: PackageManagerType): Promise<WorkspaceListing> {
     switch (packageManager) {
         case 'pnpm': {
-            const output = await RunListCommand('pnpm', ['ls', '-r', '--depth', '-1', '--json'], root);
-            return 'Stdout' in output ? ParseNames(() => ParsePnpmListing(output.Stdout), 'pnpm') : output;
+            const output = await runListCommand('pnpm', ['ls', '-r', '--depth', '-1', '--json'], root);
+            return 'Stdout' in output ? parseNames(() => parsePnpmListing(output.Stdout), 'pnpm') : output;
         }
         case 'yarn': {
-            const output = await RunListCommand('yarn', ['workspaces', 'list', '--json'], root);
-            return 'Stdout' in output ? ParseNames(() => ParseYarnListing(output.Stdout), 'yarn') : output;
+            const output = await runListCommand('yarn', ['workspaces', 'list', '--json'], root);
+            return 'Stdout' in output ? parseNames(() => parseYarnListing(output.Stdout), 'yarn') : output;
         }
         default:
             return {
@@ -111,7 +111,7 @@ async function ListWorkspacePackageNames(root: string, packageManager: PackageMa
 }
 
 /** Runs a package-manager listing command and returns its stdout. */
-function RunListCommand(command: string, args: string[], cwd: string): Promise<{ Stdout: string } | { ErrorMessage: string }> {
+function runListCommand(command: string, args: string[], cwd: string): Promise<{ Stdout: string } | { ErrorMessage: string }> {
     const isWindows = process.platform === 'win32';
     const file = isWindows ? `${command}.cmd` : command;
     return new Promise((resolvePromise) => {
@@ -128,7 +128,7 @@ function RunListCommand(command: string, args: string[], cwd: string): Promise<{
 }
 
 /** Turns a listing parser's throw into a failure that names the package manager. */
-function ParseNames(parse: () => string[], packageManager: PackageManagerType): WorkspaceListing {
+function parseNames(parse: () => string[], packageManager: PackageManagerType): WorkspaceListing {
     try {
         return { Names: new Set(parse()) };
     } catch (error: unknown) {
@@ -138,13 +138,13 @@ function ParseNames(parse: () => string[], packageManager: PackageManagerType): 
 }
 
 /** Names from `pnpm ls -r --depth -1 --json`: a JSON array with one entry per project. */
-function ParsePnpmListing(stdout: string): string[] {
+function parsePnpmListing(stdout: string): string[] {
     const projects: Array<{ name?: string }> = JSON.parse(stdout);
     return projects.map((p) => p.name).filter((name): name is string => typeof name === 'string');
 }
 
 /** Names from `yarn workspaces list --json`: one JSON object per line. */
-function ParseYarnListing(stdout: string): string[] {
+function parseYarnListing(stdout: string): string[] {
     return stdout
         .split('\n')
         .filter((line) => line.trim().length > 0)
@@ -153,7 +153,7 @@ function ParseYarnListing(stdout: string): string[] {
         .filter((name): name is string => typeof name === 'string');
 }
 
-function DescribeMissingPackages(missing: string[], root: string, packageManager: PackageManagerType): string {
+function describeMissingPackages(missing: string[], root: string, packageManager: PackageManagerType): string {
     const workspaceFile = packageManager === 'pnpm' ? 'pnpm-workspace.yaml' : "the 'workspaces' field of package.json";
     return `These app packages are not projects in the ${packageManager} workspace at ${root}: ${missing.join(', ')}. `
         + `A local Open App installs its packages as 'workspace:*', so each one must be a workspace project. `

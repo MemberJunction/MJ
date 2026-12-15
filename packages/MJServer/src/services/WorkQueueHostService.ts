@@ -57,7 +57,7 @@ export const DEFAULT_WORK_QUEUE_HOST_START_DEPENDENCIES: WorkQueueHostStartDepen
     FindSystemUser: () => UserCache.Instance.GetSystemUser(),
     ConfigureEngine: async (user, provider) => {
         await WorkQueueEngine.Instance.Config(false, user, provider);
-        await ReportTopologyIssues(WorkQueueEngine.Instance);
+        await reportTopologyIssues(WorkQueueEngine.Instance);
         return WorkQueueEngine.Instance;
     },
     CreateHost: (config, engine, user, provider, providerSource) =>
@@ -69,7 +69,7 @@ export const DEFAULT_WORK_QUEUE_HOST_START_DEPENDENCIES: WorkQueueHostStartDepen
  * READ_COMMITTED_SNAPSHOT requirement (03 §7). Problems are logged, never thrown: the planner still gates each
  * subscription, and an operator can read the same list from WorkQueue.ValidateBindings.
  */
-async function ReportTopologyIssues(engine: WorkQueueEngine): Promise<void> {
+async function reportTopologyIssues(engine: WorkQueueEngine): Promise<void> {
     try {
         for (const issue of await engine.ValidateTopology()) {
             const line = `[WorkQueue] ${issue.Severity}: ${issue.Subject} — ${issue.Message}`;

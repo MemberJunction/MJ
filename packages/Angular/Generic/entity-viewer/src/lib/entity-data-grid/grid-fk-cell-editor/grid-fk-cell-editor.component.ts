@@ -66,7 +66,7 @@ export interface GridFkCellEditorAgParams extends ICellEditorParams {
       aria-expanded="true"
       aria-haspopup="listbox"
       [attr.aria-label]="'Select ' + RelatedEntityName"
-      (keydown)="OnKeyDown($event)">
+      (keydown)="onKeyDown($event)">
       <div class="fk-editor-search">
         <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
         <input
@@ -370,7 +370,7 @@ export class MjGridFkCellEditorComponent
     this.cdr.markForCheck();
   }
 
-  protected OnKeyDown(event: KeyboardEvent): void {
+  protected onKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();

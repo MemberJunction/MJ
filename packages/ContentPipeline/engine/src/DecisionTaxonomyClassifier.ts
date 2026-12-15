@@ -143,7 +143,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
     }
 
     /** Optional runner factory seam for unit testing without patching globals. */
-    protected CreateDecisionRunner(): AIDecisionRunner {
+    protected createDecisionRunner(): AIDecisionRunner {
         return new AIDecisionRunner();
     }
 
@@ -175,7 +175,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
             request.ContextUser,
             request.Provider,
         );
-        const runner = this.CreateDecisionRunner();
+        const runner = this.createDecisionRunner();
         const decisionParams = await this.buildDecisionParams(
             request,
             contentType,
@@ -244,7 +244,7 @@ export class DecisionTaxonomyClassifier extends BaseContentClassifier {
                 request.ContextUser,
                 request.Provider,
             );
-            const runner = this.CreateDecisionRunner();
+            const runner = this.createDecisionRunner();
             const decisionParams = await this.buildDecisionParams(
                 request,
                 contentType,

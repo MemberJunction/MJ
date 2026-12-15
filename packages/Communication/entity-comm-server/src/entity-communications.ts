@@ -517,7 +517,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                 },
                 contextUser,
             );
-            return this.MapSendResult(params, sendResult, skippedUnreadable);
+            return this.mapSendResult(params, sendResult, skippedUnreadable);
         }
 
         const renderParams: RenderAndSendParams = {
@@ -586,7 +586,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             provider,
         );
 
-        return this.MapSendResult(params, sendResult, skippedUnreadable);
+        return this.mapSendResult(params, sendResult, skippedUnreadable);
     }
 
     /**
@@ -595,7 +595,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
      * adds its error to `ErrorMessage` and makes the whole result unsuccessful, as a failed send
      * does in `SendToRecipients`.
      */
-    protected MapSendResult(
+    protected mapSendResult(
         params: EntityCommunicationParams,
         sendResult: CommunicationSendResult,
         skippedUnreadable: EntityCommunicationResultItem[],

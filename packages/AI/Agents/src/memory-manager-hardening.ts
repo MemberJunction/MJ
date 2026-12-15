@@ -146,7 +146,7 @@ export function ReadTaintProvenanceFromRunData(dataJson: string | null | undefin
 const MERGE_SCOPE_MISMATCH = 'scope mismatch with candidate note';
 
 /** Records on a protected merge target that the extraction model asked to merge it and protection prevented the revocation. */
-async function AnnotateProtectedMergeTarget(
+async function annotateProtectedMergeTarget(
     note: MJAIAgentNoteEntity,
     protectionLabel: string,
     sourceConversationId: string | undefined
@@ -214,7 +214,7 @@ export async function RevokeSameScopeMergeTargets(params: {
                     LogError(`Memory Manager: Refused cross-scope merge revocation of note ${loaded.ID} (scope mismatch with candidate note)`);
                     break;
                 }
-                await AnnotateProtectedMergeTarget(loaded, retirement.Outcome === 'ApprovedCanonical' ? 'canonical' : retirement.Reason || 'Protected', params.sourceConversationId);
+                await annotateProtectedMergeTarget(loaded, retirement.Outcome === 'ApprovedCanonical' ? 'canonical' : retirement.Reason || 'Protected', params.sourceConversationId);
                 break;
             default:
                 break;

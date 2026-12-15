@@ -72,7 +72,7 @@ export abstract class BaseAppShellRegion extends BaseAngularComponent {
   set Shell(value: AppShellContext | null) {
     if (value !== this._shell) {
       this._shell = value;
-      this.OnShellContextChanged();
+      this.onShellContextChanged();
     }
   }
   get Shell(): AppShellContext | null {
@@ -80,5 +80,5 @@ export abstract class BaseAppShellRegion extends BaseAngularComponent {
   }
 
   /** Override to react when the shell sets a new context. */
-  protected OnShellContextChanged(): void {}
+  protected onShellContextChanged(): void {}
 }

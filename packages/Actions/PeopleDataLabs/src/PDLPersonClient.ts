@@ -194,14 +194,14 @@ export class PDLPersonClient {
     }
 
     public async BulkEnrich(inputs: PDLPersonInput[], options?: PDLBulkOptions): Promise<PDLBulkResult> {
-        ValidateInputs(inputs);
-        const requests = inputs.map((input) => ({ params: BuildParams(input, options), metadata: { key: input.Key } }));
+        validateInputs(inputs);
+        const requests = inputs.map((input) => ({ params: buildParams(input, options), metadata: { key: input.Key } }));
         const response = await this.request<PDLBulkItemRaw[]>('POST', '/person/bulk', { body: { requests }, context: 'BulkEnrich' });
         const items = response.Body;
         if (!Array.isArray(items) || items.length !== inputs.length) {
             throw new PDLRequestError(`PDLPersonClient.BulkEnrich: expected ${inputs.length} results, got ${Array.isArray(items) ? items.length : 'a non-array body'}`, response.Status, response.Text);
         }
-        const matches = items.map((item, index) => MapBulkItem(item, inputs[index], options?.IncludeRaw === true));
+        const matches = items.map((item, index) => mapBulkItem(item, inputs[index], options?.IncludeRaw === true));
         const matched = matches.filter((match) => match.Matched).length;
         return { Matches: matches, CreditsConsumed: response.Headers.creditsSpent ?? matched };
     }
@@ -215,7 +215,7 @@ export class PDLPersonClient {
         if (request.ScrollToken) body.scroll_token = request.ScrollToken;
         const response = await this.request<PDLSearchResponseRaw>('POST', '/person/search', { body, context: 'SearchPeople', allowNotFound: true });
         if (response.Status === 404) return { Total: 0, People: [], ScrollToken: null, CreditsConsumed: 0 };
-        const people = (response.Body.data ?? []).map((person) => MapPerson(person, person.id ?? '', true, null, false));
+        const people = (response.Body.data ?? []).map((person) => mapPerson(person, person.id ?? '', true, null, false));
         return { Total: response.Body.total ?? people.length, People: people, ScrollToken: response.Body.scroll_token ?? null, CreditsConsumed: response.Headers.creditsSpent ?? people.length };
     }
 
@@ -246,15 +246,15 @@ export class PDLPersonClient {
         if (args.body !== undefined) headers['Content-Type'] = 'application/json';
         const response = await this.fetchImpl(`${this.baseURL}${path}`, { method, headers, body: args.body !== undefined ? JSON.stringify(args.body) : undefined });
         const text = await response.text();
-        const parsed = ParseJson(text);
-        const result: PDLResponse<T> = { Status: response.status, Body: parsed as T, Headers: ReadHeaders(response.headers), Text: text };
+        const parsed = parseJson(text);
+        const result: PDLResponse<T> = { Status: response.status, Body: parsed as T, Headers: readHeaders(response.headers), Text: text };
         if (response.ok || (args.allowNotFound && response.status === 404)) return result;
-        throw ClassifyFailure(response.status, parsed, text, result.Headers, `PDLPersonClient.${args.context}: ${method} ${path}`);
+        throw classifyFailure(response.status, parsed, text, result.Headers, `PDLPersonClient.${args.context}: ${method} ${path}`);
     }
 }
 
 /** Reject oversize batches and inputs nothing identifies before any HTTP call. */
-function ValidateInputs(inputs: PDLPersonInput[]): void {
+function validateInputs(inputs: PDLPersonInput[]): void {
     if (inputs.length === 0) throw new Error('PDLPersonClient.BulkEnrich: at least one input is required');
     if (inputs.length > PDLPersonClient.MaxBatchSize) throw new Error(`PDLPersonClient.BulkEnrich: at most ${PDLPersonClient.MaxBatchSize} inputs per call (got ${inputs.length})`);
     inputs.forEach((input, index) => {
@@ -265,7 +265,7 @@ function ValidateInputs(inputs: PDLPersonInput[]): void {
     });
 }
 
-function BuildParams(input: PDLPersonInput, options: PDLBulkOptions | undefined): Record<string, unknown> {
+function buildParams(input: PDLPersonInput, options: PDLBulkOptions | undefined): Record<string, unknown> {
     const params: Record<string, unknown> = { min_likelihood: options?.MinLikelihood ?? DefaultMinLikelihood };
     if (input.PDLID?.trim()) params.pdl_id = input.PDLID.trim();
     if (input.Email?.trim()) params.email = input.Email.trim();
@@ -278,39 +278,39 @@ function BuildParams(input: PDLPersonInput, options: PDLBulkOptions | undefined)
     return params;
 }
 
-function MapBulkItem(item: PDLBulkItemRaw, input: PDLPersonInput, includeRaw: boolean): PDLPersonMatch {
+function mapBulkItem(item: PDLBulkItemRaw, input: PDLPersonInput, includeRaw: boolean): PDLPersonMatch {
     const echoed = item.metadata?.key;
     if (echoed !== undefined && echoed !== input.Key) {
         throw new PDLRequestError(`PDLPersonClient.BulkEnrich: result for '${input.Key}' carried metadata.key '${String(echoed)}'; refusing to correlate by position`, item.status, JSON.stringify(item));
     }
-    if (item.status === 200 && item.data) return MapPerson(item.data, input.Key, true, item.likelihood ?? null, includeRaw);
-    const empty = MapPerson(null, input.Key, false, null, false);
+    if (item.status === 200 && item.data) return mapPerson(item.data, input.Key, true, item.likelihood ?? null, includeRaw);
+    const empty = mapPerson(null, input.Key, false, null, false);
     if (item.status === 404) return empty;
-    return { ...empty, ErrorMessage: `PDL returned ${item.status}${item.error ? `: ${ErrorText(item.error)}` : ''}` };
+    return { ...empty, ErrorMessage: `PDL returned ${item.status}${item.error ? `: ${errorText(item.error)}` : ''}` };
 }
 
-function MapPerson(data: PDLPersonRaw | null, key: string, matched: boolean, likelihood: number | null, includeRaw: boolean): PDLPersonMatch {
+function mapPerson(data: PDLPersonRaw | null, key: string, matched: boolean, likelihood: number | null, includeRaw: boolean): PDLPersonMatch {
     const match: PDLPersonMatch = {
         Key: key,
         Matched: matched,
         PDLID: data?.id ?? null,
         Likelihood: likelihood,
         LinkedInURL: data?.linkedin_url ?? null,
-        Education: (data?.education ?? []).map(MapEducation).filter((entry): entry is PDLEducationEntry => entry !== null),
-        Experience: (data?.experience ?? []).map(MapExperience).filter((entry): entry is PDLExperienceEntry => entry !== null),
+        Education: (data?.education ?? []).map(mapEducation).filter((entry): entry is PDLEducationEntry => entry !== null),
+        Experience: (data?.experience ?? []).map(mapExperience).filter((entry): entry is PDLExperienceEntry => entry !== null),
         ErrorMessage: null,
     };
     if (includeRaw && data) match.Raw = data as unknown as Record<string, unknown>;
     return match;
 }
 
-function MapEducation(raw: PDLEducationRaw): PDLEducationEntry | null {
+function mapEducation(raw: PDLEducationRaw): PDLEducationEntry | null {
     const name = raw.school?.name?.trim();
     if (!name) return null;
     return { SchoolName: name, SchoolID: raw.school?.id ?? null, Degrees: raw.degrees ?? [], Majors: raw.majors ?? [], StartDate: NormalizeDate(raw.start_date), EndDate: NormalizeDate(raw.end_date) };
 }
 
-function MapExperience(raw: PDLExperienceRaw): PDLExperienceEntry | null {
+function mapExperience(raw: PDLExperienceRaw): PDLExperienceEntry | null {
     const name = raw.company?.name?.trim();
     if (!name) return null;
     return { CompanyName: name, CompanyDomain: DomainOf(raw.company?.website), Title: raw.title?.name?.trim() || null, StartDate: NormalizeDate(raw.start_date), EndDate: NormalizeDate(raw.end_date), IsCurrent: raw.is_primary === true };
@@ -341,7 +341,7 @@ export function DomainOf(value: string | null | undefined): string | null {
     return host === '' ? null : host;
 }
 
-function ParseJson(text: string): unknown {
+function parseJson(text: string): unknown {
     try {
         return text ? JSON.parse(text) : null;
     } catch {
@@ -349,30 +349,30 @@ function ParseJson(text: string): unknown {
     }
 }
 
-function ErrorText(error: PDLErrorBody | undefined): string {
+function errorText(error: PDLErrorBody | undefined): string {
     if (!error) return '';
     const type = Array.isArray(error.type) ? error.type.join(',') : error.type;
     return `${type}: ${error.message}`;
 }
 
-function ReadHeaders(headers: Headers): PDLResponseHeaders {
+function readHeaders(headers: Headers): PDLResponseHeaders {
     const number = (name: string): number | null => { const v = headers.get(name); return v !== null && v.trim() !== '' && !Number.isNaN(Number(v)) ? Number(v) : null; };
     return { creditsSpent: number('x-call-credits-spent'), creditsType: headers.get('x-call-credits-type'), rateLimitRemaining: headers.get('x-ratelimit-remaining'), rateLimitReset: headers.get('x-ratelimit-reset'), totalLimitRemaining: number('x-totallimit-remaining') };
 }
 
 /** Maps a failed top-level response onto the typed errors. Never sleeps. */
-function ClassifyFailure(status: number, parsed: unknown, text: string, headers: PDLResponseHeaders, prefix: string): Error {
+function classifyFailure(status: number, parsed: unknown, text: string, headers: PDLResponseHeaders, prefix: string): Error {
     const body = parsed as { error?: PDLErrorBody } | null;
-    const detail = body?.error ? ErrorText(body.error) : text.slice(0, 300);
+    const detail = body?.error ? errorText(body.error) : text.slice(0, 300);
     const message = `${prefix} failed with HTTP ${status}${detail ? ` — ${detail}` : ''}`;
     LogError(message);
     if (status === 401 || status === 403) return new PDLAuthError(message, status);
     if (status === 402) return new PDLCreditsExhaustedError(message);
-    if (status === 429) return new PDLRateLimitError(message, RetryAfterSeconds(headers));
+    if (status === 429) return new PDLRateLimitError(message, retryAfterSeconds(headers));
     return new PDLRequestError(message, status, text);
 }
 
-function RetryAfterSeconds(headers: PDLResponseHeaders): number | null {
+function retryAfterSeconds(headers: PDLResponseHeaders): number | null {
     if (!headers.rateLimitReset) return null;
     const reset = Date.parse(headers.rateLimitReset.replace(' ', 'T') + 'Z');
     if (Number.isNaN(reset)) return null;

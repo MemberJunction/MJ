@@ -18,17 +18,17 @@ export async function RunInWorkQueueTransaction<T>(
     callerExecutor: WorkQueueTransactionalExecutor | null = null,
 ): Promise<T> {
     if (callerExecutor) {
-        return RunScoped(callerExecutor, work);
+        return runScoped(callerExecutor, work);
     }
     const independent = await source.CreateIndependentInstance();
     try {
-        return await RunScoped(independent, work);
+        return await runScoped(independent, work);
     } finally {
         await independent.ReleaseIndependentInstance();
     }
 }
 
-async function RunScoped<T>(
+async function runScoped<T>(
     tx: WorkQueueTransactionalExecutor,
     work: (tx: WorkQueueTransactionalExecutor) => Promise<TransactionOutcome<T>>,
 ): Promise<T> {
@@ -42,13 +42,13 @@ async function RunScoped<T>(
         }
         return outcome.Value;
     } catch (error) {
-        await RollbackQuietly(scope);
+        await rollbackQuietly(scope);
         throw error;
     }
 }
 
 /** A failed rollback must never replace the error that caused it: callers classify that error (deadlock → retry). */
-async function RollbackQuietly(scope: EntityTransactionScope): Promise<void> {
+async function rollbackQuietly(scope: EntityTransactionScope): Promise<void> {
     try {
         await scope.Rollback();
     } catch {

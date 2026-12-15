@@ -88,7 +88,7 @@ const MJ_SCHEMAS = new Set([
  * Who owns `normalized`, or `undefined` if it is claimable. One decision in one place, so the
  * error message can name the real owner instead of asserting MJ owns `dbo`.
  */
-function ReservedOwnerOf(normalized: string, coreSchema: string | undefined): 'the database platform' | 'MemberJunction' | undefined {
+function reservedOwnerOf(normalized: string, coreSchema: string | undefined): 'the database platform' | 'MemberJunction' | undefined {
   if (PLATFORM_SCHEMAS.has(normalized) || normalized.startsWith(PG_RESERVED_PREFIX)) {
     return 'the database platform';
   }
@@ -208,7 +208,7 @@ export function ValidateSchemaName(
 
   const normalized = schemaName.toLowerCase();
 
-  const owner = ReservedOwnerOf(normalized, options.CoreSchema);
+  const owner = reservedOwnerOf(normalized, options.CoreSchema);
   if (owner) {
     return {
       Success: false,
@@ -312,10 +312,10 @@ export async function CreateAppSchema(
     }
 
     const coreSchema = options.CoreSchema ?? '__mj';
-    const owner = await ResolveCoreSchemaOwner(coreSchema, provider);
+    const owner = await resolveCoreSchemaOwner(coreSchema, provider);
     if ('Reason' in owner) {
       await provider.ExecuteSQL(`CREATE SCHEMA ${quotedSchema}`, undefined, createSchemaOpts, provider.CurrentUser);
-      return { Success: true, Warning: BuildOwnerFallbackWarning(schemaName, coreSchema, owner) };
+      return { Success: true, Warning: buildOwnerFallbackWarning(schemaName, coreSchema, owner) };
     }
 
     // The owner name comes from the catalog, not from us, so it may contain `]` — the SQL Server
@@ -338,7 +338,7 @@ export async function CreateAppSchema(
 }
 
 /**
- * Result of {@link ResolveCoreSchemaOwner}. When the owner cannot be assigned, `Reason` says why,
+ * Result of {@link resolveCoreSchemaOwner}. When the owner cannot be assigned, `Reason` says why,
  * because the two causes need different remedies: a missing/invisible core schema is a
  * configuration or visibility problem, while a permission gap is fixed by installing as db_owner.
  */
@@ -348,7 +348,7 @@ type CoreSchemaOwner =
   | { CanAssign: false; Reason: 'MissingPermission'; OwnerName: string };
 
 /** The operator-facing Warning for {@link CreateAppSchema}'s installer-owned fallback, per cause. */
-function BuildOwnerFallbackWarning(
+function buildOwnerFallbackWarning(
   schemaName: string,
   coreSchema: string,
   owner: Extract<CoreSchemaOwner, { CanAssign: false }>
@@ -401,7 +401,7 @@ function BuildOwnerFallbackWarning(
  * NULL owner is `CoreSchemaNotFound` — the permissions were never measured, so it must not be
  * reported as a permission gap.
  */
-async function ResolveCoreSchemaOwner(
+async function resolveCoreSchemaOwner(
   coreSchema: string,
   provider: DatabaseProviderBase
 ): Promise<CoreSchemaOwner> {
@@ -550,7 +550,7 @@ export async function DropAppSchema(
       if (!(await SchemaExists(schemaName, provider))) {
         return { Success: true };
       }
-      await DropAllSchemaObjects(schemaName, provider);
+      await dropAllSchemaObjects(schemaName, provider);
       await provider.ExecuteSQL(
         `DROP SCHEMA ${provider.Dialect.QuoteIdentifier(schemaName)}`,
         undefined,
@@ -584,7 +584,7 @@ export async function DropAppSchema(
  *
  * Compatible with both SQL Server and Azure SQL Database.
  */
-async function DropAllSchemaObjects(
+async function dropAllSchemaObjects(
   schemaName: string,
   provider: DatabaseProviderBase
 ): Promise<void> {

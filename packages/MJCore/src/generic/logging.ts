@@ -656,17 +656,17 @@ export function FormatConsoleMessage(message: string, serverity: SeverityType): 
         case 'Trace':
         case 'Debug':
         case 'Info':
-            return FormatConsoleMessageInternal(ConsoleColor.white, message);
+            return formatConsoleMessageInternal(ConsoleColor.white, message);
         case 'Warning':
-            return FormatConsoleMessageInternal(ConsoleColor.yellow, message);
+            return formatConsoleMessageInternal(ConsoleColor.yellow, message);
         case 'Critical':
-            return FormatConsoleMessageInternal(ConsoleColor.red, message);
+            return formatConsoleMessageInternal(ConsoleColor.red, message);
         default:
             return message;
     }
 }
 
-function FormatConsoleMessageInternal(color: ConsoleColor, message: string) {
+function formatConsoleMessageInternal(color: ConsoleColor, message: string) {
     return `\r\x1b[${GetAnsiColorCode(ConsoleColor.white)}m${message}\x1b[0m`;
 }
 

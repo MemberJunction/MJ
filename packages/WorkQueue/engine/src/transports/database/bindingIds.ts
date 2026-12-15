@@ -12,18 +12,18 @@ export interface DatabaseSubscriptionIDs {
 }
 
 export function ReadTopicID(binding: TopicBinding): string {
-    return RequireString(binding.Config['TopicID'], `Topic '${binding.TopicName}' binding is missing Config.TopicID`);
+    return requireString(binding.Config['TopicID'], `Topic '${binding.TopicName}' binding is missing Config.TopicID`);
 }
 
 export function ReadSubscriptionIDs(binding: SubscriptionBinding): DatabaseSubscriptionIDs {
     const name = binding.Policy.SubscriptionName;
     return {
-        SubscriptionID: RequireString(binding.Config['SubscriptionID'], `Subscription '${name}' binding is missing Config.SubscriptionID`),
-        TopicID: RequireString(binding.Config['TopicID'], `Subscription '${name}' binding is missing Config.TopicID`),
+        SubscriptionID: requireString(binding.Config['SubscriptionID'], `Subscription '${name}' binding is missing Config.SubscriptionID`),
+        TopicID: requireString(binding.Config['TopicID'], `Subscription '${name}' binding is missing Config.TopicID`),
     };
 }
 
-function RequireString(value: WorkJson | undefined, message: string): string {
+function requireString(value: WorkJson | undefined, message: string): string {
     if (typeof value !== 'string' || value.trim() === '') {
         throw new WorkQueueConfigurationError(message);
     }

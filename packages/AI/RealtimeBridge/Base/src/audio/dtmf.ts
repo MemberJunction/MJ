@@ -46,7 +46,7 @@ export function IsValidDtmfDigits(digits: string): boolean {
 }
 
 /** Renders one tone (no gap) as float samples scaled by the amplitude. */
-function RenderTone(digit: string, sampleRate: number, toneMs: number): Float64Array {
+function renderTone(digit: string, sampleRate: number, toneMs: number): Float64Array {
     const [low, high] = DTMF_FREQUENCIES[digit];
     const count = Math.round((sampleRate * toneMs) / 1000);
     const ramp = Math.max(1, Math.round((sampleRate * RAMP_MS) / 1000));
@@ -76,7 +76,7 @@ export function GenerateDtmfPcm16(digits: string, sampleRate = 8000, toneMs = DT
     const gap = Math.round((sampleRate * gapMs) / 1000);
     const chunks: Int16Array[] = [];
     [...digits].forEach((digit, index) => {
-        const tone = RenderTone(digit, sampleRate, toneMs);
+        const tone = renderTone(digit, sampleRate, toneMs);
         const pcm = new Int16Array(tone.length + (index < digits.length - 1 ? gap : 0));
         for (let n = 0; n < tone.length; n++) {
             pcm[n] = Math.round(tone[n] * 32767);

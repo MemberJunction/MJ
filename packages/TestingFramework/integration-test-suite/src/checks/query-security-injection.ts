@@ -42,11 +42,11 @@ function fixedID(kind: string, index: number): string {
     return `C142${kind}000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 }
 
-const TAG_ID = (i: number) => fixedID('A', i);
-const ITEM_ID = (i: number) => fixedID('B', i);
+const tAG_ID = (i: number) => fixedID('A', i);
+const iTEM_ID = (i: number) => fixedID('B', i);
 const CONVERSATION_ID = fixedID('C', 1);
-const DETAIL_ID = (i: number) => fixedID('D', i);
-const RECORD_OF = (i: number) => (i === 0 ? RECORD_ID_PROBE : `zzz-it142-r${i}`);
+const dETAIL_ID = (i: number) => fixedID('D', i);
+const rECORD_OF = (i: number) => (i === 0 ? RECORD_ID_PROBE : `zzz-it142-r${i}`);
 
 /** Rated messages for the LIKE probe: [feedback, the search value that must find it alone]. */
 const FEEDBACK: ReadonlyArray<[string, string | null]> = [['50%off today', '0%o'], ['50Xoff today', null], ['a_b marker', 'a_b'], ['aXb marker', null]];
@@ -58,8 +58,8 @@ function literal(value: string): string {
 function tagStatements(): string[] {
     const users = "(SELECT [ID] FROM __mj.[Entity] WHERE [Name] = 'MJ: Users')";
     return HOSTILE_VALUES.flatMap((value, i) => [
-        `INSERT INTO __mj.[Tag] ([ID], [Name], [DisplayName]) VALUES ('${TAG_ID(i)}', ${literal(`zzz-it142-tag-${i}`)}, ${literal(value)})`,
-        `INSERT INTO __mj.[TaggedItem] ([ID], [TagID], [EntityID], [RecordID]) VALUES ('${ITEM_ID(i)}', '${TAG_ID(i)}', ${users}, ${literal(RECORD_OF(i))})`,
+        `INSERT INTO __mj.[Tag] ([ID], [Name], [DisplayName]) VALUES ('${tAG_ID(i)}', ${literal(`zzz-it142-tag-${i}`)}, ${literal(value)})`,
+        `INSERT INTO __mj.[TaggedItem] ([ID], [TagID], [EntityID], [RecordID]) VALUES ('${iTEM_ID(i)}', '${tAG_ID(i)}', ${users}, ${literal(rECORD_OF(i))})`,
     ]);
 }
 
@@ -67,17 +67,17 @@ function feedbackStatements(userID: string): string[] {
     return [
         `INSERT INTO __mj.[Conversation] ([ID], [UserID], [Name]) VALUES ('${CONVERSATION_ID}', '${userID}', N'zzz-it142 feedback')`,
         ...FEEDBACK.map(([text], i) =>
-            `INSERT INTO __mj.[ConversationDetail] ([ID], [ConversationID], [Role], [Message], [UserRating], [UserFeedback]) VALUES ('${DETAIL_ID(i)}', '${CONVERSATION_ID}', 'User', N'zzz-it142 message', 5, ${literal(text)})`),
+            `INSERT INTO __mj.[ConversationDetail] ([ID], [ConversationID], [Role], [Message], [UserRating], [UserFeedback]) VALUES ('${dETAIL_ID(i)}', '${CONVERSATION_ID}', 'User', N'zzz-it142 message', 5, ${literal(text)})`),
     ];
 }
 
 function removeStatements(): string[] {
     const ids = (f: (i: number) => string, n: number) => Array.from({ length: n }, (_, i) => `'${f(i)}'`).join(', ');
     return [
-        `DELETE FROM __mj.[ConversationDetail] WHERE [ID] IN (${ids(DETAIL_ID, FEEDBACK.length)})`,
+        `DELETE FROM __mj.[ConversationDetail] WHERE [ID] IN (${ids(dETAIL_ID, FEEDBACK.length)})`,
         `DELETE FROM __mj.[Conversation] WHERE [ID] = '${CONVERSATION_ID}'`,
-        `DELETE FROM __mj.[TaggedItem] WHERE [ID] IN (${ids(ITEM_ID, HOSTILE_VALUES.length)})`,
-        `DELETE FROM __mj.[Tag] WHERE [ID] IN (${ids(TAG_ID, HOSTILE_VALUES.length)})`,
+        `DELETE FROM __mj.[TaggedItem] WHERE [ID] IN (${ids(iTEM_ID, HOSTILE_VALUES.length)})`,
+        `DELETE FROM __mj.[Tag] WHERE [ID] IN (${ids(tAG_ID, HOSTILE_VALUES.length)})`,
     ];
 }
 
@@ -116,7 +116,7 @@ async function judgeCanary(ctx: IntegrationCheckContext, findings: string[], lab
 async function probeTagValues(ctx: IntegrationCheckContext, findings: string[]): Promise<number> {
     for (const [i, value] of HOSTILE_VALUES.entries()) {
         const outcome = await RunSavedByName('MJ/Tags', 'Entity Records By Tag', ctx.User, { entityName: 'MJ: Users', tagName: value });
-        judgeRows(findings, `Entity Records By Tag, tagName ${JSON.stringify(value)}`, outcome, 'RecordID', [RECORD_OF(i)]);
+        judgeRows(findings, `Entity Records By Tag, tagName ${JSON.stringify(value)}`, outcome, 'RecordID', [rECORD_OF(i)]);
         await judgeCanary(ctx, findings, `tagName ${JSON.stringify(value)}`);
     }
     const breakout = await RunSavedByName('MJ/Tags', 'Entity Records By Tag', ctx.User, { entityName: "MJ: Users' OR 1=1 --", tagName: 'plain' });
@@ -127,7 +127,7 @@ async function probeTagValues(ctx: IntegrationCheckContext, findings: string[]):
 async function probeRecordValue(ctx: IntegrationCheckContext, findings: string[]): Promise<number> {
     const outcome = await RunSavedByName('MJ/Tags', 'Tags For Entity Record', ctx.User, { entityName: 'MJ: Users', recordID: RECORD_ID_PROBE });
     const ids = { ...outcome, Rows: outcome.Rows.map(r => ({ TagID: NormalizeUUID(String(r['TagID'])) })) };
-    judgeRows(findings, `Tags For Entity Record, recordID ${JSON.stringify(RECORD_ID_PROBE)}`, ids, 'TagID', [NormalizeUUID(TAG_ID(0))]);
+    judgeRows(findings, `Tags For Entity Record, recordID ${JSON.stringify(RECORD_ID_PROBE)}`, ids, 'TagID', [NormalizeUUID(tAG_ID(0))]);
     await judgeCanary(ctx, findings, 'recordID');
     return 1;
 }

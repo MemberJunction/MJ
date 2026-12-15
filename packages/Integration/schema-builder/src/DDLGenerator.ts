@@ -83,7 +83,7 @@ export class DDLGenerator {
         ValidateIdentifier(config.SchemaName, 'schema');
         ValidateIdentifier(config.TableName, 'table');
 
-        const q = platform === 'sqlserver' ? QuoteSqlServer : QuotePostgres;
+        const q = platform === 'sqlserver' ? quoteSqlServer : quotePostgres;
         const d = GetDialect(platform);
         const fullTable = `${q(config.SchemaName)}.${q(config.TableName)}`;
 
@@ -275,7 +275,7 @@ export class DDLGenerator {
         column: TargetColumnConfig,
         platform: DatabasePlatform
     ): string {
-        const q = platform === 'sqlserver' ? QuoteSqlServer : QuotePostgres;
+        const q = platform === 'sqlserver' ? quoteSqlServer : quotePostgres;
         const fullTable = `${q(schemaName)}.${q(tableName)}`;
         const nullable = column.IsNullable ? 'NULL' : 'NOT NULL';
         const defaultExpr = column.DefaultValue != null ? ` DEFAULT ${column.DefaultValue}` : '';
@@ -319,7 +319,7 @@ export class DDLGenerator {
         ValidateIdentifier(tableName, 'table');
         ValidateIdentifier(mod.ColumnName, 'column');
 
-        const q = platform === 'sqlserver' ? QuoteSqlServer : QuotePostgres;
+        const q = platform === 'sqlserver' ? quoteSqlServer : quotePostgres;
         const fullTable = `${q(schemaName)}.${q(tableName)}`;
         const nullable = mod.NewNullable ? 'NULL' : 'NOT NULL';
 
@@ -359,7 +359,7 @@ export class DDLGenerator {
     }
 
     private standardColumns(platform: DatabasePlatform): string[] {
-        const q = platform === 'sqlserver' ? QuoteSqlServer : QuotePostgres;
+        const q = platform === 'sqlserver' ? quoteSqlServer : quotePostgres;
         if (platform === 'sqlserver') {
             return [
                 `    ${q('__mj_integration_InstanceCode')} NVARCHAR(50) NULL`,
@@ -397,11 +397,11 @@ export class DDLGenerator {
 
 // ─── Helpers ────────────────────────────────────────────────────────
 
-function QuoteSqlServer(name: string): string {
+function quoteSqlServer(name: string): string {
     return `[${name}]`;
 }
 
-function QuotePostgres(name: string): string {
+function quotePostgres(name: string): string {
     return `"${name}"`;
 }
 

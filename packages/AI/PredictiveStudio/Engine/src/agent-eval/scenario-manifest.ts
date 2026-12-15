@@ -60,11 +60,11 @@ export interface SerializedMetadataFiles {
   readonly rubricPublicationJson: string;
 }
 
-function StableJsonStringify(value: unknown): string {
+function stableJsonStringify(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-function BuildScenarioOracles(scenario: AgentEvalScenario, rubricId: string): readonly object[] {
+function buildScenarioOracles(scenario: AgentEvalScenario, rubricId: string): readonly object[] {
   const buildsExpected = scenario.expected.buildsExpected ?? (scenario.expected.gateOutcome === 'no-build' ? 0 : 1);
   const modelsPublishedExpected = scenario.expected.modelsPublishedExpected ?? 0;
 
@@ -256,7 +256,7 @@ export class AgentEvalScenarioManifest {
             rubricId: manifest.rubricId,
             trap: scenario.trap,
             world: scenario.world,
-            oracles: BuildScenarioOracles(scenario, manifest.rubricId),
+            oracles: buildScenarioOracles(scenario, manifest.rubricId),
           },
           Tags: [scenario.trap, scenario.world, ...(scenario.tags ?? [])],
           Priority: DEFAULT_TEST_PRIORITY,
@@ -365,11 +365,11 @@ export class AgentEvalScenarioManifest {
   public static SerializeMetadataFiles(manifest: AgentEvalManifest): SerializedMetadataFiles {
     const payload = AgentEvalScenarioManifest.GenerateMetadata(manifest);
     return {
-      testTypeJson: StableJsonStringify(payload.testType),
-      suiteJson: StableJsonStringify(payload.suite),
-      testsJson: StableJsonStringify(payload.tests),
-      rubricJson: StableJsonStringify(payload.rubric),
-      rubricPublicationJson: StableJsonStringify(payload.rubricPublication),
+      testTypeJson: stableJsonStringify(payload.testType),
+      suiteJson: stableJsonStringify(payload.suite),
+      testsJson: stableJsonStringify(payload.tests),
+      rubricJson: stableJsonStringify(payload.rubric),
+      rubricPublicationJson: stableJsonStringify(payload.rubricPublication),
     };
   }
 
@@ -392,7 +392,7 @@ export class AgentEvalScenarioManifest {
   }
 }
 
-function RunCli(): void {
+function runCli(): void {
   const currentDir = dirname(fileURLToPath(import.meta.url));
   const manifest = AgentEvalScenarioManifest.LoadPackaged();
   // Engine package lives at packages/AI/PredictiveStudio/Engine -> repo root is 4 levels up.
@@ -422,5 +422,5 @@ const isEntryPoint =
   (process.argv[1].endsWith('scenario-manifest.js') || process.argv[1].endsWith('scenario-manifest.ts'));
 
 if (isEntryPoint) {
-  RunCli();
+  runCli();
 }

@@ -25,8 +25,8 @@ export function FormatStatsTable(rows: WorkQueueSubscriptionStatsRow[], failures
     const table = rows.length === 0 ? '' : FormatTable(
         ['Subscription', 'Pending', 'In flight', 'Dead', 'Blocked keys', 'Oldest pending (s)', 'Done/hour'],
         rows.map(row => [
-            row.SubscriptionName, String(row.Pending), String(row.InFlight), String(row.DeadLettered), Optional(row.BlockedKeys),
-            Optional(row.OldestPendingAgeSeconds), Optional(row.CompletedLastHour),
+            row.SubscriptionName, String(row.Pending), String(row.InFlight), String(row.DeadLettered), optional(row.BlockedKeys),
+            optional(row.OldestPendingAgeSeconds), optional(row.CompletedLastHour),
         ]),
     );
     const failed = failures.map(failure => `! ${failure.subscriptionName}: ${failure.error}`);
@@ -44,10 +44,10 @@ export function FormatDeadLetters(output: WorkQueueListDeadLettersOutput): strin
         ['Delivery', 'Partition key', 'Attempts', 'Reason', 'Blocks key', 'Dead-lettered at', 'Last error'],
         output.items.map(item => [
             item.DeliveryID, item.PartitionKey ?? UNKNOWN, String(item.Attempts), item.Reason, item.BlocksKey ? 'yes' : 'no',
-            item.DeadLetteredAt ?? UNKNOWN, Truncate(item.LastError ?? '', MAX_ERROR_WIDTH),
+            item.DeadLetteredAt ?? UNKNOWN, truncate(item.LastError ?? '', MAX_ERROR_WIDTH),
         ]),
     );
-    return WithCursor(table, output.nextCursor);
+    return withCursor(table, output.nextCursor);
 }
 
 export function FormatPartitions(output: WorkQueueListPartitionsOutput): string {
@@ -61,7 +61,7 @@ export function FormatPartitions(output: WorkQueueListPartitionsOutput): string 
         ['Partition key', 'Condition', 'Head delivery', 'Waiting'],
         output.items.map(item => [item.PartitionKey, item.Condition, item.HeadDeliveryID ?? UNKNOWN, String(item.WaitingItems)]),
     );
-    return WithCursor(table, output.nextCursor);
+    return withCursor(table, output.nextCursor);
 }
 
 export function FormatBacklog(output: WorkQueueGetBacklogOutput): string {
@@ -107,13 +107,13 @@ export function ParseBindingImport(json: string): BindingImport {
     } catch {
         throw new Error('Binding import file is not valid JSON');
     }
-    if (!IsRecord(parsed) || parsed.ManifestVersion !== 1 || !Array.isArray(parsed.Topics) || !Array.isArray(parsed.Subscriptions)) {
+    if (!isRecord(parsed) || parsed.ManifestVersion !== 1 || !Array.isArray(parsed.Topics) || !Array.isArray(parsed.Subscriptions)) {
         throw new Error('Binding import must be { "ManifestVersion": 1, "Topics": [...], "Subscriptions": [...] }');
     }
     return {
         ManifestVersion: 1,
-        Topics: parsed.Topics.map((entry, index) => BindingEntry(entry, `Topics[${index}]`)),
-        Subscriptions: parsed.Subscriptions.map((entry, index) => BindingEntry(entry, `Subscriptions[${index}]`)),
+        Topics: parsed.Topics.map((entry, index) => bindingEntry(entry, `Topics[${index}]`)),
+        Subscriptions: parsed.Subscriptions.map((entry, index) => bindingEntry(entry, `Subscriptions[${index}]`)),
     };
 }
 
@@ -135,18 +135,18 @@ export function ToPartitionCondition(value: string | undefined): PartitionCondit
     return condition;
 }
 
-function BindingEntry(value: unknown, at: string): { Name: string; BindingConfig: Record<string, WorkJson> } {
-    if (!IsRecord(value) || typeof value.Name !== 'string' || !IsJsonObject(value.BindingConfig)) {
+function bindingEntry(value: unknown, at: string): { Name: string; BindingConfig: Record<string, WorkJson> } {
+    if (!isRecord(value) || typeof value.Name !== 'string' || !isJsonObject(value.BindingConfig)) {
         throw new Error(`${at} must have a string Name and an object BindingConfig`);
     }
     return { Name: value.Name, BindingConfig: value.BindingConfig };
 }
 
-function IsJsonObject(value: unknown): value is Record<string, WorkJson> {
-    return IsRecord(value) && Object.values(value).every(IsWorkJsonValue);
+function isJsonObject(value: unknown): value is Record<string, WorkJson> {
+    return isRecord(value) && Object.values(value).every(isWorkJsonValue);
 }
 
-function IsWorkJsonValue(value: unknown): value is WorkJson {
+function isWorkJsonValue(value: unknown): value is WorkJson {
     if (value === null || typeof value === 'string' || typeof value === 'boolean') {
         return true;
     }
@@ -154,23 +154,23 @@ function IsWorkJsonValue(value: unknown): value is WorkJson {
         return Number.isFinite(value);
     }
     if (Array.isArray(value)) {
-        return value.every(IsWorkJsonValue);
+        return value.every(isWorkJsonValue);
     }
-    return IsJsonObject(value);
+    return isJsonObject(value);
 }
 
-function IsRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function Optional(value: number | null): string {
+function optional(value: number | null): string {
     return value === null ? UNKNOWN : String(value);
 }
 
-function Truncate(text: string, width: number): string {
+function truncate(text: string, width: number): string {
     return text.length > width ? `${text.slice(0, width - 1)}…` : text;
 }
 
-function WithCursor(table: string, nextCursor: string | null): string {
+function withCursor(table: string, nextCursor: string | null): string {
     return nextCursor ? `${table}\nMore: --cursor ${nextCursor}` : table;
 }

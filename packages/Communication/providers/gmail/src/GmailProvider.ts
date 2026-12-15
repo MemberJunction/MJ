@@ -287,7 +287,7 @@ interface GmailPushData {
  * rather than dropped. That errs toward returning one extra message, which a caller de-duplicates;
  * the opposite error loses mail silently, which it cannot detect at all.
  */
-function GmailBoundSeconds(when: Date, bound: 'after' | 'before'): number {
+function gmailBoundSeconds(when: Date, bound: 'after' | 'before'): number {
   const seconds = Math.floor(when.getTime() / 1000);
   return bound === 'after' ? seconds - 1 : seconds + 1;
 }
@@ -664,12 +664,12 @@ export class GmailProvider extends BaseCommunicationProvider {
       }
 
       if (params.ReceivedAfter) {
-        clauses.push(`after:${GmailBoundSeconds(params.ReceivedAfter, 'after')}`);
+        clauses.push(`after:${gmailBoundSeconds(params.ReceivedAfter, 'after')}`);
         applied.ReceivedAfter = true;
       }
 
       if (params.ReceivedBefore) {
-        clauses.push(`before:${GmailBoundSeconds(params.ReceivedBefore, 'before')}`);
+        clauses.push(`before:${gmailBoundSeconds(params.ReceivedBefore, 'before')}`);
         applied.ReceivedBefore = true;
       }
 

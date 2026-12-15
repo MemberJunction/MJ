@@ -3,8 +3,8 @@
  * documents, with dedicated DOM-order handling for JATS (`<article>`) and NISO BITS
  * (`<book-part-wrapper>`, `<book-part>`) publishing formats and a clean generic XML fallback.
  *
- * Subclass and override {@link XmlExtractor.ExtractDocument}, {@link XmlExtractor.RenderStructuredElement},
- * {@link XmlExtractor.ResolveDisplayLink}, or {@link XmlExtractor.FormatDecorator} to support additional
+ * Subclass and override {@link XmlExtractor.extractDocument}, {@link XmlExtractor.renderStructuredElement},
+ * {@link XmlExtractor.resolveDisplayLink}, or {@link XmlExtractor.formatDecorator} to support additional
  * XML dialects or custom citation formatting without reimplementing {@link XmlExtractor.Extract}.
  *
  * @module @memberjunction/content-pipeline
@@ -50,7 +50,7 @@ export interface XmlDocumentMetadata {
     Id?: string;
 }
 
-/** Output of {@link XmlExtractor.ExtractDocument}. */
+/** Output of {@link XmlExtractor.extractDocument}. */
 export interface ExtractedXmlDocument {
     Text: string;
     Meta: XmlDocumentMetadata;
@@ -82,8 +82,8 @@ export class XmlExtractor extends BaseContentExtractor {
         }
 
         const rootName = localTagName(root[0]);
-        const extracted = this.ExtractDocument($, root, rootName, request);
-        return this.BuildExtractResult(extracted, request);
+        const extracted = this.extractDocument($, root, rootName, request);
+        return this.buildExtractResult(extracted, request);
     }
 
     /**
@@ -91,7 +91,7 @@ export class XmlExtractor extends BaseContentExtractor {
      * XML dialects (e.g., DocBook, DITA, TEI) while reusing encoding, CDATA-safe sanitization,
      * truncation checks, and block construction.
      */
-    protected ExtractDocument(
+    protected extractDocument(
         $: cheerio.CheerioAPI,
         root: cheerio.Cheerio<XmlNode>,
         rootName: string,
@@ -107,7 +107,7 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Renders a single element inside a JATS/BITS structured container. Protected for subclass overrides. */
-    protected RenderStructuredElement(
+    protected renderStructuredElement(
         $: cheerio.CheerioAPI,
         node: XmlNode,
         tag: string,
@@ -118,7 +118,7 @@ export class XmlExtractor extends BaseContentExtractor {
             return heading ? `${'#'.repeat(Math.min(headingLevel, 6))} ${heading}` : '';
         }
         if (tag === 'sec' || tag === 'boxed-text' || tag === 'app') {
-            return this.RenderStructuredContainer($, node, headingLevel + 1);
+            return this.renderStructuredContainer($, node, headingLevel + 1);
         }
         if (tag === 'p' || tag === 'disp-quote') {
             return cleanInlineText($(node).text());
@@ -136,7 +136,7 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Resolves a canonical citation/display URL from parsed metadata and extractor options. Protected for overrides. */
-    protected ResolveDisplayLink(meta: XmlDocumentMetadata, request: ExtractRequest): string | undefined {
+    protected resolveDisplayLink(meta: XmlDocumentMetadata, request: ExtractRequest): string | undefined {
         const template = nonEmptyOption(request.Options, 'LinkTemplate') ?? nonEmptyOption(request.Options, 'link-template');
         if (template) {
             const replaced = template
@@ -151,7 +151,7 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Formats the citation `Decorator` string from extracted metadata. Protected for deployment-specific styles. */
-    protected FormatDecorator(
+    protected formatDecorator(
         meta: XmlDocumentMetadata,
         displayLink: string | undefined,
         _request: ExtractRequest,
@@ -184,7 +184,7 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Builds the final {@link ExtractResult} from extracted text and metadata. Protected for subclass customization. */
-    protected BuildExtractResult(extracted: ExtractedXmlDocument, request: ExtractRequest): ExtractResult {
+    protected buildExtractResult(extracted: ExtractedXmlDocument, request: ExtractRequest): ExtractResult {
         const text = extracted.Text.trim();
         if (text.length === 0) {
             return { Blocks: [] };
@@ -194,8 +194,8 @@ export class XmlExtractor extends BaseContentExtractor {
         if (extracted.Meta.Date) {
             fields.push({ Field: 'Date', Value: extracted.Meta.Date, Confidence: confidence });
         }
-        const displayLink = this.ResolveDisplayLink(extracted.Meta, request);
-        const decorator = this.FormatDecorator(extracted.Meta, displayLink, request);
+        const displayLink = this.resolveDisplayLink(extracted.Meta, request);
+        const decorator = this.formatDecorator(extracted.Meta, displayLink, request);
         if (decorator) {
             fields.push({ Field: 'Decorator', Value: decorator, Confidence: confidence });
         }
@@ -212,14 +212,14 @@ export class XmlExtractor extends BaseContentExtractor {
     }
 
     /** Renders a JATS/BITS container (`abstract`, `body`, `sec`, `boxed-text`, `app-group`, `app`) in strict DOM child order. */
-    protected RenderStructuredContainer($: cheerio.CheerioAPI, node: XmlNode, headingLevel: number): string {
+    protected renderStructuredContainer($: cheerio.CheerioAPI, node: XmlNode, headingLevel: number): string {
         const blocks: string[] = [];
         $(node).contents().each((_, child) => {
             if (child.type !== 'tag') {
                 return;
             }
             const tag = localTagName(child);
-            const rendered = this.RenderStructuredElement($, child, tag, headingLevel);
+            const rendered = this.renderStructuredElement($, child, tag, headingLevel);
             if (rendered) {
                 blocks.push(rendered);
             }
@@ -266,21 +266,21 @@ export class XmlExtractor extends BaseContentExtractor {
             sections.push(`Keywords: ${keywords.join(', ')}`);
         }
         childrenByLocalName($, articleMeta, 'abstract').each((_, el) => {
-            const rendered = this.RenderStructuredContainer($, el, 2);
+            const rendered = this.renderStructuredContainer($, el, 2);
             if (rendered) {
                 sections.push(rendered.startsWith('#') ? rendered : `## Abstract\n\n${rendered}`);
             }
         });
         const body = childrenByLocalName($, root, 'body').first();
         if (body.length > 0) {
-            const renderedBody = this.RenderStructuredContainer($, body[0], 2);
+            const renderedBody = this.renderStructuredContainer($, body[0], 2);
             if (renderedBody) {
                 sections.push(renderedBody);
             }
         }
         const back = childrenByLocalName($, root, 'back');
         childrenByLocalName($, back, 'app-group').each((_, appGroup) => {
-            const renderedApps = this.RenderStructuredContainer($, appGroup, 2);
+            const renderedApps = this.renderStructuredContainer($, appGroup, 2);
             if (renderedApps) {
                 sections.push(renderedApps);
             }
@@ -324,14 +324,14 @@ export class XmlExtractor extends BaseContentExtractor {
             sections.push(title);
         }
         childrenByLocalName($, partMeta, 'abstract').each((_, el) => {
-            const rendered = this.RenderStructuredContainer($, el, 2);
+            const rendered = this.renderStructuredContainer($, el, 2);
             if (rendered) {
                 sections.push(rendered.startsWith('#') ? rendered : `## Abstract\n\n${rendered}`);
             }
         });
         const body = childrenByLocalName($, part, 'body').first();
         if (body.length > 0) {
-            const renderedBody = this.RenderStructuredContainer($, body[0], 2);
+            const renderedBody = this.renderStructuredContainer($, body[0], 2);
             if (renderedBody) {
                 sections.push(renderedBody);
             }

@@ -50,14 +50,14 @@ export async function HandleWorkQueuePublish(request: WorkQueuePublishHttpReques
         return { Status: 400, Body: { error: 'Invalid topic name' } };   // the raw segment is neither echoed nor logged
     }
     try {
-        return await Publish(request, request.User, request.ApiKeyHash, topicName, dependencies);
+        return await publish(request, request.User, request.ApiKeyHash, topicName, dependencies);
     } catch (error) {
         dependencies.Log.Error(`REST publish to '${topicName}' failed`, error instanceof Error ? error : new Error(String(error)));
         return { Status: 500, Body: { error: 'Publish failed' } };
     }
 }
 
-async function Publish(
+async function publish(
     request: WorkQueuePublishHttpRequest, user: UserInfo, apiKeyHash: string, topicName: string, dependencies: WorkQueuePublishDependencies,
 ): Promise<WorkQueueHttpResult> {
     const decision = await dependencies.Authorizer.Authorize(apiKeyHash, WORK_QUEUE_PUBLISH_SCOPE, topicName, user, { Endpoint: request.Path, Method: 'POST' });

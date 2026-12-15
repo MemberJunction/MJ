@@ -64,7 +64,7 @@ export function ValidateManifestObject(obj: unknown): ManifestLoadResult {
         return { Success: true, Manifest: result.data };
     }
 
-    return { Success: false, Errors: DescribeIssues(result.error) };
+    return { Success: false, Errors: describeIssues(result.error) };
 }
 
 /** Result of reading only the dependencies of a manifest. */
@@ -98,11 +98,11 @@ export function ParseManifestDependencies(jsonString: string): ManifestDependenc
     const result = manifestWithDependenciesSchema.safeParse(parsed);
     return result.success
         ? { Success: true, Dependencies: result.data.dependencies ?? {} }
-        : { Success: false, Errors: DescribeIssues(result.error) };
+        : { Success: false, Errors: describeIssues(result.error) };
 }
 
 /** One `path: message` line for each validation issue. */
-function DescribeIssues(error: z.ZodError): string[] {
+function describeIssues(error: z.ZodError): string[] {
     return error.issues.map(issue => {
         const path = issue.path.join('.');
         return path ? `${path}: ${issue.message}` : issue.message;

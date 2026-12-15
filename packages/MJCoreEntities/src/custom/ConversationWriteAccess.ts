@@ -23,7 +23,7 @@ const AGENT_CHANNEL_CONVERSATION_TYPE_ID = '09E7A069-DB29-4329-BB29-4DF8CB998D94
  * A local copy of the engine's `IsInheritingFolderAccess`: importing the engine module here would pull it
  * into every entity subclass that checks write access.
  */
-function IsInheritingFolderAccess(
+function isInheritingFolderAccess(
     conversation: { AdditionalData?: string | null } | null | undefined
 ): boolean {
     const raw = conversation?.AdditionalData;
@@ -54,7 +54,7 @@ export interface ConversationWriteDecision {
  *   any user who can read the linked record (including RLS) and is not denied read access on the anchored field
  *   or `restrictedFields` (FLS) may post and reply in the thread.
  * - For standard chat conversations (`AnchorType == null`), the conversation owner, a user with an
- *   explicit `Edit`/`Owner` grant on the conversation, or (when {@link IsInheritingFolderAccess}
+ *   explicit `Edit`/`Owner` grant on the conversation, or (when {@link isInheritingFolderAccess}
  *   is true) a user with an `Edit`/`Owner` grant on the conversation's folder (`MJ: Projects`).
  *   Conversations inside a Public folder (`Project.OwnerUserID IS NULL`) or a Shared folder with
  *   `View` access grant View-only access unless an explicit `Edit`/`Owner` grant says otherwise.
@@ -169,7 +169,7 @@ export async function UserMayWriteConversation(
 
     let hasViewAccess = grant?.PermissionLevel === 'View';
 
-    if (conversation.ProjectID && IsInheritingFolderAccess(conversation)) {
+    if (conversation.ProjectID && isInheritingFolderAccess(conversation)) {
         const folderPerm = engine.GetUserResourcePermissionLevel?.(
             PROJECTS_RESOURCE_TYPE_ID,
             conversation.ProjectID,
@@ -267,7 +267,7 @@ export async function UserMayDeleteConversation(
 
 /**
  * Whether a user owns a conversation: its `UserID`, an Owner-level grant on it, or (when
- * {@link IsInheritingFolderAccess} is true) an Owner-level grant on its parent folder
+ * {@link isInheritingFolderAccess} is true) an Owner-level grant on its parent folder
  * (`MJ: Projects`). Mirrors the share gate (`ConversationEngine.CanShareConversation`).
  * Server-side only: a non-database provider, or a conversation that cannot be loaded, reports
  * false, since nothing could be verified; callers that must fail open on the client decide
@@ -293,7 +293,7 @@ export async function UserOwnsConversation(
     if (engine.GetUserResourcePermissionLevel(CONVERSATIONS_RESOURCE_TYPE_ID, conversationId, user) === 'Owner') {
         return true;
     }
-    if (conversation.ProjectID && IsInheritingFolderAccess(conversation)) {
+    if (conversation.ProjectID && isInheritingFolderAccess(conversation)) {
         const folderPerm = engine.GetUserResourcePermissionLevel(
             PROJECTS_RESOURCE_TYPE_ID,
             conversation.ProjectID,

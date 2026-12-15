@@ -34,7 +34,7 @@ let applicationPromise: Promise<ApplicationRef> | null = null;
 let stylesRef: ComponentRef<WidgetGlobalStylesComponent> | null = null;
 
 /** One Angular application serves every widget on the page; the first call's nonce styles it. */
-function GetApplication(nonce: string | null): Promise<ApplicationRef> {
+function getApplication(nonce: string | null): Promise<ApplicationRef> {
   if (applicationPromise === null) {
     applicationPromise = createApplication({
       providers: [provideZoneChangeDetection(), ...(nonce ? [{ provide: CSP_NONCE, useValue: nonce }] : [])]
@@ -47,7 +47,7 @@ function GetApplication(nonce: string | null): Promise<ApplicationRef> {
 }
 
 /** Creates the default style layer once, which puts it in the document. */
-function EnsureGlobalStyles(app: ApplicationRef): void {
+function ensureGlobalStyles(app: ApplicationRef): void {
   if (stylesRef === null) {
     stylesRef = createComponent(WidgetGlobalStylesComponent, { environmentInjector: app.injector });
   }
@@ -202,8 +202,8 @@ class WidgetSession implements WidgetSessionHandle {
 
 /** Creates one element's call. The shell calls this once per element, after the call code has loaded. */
 export async function CreateWidgetSession(options: WidgetSessionOptions): Promise<WidgetSessionHandle> {
-  const app = await GetApplication(options.Nonce);
-  EnsureGlobalStyles(app);
+  const app = await getApplication(options.Nonce);
+  ensureGlobalStyles(app);
   const runtime = app.injector.get(RealtimeSessionService);
   const controller = new WidgetController({ runtime, ...DefaultRealtimeWidgetPorts(), loadChannelClasses: CreateChannelClassLoader() }, options.Config);
   return new WidgetSession(app, controller, options.Config);

@@ -58,7 +58,7 @@ export interface VersionCheckResult {
  * evaluated against `6.3.0-edge.1`), coercing to `6.3.0` would wrongly bypass the
  * caller's explicit prerelease floor/ceiling.
  */
-function HasPrereleaseOnSameBaseTuple(parsed: semver.SemVer, requiredRange: string): boolean {
+function hasPrereleaseOnSameBaseTuple(parsed: semver.SemVer, requiredRange: string): boolean {
     const range = new semver.Range(requiredRange);
     return range.set.some((comparatorSet) =>
         comparatorSet.some(
@@ -76,7 +76,7 @@ function HasPrereleaseOnSameBaseTuple(parsed: semver.SemVer, requiredRange: stri
  * coercion (`6.3.0-edge.3` -> `6.3.0`) for prerelease versions unless `requiredRange`
  * explicitly specifies a prerelease on the same `major.minor.patch` tuple.
  */
-function EvaluateRangeWithPrerelease(
+function evaluateRangeWithPrerelease(
     version: string,
     requiredRange: string
 ): { Satisfied: boolean; EvaluatedAsBase?: string } {
@@ -85,7 +85,7 @@ function EvaluateRangeWithPrerelease(
     }
 
     const parsed = semver.parse(version);
-    if (parsed && parsed.prerelease.length > 0 && !HasPrereleaseOnSameBaseTuple(parsed, requiredRange)) {
+    if (parsed && parsed.prerelease.length > 0 && !hasPrereleaseOnSameBaseTuple(parsed, requiredRange)) {
         const baseVersion = `${parsed.major}.${parsed.minor}.${parsed.patch}`;
         return {
             Satisfied: semver.satisfies(baseVersion, requiredRange),
@@ -123,7 +123,7 @@ export function CheckMJVersionCompatibility(mjVersion: string, requiredRange: st
         };
     }
 
-    const evaluation = EvaluateRangeWithPrerelease(mjVersion, requiredRange);
+    const evaluation = evaluateRangeWithPrerelease(mjVersion, requiredRange);
     if (evaluation.Satisfied) {
         return { Compatible: true };
     }
@@ -167,7 +167,7 @@ export function CheckDependencyVersionCompatibility(
         };
     }
 
-    const evaluation = EvaluateRangeWithPrerelease(installedVersion, requiredRange);
+    const evaluation = evaluateRangeWithPrerelease(installedVersion, requiredRange);
     if (evaluation.Satisfied) {
         return { Compatible: true };
     }

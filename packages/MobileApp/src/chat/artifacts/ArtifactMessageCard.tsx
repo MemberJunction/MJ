@@ -25,7 +25,7 @@ import { Colors, Radius, Type } from '@/theme/tokens';
  */
 
 /** Icon and tint for a type, so the card is recognisable before the label is read. */
-function Appearance(typeName: string | null | undefined): { Icon: keyof typeof Icons; Tint: string } {
+function appearance(typeName: string | null | undefined): { Icon: keyof typeof Icons; Tint: string } {
     const t = (typeName ?? '').toLowerCase();
     if (t.includes('image') || t.includes('svg')) return { Icon: 'Image', Tint: Colors.agentResearch };
     if (t.includes('data') || t.includes('csv') || t.includes('excel') || t.includes('spreadsheet')) {
@@ -60,7 +60,7 @@ export type ArtifactMessageCardProps = {
  * @param Version Version number, shown only when greater than 1.
  */
 export function ArtifactMessageCard({ ArtifactID, Name, TypeName, Version }: ArtifactMessageCardProps) {
-    const { Icon, Tint } = Appearance(TypeName);
+    const { Icon, Tint } = appearance(TypeName);
     const Glyph = Icons[Icon];
     const title = Name?.trim() || TypeName?.trim() || 'Artifact';
     const subtitle = [TypeName?.trim(), Version && Version > 1 ? `v${Version}` : null]

@@ -101,7 +101,7 @@ export class BuildApprovalResolver {
    * @throws Error when a read fails (a database failure is not a refusal)
    */
   public static async Resolve(run: MJAIAgentRunEntity, planHash: string, provider: IMetadataProvider, contextUser: UserInfo): Promise<BuildApproval | AgentBuildApprovalRefusal> {
-    const selected = await BuildApprovalResolver.SelectRequest(run, provider, contextUser);
+    const selected = await BuildApprovalResolver.selectRequest(run, provider, contextUser);
     if ('kind' in selected) return selected;
     const { Session: session, Requests: requests, Request: request } = selected;
     const claimId = await BuildApprovalResolver.NotClaimed(request.ID, provider, contextUser);
@@ -130,7 +130,7 @@ export class BuildApprovalResolver {
    * a card that matches several is `not-approved` (Review Focus 1), one that matches none is `plan-edited` when a request
    * is open (the card's plan is not the presented text: edited, or an older plan's card), else `not-approved`.
    */
-  protected static async SelectRequest(run: MJAIAgentRunEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<SelectedRequest | AgentBuildApprovalRefusal> {
+  protected static async selectRequest(run: MJAIAgentRunEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<SelectedRequest | AgentBuildApprovalRefusal> {
     const answer = !run.LastRunID ? await ChatPlanAnswer.TurnAnswer(run, provider, contextUser) : null;
     if (answer === null || !run.ConversationID) {
       const session = await BuildApprovalResolver.SessionRuns(run, provider, contextUser);

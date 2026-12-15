@@ -44,8 +44,8 @@ export function PrioritizeFieldsForDisplay(
     metadata: Record<string, unknown>,
     provider?: IMetadataProvider
 ): DisplayFieldEntry[] {
-    const entityInfo = FindEntityInfo(entityName, provider);
-    const fieldMap = BuildFieldMap(entityInfo);
+    const entityInfo = findEntityInfo(entityName, provider);
+    const fieldMap = buildFieldMap(entityInfo);
 
     const entries: DisplayFieldEntry[] = [];
     for (const [key, value] of Object.entries(metadata)) {
@@ -55,7 +55,7 @@ export function PrioritizeFieldsForDisplay(
         const fieldInfo = fieldMap.get(key);
         entries.push({
             Key: key,
-            DisplayName: fieldInfo?.DisplayNameOrName ?? FormatFieldName(key),
+            DisplayName: fieldInfo?.DisplayNameOrName ?? formatFieldName(key),
             Value: value,
             IsDefaultInView: fieldInfo?.DefaultInView ?? false,
             IsNameField: fieldInfo?.IsNameField ?? false,
@@ -63,7 +63,7 @@ export function PrioritizeFieldsForDisplay(
         });
     }
 
-    return entries.sort(CompareFields);
+    return entries.sort(compareFields);
 }
 
 /**
@@ -94,7 +94,7 @@ export function GetRecordDisplayName(
     metadata: Record<string, unknown>,
     provider?: IMetadataProvider
 ): string {
-    const entityInfo = FindEntityInfo(entityName, provider);
+    const entityInfo = findEntityInfo(entityName, provider);
     if (entityInfo) {
         const nameField = entityInfo.Fields.find(f => f.IsNameField);
         if (nameField && metadata[nameField.Name] != null) {
@@ -114,7 +114,7 @@ export function GetRecordDisplayName(
 
 // ─── Internal Helpers ─────────────────────────────────────────────────────
 
-function FindEntityInfo(entityName: string, provider?: IMetadataProvider): EntityInfo | null {
+function findEntityInfo(entityName: string, provider?: IMetadataProvider): EntityInfo | null {
     try {
         const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
         return md.EntityByName(entityName) ?? null;
@@ -123,7 +123,7 @@ function FindEntityInfo(entityName: string, provider?: IMetadataProvider): Entit
     }
 }
 
-function BuildFieldMap(entityInfo: EntityInfo | null): Map<string, EntityFieldInfo> {
+function buildFieldMap(entityInfo: EntityInfo | null): Map<string, EntityFieldInfo> {
     const map = new Map<string, EntityFieldInfo>();
     if (!entityInfo) return map;
     for (const field of entityInfo.Fields) {
@@ -132,7 +132,7 @@ function BuildFieldMap(entityInfo: EntityInfo | null): Map<string, EntityFieldIn
     return map;
 }
 
-function CompareFields(a: DisplayFieldEntry, b: DisplayFieldEntry): number {
+function compareFields(a: DisplayFieldEntry, b: DisplayFieldEntry): number {
     // 1. Name fields first
     if (a.IsNameField !== b.IsNameField) return a.IsNameField ? -1 : 1;
     // 2. DefaultInView fields before non-default
@@ -145,7 +145,7 @@ function CompareFields(a: DisplayFieldEntry, b: DisplayFieldEntry): number {
  * Convert a PascalCase or camelCase field name to a human-readable display name.
  * E.g., "FirstName" -> "First Name", "contentTypeID" -> "Content Type ID"
  */
-function FormatFieldName(key: string): string {
+function formatFieldName(key: string): string {
     return key
         .replace(/([a-z])([A-Z])/g, '$1 $2')
         .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')

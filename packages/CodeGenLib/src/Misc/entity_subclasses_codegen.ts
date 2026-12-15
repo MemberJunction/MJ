@@ -71,7 +71,7 @@ const BASE_ENTITY_RESERVED_NAMES = getBaseEntityMemberNames();
  * Returns a safe property name for a generated field getter/setter.
  * If the field's CodeName collides with a BaseEntity member, appends `_` to avoid shadowing.
  */
-function SafeCodeName(field: EntityFieldInfo): string {
+function safeCodeName(field: EntityFieldInfo): string {
     const raw = field.CodeName;
     return BASE_ENTITY_RESERVED_NAMES.has(raw) ? `${raw}_` : raw;
 }
@@ -86,7 +86,7 @@ function SafeCodeName(field: EntityFieldInfo): string {
  * run that picked it up. Such a field keeps `boolean` / `z.boolean()`, and its values are still listed in
  * its doc comment. Both sites ask this one predicate, so the property type and the schema cannot disagree.
  */
-function EmitsValueListUnion(field: EntityFieldInfo): boolean {
+function emitsValueListUnion(field: EntityFieldInfo): boolean {
     return TypeScriptTypeFromSQLType(field.Type) !== 'boolean'
         && field.ValueListTypeEnum !== EntityFieldValueListType.None
         && !!field.EntityFieldValues
@@ -593,7 +593,7 @@ import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport
           jsonTypeAccessorInfo = { prefixedTypeName, fullTypeString: fullTypeString + (e.AllowsNull ? ' | null' : ''), isArray };
           // typeString stays as the standard SQL-mapped type (string | null) for the base getter
         }
-        if (!hasJSONType && EmitsValueListUnion(e)) {
+        if (!hasJSONType && emitsValueListUnion(e)) {
           // construct a typeString that is a union of the possible values
           // Sort deterministically by Sequence, CreatedAt, then Value to prevent flip-flopping across runs
           const sortedValues = SortBySequenceAndCreatedAt([...e.EntityFieldValues]);
@@ -622,7 +622,7 @@ import { ${globalImports.join(', ')} } from "@memberjunction/global";${zodImport
             ? `\n    * * JSON Type: ${jsonTypeAccessorInfo.isArray ? `Array<${jsonTypeAccessorInfo.prefixedTypeName}>` : jsonTypeAccessorInfo.prefixedTypeName}`
             : '';
 
-        const safeName = SafeCodeName(e);
+        const safeName = safeCodeName(e);
         const conflictNote = safeName !== e.CodeName
             ? `\n    * * NOTE: Property renamed to \`${safeName}\` to avoid conflict with BaseEntity.${e.CodeName}`
             : '';
@@ -1430,7 +1430,7 @@ ${fields}
       logError(`[EmbeddedRecord] ${label}: invalid LoadNested '${config.LoadNested}'; skipping.`);
       return null;
     }
-    const emittedName = field.CodeName ? SafeCodeName(field) : field.Name;
+    const emittedName = field.CodeName ? safeCodeName(field) : field.Name;
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(emittedName)) {
       logError(`[EmbeddedRecord] ${label}: emitted name '${emittedName}' is not a valid TypeScript identifier; skipping.`);
       return null;
@@ -1450,7 +1450,7 @@ ${fields}
   ): string {
     const relatedClass = `${related.ClassName}Entity`;
     const getterType = field.AllowsNull ? `${relatedClass} | null` : relatedClass;
-    const code = field.CodeName ? SafeCodeName(field) : field.Name;
+    const code = field.CodeName ? safeCodeName(field) : field.Name;
     const lines: string[] = [
       `ForeignKeyField: '${EntitySubClassGeneratorBase.EscapeSingleQuotes(field.Name)}'`,
       `RelatedEntity: '${EntitySubClassGeneratorBase.EscapeSingleQuotes(related.Name)}'`,
@@ -1701,8 +1701,8 @@ VALUES (${lit(newGeneratedCodeId)}, ${validatorCodeCategoryID}, ${lit(v.aiModelI
     else {
       // Property names of UUID and binary fields, so generated validators use UUIDsEqual (#3984)
       // and decoded base64 byte length via TryBase64ToBytes for varbinary/bytea columns.
-      const uuidFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsUniqueIdentifier).map((ef) => SafeCodeName(ef)));
-      const binaryFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsBinaryFieldType).map((ef) => SafeCodeName(ef)));
+      const uuidFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsUniqueIdentifier).map((ef) => safeCodeName(ef)));
+      const binaryFieldNames = new Set((entity.Fields ?? []).filter((ef) => ef.IsBinaryFieldType).map((ef) => safeCodeName(ef)));
       const validationFunctions = validators.map((f) => {
         // output the function text and the function description in a JSDoc block
 
@@ -1823,7 +1823,7 @@ ${schemas}`;
         if (hasJSONType) {
           typeString = `any()${e.AllowsNull ? '.nullable()' : ''}`;
           this.collectStructuralJSONSchema(entity, e, jsonSchemaConsts);
-        } else if (EmitsValueListUnion(e)) {
+        } else if (emitsValueListUnion(e)) {
           // construct a typeString that is a union of the possible values
           // Sort deterministically by Sequence, CreatedAt, then Value to prevent flip-flopping across runs
           const sortedValues = SortBySequenceAndCreatedAt([...e.EntityFieldValues]);
@@ -1843,7 +1843,7 @@ ${schemas}`;
             typeString += '.nullable()';
           }
         }
-        let sRet: string = `    ${SafeCodeName(e)}: z.${typeString}.describe(\`\n${this.GenerateZodDescription(e, entity)}\`),`;
+        let sRet: string = `    ${safeCodeName(e)}: z.${typeString}.describe(\`\n${this.GenerateZodDescription(e, entity)}\`),`;
         return sRet;
       }).join('\n');
 

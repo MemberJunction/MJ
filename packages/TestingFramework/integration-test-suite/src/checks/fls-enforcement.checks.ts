@@ -1093,14 +1093,14 @@ export async function CheckFls23_RecordChangeCacheSlotStillProjects(ctx: Integra
 }
 
 /** The entity's name field — the column a record-name lookup reads. */
-function NameFieldOf(entity: EntityInfo): EntityFieldInfo {
+function nameFieldOf(entity: EntityInfo): EntityFieldInfo {
     const field = entity.Fields.find(f => f.IsNameField) ?? entity.NameField;
     Assert(!!field, `${entity.Name} must have a name field for the record-name checks`);
     return field!;
 }
 
 /** A search hit for the fixture employee with no name yet, so the enricher must look one up. */
-function UnnamedSearchHit(fx: FlsFixture): SearchResultItem {
+function unnamedSearchHit(fx: FlsFixture): SearchResultItem {
     return {
         ID: `fls24-${fx.FixtureEmployeeID}`,
         EntityName: fx.EntityName,
@@ -1117,13 +1117,13 @@ function UnnamedSearchHit(fx: FlsFixture): SearchResultItem {
 }
 
 /** Every record-name path a server-side caller can take, as one user. */
-async function RecordNamesAs(ctx: IntegrationCheckContext, fx: FlsFixture, user: UserInfo): Promise<{ Single: string; Batch: string; Search: string }> {
+async function recordNamesAs(ctx: IntegrationCheckContext, fx: FlsFixture, user: UserInfo): Promise<{ Single: string; Batch: string; Search: string }> {
     const key = CompositeKey.FromURLSegment(FlsEntity(ctx), fx.FixtureEmployeeID!);
     const single = await ctx.Provider.GetEntityRecordName(fx.EntityName, key, user);
     const [batch] = await ctx.Provider.GetEntityRecordNames([{ EntityName: fx.EntityName, CompositeKey: key }], user);
     const enricher = new SearchEnricher();
     enricher.Provider = ctx.Provider;
-    const hit = UnnamedSearchHit(fx);
+    const hit = unnamedSearchHit(fx);
     await enricher.Enrich([hit], user);
     return { Single: single ?? '', Batch: batch?.RecordName ?? '', Search: hit.RecordName ?? '' };
 }
@@ -1137,24 +1137,24 @@ async function RecordNamesAs(ctx: IntegrationCheckContext, fx: FlsFixture, user:
 export async function CheckFls24RecordNameWithheldFromEveryLookup(ctx: IntegrationCheckContext): Promise<void> {
     if (!SkipIfUnusable(ctx.FlsFixture, 'fls-enforcement.FLS24')) return;
     const fx = ctx.FlsFixture!;
-    const nameField = NameFieldOf(FlsEntity(ctx));
+    const nameField = nameFieldOf(FlsEntity(ctx));
     const original = await LoadEfpRow(ctx, nameField.ID, fx.RoleIDs!.Reader);
     const restore: [MJEntityFieldPermissionEntity['ReadAccess'], MJEntityFieldPermissionEntity['UpdateAccess'], MJEntityFieldPermissionEntity['CreateAccess']] =
         [original.ReadAccess, original.UpdateAccess, original.CreateAccess];
 
-    const writerBefore = await RecordNamesAs(ctx, fx, fx.Writer!);
+    const writerBefore = await recordNamesAs(ctx, fx, fx.Writer!);
     Assert(writerBefore.Single !== '', 'precondition: the fixture employee must have a name the writer can read');
 
     const [ok, msg] = await SetRule(ctx, nameField.ID, fx.RoleIDs!.Reader, 'Deny', 'No Access', 'No Access');
     Assert(ok, `denying the reader the name field must be permitted: ${msg}`);
     try {
         await ctx.Provider.Refresh();
-        const reader = await RecordNamesAs(ctx, fx, fx.Reader!);
+        const reader = await recordNamesAs(ctx, fx, fx.Reader!);
         AssertEqual(reader.Single, '', 'the provider single lookup must withhold a read-denied name');
         AssertEqual(reader.Batch, '', 'the provider batch lookup must withhold a read-denied name');
         AssertEqual(reader.Search, '', 'search enrichment must withhold a read-denied name');
 
-        const writerAfter = await RecordNamesAs(ctx, fx, fx.Writer!);
+        const writerAfter = await recordNamesAs(ctx, fx, fx.Writer!);
         AssertEqual(writerAfter.Single, writerBefore.Single, 'an unrestricted user must still get the name');
         AssertEqual(writerAfter.Search, writerBefore.Single, 'an unrestricted user must still get the name in search');
     } finally {

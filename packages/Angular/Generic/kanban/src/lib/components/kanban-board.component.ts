@@ -53,8 +53,8 @@ interface SwimlaneCards<T> {
     imports: [NgTemplateOutlet, MJButtonDirective],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        @let selection = IndexSelection();
-        @let lanes = IndexSwimlanes();
+        @let selection = indexSelection();
+        @let lanes = indexSwimlanes();
         <div
             class="mj-kanban-shell"
             [class.has-selection]="SelectedIDs.length > 0"
@@ -1338,7 +1338,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Rebuild on each checked render so parent arrays can be edited in place.
      * UUIDSet maps nullish values to the empty string. Use UUIDsEqual for them. */
-    protected IndexSelection(): UUIDSet | undefined {
+    protected indexSelection(): UUIDSet | undefined {
         const ids = this.SelectedIDs;
         if (ids.length < 2) return;
         for (const id of ids) {
@@ -1349,7 +1349,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Group once for all visible cells. Hidden lanes only need their count,
      * including cards from columns absent from this board. Keep key casing exact. */
-    protected IndexSwimlanes(): Map<string, SwimlaneCards<T>> | undefined {
+    protected indexSwimlanes(): Map<string, SwimlaneCards<T>> | undefined {
         if (!this.Swimlanes.length) return;
         const lanes = new Map<string, SwimlaneCards<T>>();
         for (const lane of this.Swimlanes) {
@@ -1660,7 +1660,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     private getOrderedVisibleCardIDs(): string[] {
         const ids: string[] = [];
-        const lanes = this.IndexSwimlanes();
+        const lanes = this.indexSwimlanes();
         if (lanes) {
             for (const lane of this.Swimlanes) {
                 if (this.IsSwimlaneCollapsed(lane)) continue;

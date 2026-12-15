@@ -53,14 +53,14 @@ export function CreateBridgeSessionTranscriptSink(options: BridgeSessionTranscri
         if (!contextUser || !provider) {
             return Promise.resolve(); // a server-side write needs a user + provider
         }
-        const write = chain.then(() => WriteSessionTurn(options, line, contextUser, provider));
+        const write = chain.then(() => writeSessionTurn(options, line, contextUser, provider));
         chain = write.then(() => undefined, () => undefined);
         return write;
     };
 }
 
 /** Writes one `MJ: Conversation Details` row for a final transcript line. Never throws. */
-async function WriteSessionTurn(
+async function writeSessionTurn(
     options: BridgeSessionTranscriptSinkOptions,
     line: BridgeTranscriptLineInput,
     contextUser: UserInfo,

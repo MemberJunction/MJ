@@ -135,7 +135,7 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
             // The browser's own Cookie header is for the first address only; the request context adds each hop's.
             let hop = FirstHopRequest(url, sent.method(), sent.postDataBuffer(), sent.headers());
             for (let hops = 0; ; hops++) {
-                const next = RedirectTarget(response, hop.URL);
+                const next = redirectTarget(response, hop.URL);
                 if (!next) {
                     return await route.fulfill({ response });
                 }
@@ -188,18 +188,18 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
         await page.goto(loginURL, { waitUntil: 'domcontentloaded', timeout });
         await this.landed(page, timeout);
         if (p.LoginPreClickSelector) {
-            await this.clickAndSettle(page, FirstVisible(page, p.LoginPreClickSelector), timeout);
+            await this.clickAndSettle(page, firstVisible(page, p.LoginPreClickSelector), timeout);
         }
-        await FirstVisible(page, p.LoginUsernameSelector || DEFAULT_USERNAME_SELECTOR).fill(credentials.Username, { timeout });
+        await firstVisible(page, p.LoginUsernameSelector || DEFAULT_USERNAME_SELECTOR).fill(credentials.Username, { timeout });
         const passwordSelector = p.LoginPasswordSelector || DEFAULT_PASSWORD_SELECTOR;
         if (p.LoginContinueSelector) {
-            await FirstVisible(page, p.LoginContinueSelector).click({ timeout });
+            await firstVisible(page, p.LoginContinueSelector).click({ timeout });
             await page.waitForSelector(passwordSelector, { state: 'visible', timeout });
         }
-        await FirstVisible(page, passwordSelector).fill(credentials.Password, { timeout });
-        await this.clickAndSettle(page, FirstVisible(page, p.LoginSubmitSelector || DEFAULT_SUBMIT_SELECTOR), timeout);
+        await firstVisible(page, passwordSelector).fill(credentials.Password, { timeout });
+        await this.clickAndSettle(page, firstVisible(page, p.LoginSubmitSelector || DEFAULT_SUBMIT_SELECTOR), timeout);
         if (p.LoginConfirmSelector) {
-            const confirm = FirstVisible(page, p.LoginConfirmSelector);
+            const confirm = firstVisible(page, p.LoginConfirmSelector);
             const shown = await confirm.waitFor({ state: 'visible', timeout: OPTIONAL_STEP_TIMEOUT_MS }).then(() => true, () => false);
             if (shown) {
                 await this.clickAndSettle(page, confirm, timeout);
@@ -244,10 +244,10 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
     private async artifactOf(context: BrowserContext, request: AccessRequest): Promise<AccessArtifact> {
         const state = await context.storageState();
         const origins = SessionOrigins(request);
-        const jars = BrowserCookieJars(state.cookies);
+        const jars = browserCookieJars(state.cookies);
         this.assertCookieMarker(jars, origins, request);
         const artifact = SessionArtifact(jars, origins, SessionTtlMs(request));
-        const storage = request.Parameters.LoginStorageState?.toLowerCase() === 'false' ? null : SessionStorage(jars, origins, state.origins);
+        const storage = request.Parameters.LoginStorageState?.toLowerCase() === 'false' ? null : sessionStorage(jars, origins, state.origins);
         const hasLocalStorage = storage?.Origins.some((o) => o.LocalStorage.length > 0) ?? false;
         if (!artifact.OriginHeaders && !hasLocalStorage) {
             const what = storage ? 'no cookie and no localStorage' : 'no cookie';
@@ -281,12 +281,12 @@ export class BrowserLoginAccessDriver extends BaseAccessDriver {
 }
 
 /** The first visible match: responsive sites often draw a desktop and a mobile form sharing selectors. */
-function FirstVisible(page: Page, selector: string): Locator {
+function firstVisible(page: Page, selector: string): Locator {
     return page.locator(selector).filter({ visible: true }).first();
 }
 
 /** Where a redirect answer points (absolute), or null when it is not a redirect. */
-function RedirectTarget(response: APIResponse, url: string): string | null {
+function redirectTarget(response: APIResponse, url: string): string | null {
     const location = response.headers()['location'];
     if (response.status() < 300 || response.status() > 399 || !location) {
         return null;
@@ -304,7 +304,7 @@ function RedirectTarget(response: APIResponse, url: string): string | null {
  * domain, path and name, and a browser can hold a host-only `example.com` cookie and a `.example.com` one of the same
  * name (only the second goes to a subdomain).
  */
-function BrowserCookieJars(cookies: readonly BrowserCookie[]): CookieJar[] {
+function browserCookieJars(cookies: readonly BrowserCookie[]): CookieJar[] {
     const hostOnly = new CookieJar();
     const domainWide = new CookieJar();
     for (const c of cookies) {
@@ -331,14 +331,14 @@ function BrowserCookieJars(cookies: readonly BrowserCookie[]): CookieJar[] {
  * domain cookie cannot reach a subdomain outside the session, and same-named cookies of different hosts are both kept;
  * of two of one host, path and name the host-only one wins), and the session origins' `localStorage`.
  */
-function SessionStorage(jars: readonly CookieJar[], origins: readonly string[], browserOrigins: Awaited<ReturnType<BrowserContext['storageState']>>['origins']): SessionStorageState {
+function sessionStorage(jars: readonly CookieJar[], origins: readonly string[], browserOrigins: Awaited<ReturnType<BrowserContext['storageState']>>['origins']): SessionStorageState {
     const cookies = new Map<string, SessionStorageCookie>();
     for (const origin of origins) {
         const host = new URL(origin).hostname;
         for (const c of OriginCookies(jars, origin)) {
             const key = `${host}|${c.path}|${c.key}`;
             if (!cookies.has(key)) {
-                cookies.set(key, StorageCookie(c, host));
+                cookies.set(key, storageCookie(c, host));
             }
         }
     }
@@ -351,7 +351,7 @@ function SessionStorage(jars: readonly CookieJar[], origins: readonly string[], 
 }
 
 /** A jar's cookie as a host-only cookie of `host`, in the storage state's shape. */
-function StorageCookie(c: Cookie, host: string): SessionStorageCookie {
+function storageCookie(c: Cookie, host: string): SessionStorageCookie {
     const sameSite = (c.sameSite ?? '').toLowerCase();
     return {
         Name: c.key,

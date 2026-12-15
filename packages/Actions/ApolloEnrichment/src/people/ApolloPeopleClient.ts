@@ -114,9 +114,9 @@ export class ApolloPeopleClient {
     }
 
     public async BulkMatch(inputs: ApolloPersonMatchInput[], options?: ApolloBulkMatchOptions): Promise<ApolloBulkMatchResult> {
-        ValidateInputs(inputs);
+        validateInputs(inputs);
         const reveal = options?.RevealPersonalEmails === true;
-        const body = { details: inputs.map(ToDetail), reveal_personal_emails: reveal, reveal_phone_number: false };
+        const body = { details: inputs.map(toDetail), reveal_personal_emails: reveal, reveal_phone_number: false };
         const path = `/people/bulk_match?reveal_personal_emails=${reveal}&reveal_phone_number=false`;
         const response = await this.requestWithMinuteRetry({ Method: 'POST', Path: path, Context: 'ApolloPeopleClient.BulkMatch', Body: body });
         const raw = response as ApolloBulkMatchResponseRaw;
@@ -136,7 +136,7 @@ export class ApolloPeopleClient {
         if (!trimmed) throw new Error('ApolloPeopleClient.EnrichOrganization: domain is required');
         const path = `/organizations/enrich?domain=${encodeURIComponent(trimmed)}`;
         const body = await this.requestWithMinuteRetry({ Method: 'GET', Path: path, Context: 'ApolloPeopleClient.EnrichOrganization' });
-        const organization = IsRecord(body) && IsRecord(body.organization) ? (body.organization as unknown as OrganizationEnrichmentOrganization) : null;
+        const organization = isRecord(body) && isRecord(body.organization) ? (body.organization as unknown as OrganizationEnrichmentOrganization) : null;
         return organization;
     }
 
@@ -158,7 +158,7 @@ export class ApolloPeopleClient {
 }
 
 /** Reject more than 10 inputs and inputs nothing identifies, before any HTTP call. */
-function ValidateInputs(inputs: ApolloPersonMatchInput[]): void {
+function validateInputs(inputs: ApolloPersonMatchInput[]): void {
     if (inputs.length === 0) throw new Error('ApolloPeopleClient.BulkMatch: at least one input is required');
     if (inputs.length > ApolloPeopleClient.MaxBatchSize) throw new Error(`ApolloPeopleClient.BulkMatch: at most ${ApolloPeopleClient.MaxBatchSize} inputs per call (got ${inputs.length})`);
     inputs.forEach((input, index) => {
@@ -169,7 +169,7 @@ function ValidateInputs(inputs: ApolloPersonMatchInput[]): void {
     });
 }
 
-function ToDetail(input: ApolloPersonMatchInput): Record<string, string> {
+function toDetail(input: ApolloPersonMatchInput): Record<string, string> {
     const detail: Record<string, string> = {};
     if (input.ApolloPersonID?.trim()) detail.id = input.ApolloPersonID.trim();
     if (input.Email?.trim()) detail.email = input.Email.trim();
@@ -197,8 +197,8 @@ export function MapMatch(raw: ApolloPersonMatchRaw | null, key: string, includeR
         FacebookURL: raw.facebook_url ?? null,
         PhotoURL: raw.photo_url ?? null,
         Organization: raw.organization ? { ApolloOrganizationID: raw.organization.id ?? raw.organization_id ?? null, Name: raw.organization.name ?? null, Domain: raw.organization.primary_domain ?? DomainOf(raw.organization.website_url) } : null,
-        Employment: history.filter((entry) => !IsEducation(entry)).map(MapEmployment).filter((entry): entry is ApolloEmploymentEntry => entry !== null),
-        Education: history.filter(IsEducation).map(MapEducation).filter((entry): entry is ApolloEducationEntry => entry !== null),
+        Employment: history.filter((entry) => !IsEducation(entry)).map(mapEmployment).filter((entry): entry is ApolloEmploymentEntry => entry !== null),
+        Education: history.filter(IsEducation).map(mapEducation).filter((entry): entry is ApolloEducationEntry => entry !== null),
     };
     if (includeRaw) match.Raw = raw as unknown as Record<string, unknown>;
     return match;
@@ -209,13 +209,13 @@ export function IsEducation(entry: ApolloEmploymentHistoryRaw): boolean {
     return !!entry.degree?.trim() || /educat/i.test(entry.kind ?? '');
 }
 
-function MapEmployment(entry: ApolloEmploymentHistoryRaw): ApolloEmploymentEntry | null {
+function mapEmployment(entry: ApolloEmploymentHistoryRaw): ApolloEmploymentEntry | null {
     const name = entry.organization_name?.trim();
     if (!name) return null;
     return { OrganizationName: name, ApolloOrganizationID: entry.organization_id ?? null, OrganizationDomain: null, Title: entry.title?.trim() || null, StartDate: NormalizeDate(entry.start_date), EndDate: NormalizeDate(entry.end_date), IsCurrent: entry.current === true };
 }
 
-function MapEducation(entry: ApolloEmploymentHistoryRaw): ApolloEducationEntry | null {
+function mapEducation(entry: ApolloEmploymentHistoryRaw): ApolloEducationEntry | null {
     const name = entry.organization_name?.trim();
     if (!name) return null;
     return { InstitutionName: name, ApolloOrganizationID: entry.organization_id ?? null, Degree: entry.degree?.trim() || null, FieldOfStudy: entry.major?.trim() || null, GradeLevel: entry.grade_level?.trim() || null, StartDate: NormalizeDate(entry.start_date), EndDate: NormalizeDate(entry.end_date) };
@@ -231,7 +231,7 @@ export function NormalizeDate(value: string | null | undefined): string | null {
     return null;
 }
 
-function IsRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 

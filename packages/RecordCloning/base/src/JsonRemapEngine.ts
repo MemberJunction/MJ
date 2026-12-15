@@ -156,7 +156,7 @@ export function ApplyJsonRemap(
     const pathsModified = new Set<string>();
     // Keys compare ignoring case: SQL Server returns UUIDs upper-case, while JSON written by a client
     // often holds them lower-case (see guides/UUID_COMPARISON_GUIDE.md). Exact matches still win.
-    const keyMap = WithCaseInsensitiveKeys(options.KeyMap || {});
+    const keyMap = withCaseInsensitiveKeys(options.KeyMap || {});
     const globalCleanEmpty = options.CleanEmptyContainers ?? true;
 
     for (const rule of rules) {
@@ -273,7 +273,7 @@ export function ApplyJsonRemap(
 }
 
 /** The key map plus a lower-cased copy of every key, so a lookup can fall back to case-insensitive. */
-function WithCaseInsensitiveKeys(keyMap: Record<string, string>): Record<string, string> {
+function withCaseInsensitiveKeys(keyMap: Record<string, string>): Record<string, string> {
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(keyMap)) {
         const lower = k.toLowerCase();

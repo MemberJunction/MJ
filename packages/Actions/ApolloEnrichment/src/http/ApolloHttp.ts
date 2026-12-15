@@ -79,8 +79,8 @@ export async function ApolloRequest(args: ApolloHttpRequest): Promise<ApolloHttp
     const headers: Record<string, string> = { 'X-Api-Key': args.ApiKey, accept: 'application/json' };
     if (args.Body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await args.FetchImpl(url, { method: args.Method, headers, body: args.Body !== undefined ? JSON.stringify(args.Body) : undefined });
-    const limits = ReadLimits(response.headers);
-    if (!response.ok) throw await FailureOf(response, args);
+    const limits = readLimits(response.headers);
+    if (!response.ok) throw await failureOf(response, args);
     try {
         return { Status: response.status, Body: (await response.json()) as unknown, Limits: limits };
     } catch (error: unknown) {
@@ -91,7 +91,7 @@ export async function ApolloRequest(args: ApolloHttpRequest): Promise<ApolloHttp
     }
 }
 
-async function FailureOf(response: Response, args: ApolloHttpRequest): Promise<ApolloRequestError> {
+async function failureOf(response: Response, args: ApolloHttpRequest): Promise<ApolloRequestError> {
     let rawText = '';
     let detail = '';
     try {
@@ -112,13 +112,13 @@ async function FailureOf(response: Response, args: ApolloHttpRequest): Promise<A
     LogError(message);
     if (response.status === 401 || response.status === 403) return new ApolloAuthError(message, response.status, rawText);
     if (response.status === 429) {
-        const retryAfter = RetryAfterSeconds(response.headers);
+        const retryAfter = retryAfterSeconds(response.headers);
         return new ApolloRateLimitError(message, rawText, retryAfter, WindowOf(retryAfter, rawText));
     }
     return new ApolloRequestError(message, response.status, rawText);
 }
 
-function ReadLimits(headers: Headers | undefined): ApolloRateLimits {
+function readLimits(headers: Headers | undefined): ApolloRateLimits {
     const read = (name: string): number | null => {
         const value = headers?.get?.(name);
         return value !== null && value !== undefined && value.trim() !== '' && !Number.isNaN(Number(value)) ? Number(value) : null;
@@ -126,7 +126,7 @@ function ReadLimits(headers: Headers | undefined): ApolloRateLimits {
     return { Minute: read('x-rate-limit-minute'), Hourly: read('x-rate-limit-hourly'), Daily: read('x-rate-limit-24-hour') };
 }
 
-function RetryAfterSeconds(headers: Headers | undefined): number | null {
+function retryAfterSeconds(headers: Headers | undefined): number | null {
     const value = headers?.get?.('retry-after');
     if (value === null || value === undefined || value.trim() === '') return null;
     const seconds = Number(value);

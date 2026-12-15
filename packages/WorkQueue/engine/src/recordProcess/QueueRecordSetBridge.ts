@@ -135,7 +135,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
         if (this.closed || batchSize <= 0) {
             return { Records: [], NextCursor: cursor ?? {}, Exhausted: true };
         }
-        const { consumer, policy } = await this.ResolveConsumer(contextUser, provider);
+        const { consumer, policy } = await this.resolveConsumer(contextUser, provider);
         const waitSeconds = this.options.MaxWaitSeconds ?? DEFAULT_RECEIVE_WAIT_SECONDS;
 
         // Loop past all-malformed batches so a poison page does not prematurely terminate a run while valid messages follow.
@@ -147,13 +147,13 @@ export class QueueRecordSetSource implements IRecordSetSource {
 
             const records: RecordRef[] = [];
             for (const delivery of deliveries) {
-                const identity = this.ExtractIdentity(delivery);
+                const identity = this.extractIdentity(delivery);
                 if (!identity) {
-                    await this.DeadLetterMalformed(consumer, delivery);
+                    await this.deadLetterMalformed(consumer, delivery);
                     continue;
                 }
                 const entry = this.registerDelivery(delivery);
-                records.push(this.ToRecordRef(identity, entry, policy));
+                records.push(this.toRecordRef(identity, entry, policy));
             }
 
             if (records.length > 0) {
@@ -194,7 +194,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
         if (result.Status === 'Succeeded' || result.Status === 'Skipped') {
             return this.consumer.Complete(entry.Delivery);
         }
-        return this.SettleFailure(this.consumer, this.policy, entry.Delivery, result);
+        return this.settleFailure(this.consumer, this.policy, entry.Delivery, result);
     }
 
     /** Stops heartbeats (awaiting any in-flight pass), acknowledges cancelled claims, releases unsettled active claims, and closes owned consumers. */
@@ -247,7 +247,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
     }
 
     /** Settles a failed delivery (DeadLetter / DiscardExhausted on Fatal, RejectedInvalid, or final attempt, else Retry). Protected for subclass policy overrides. */
-    protected async SettleFailure(
+    protected async settleFailure(
         consumer: ITransportConsumer,
         policy: SubscriptionPolicy,
         delivery: ReceivedDelivery,
@@ -314,7 +314,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
     }
 
     /** Maps a claimed delivery into the {@link RecordRef} handed to the processor. Protected so subclasses can attach custom fields. */
-    protected ToRecordRef(
+    protected toRecordRef(
         identity: QueuePayloadRecordIdentity,
         entry: ActiveDelivery,
         policy: SubscriptionPolicy,
@@ -326,12 +326,12 @@ export class QueueRecordSetSource implements IRecordSetSource {
             Attempt: entry.Delivery.Attempt,
             MaxAttempts: policy.MaxAttempts,
             Signal: entry.Controller.signal,
-            ReportProgress: (progress: RecordProgressReport) => this.RecordProgress(entry, progress),
+            ReportProgress: (progress: RecordProgressReport) => this.recordProgress(entry, progress),
         };
     }
 
     /** Buffers per-record progress for the next lease heartbeat. Protected for custom progress mapping. */
-    protected RecordProgress(entry: ActiveDelivery, progress: RecordProgressReport): void {
+    protected recordProgress(entry: ActiveDelivery, progress: RecordProgressReport): void {
         entry.LastProgressAt = Date.now();
         const message = progress.Message != null ? progress.Message.slice(0, MAX_PROGRESS_MESSAGE_CHARS) : undefined;
         entry.LatestProgress = {
@@ -342,7 +342,7 @@ export class QueueRecordSetSource implements IRecordSetSource {
     }
 
     /** Extracts `{ EntityID?, RecordID }` from a delivery payload. Protected for custom message schemas. */
-    protected ExtractIdentity(delivery: ReceivedDelivery): QueuePayloadRecordIdentity | null {
+    protected extractIdentity(delivery: ReceivedDelivery): QueuePayloadRecordIdentity | null {
         if (this.options.ExtractRecordID) {
             return this.options.ExtractRecordID(delivery);
         }
@@ -363,14 +363,14 @@ export class QueueRecordSetSource implements IRecordSetSource {
     }
 
     /** Dead-letters a malformed delivery whose payload lacked a valid record identity. */
-    protected async DeadLetterMalformed(consumer: ITransportConsumer, delivery: ReceivedDelivery): Promise<void> {
+    protected async deadLetterMalformed(consumer: ITransportConsumer, delivery: ReceivedDelivery): Promise<void> {
         await consumer.DeadLetter(delivery, 'MalformedPayload', 'Work Queue payload is missing a non-empty RecordID').catch((err: unknown) => {
             LogError(`QueueRecordSetSource: DeadLetter failed for malformed delivery '${delivery.DeliveryID}': ${errorMessageOf(err)}`);
         });
     }
 
     /** Lazily opens the subscription's transport consumer via `WorkQueueEngine`. Protected for custom consumer resolution. */
-    protected async ResolveConsumer(
+    protected async resolveConsumer(
         contextUser: UserInfo,
         provider?: IMetadataProvider,
     ): Promise<{ consumer: ITransportConsumer; policy: SubscriptionPolicy }> {

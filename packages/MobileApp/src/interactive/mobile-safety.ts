@@ -70,7 +70,7 @@ function hasRenderableCode(spec: ComponentSpec): boolean {
  * @param spec The root spec.
  * @param visit Called for each spec in the tree.
  */
-function WalkHierarchy(spec: ComponentSpec, visit: (node: ComponentSpec) => void): void {
+function walkHierarchy(spec: ComponentSpec, visit: (node: ComponentSpec) => void): void {
     const seen = new Set<ComponentSpec>();
     const go = (node: ComponentSpec | null | undefined): void => {
         if (!node || seen.has(node)) return;
@@ -96,7 +96,7 @@ function WalkHierarchy(spec: ComponentSpec, visit: (node: ComponentSpec) => void
 function domHostLibraries(spec: ComponentSpec): string[] {
     const names: string[] = [];
     const seen = new Set<string>();
-    WalkHierarchy(spec, (node) => {
+    walkHierarchy(spec, (node) => {
         for (const ref of node.libraries ?? []) {
             if (FindMobileLibrary(ref)) continue;
             const key = ref.globalVariable || ref.name;

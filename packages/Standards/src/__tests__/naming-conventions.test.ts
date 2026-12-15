@@ -555,6 +555,13 @@ describe('what gets read', () => {
         expect((await run({ includeTests: true })).Violations).toHaveLength(2);
     });
 
+    it('skips AUTO-COPIED FROM metadata/ mirrors, whose canonical source lives in metadata/', async () => {
+        writePackage('a', {
+            'JSONType-interfaces/cfg.ts': "/**\n * AUTO-COPIED FROM metadata/entities/JSONType-interfaces/cfg.ts\n */\nexport interface Cfg { camelField: string; }",
+        });
+        expect((await run({ enforceTypeMembers: true })).Violations).toEqual([]);
+    });
+
     it('skips generated output, whose fix belongs in the generator', async () => {
         writePackage('a', { 'generated/g.ts': 'export class G {\n    public record!: string;\n}' });
         expect((await run()).Violations).toEqual([]);

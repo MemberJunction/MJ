@@ -1057,6 +1057,7 @@ export const NamingConventionsCheck: StandardCheck = {
             } catch {
                 continue;
             }
+            if (text.startsWith("/**\n * AUTO-COPIED FROM metadata/") || text.startsWith("/**\r\n * AUTO-COPIED FROM metadata/")) continue;
             fileCount++;
             // `setParentNodes: true` is required so `ts.getJSDocTags` can read `node.jsDoc` for `@deprecated`
             const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(ts, file));

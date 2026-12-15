@@ -127,7 +127,7 @@ describe('XmlExtractor', () => {
         expect(res.Blocks[0].TitleConfidence).toBe(6);
 
         class CustomXmlExtractor extends XmlExtractor {
-            protected override FormatDecorator(meta: { Title?: string }) {
+            protected override formatDecorator(meta: { Title?: string }) {
                 return `CUSTOM:${meta.Title ?? 'untitled'}`;
             }
         }

@@ -84,7 +84,7 @@ export class DecisionThenLLMRubricEvaluator extends BaseRubricEvaluator {
         context: RubricEvaluatorContext, criteria: RubricCriterionPromptData[], pass: RubricDecisionPass,
         decisionPrompt: RubricPromptRef, criterionPrompt: RubricPromptRef,
     ): Promise<RubricEvaluatorRun> {
-        const threshold = ConfidenceThreshold(context.Settings.DecisionConfidenceThreshold);
+        const threshold = confidenceThreshold(context.Settings.DecisionConfidenceThreshold);
         const lowConfidence = pass.Answered.filter(item => item.Calibrated && (item.Candidate.confidence ?? 0) < threshold);
         const deferred: DeferredCriterion[] = [
             ...pass.NotAsked,
@@ -115,7 +115,7 @@ export class DecisionThenLLMRubricEvaluator extends BaseRubricEvaluator {
         }
         metadata.DecisionCriteria = decisionKeys;
         metadata.PromptRunIDs = promptRunIds;
-        const scored = this.Evaluate(context.Version, InLeafOrder(context, [...kept, ...followUp]));
+        const scored = this.Evaluate(context.Version, inLeafOrder(context, [...kept, ...followUp]));
         return { ...scored, aiPromptRunId: promptRunIds.length === 1 ? promptRunIds[0] : null, metadata };
     }
 
@@ -132,8 +132,8 @@ export class DecisionThenLLMRubricEvaluator extends BaseRubricEvaluator {
         const askedIds = new UUIDSet(LeafNodes(context.Version).filter(node => askedKeys.has(node.key)).map(node => node.id));
         const asked = answered.candidates.filter(candidate => askedIds.Has(candidate.criterionId));
         const settings = context.Settings;
-        metadata.SystemPrompt = PromptRefName(PromptRef(settings.SystemPromptID, settings.SystemPromptName, RUBRIC_EVALUATOR_PROMPT));
-        metadata.JudgePrompt = PromptRefName(PromptRef(settings.PromptID, settings.PromptName, DEFAULT_RUBRIC_JUDGE_PROMPT));
+        metadata.SystemPrompt = promptRefName(PromptRef(settings.SystemPromptID, settings.SystemPromptName, RUBRIC_EVALUATOR_PROMPT));
+        metadata.JudgePrompt = promptRefName(PromptRef(settings.PromptID, settings.PromptName, DEFAULT_RUBRIC_JUDGE_PROMPT));
         metadata.DroppedUnknownKeys = answered.droppedUnknownKeys + (answered.candidates.length - asked.length);
         metadata.DroppedQuotes = answered.droppedQuotes;
         if (settings.ModelID) metadata.ModelID = settings.ModelID;
@@ -149,18 +149,18 @@ export class DecisionThenLLMRubricEvaluator extends BaseRubricEvaluator {
 }
 
 /** The configured threshold when it is a probability, else the default. */
-function ConfidenceThreshold(value: number | undefined): number {
+function confidenceThreshold(value: number | undefined): number {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : DEFAULT_DECISION_CONFIDENCE_THRESHOLD;
 }
 
 /** Candidates in the rubric's leaf order, so the combined rationale reads in tree order. */
-function InLeafOrder(context: RubricEvaluatorContext, candidates: RubricCandidate[]): RubricCandidate[] {
+function inLeafOrder(context: RubricEvaluatorContext, candidates: RubricCandidate[]): RubricCandidate[] {
     const leaves = LeafNodes(context.Version);
     const order = new UUIDMap<number>(leaves.map((node, index) => [node.id, index] as const));
     const position = (id: string): number => order.Get(id) ?? leaves.length;
     return [...candidates].sort((left, right) => position(left.criterionId) - position(right.criterionId));
 }
 
-function PromptRefName(ref: RubricPromptRef): string | null {
+function promptRefName(ref: RubricPromptRef): string | null {
     return ref.ID ?? ref.Name ?? null;
 }

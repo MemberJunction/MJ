@@ -113,7 +113,7 @@ export class WorkingRecordCommitter {
      * anyway. A product that needs another value overrides it in a subclass, supplied through the processor's
      * `Committer` factory; raising it past the cap gains nothing.
      */
-    protected readonly AdoptionAncestryDepth: number = HIERARCHY_DEPTH_CAP;
+    protected readonly adoptionAncestryDepth: number = HIERARCHY_DEPTH_CAP;
 
     constructor(
         private readonly provider: IMetadataProvider,
@@ -582,7 +582,7 @@ export class WorkingRecordCommitter {
     /**
      * Whether linking row `rowID` under `linkID` (through `column`) would close a loop: `rowID` is `linkID` itself or
      * one of its ancestors. Walks `linkID`'s chain one row at a time; it is answered as a loop (so the adoption is
-     * skipped) when the chain cannot be read, already loops, or runs past {@link AdoptionAncestryDepth}: an adoption
+     * skipped) when the chain cannot be read, already loops, or runs past {@link adoptionAncestryDepth}: an adoption
      * is optional, a loop is not repairable by the pipeline.
      */
     private async wouldCycle(entityName: string, column: string, rowID: string, linkID: string): Promise<boolean> {
@@ -590,7 +590,7 @@ export class WorkingRecordCommitter {
         let current: string | null = linkID;
         for (let depth = 0; current; depth++) {
             const key = current.toUpperCase();
-            if (UUIDsEqual(current, rowID) || seen.has(key) || depth >= this.AdoptionAncestryDepth) {
+            if (UUIDsEqual(current, rowID) || seen.has(key) || depth >= this.adoptionAncestryDepth) {
                 return true;
             }
             seen.add(key);

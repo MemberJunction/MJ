@@ -64,7 +64,7 @@ export function SessionTtlMs(request: AccessRequest): number | null {
  * domain, path and name, where a browser keeps a host-only and a domain cookie of the same name apart.
  */
 export function OriginCookies(jar: CookieJar | readonly CookieJar[], origin: string): Cookie[] {
-    return JarsOf(jar).flatMap((j) => j.getCookiesSync(origin, { allPaths: true }));
+    return jarsOf(jar).flatMap((j) => j.getCookiesSync(origin, { allPaths: true }));
 }
 
 /**
@@ -106,7 +106,7 @@ export function CookieSessionArtifact(jar: CookieJar | readonly CookieJar[], ori
     return artifact;
 }
 
-function JarsOf(jar: CookieJar | readonly CookieJar[]): readonly CookieJar[] {
+function jarsOf(jar: CookieJar | readonly CookieJar[]): readonly CookieJar[] {
     return jar instanceof CookieJar ? [jar] : jar;
 }
 

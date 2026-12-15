@@ -65,7 +65,7 @@ export async function CreateDatabaseConformanceHarness(provider: ConformanceProv
             topic.TransportID = transportID;
             topic.IsFifo = overrides.IsFifo ?? false;
             topic.MaxPayloadBytes = overrides.MaxPayloadBytes ?? 262144;
-            await SaveOrThrow(topic, name);
+            await saveOrThrow(topic, name);
             topics.push(topic);
             return ToTopicBinding(topic);
         },
@@ -77,8 +77,8 @@ export async function CreateDatabaseConformanceHarness(provider: ConformanceProv
             }
             const subscription = await provider.GetEntityObject<MJWorkQueueSubscriptionEntity>(WorkQueueEntityNames.Subscriptions, contextUser);
             subscription.NewRecord();
-            ApplySubscriptionOverrides(subscription, topic.ID, name, overrides);
-            await SaveOrThrow(subscription, name);
+            applySubscriptionOverrides(subscription, topic.ID, name, overrides);
+            await saveOrThrow(subscription, name);
             subscriptions.push(subscription);
             return ToSubscriptionBinding(subscription, topic);
         },
@@ -92,7 +92,7 @@ export async function CreateDatabaseConformanceHarness(provider: ConformanceProv
             for (const driver of drivers.splice(0)) {
                 await driver.Close();
             }
-            await DeleteRuntimeRows(await owned.Get(), contextUser, subscriptions.map(s => s.ID), topics.map(t => t.ID));
+            await deleteRuntimeRows(await owned.Get(), contextUser, subscriptions.map(s => s.ID), topics.map(t => t.ID));
             await owned.Release();
             for (const subscription of subscriptions.splice(0)) {
                 await subscription.Delete();
@@ -104,7 +104,7 @@ export async function CreateDatabaseConformanceHarness(provider: ConformanceProv
     };
 }
 
-function ApplySubscriptionOverrides(subscription: MJWorkQueueSubscriptionEntity, topicID: string, name: string,
+function applySubscriptionOverrides(subscription: MJWorkQueueSubscriptionEntity, topicID: string, name: string,
                                     overrides: SubscriptionBindingOverrides): void {
     subscription.TopicID = topicID;
     subscription.Name = name;
@@ -120,22 +120,22 @@ function ApplySubscriptionOverrides(subscription: MJWorkQueueSubscriptionEntity,
     subscription.MaxProcessingSeconds = overrides.MaxProcessingSeconds ?? null;
 }
 
-async function SaveOrThrow(entity: MJWorkQueueTopicEntity | MJWorkQueueSubscriptionEntity, name: string): Promise<void> {
+async function saveOrThrow(entity: MJWorkQueueTopicEntity | MJWorkQueueSubscriptionEntity, name: string): Promise<void> {
     if (!(await entity.Save())) {
         throw new Error(`Conformance setup could not save '${name}': ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
 }
 
 /** Deliveries first: they reference messages. Raw DML under the developer login — the harness is test-only. */
-async function DeleteRuntimeRows(executor: WorkQueueSqlExecutor, contextUser: UserInfo, subscriptionIDs: string[], topicIDs: string[]): Promise<void> {
-    await DeleteWhereIn(executor, contextUser, WorkQueueTables.Delivery, 'SubscriptionID', subscriptionIDs);
+async function deleteRuntimeRows(executor: WorkQueueSqlExecutor, contextUser: UserInfo, subscriptionIDs: string[], topicIDs: string[]): Promise<void> {
+    await deleteWhereIn(executor, contextUser, WorkQueueTables.Delivery, 'SubscriptionID', subscriptionIDs);
     const byTopic: WorkQueueTableName[] = [WorkQueueTables.Message, WorkQueueTables.Deduplication];
     for (const table of byTopic) {
-        await DeleteWhereIn(executor, contextUser, table, 'TopicID', topicIDs);
+        await deleteWhereIn(executor, contextUser, table, 'TopicID', topicIDs);
     }
 }
 
-async function DeleteWhereIn(executor: WorkQueueSqlExecutor, contextUser: UserInfo, table: WorkQueueTableName, column: string, ids: string[]): Promise<void> {
+async function deleteWhereIn(executor: WorkQueueSqlExecutor, contextUser: UserInfo, table: WorkQueueTableName, column: string, ids: string[]): Promise<void> {
     if (ids.length === 0) {
         return;
     }

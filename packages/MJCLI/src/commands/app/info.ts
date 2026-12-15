@@ -37,7 +37,7 @@ export default class AppInfo extends Command {
       this.log(chalk.bold(`\n${app.DisplayName}\n`));
       this.log(`  Name:        ${app.Name}`);
       this.log(`  Version:     ${app.Version}`);
-      this.log(`  Status:      ${FormatStatus(app.Status)}`);
+      this.log(`  Status:      ${formatStatus(app.Status)}`);
       this.log(`  Publisher:   ${app.Publisher}`);
       if (app.PublisherEmail) this.log(`  Email:       ${app.PublisherEmail}`);
       if (app.PublisherURL) this.log(`  URL:         ${app.PublisherURL}`);
@@ -58,7 +58,7 @@ export default class AppInfo extends Command {
 }
 
 /** Returns the status string with color-coding based on app state. */
-function FormatStatus(status: string): string {
+function formatStatus(status: string): string {
   switch (status) {
     case 'Active': return chalk.green(status);
     case 'Error': return chalk.red(status);

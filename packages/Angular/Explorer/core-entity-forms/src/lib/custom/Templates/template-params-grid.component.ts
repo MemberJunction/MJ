@@ -570,7 +570,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
                 sortable: false,
                 resizable: false,
                 editable: false,
-                cellRenderer: ActionsCellRenderer,
+                cellRenderer: actionsCellRenderer,
                 cellRendererParams: {
                     componentRef: self
                 }
@@ -587,7 +587,7 @@ export class TemplateParamsGridComponent extends BaseAngularComponent implements
  * because the grid doesn't support Angular component renderers without
  * the AG Grid Enterprise "Framework Components" feature.
  */
-function ActionsCellRenderer(params: ICellRendererParams & { componentRef: TemplateParamsGridComponent }): HTMLElement {
+function actionsCellRenderer(params: ICellRendererParams & { componentRef: TemplateParamsGridComponent }): HTMLElement {
     const container = document.createElement('div');
     container.style.display = 'flex';
     container.style.gap = '4px';

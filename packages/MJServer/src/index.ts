@@ -2557,7 +2557,7 @@ const RSU_PENDING_WORK_STALE_MINUTES = 30;
  *
  * The work itself lives on the promoter, so promotion logic stays in one class.
  */
-async function ProcessPromoteColumnsPendingWork(
+async function processPromoteColumnsPendingWork(
   // Typed structurally rather than by name: schema-engine is only reachable here through a dynamic
   // import (it is a workspace package, not published), so a static type import is not available.
   // Deriving the payload from CompletePromotion's own signature keeps the two in step regardless.
@@ -2656,7 +2656,7 @@ async function processRSUPendingWork(): Promise<void> {
       // Absent WorkType means apply-objects: every row written before that field existed is one,
       // and the branch below must keep treating it that way.
       if (item.WorkType === 'promote-columns') {
-        await ProcessPromoteColumnsPendingWork(item, pendingWorkID, rsm, systemUser);
+        await processPromoteColumnsPendingWork(item, pendingWorkID, rsm, systemUser);
         continue;
       }
 
@@ -2907,7 +2907,7 @@ async function processRSUPendingWork(): Promise<void> {
           // Looked up rather than returned: RunSync resolves only when the whole sync finishes, and
           // this stage closes when the sync STARTS. A null id closes the stage anyway — the sync did
           // start; only the hand-off to its own stream is missing.
-          progress?.CompleteStartSync(await FindStartedSyncRunID(item.CompanyIntegrationID, systemUser));
+          progress?.CompleteStartSync(await findStartedSyncRunID(item.CompanyIntegrationID, systemUser));
         } catch (syncErr) {
           console.warn(`[RSU] Sync start failed: ${syncErr}`);
           progress?.FailStartSync(`Sync start failed: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`);
@@ -3039,7 +3039,7 @@ async function processRSUPendingWork(): Promise<void> {
  * the sync's own startup, so a short settle plus a newest-first lookup finds it. Null is a normal
  * outcome under load and is reported as such; it never fails anything.
  */
-async function FindStartedSyncRunID(companyIntegrationID: string, systemUser: UserInfo): Promise<string | null> {
+async function findStartedSyncRunID(companyIntegrationID: string, systemUser: UserInfo): Promise<string | null> {
   try {
     await new Promise(resolve => setTimeout(resolve, 200));
     const rv = new RunView();

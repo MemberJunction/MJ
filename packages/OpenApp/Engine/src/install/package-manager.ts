@@ -156,21 +156,21 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
 
   try {
     const targets = buildTargetList(options);
-    const wanted = PackagesByRole({ Server: options.ServerPackages, Client: options.ClientPackages, Shared: options.SharedPackages });
-    const stale = FindStalePins(wanted, options.PreviousPackages, options.RetainPackages);
+    const wanted = packagesByRole({ Server: options.ServerPackages, Client: options.ClientPackages, Shared: options.SharedPackages });
+    const stale = findStalePins(wanted, options.PreviousPackages, options.RetainPackages);
 
     for (const target of targets) {
       const pkgs = wanted[target.Role];
       const stalePkgs = stale[target.Role];
       if (pkgs.length === 0 && stalePkgs.length === 0) continue;
       const pkgJsonPath = resolve(options.RepoRoot, target.Path, 'package.json');
-      SnapshotPackageJson(snapshots, pkgJsonPath);
+      snapshotPackageJson(snapshots, pkgJsonPath);
       if (stalePkgs.length > 0) {
-        RemoveDependenciesFromPackageJson(pkgJsonPath, stalePkgs);
+        removeDependenciesFromPackageJson(pkgJsonPath, stalePkgs);
         removed.push(...stalePkgs.map((p) => p.name));
       }
       if (pkgs.length > 0) {
-        AddDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr, options.WorkspacePackageNames);
+        addDependenciesToPackageJson(pkgJsonPath, pkgs, versionStr, options.WorkspacePackageNames);
         added.push(...pkgs.map((p) => p.name));
       }
     }
@@ -178,12 +178,12 @@ export function AddAppPackages(options: PackageManagerOptions): PackageOperation
     return { Success: true, Added: [...new Set(added)], Removed: [...new Set(removed)] };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
-    return { Success: false, Added: [], Removed: [], ErrorMessage: `${message}${RestorePackageJsonSnapshots(snapshots)}` };
+    return { Success: false, Added: [], Removed: [], ErrorMessage: `${message}${restorePackageJsonSnapshots(snapshots)}` };
   }
 }
 
 /** What each workspace role declares: its own group plus shared. */
-function PackagesByRole(groups: AppPackageGroups): Record<WorkspaceTarget['Role'], ManifestPackageEntry[]> {
+function packagesByRole(groups: AppPackageGroups): Record<WorkspaceTarget['Role'], ManifestPackageEntry[]> {
   return { server: [...groups.Server, ...groups.Shared], client: [...groups.Client, ...groups.Shared] };
 }
 
@@ -192,14 +192,14 @@ function PackagesByRole(groups: AppPackageGroups): Record<WorkspaceTarget['Role'
  * package another installed app still declares. Empty for both roles when there is no previous
  * version (an install).
  */
-function FindStalePins(
+function findStalePins(
   wanted: Record<WorkspaceTarget['Role'], ManifestPackageEntry[]>,
   previous: AppPackageGroups | undefined,
   retainPackages: string[] | undefined,
 ): Record<WorkspaceTarget['Role'], ManifestPackageEntry[]> {
   if (!previous) return { server: [], client: [] };
   const retained = new Set(retainPackages ?? []);
-  const was = PackagesByRole(previous);
+  const was = packagesByRole(previous);
   const staleFor = (role: WorkspaceTarget['Role']): ManifestPackageEntry[] => {
     const keep = new Set(wanted[role].map((p) => p.name));
     return was[role].filter((p) => !keep.has(p.name) && !retained.has(p.name));
@@ -208,7 +208,7 @@ function FindStalePins(
 }
 
 /** Records a package.json's current text the first time it is about to be written. An unreadable file is left to the write to report. */
-function SnapshotPackageJson(snapshots: Map<string, string>, pkgJsonPath: string): void {
+function snapshotPackageJson(snapshots: Map<string, string>, pkgJsonPath: string): void {
   if (snapshots.has(pkgJsonPath)) return;
   try {
     snapshots.set(pkgJsonPath, readFileSync(pkgJsonPath, 'utf-8'));
@@ -221,7 +221,7 @@ function SnapshotPackageJson(snapshots: Map<string, string>, pkgJsonPath: string
  * Writes every snapshotted package.json back to its original text. Returns a sentence to append
  * to the failure message: which files were restored, or which could not be and need a hand edit.
  */
-function RestorePackageJsonSnapshots(snapshots: Map<string, string>): string {
+function restorePackageJsonSnapshots(snapshots: Map<string, string>): string {
   if (snapshots.size === 0) return '';
   const unrestored: string[] = [];
   for (const [pkgJsonPath, original] of snapshots) {
@@ -255,7 +255,7 @@ export function RemoveAppPackages(options: PackageManagerOptions): PackageOperat
       const pkgs = target.Role === 'server' ? serverPkgs : clientPkgs;
       if (pkgs.length > 0) {
         const pkgJsonPath = resolve(options.RepoRoot, target.Path, 'package.json');
-        RemoveDependenciesFromPackageJson(pkgJsonPath, pkgs);
+        removeDependenciesFromPackageJson(pkgJsonPath, pkgs);
         removed.push(...pkgs.map((p) => p.name));
       }
     }
@@ -346,7 +346,7 @@ export function hasPnpmCatalog(repoRoot: string): boolean {
  * itself now runs via `execFileSync` with an argv array (no shell), so this is defense-in-depth
  * — it still rejects a malformed URL / wrong protocol before it reaches the package manager.
  */
-function ValidateRegistryUrl(url: string): { Valid: boolean; Reason?: string } {
+function validateRegistryUrl(url: string): { Valid: boolean; Reason?: string } {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -368,7 +368,7 @@ function ValidateRegistryUrl(url: string): { Valid: boolean; Reason?: string } {
  * True when `url` points at the public npm registry itself. Compares the parsed host — a
  * substring test would also accept `https://evil.example/registry.npmjs.org` and
  * `https://registry.npmjs.org.evil.example`. An unparseable URL is not the default, so it goes
- * on to {@link ValidateRegistryUrl}, which rejects it.
+ * on to {@link validateRegistryUrl}, which rejects it.
  */
 export function IsDefaultNpmRegistry(url: string): boolean {
   try {
@@ -407,7 +407,7 @@ interface PackageInstallPlan {
  * Builds the install command: resolves where it runs and with which package manager, and
  * validates a custom registry. Returns an error message instead of a plan when the registry is bad.
  */
-function BuildPackageInstallPlan(
+function buildPackageInstallPlan(
   repoRoot: string,
   verbose: boolean | undefined,
   registryUrl: string | undefined,
@@ -425,7 +425,7 @@ function BuildPackageInstallPlan(
   // passed as a literal argv element (no shell), but a malformed URL / wrong protocol is
   // still worth rejecting up front (B40).
   if (isCustomRegistry) {
-    const validation = ValidateRegistryUrl(registryUrl!);
+    const validation = validateRegistryUrl(registryUrl!);
     if (!validation.Valid) {
       return { ErrorMessage: `Invalid custom registry URL: ${validation.Reason}` };
     }
@@ -447,7 +447,7 @@ function BuildPackageInstallPlan(
 const PNPM_HOIST_SETTING_RE = /^\s*(?:shamefully-hoist\s*=|node-linker\s*=\s*hoisted|public-hoist-pattern\[\]\s*=\s*\*)/m;
 
 /** True when `repoRoot` is a dev-workspace parent or member (carries `.mj-dev-workspace.json`). */
-function IsInsideDevWorkspace(repoRoot: string): boolean {
+function isInsideDevWorkspace(repoRoot: string): boolean {
   if (existsSync(join(repoRoot, DEV_WORKSPACE_SENTINEL))) {
     return true;
   }
@@ -485,17 +485,17 @@ export function EnsurePnpmHoistNpmrc(root: string): boolean {
 }
 
 /** Ensures `.npmrc` hoisting before running `pnpm install` on standalone (non-dev-workspace) roots. */
-function PreparePnpmHoistingIfStandalone(repoRoot: string, target: InstallRootResolution): void {
-  if (target.PackageManager === 'pnpm' && !target.DevWorkspaceParent && !IsInsideDevWorkspace(repoRoot)) {
+function preparePnpmHoistingIfStandalone(repoRoot: string, target: InstallRootResolution): void {
+  if (target.PackageManager === 'pnpm' && !target.DevWorkspaceParent && !isInsideDevWorkspace(repoRoot)) {
     EnsurePnpmHoistNpmrc(target.Root);
   }
 }
 
-function InstallSucceeded(target: PackageInstallPlan['Target']): PackageOperationResult {
+function installSucceeded(target: PackageInstallPlan['Target']): PackageOperationResult {
   return { Success: true, Added: [], Removed: [], InstallRoot: target.Root, DevWorkspaceParent: target.DevWorkspaceParent };
 }
 
-function InstallFailed(message: string, target?: PackageInstallPlan['Target']): PackageOperationResult {
+function installFailed(message: string, target?: PackageInstallPlan['Target']): PackageOperationResult {
   return { Success: false, Added: [], Removed: [], ErrorMessage: message, InstallRoot: target?.Root, DevWorkspaceParent: target?.DevWorkspaceParent };
 }
 
@@ -519,9 +519,9 @@ function InstallFailed(message: string, target?: PackageInstallPlan['Target']): 
  * @param packageManager - Package manager to use (auto-detected if not provided)
  */
 export function RunPackageInstall(repoRoot: string, verbose?: boolean, registryUrl?: string, packageManager?: PackageManagerType): PackageOperationResult {
-  const plan = BuildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
-  if ('ErrorMessage' in plan) return InstallFailed(plan.ErrorMessage);
-  PreparePnpmHoistingIfStandalone(repoRoot, plan.Target);
+  const plan = buildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
+  if ('ErrorMessage' in plan) return installFailed(plan.ErrorMessage);
+  preparePnpmHoistingIfStandalone(repoRoot, plan.Target);
   try {
     execFileSync(plan.Bin, plan.Argv, {
       cwd: plan.Target.Root,
@@ -529,10 +529,10 @@ export function RunPackageInstall(repoRoot: string, verbose?: boolean, registryU
       timeout: ResolvePackageInstallTimeoutMs(),
       stdio: verbose ? 'inherit' : 'pipe',
     });
-    return InstallSucceeded(plan.Target);
+    return installSucceeded(plan.Target);
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
-    return InstallFailed(`${plan.Target.PackageManager} install failed: ${message}`, plan.Target);
+    return installFailed(`${plan.Target.PackageManager} install failed: ${message}`, plan.Target);
   }
 }
 
@@ -556,23 +556,23 @@ export async function RunPackageInstallAsync(
   packageManager?: PackageManagerType,
   timeoutMs: number = ResolvePackageInstallTimeoutMs(),
 ): Promise<PackageOperationResult> {
-  const plan = BuildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
-  if ('ErrorMessage' in plan) return InstallFailed(plan.ErrorMessage);
-  PreparePnpmHoistingIfStandalone(repoRoot, plan.Target);
-  const outcome = await RunChildProcess(plan.Bin, plan.Argv, plan.Target.Root, verbose === true, timeoutMs);
-  if (outcome.Kind === 'ok') return InstallSucceeded(plan.Target);
+  const plan = buildPackageInstallPlan(repoRoot, verbose, registryUrl, packageManager);
+  if ('ErrorMessage' in plan) return installFailed(plan.ErrorMessage);
+  preparePnpmHoistingIfStandalone(repoRoot, plan.Target);
+  const outcome = await runChildProcess(plan.Bin, plan.Argv, plan.Target.Root, verbose === true, timeoutMs);
+  if (outcome.Kind === 'ok') return installSucceeded(plan.Target);
   const pm = plan.Target.PackageManager;
-  if (outcome.Kind === 'spawn-error') return InstallFailed(`${pm} install could not start: ${outcome.Message}`, plan.Target);
+  if (outcome.Kind === 'spawn-error') return installFailed(`${pm} install could not start: ${outcome.Message}`, plan.Target);
   const detail = outcome.StderrTail ? `\n${outcome.StderrTail}` : '';
   switch (outcome.Kind) {
     case 'timeout':
-      return InstallFailed(
+      return installFailed(
         `${pm} install did not finish within ${Math.round(timeoutMs / 60000)} minute(s) and was stopped. ` +
           `Run '${pm} install' in ${plan.Target.Root} to finish it, or raise ${PACKAGE_INSTALL_TIMEOUT_ENV_VAR}.${detail}`,
         plan.Target,
       );
     default:
-      return InstallFailed(`${pm} install failed (exit code ${outcome.ExitCode ?? 'unknown'}).${detail}`, plan.Target);
+      return installFailed(`${pm} install failed (exit code ${outcome.ExitCode ?? 'unknown'}).${detail}`, plan.Target);
   }
 }
 
@@ -587,7 +587,7 @@ type ChildProcessOutcome =
  * to start. Output streams to the console when verbose; stderr's tail is kept either way.
  * With `captureStdout`, stdout is collected (its tail) instead of streamed or discarded.
  */
-function RunChildProcess(bin: string, argv: string[], cwd: string, verbose: boolean, timeoutMs: number, captureStdout = false): Promise<ChildProcessOutcome> {
+function runChildProcess(bin: string, argv: string[], cwd: string, verbose: boolean, timeoutMs: number, captureStdout = false): Promise<ChildProcessOutcome> {
   return new Promise((resolvePromise) => {
     let stderrTail = '';
     let stdoutTail = '';
@@ -687,7 +687,7 @@ export interface PackagePreflightResult {
  * the repo is a member of an `mj dev workspace` (the parent links sibling checkouts).
  */
 export async function PreflightAppPackages(options: PackagePreflightOptions): Promise<PackagePreflightResult> {
-  const skippedReason = PreflightSkipReason(options);
+  const skippedReason = preflightSkipReason(options);
   if (skippedReason) return { Success: true, Checks: [], SkippedReason: skippedReason, Warnings: [] };
 
   const allNames = [...new Set([...options.ServerPackages, ...options.ClientPackages, ...options.SharedPackages].map((p) => p.name))];
@@ -703,18 +703,18 @@ export async function PreflightAppPackages(options: PackagePreflightOptions): Pr
     };
   }
 
-  const registryArgs = BuildPreflightRegistryArgs(options.RegistryUrl);
+  const registryArgs = buildPreflightRegistryArgs(options.RegistryUrl);
   if ('ErrorMessage' in registryArgs) return { Success: false, Checks: [], Warnings: [], ErrorMessage: registryArgs.ErrorMessage };
 
   const versionStr = resolveVersionString(options);
   const specs = names.map((name) => (versionStr === 'catalog:' ? name : `${name}@${versionStr}`));
   const timeoutMs = options.TimeoutMs ?? PACKAGE_PREFLIGHT_TIMEOUT_MS;
-  const checks = await Promise.all(specs.map((spec) => CheckPackageInRegistry(spec, options.RepoRoot, registryArgs.Args, timeoutMs)));
-  return SummarizePreflight(checks);
+  const checks = await Promise.all(specs.map((spec) => checkPackageInRegistry(spec, options.RepoRoot, registryArgs.Args, timeoutMs)));
+  return summarizePreflight(checks);
 }
 
 /** Returns why the preflight does not apply, or undefined when it should run. */
-function PreflightSkipReason(options: PackagePreflightOptions): string | undefined {
+function preflightSkipReason(options: PackagePreflightOptions): string | undefined {
   if (options.VersionStrategy === 'workspace') return "the 'workspace' version strategy resolves packages from the workspace, not a registry";
   // When WorkspacePackageNames is explicitly supplied, we know the exact per-package workspace
   // membership — so locally-present packages are skipped individually above while any external
@@ -726,23 +726,23 @@ function PreflightSkipReason(options: PackagePreflightOptions): string | undefin
 }
 
 /** `--registry` for a custom, valid registry; nothing for the default one (so .npmrc scopes still apply). */
-function BuildPreflightRegistryArgs(registryUrl: string | undefined): { Args: string[] } | { ErrorMessage: string } {
+function buildPreflightRegistryArgs(registryUrl: string | undefined): { Args: string[] } | { ErrorMessage: string } {
   if (!registryUrl || IsDefaultNpmRegistry(registryUrl)) return { Args: [] };
-  const validation = ValidateRegistryUrl(registryUrl);
+  const validation = validateRegistryUrl(registryUrl);
   if (!validation.Valid) return { ErrorMessage: `Invalid custom registry URL: ${validation.Reason}` };
   return { Args: [`--registry=${registryUrl}`] };
 }
 
 /** Runs `npm view <spec> version --json` and classifies the outcome. */
-async function CheckPackageInRegistry(spec: string, repoRoot: string, registryArgs: string[], timeoutMs: number): Promise<PackagePreflightCheck> {
+async function checkPackageInRegistry(spec: string, repoRoot: string, registryArgs: string[], timeoutMs: number): Promise<PackagePreflightCheck> {
   const bin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const outcome = await RunChildProcess(bin, ['view', spec, 'version', '--json', ...registryArgs], repoRoot, false, timeoutMs, true);
+  const outcome = await runChildProcess(bin, ['view', spec, 'version', '--json', ...registryArgs], repoRoot, false, timeoutMs, true);
   switch (outcome.Kind) {
     case 'ok':
       // Older npm exits 0 with no output when no published version matches the range.
-      return IsEmptyNpmViewOutput(outcome.Stdout) ? { Spec: spec, Status: 'NotPublished', Detail: 'no published version matches' } : { Spec: spec, Status: 'OK' };
+      return isEmptyNpmViewOutput(outcome.Stdout) ? { Spec: spec, Status: 'NotPublished', Detail: 'no published version matches' } : { Spec: spec, Status: 'OK' };
     case 'exit':
-      return { Spec: spec, Status: ClassifyNpmViewFailure(`${outcome.Stdout}\n${outcome.StderrTail}`), Detail: FirstNpmErrorLine(outcome.StderrTail, outcome.Stdout) };
+      return { Spec: spec, Status: ClassifyNpmViewFailure(`${outcome.Stdout}\n${outcome.StderrTail}`), Detail: firstNpmErrorLine(outcome.StderrTail, outcome.Stdout) };
     case 'timeout':
       return { Spec: spec, Status: 'Unknown', Detail: `npm view did not answer within ${Math.round(timeoutMs / 1000)}s` };
     default:
@@ -750,7 +750,7 @@ async function CheckPackageInRegistry(spec: string, repoRoot: string, registryAr
   }
 }
 
-function IsEmptyNpmViewOutput(stdout: string): boolean {
+function isEmptyNpmViewOutput(stdout: string): boolean {
   const text = stdout.trim();
   return text === '' || text === '[]' || text === '""';
 }
@@ -767,30 +767,30 @@ export function ClassifyNpmViewFailure(output: string): PackagePreflightStatus {
 }
 
 /** The `--json` error summary when present, else the first stderr line, for the message. */
-function FirstNpmErrorLine(stderr: string, stdout: string): string | undefined {
+function firstNpmErrorLine(stderr: string, stdout: string): string | undefined {
   const summary = /"summary":\s*"((?:[^"\\]|\\.)*)"/.exec(stdout)?.[1];
   if (summary) return summary;
   return stderr.split('\n').map((line) => line.trim()).find((line) => line.length > 0);
 }
 
 /** Builds the overall result: auth failures first (they explain any 404s too), then unpublished packages. */
-function SummarizePreflight(checks: PackagePreflightCheck[]): PackagePreflightResult {
+function summarizePreflight(checks: PackagePreflightCheck[]): PackagePreflightResult {
   const warnings = checks
     .filter((c) => c.Status === 'Unknown')
     .map((c) => `Could not verify ${c.Spec} against the registry (${c.Detail ?? 'unknown error'}); continuing — the package install will report a real problem.`);
   const authFailed = checks.filter((c) => c.Status === 'AuthFailed');
   const notPublished = checks.filter((c) => c.Status === 'NotPublished');
   if (authFailed.length > 0) {
-    return { Success: false, Checks: checks, Warnings: warnings, ErrorMessage: DescribeAuthFailure(authFailed) };
+    return { Success: false, Checks: checks, Warnings: warnings, ErrorMessage: describeAuthFailure(authFailed) };
   }
   if (notPublished.length > 0) {
-    return { Success: false, Checks: checks, Warnings: warnings, ErrorMessage: DescribeNotPublished(notPublished) };
+    return { Success: false, Checks: checks, Warnings: warnings, ErrorMessage: describeNotPublished(notPublished) };
   }
   return { Success: true, Checks: checks, Warnings: warnings };
 }
 
-function DescribeAuthFailure(checks: PackagePreflightCheck[]): string {
-  const scopes = [...new Set(checks.map((c) => ScopeOf(c.Spec)).filter((s): s is string => s !== undefined))];
+function describeAuthFailure(checks: PackagePreflightCheck[]): string {
+  const scopes = [...new Set(checks.map((c) => scopeOf(c.Spec)).filter((s): s is string => s !== undefined))];
   const scopeHint = scopes.length > 0 ? ` (scope ${scopes.join(', ')})` : '';
   return (
     `npm authentication failed for ${checks.map((c) => c.Spec).join(', ')}${scopeHint}: ${checks[0].Detail ?? 'the registry refused the credentials'}. ` +
@@ -798,7 +798,7 @@ function DescribeAuthFailure(checks: PackagePreflightCheck[]): string {
   );
 }
 
-function DescribeNotPublished(checks: PackagePreflightCheck[]): string {
+function describeNotPublished(checks: PackagePreflightCheck[]): string {
   return (
     `These app packages are not published at the requested version, or this npm login cannot see them (the registry answers 404 for both): ` +
     `${checks.map((c) => `${c.Spec}${c.Detail ? ` (${c.Detail})` : ''}`).join('; ')}. ` +
@@ -807,7 +807,7 @@ function DescribeNotPublished(checks: PackagePreflightCheck[]): string {
 }
 
 /** `@scope` of a scoped package spec, else undefined. */
-function ScopeOf(spec: string): string | undefined {
+function scopeOf(spec: string): string | undefined {
   return spec.startsWith('@') ? spec.split('/')[0] : undefined;
 }
 
@@ -863,7 +863,7 @@ function resolveVersionString(options: Pick<PackageManagerOptions, 'RepoRoot' | 
  * path-qualified error (B39). The raw `JSON.parse(readFileSync(...))` calls this replaced
  * surfaced "Unexpected token in JSON" with no indication of which file was malformed.
  */
-function ParsePackageJson<T>(pkgJsonPath: string): T {
+function parsePackageJson<T>(pkgJsonPath: string): T {
   let content: string;
   try {
     content = readFileSync(pkgJsonPath, 'utf-8');
@@ -882,13 +882,13 @@ function ParsePackageJson<T>(pkgJsonPath: string): T {
 /**
  * Adds dependencies to a specific package.json file.
  */
-function AddDependenciesToPackageJson(
+function addDependenciesToPackageJson(
   pkgJsonPath: string,
   packages: ManifestPackageEntry[],
   versionStr: string,
   workspacePackageNames?: ReadonlySet<string>,
 ): void {
-  const pkgJson = ParsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
+  const pkgJson = parsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
 
   if (!pkgJson.dependencies) {
     pkgJson.dependencies = {};
@@ -904,8 +904,8 @@ function AddDependenciesToPackageJson(
 /**
  * Removes dependencies from a specific package.json file.
  */
-function RemoveDependenciesFromPackageJson(pkgJsonPath: string, packages: ManifestPackageEntry[]): void {
-  const pkgJson = ParsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
+function removeDependenciesFromPackageJson(pkgJsonPath: string, packages: ManifestPackageEntry[]): void {
+  const pkgJson = parsePackageJson<{ dependencies?: Record<string, string> }>(pkgJsonPath);
 
   if (!pkgJson.dependencies) {
     return;
@@ -936,7 +936,7 @@ export function BumpPrefixedDependencies(repoRoot: string, prefix: string, bareV
   let updatedCount = 0;
 
   for (const pkgJsonPath of packageJsonFiles) {
-    const pkgJson = ParsePackageJson<{
+    const pkgJson = parsePackageJson<{
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
     }>(pkgJsonPath);

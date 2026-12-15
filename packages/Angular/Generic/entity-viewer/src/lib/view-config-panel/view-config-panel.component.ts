@@ -489,7 +489,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   private customTakeoverMount: MountedDynamicHost | null = null;
 
   @ViewChild('typeSettingsHost', { read: ViewContainerRef })
-  protected set TypeSettingsHostRef(vcr: ViewContainerRef | undefined) {
+  protected set typeSettingsHostRef(vcr: ViewContainerRef | undefined) {
     if (this.typeSettingsHostVcr === vcr) {
       return;
     }
@@ -502,7 +502,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   @ViewChild('customTabHost', { read: ViewContainerRef })
-  protected set CustomTabHostRef(vcr: ViewContainerRef | undefined) {
+  protected set customTabHostRef(vcr: ViewContainerRef | undefined) {
     if (this.customTabHostVcr === vcr) {
       return;
     }
@@ -515,7 +515,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   @ViewChild('customTakeoverHost', { read: ViewContainerRef })
-  protected set CustomTakeoverHostRef(vcr: ViewContainerRef | undefined) {
+  protected set customTakeoverHostRef(vcr: ViewContainerRef | undefined) {
     if (this.customTakeoverHostVcr === vcr) {
       return;
     }

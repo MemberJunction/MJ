@@ -280,7 +280,7 @@ export async function LoadConversation(
 
     const artifacts = visibleArtifacts(artifactsResult, inScopeLinks, anyPathLinks);
 
-    const sessionMeta = await LoadRealtimeSessionMeta(details, currentUser);
+    const sessionMeta = await loadRealtimeSessionMeta(details, currentUser);
 
     return { Conversation: conversation, Messages: messages, Artifacts: artifacts, SessionMeta: sessionMeta };
 }
@@ -316,7 +316,7 @@ function visibleArtifacts(
  * @param details The conversation's loaded detail rows.
  * @param contextUser The acting user (server-side scoping).
  */
-async function LoadRealtimeSessionMeta(
+async function loadRealtimeSessionMeta(
     details: MJConversationDetailEntity[],
     contextUser?: UserInfo,
 ): Promise<Map<string, RealtimeSessionTimelineMeta>> {

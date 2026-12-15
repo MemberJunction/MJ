@@ -54,7 +54,7 @@ export interface StructuralPhaseOptions {
     Provider?: BridgeViewProvider;
 }
 
-const EMPTY = (skipReason: 'disabled' | 'no-clusters' | 'no-edges'): StructuralPhaseResult => ({
+const eMPTY = (skipReason: 'disabled' | 'no-clusters' | 'no-edges'): StructuralPhaseResult => ({
     Bridges: [],
     Summary: { transitiveBridgesFound: 0, walked: false, skipReason },
 });
@@ -65,10 +65,10 @@ export function RunStructuralPhase(
     opts: StructuralPhaseOptions = {},
 ): StructuralPhaseResult {
     if (opts.Skip) {
-        return EMPTY('disabled');
+        return eMPTY('disabled');
     }
     if (clusters.length === 0) {
-        return EMPTY('no-clusters');
+        return eMPTY('no-clusters');
     }
 
     // GATE ON THE EDGE SET, NOT ON DECLARED FOREIGN KEYS. A state with no declared FKs can
@@ -78,7 +78,7 @@ export function RunStructuralPhase(
     // yield any join edge at all?" is the one that decides whether there is a walk to do.
     const edges = CollectFKEdgesFromState(state);
     if (edges.length === 0) {
-        return EMPTY('no-edges');
+        return eMPTY('no-edges');
     }
 
     // Only pass bounds the caller actually set: a spread of `{MaxFrontier: undefined}` would

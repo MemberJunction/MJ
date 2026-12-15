@@ -83,7 +83,7 @@ export function InvalidateFormContributionRegistrationCache(): void {
  */
 let providerKeys = new WeakMap<IMetadataProvider, string>();
 let nextProviderKey = 0;
-function ProviderCacheKey(provider: IMetadataProvider): string {
+function providerCacheKey(provider: IMetadataProvider): string {
     let k = providerKeys.get(provider);
     if (!k) {
         k = `p${++nextProviderKey}`;
@@ -191,7 +191,7 @@ function collectFromSources(
     // remembered until the user's settings change (HiddenPanelsSetting), so this costs no scan.
     const includeHidden = options?.IncludeHidden === true;
     const hiddenSetting = includeHidden ? '' : HiddenPanelsSetting(entity.Name);
-    const key = `${ProviderCacheKey(provider)}::${entity.Name}::${userID}::${classCount}::${engineVersion}` +
+    const key = `${providerCacheKey(provider)}::${entity.Name}::${userID}::${classCount}::${engineVersion}` +
         `::${includeHidden ? 'all' : hiddenSetting}`;
     const hit = cache.get(key);
     if (hit) return hit;

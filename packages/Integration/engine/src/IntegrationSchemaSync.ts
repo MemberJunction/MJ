@@ -513,11 +513,11 @@ export interface PersistSchemaResult {
 /**
  * Does the source actually STATE a type, or is this silence?
  *
- * {@link MapSourceType} answers every input, including `''` and `undefined`, because its fallback
+ * {@link mapSourceType} answers every input, including `''` and `undefined`, because its fallback
  * has to produce something for a genuinely unknown column. That makes it unable to tell "the source
  * says this is text" from "the source said nothing" — and the caller used its answer either way.
  */
-function SourceStatedAType(sourceType: string | null | undefined): boolean {
+function sourceStatedAType(sourceType: string | null | undefined): boolean {
   return typeof sourceType === 'string' && sourceType.trim().length > 0;
 }
 
@@ -538,12 +538,12 @@ export function DecideTypeOverlay(
   sourceType: string | null | undefined,
 ): { value: string; winner: 'Declared' | 'Discovered' } {
   const declared = (declaredType ?? '').trim();
-  if (!SourceStatedAType(sourceType)) {
+  if (!sourceStatedAType(sourceType)) {
     return declared.length > 0
       ? { value: declared, winner: 'Declared' }
-      : { value: MapSourceType(''), winner: 'Discovered' };
+      : { value: mapSourceType(''), winner: 'Discovered' };
   }
-  const mapped = MapSourceType(sourceType as string);
+  const mapped = mapSourceType(sourceType as string);
   // #3527: integration schemas used to store every number as nvarchar. An EXISTING string column is not
   // retyped to a number on re-discovery (schema evolution only widens strings); only new columns are typed.
   if (IsLegacyStringNumber(declared, mapped)) {
@@ -610,7 +610,7 @@ export function decideNullabilityOverlay(
 /**
  * Maps generic source types (from connectors) to MJ EntityField-compatible type strings.
  */
-function MapSourceType(sourceType: string): string {
+function mapSourceType(sourceType: string): string {
   const t = (sourceType ?? '').trim().toLowerCase();
   // LARGE-text modalities → NVARCHAR(MAX). A serialized json/array/object value (and free-form
   // text) routinely exceeds the unsized-string floor (255); mapping these to a bounded `nvarchar`
@@ -1374,7 +1374,7 @@ export class IntegrationSchemaSync {
       field.Name = srcField.Name;
       field.DisplayName = srcField.Label || srcField.Name;
       if (srcField.Description) field.Description = srcField.Description;
-      field.Type = MapSourceType(srcField.SourceType);
+      field.Type = mapSourceType(srcField.SourceType);
       // A declared 'Exclude' lands in Configuration from the first discovery, so the field
       // never contributes to a single sync. 'Sync'/undefined writes nothing.
       if (srcField.SyncDirective === 'Exclude') {

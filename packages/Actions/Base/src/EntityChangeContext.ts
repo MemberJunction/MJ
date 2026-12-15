@@ -96,13 +96,13 @@ export function LooseEquals(actual: unknown, expected: unknown): boolean {
         return !Number.isNaN(a) && !Number.isNaN(b) && a === b;
     }
     if (typeof actual === 'boolean' || typeof expected === 'boolean') {
-        return ToBool(actual) === ToBool(expected);
+        return toBool(actual) === toBool(expected);
     }
     return String(actual).trim().toLowerCase() === String(expected).trim().toLowerCase();
 }
 
 /** Interprets the several ways a boolean arrives from metadata or a database. */
-function ToBool(v: unknown): boolean {
+function toBool(v: unknown): boolean {
     if (typeof v === 'boolean') return v;
     const s = String(v).trim().toLowerCase();
     return s === 'true' || s === '1' || s === 'yes';

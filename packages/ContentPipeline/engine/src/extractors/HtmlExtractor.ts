@@ -172,7 +172,7 @@ export function MetaDeclaredCharset(head: string): string | null {
             i = end + 3;
             continue;
         }
-        const close = TagEnd(lower, tag);
+        const close = tagEnd(lower, tag);
         if (close < 0) {
             return null;
         }
@@ -188,7 +188,7 @@ export function MetaDeclaredCharset(head: string): string | null {
 }
 
 /** Where the tag opened at `from` ends: its first `>` outside a quoted attribute value; -1 when it does not end. */
-function TagEnd(html: string, from: number): number {
+function tagEnd(html: string, from: number): number {
     let quote = '';
     for (let i = from + 1; i < html.length; i++) {
         const ch = html[i];

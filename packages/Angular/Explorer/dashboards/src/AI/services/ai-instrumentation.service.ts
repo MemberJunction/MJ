@@ -44,7 +44,7 @@ export {
  * this is checked rather than asserted — a provider that cannot run queries fails loudly here
  * instead of at the first RunQuery call.
  */
-function IsRunQueryProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunQueryProvider {
+function isRunQueryProvider(provider: IMetadataProvider): provider is IMetadataProvider & IRunQueryProvider {
   return 'RunQuery' in provider && typeof provider.RunQuery === 'function'
     && 'RunQueries' in provider && typeof provider.RunQueries === 'function';
 }
@@ -178,7 +178,7 @@ export class AIInstrumentationService {
 
   public get RunQueryToUse(): IRunQueryProvider {
     const provider = this.ProviderToUse;
-    if (IsRunQueryProvider(provider)) {
+    if (isRunQueryProvider(provider)) {
       return provider;
     }
     throw new Error('AIInstrumentationService: the configured MetadataProvider cannot run queries');

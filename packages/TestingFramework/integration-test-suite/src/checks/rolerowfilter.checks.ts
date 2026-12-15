@@ -44,7 +44,7 @@ const ENTITY_TWO = 'MJ: User Settings';
 const SHARED_ENTITIES = [ENTITY_ONE, ENTITY_TWO];
 
 /** Fixture SQL runner (server transport only — ctx.Pool is always present there). */
-async function Q<T>(ctx: IntegrationCheckContext, sqlText: string): Promise<T[]> {
+async function q<T>(ctx: IntegrationCheckContext, sqlText: string): Promise<T[]> {
     if (!ctx.Pool) {
         throw new Error('rolerowfilter checks require the server transport (no SQL pool on this context)');
     }
@@ -53,7 +53,7 @@ async function Q<T>(ctx: IntegrationCheckContext, sqlText: string): Promise<T[]>
 }
 
 /** The core MJ schema name. */
-function SchemaOf(ctx: IntegrationCheckContext): string {
+function schemaOf(ctx: IntegrationCheckContext): string {
     return ctx.Schema ?? '__mj';
 }
 
@@ -202,7 +202,7 @@ function cachedUser(userId: string): UserInfo {
 /** Builds the full fixture: role, shared subquery filter on two entities, two scoped users, their rows. */
 async function buildFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixture): Promise<void> {
     fx.RoleID = await createRole(ctx, fx.Tag);
-    fx.FilterID = await createFilter(ctx, fx.Tag, membershipFilterV1(SchemaOf(ctx)));
+    fx.FilterID = await createFilter(ctx, fx.Tag, membershipFilterV1(schemaOf(ctx)));
     for (const entityName of SHARED_ENTITIES) {
         fx.PermissionIDs.push(await createReadPermission(ctx, entityName, fx.RoleID, fx.FilterID));
     }
@@ -219,7 +219,7 @@ async function buildFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixture)
 /** Best-effort removal of one table's fixture rows; never throws, so teardown always finishes. */
 async function deleteWhere(ctx: IntegrationCheckContext, table: string, where: string): Promise<void> {
     try {
-        await Q(ctx, `DELETE FROM [${SchemaOf(ctx)}].[${table}] WHERE ${where}`);
+        await q(ctx, `DELETE FROM [${schemaOf(ctx)}].[${table}] WHERE ${where}`);
     } catch (e) {
         console.warn(`      ⚠ rolerowfilter teardown: deleting from ${table} failed: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -238,7 +238,7 @@ async function teardownFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixtu
     await deleteWhere(ctx, 'EntityPermission', `RoleID IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
     await deleteWhere(ctx, 'RowLevelSecurityFilter', `Name LIKE '${fx.Tag}%'`);
     await deleteWhere(ctx, 'UserRole', `UserID IN (${users})`);
-    await deleteWhere(ctx, 'UserApplicationEntity', `UserApplicationID IN (SELECT ID FROM [${SchemaOf(ctx)}].[UserApplication] WHERE UserID IN (${users}))`);
+    await deleteWhere(ctx, 'UserApplicationEntity', `UserApplicationID IN (SELECT ID FROM [${schemaOf(ctx)}].[UserApplication] WHERE UserID IN (${users}))`);
     await deleteWhere(ctx, 'UserApplication', `UserID IN (${users})`);
     await deleteWhere(ctx, 'User', `ID IN (${users})`);
     await deleteWhere(ctx, 'Role', `ID IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
@@ -339,7 +339,7 @@ export async function CheckRf1SharedSubqueryRoleFilterEditable(ctx: IntegrationC
         }
         await assertScopedReads(ctx, fx, 'before the edit');
 
-        const newText = membershipFilterV2(SchemaOf(ctx));
+        const newText = membershipFilterV2(schemaOf(ctx));
         const edit = await attemptEdit(ctx, fx.FilterID, newText);
         Assert(edit.Saved, `editing a shared subquery ROLE filter was refused (issue #5712): ${edit.Message}`);
         AssertEqual(edit.StoredText, newText, 'the edited FilterText must be what the database now holds');
@@ -370,7 +370,7 @@ function assertRefusedUnchanged(edit: { Saved: boolean; Message: string; StoredT
  */
 export async function CheckRf2BrokenRoleFilterEditRefused(ctx: IntegrationCheckContext): Promise<void> {
     await withFixture(ctx, 'RF2', async fx => {
-        const schema = SchemaOf(ctx);
+        const schema = schemaOf(ctx);
         const original = membershipFilterV1(schema);
 
         const badColumnText = `UserID IN (SELECT ur.UserID FROM ${schema}.vwUserRoles ur WHERE ur.${BAD_COLUMN} = '{{UserID}}')`;
@@ -450,7 +450,7 @@ export async function CheckRf3ApiKeyFilterStaysStrict(ctx: IntegrationCheckConte
             Assert(badColumn.Message.includes(`Column '${BAD_COLUMN}' does not resolve to a real non-virtual field on entity '${ENTITY_ONE}'`),
                 `the API-key bad-column refusal must come from the strict plain-column check, got: '${badColumn.Message}'`);
 
-            const subquery = await attemptEdit(ctx, keyFilterId, membershipFilterV1(SchemaOf(ctx)));
+            const subquery = await attemptEdit(ctx, keyFilterId, membershipFilterV1(schemaOf(ctx)));
             assertRefusedUnchanged(subquery, keyFilterText, 'an API-key filter edit introducing a subquery');
             Assert(/Dangerous SQL keyword detected: SELECT/.test(subquery.Message),
                 `the API-key subquery refusal must come from the subquery ban, got: '${subquery.Message}'`);

@@ -463,7 +463,7 @@ export function MatrixColumnsFromRows(evaluations: Record<string, unknown>[], sc
         const evaluatorType = String(row.EvaluatorType ?? 'Human') as MatrixColumn['evaluatorType'];
         return {
             id,
-            name: MatrixColumnName(row),
+            name: matrixColumnName(row),
             evaluatorType,
             status: String(row.Status ?? 'Submitted'),
             scores: scores.filter(score => String(score.EvaluationID ?? '') === id && score.IsComputed !== true && score.IsComputed !== 1).map(score => ({
@@ -475,7 +475,7 @@ export function MatrixColumnsFromRows(evaluations: Record<string, unknown>[], sc
     });
 }
 
-function MatrixColumnName(row: Record<string, unknown>): string {
+function matrixColumnName(row: Record<string, unknown>): string {
     const type = String(row.EvaluatorType ?? '');
     if (type === 'Human') return String(row.EvaluatorUser ?? 'Human');
     if (type === 'AIPrompt') return 'AI Prompt';

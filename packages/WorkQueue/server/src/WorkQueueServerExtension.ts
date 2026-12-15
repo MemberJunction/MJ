@@ -31,7 +31,7 @@ export class WorkQueueServerExtension extends BaseServerExtension {
 
     public async Initialize(contextOrApp: ServerExtensionInitContext | Application, config?: ServerExtensionConfig): Promise<ExtensionInitResult> {
         try {
-            const { App, Config } = ResolveInit(contextOrApp, config);
+            const { App, Config } = resolveInit(contextOrApp, config);
             const rootPath = NormalizeRootPath(Config.RootPath);
             const settings = ParseServerSettings(Config.Settings ?? {});
             App.use(rootPath, CreateWorkQueuePublishRouter(CreateDefaultPublishDependencies(settings)));
@@ -56,7 +56,7 @@ export class WorkQueueServerExtension extends BaseServerExtension {
     }
 }
 
-function ResolveInit(contextOrApp: ServerExtensionInitContext | Application, config?: ServerExtensionConfig): { App: Application; Config: ServerExtensionConfig } {
+function resolveInit(contextOrApp: ServerExtensionInitContext | Application, config?: ServerExtensionConfig): { App: Application; Config: ServerExtensionConfig } {
     if (typeof contextOrApp === 'function') {
         if (!config) {
             throw new Error('WorkQueueServerExtension.Initialize(app, config) requires a config');

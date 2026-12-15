@@ -76,7 +76,7 @@ const ONE_HOUR_MS = 3_600_000;
  */
 
 /** Case-insensitive ID equality; IDs come from the injected generator, and core carries no dependency on @memberjunction/global's UUIDsEqual. */
-function SameDeliveryId(a: string | undefined, b: string): boolean {
+function sameDeliveryId(a: string | undefined, b: string): boolean {
     return a !== undefined && a.toLowerCase() === b.toLowerCase();
 }
 
@@ -408,7 +408,7 @@ export class InMemoryStore {
         if (policy.PartitionMode === 'Exclusive') {
             return true;
         }
-        return SameDeliveryId(this.headOf(policy.SubscriptionName, key)?.ID, delivery.ID);
+        return sameDeliveryId(this.headOf(policy.SubscriptionName, key)?.ID, delivery.ID);
     }
 
     private lease(policy: SubscriptionPolicy, delivery: StoredDelivery, now: number): ReceivedDelivery {

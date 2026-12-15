@@ -33,7 +33,7 @@ import type { MobileArtifactRendererProps } from '../BaseMobileArtifactRenderer'
 const INITIAL_ROWS = 12;
 
 /** The display label for a column, across both the current and legacy artifact spellings. */
-function ColumnLabel(col: unknown, fallback: string): string {
+function columnLabel(col: unknown, fallback: string): string {
     const c = col as { displayName?: unknown; headerName?: unknown; name?: unknown } | null;
     for (const v of [c?.displayName, c?.headerName, c?.name]) {
         if (typeof v === 'string' && v.trim().length > 0) return v;
@@ -42,7 +42,7 @@ function ColumnLabel(col: unknown, fallback: string): string {
 }
 
 /** The field a column reads. */
-function ColumnField(col: unknown, index: number): string {
+function columnField(col: unknown, index: number): string {
     const c = col as { name?: unknown; field?: unknown } | null;
     for (const v of [c?.name, c?.field]) {
         if (typeof v === 'string' && v.trim().length > 0) return v;
@@ -56,7 +56,7 @@ function ColumnField(col: unknown, index: number): string {
  * Nulls print as an em dash rather than "null" — a blank cell is a fact about the data, not a
  * JavaScript value the reader should have to translate.
  */
-function CellText(value: unknown): string {
+function cellText(value: unknown): string {
     if (value === null || value === undefined) return '—';
     if (typeof value === 'string') return value;
     if (typeof value === 'number' || typeof value === 'boolean') return String(value);
@@ -73,7 +73,7 @@ function TableView({ Table }: { Table: DataTable }) {
     const columns = useMemo(() => {
         const declared = (Table.columns ?? []) as unknown[];
         if (declared.length > 0) {
-            return declared.map((c, i) => ({ Field: ColumnField(c, i), Label: ColumnLabel(c, ColumnField(c, i)) }));
+            return declared.map((c, i) => ({ Field: columnField(c, i), Label: columnLabel(c, columnField(c, i)) }));
         }
         const first = rows[0] as Record<string, unknown> | undefined;
         return Object.keys(first ?? {}).map((k) => ({ Field: k, Label: k }));
@@ -95,7 +95,7 @@ function TableView({ Table }: { Table: DataTable }) {
                         <View key={col.Field} style={styles.cell}>
                             <Text style={styles.cellLabel} numberOfLines={1}>{col.Label}</Text>
                             <Text style={styles.cellValue} selectable>
-                                {CellText((row as Record<string, unknown>)[col.Field])}
+                                {cellText((row as Record<string, unknown>)[col.Field])}
                             </Text>
                         </View>
                     ))}

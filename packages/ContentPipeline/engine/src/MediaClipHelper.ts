@@ -92,18 +92,18 @@ export abstract class BaseMediaClipProcessor {
 /** Default local `ffprobe` / `ffmpeg` clip processor using `execFile` arg arrays (zero shell interpolation). */
 @RegisterClass(BaseMediaClipProcessor, FFMPEG_MEDIA_CLIP_PROCESSOR)
 export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
-    protected get FfprobeBinary(): string {
+    protected get ffprobeBinary(): string {
         return process.env.FFPROBE_PATH?.trim() || 'ffprobe';
     }
 
-    protected get FfmpegBinary(): string {
+    protected get ffmpegBinary(): string {
         return process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
     }
 
     public async ProbeFileDurationMs(filePath: string): Promise<number | null> {
         try {
             const { stdout } = await execFileAsync(
-                this.FfprobeBinary,
+                this.ffprobeBinary,
                 ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath],
                 { timeout: FFPROBE_TIMEOUT_MS },
             );
@@ -138,7 +138,7 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
         try {
             if (canStreamCopy) {
                 const copyPath = path.join(dir, `clip_copy${inputExt}`);
-                const copyBytes = await this.TryStreamCopy(filePath, copyPath, startSec, durationSec.toFixed(3), isVideo);
+                const copyBytes = await this.tryStreamCopy(filePath, copyPath, startSec, durationSec.toFixed(3), isVideo);
                 if (copyBytes && copyBytes.byteLength > 0 && copyBytes.byteLength <= maxBytes) {
                     // Long-GOP keyframe snapping can push a stream-copied clip over the model's hard duration cap.
                     const copiedDurationMs = options?.MaxDurationMs != null ? await this.ProbeFileDurationMs(copyPath) : null;
@@ -149,14 +149,14 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
             }
 
             const transcodePath = path.join(dir, `clip${outputExt}`);
-            const transcoded = await this.TranscodeClip(filePath, transcodePath, startSec, durationSec, isVideo, maxBytes);
+            const transcoded = await this.transcodeClip(filePath, transcodePath, startSec, durationSec, isVideo, maxBytes);
             return { Bytes: transcoded, MimeType: outputMime };
         } finally {
             await rm(dir, { recursive: true, force: true });
         }
     }
 
-    protected async TryStreamCopy(
+    protected async tryStreamCopy(
         inputPath: string,
         outputPath: string,
         startSec: string,
@@ -169,14 +169,14 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
         }
         args.push('-y', outputPath);
         try {
-            await execFileAsync(this.FfmpegBinary, args, { timeout: FFMPEG_SLICE_TIMEOUT_MS });
+            await execFileAsync(this.ffmpegBinary, args, { timeout: FFMPEG_SLICE_TIMEOUT_MS });
             return new Uint8Array(await readFile(outputPath));
         } catch {
             return null;
         }
     }
 
-    protected async TranscodeClip(
+    protected async transcodeClip(
         inputPath: string,
         outputPath: string,
         startSec: string,
@@ -204,7 +204,7 @@ export class FfmpegMediaClipProcessor extends BaseMediaClipProcessor {
             args.push('-vn', '-c:a', 'libmp3lame', '-b:a', `${audioKbps}k`);
         }
         args.push('-y', outputPath);
-        await execFileAsync(this.FfmpegBinary, args, { timeout: FFMPEG_SLICE_TIMEOUT_MS });
+        await execFileAsync(this.ffmpegBinary, args, { timeout: FFMPEG_SLICE_TIMEOUT_MS });
         return new Uint8Array(await readFile(outputPath));
     }
 }

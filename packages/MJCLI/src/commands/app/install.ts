@@ -123,7 +123,7 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       if (result.Success) {
         const leftDisabled = result.Status === 'Disabled';
         if (leftDisabled) {
-          const label = `Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version} (status: Disabled — package install failed)`;
+          const label = `Installed ${describeInstallStep(flags)}${result.AppName} v${result.Version} (status: Disabled — package install failed)`;
           if (flags['allow-disabled']) {
             spinner.warn(chalk.yellow(label));
           } else {
@@ -131,7 +131,7 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
             failed = true;
           }
         } else {
-          spinner.succeed(chalk.green(`Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version}`));
+          spinner.succeed(chalk.green(`Installed ${describeInstallStep(flags)}${result.AppName} v${result.Version}`));
         }
         if (!flags['packages-only']) {
           // The app's migrations granted its roles in SQL, which neither builds field-security rows nor
@@ -176,11 +176,11 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
     const interactive = !flags['non-interactive'];
     if (flags['packages-only']) {
       const packageContext = BuildPackageStepContext(this, flags.verbose, interactive);
-      const options = BuildInstallOptions(rawSource, flags, packageContext.RepoRoot);
+      const options = buildInstallOptions(rawSource, flags, packageContext.RepoRoot);
       return 'Action' in options ? options : InstallAppPackages(options, packageContext);
     }
     const context = await BuildOrchestratorContext(this, flags.verbose, interactive);
-    const options = BuildInstallOptions(rawSource, flags, context.RepoRoot);
+    const options = buildInstallOptions(rawSource, flags, context.RepoRoot);
     return 'Action' in options ? options : InstallApp(options, context);
   }
 }
@@ -189,7 +189,7 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
  * Maps the flags to install options. A folder path becomes a `file:` locator relative to the
  * repository root; a URL is unchanged. Returns a failed result when the folder is not valid.
  */
-function BuildInstallOptions(rawSource: string, flags: AppInstallFlags, repoRoot: string): InstallOptions | AppOperationResult {
+function buildInstallOptions(rawSource: string, flags: AppInstallFlags, repoRoot: string): InstallOptions | AppOperationResult {
   const source = NormalizeAppSource(rawSource, repoRoot);
   if ('ErrorMessage' in source) {
     return { Success: false, Action: 'Install', AppName: rawSource, Version: '', DurationSeconds: 0, ErrorMessage: source.ErrorMessage };
@@ -211,7 +211,7 @@ function BuildInstallOptions(rawSource: string, flags: AppInstallFlags, repoRoot
 type AppInstallFlags = Interfaces.InferredFlags<typeof AppInstall.flags>;
 
 /** The prefix of the success message that names which step ran. */
-function DescribeInstallStep(flags: AppInstallFlags): string {
+function describeInstallStep(flags: AppInstallFlags): string {
   if (flags['packages-only']) {
     return 'the packages of ';
   }

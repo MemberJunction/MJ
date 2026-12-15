@@ -186,7 +186,7 @@ export class DatabaseTransportConsumer<TPayload extends WorkJson = WorkJson> imp
         const candidates = await this.rows<PartitionCandidateRow>(
             this.sql.Consume.SelectPartitionCandidates(this.ids.SubscriptionID, mode, max * CANDIDATE_OVERSCAN));
         const claimed: ClaimedDeliveryRow[] = [];
-        for (const candidate of FirstPerKey(candidates)) {
+        for (const candidate of firstPerKey(candidates)) {
             if (claimed.length >= max || signal.aborted) {
                 break;
             }
@@ -244,7 +244,7 @@ export class DatabaseTransportConsumer<TPayload extends WorkJson = WorkJson> imp
 }
 
 /** 03 §7: at most one row per partition key within one claim batch. Candidates arrive oldest first. */
-function FirstPerKey(candidates: PartitionCandidateRow[]): PartitionCandidateRow[] {
+function firstPerKey(candidates: PartitionCandidateRow[]): PartitionCandidateRow[] {
     const seen = new Set<string>();
     return candidates.filter(candidate => {
         if (seen.has(candidate.PartitionKey)) {
