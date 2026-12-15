@@ -2,7 +2,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { MJArtifactVersionEntity } from '@memberjunction/core-entities';
-import type { IMetadataProvider } from '@memberjunction/core';
+import type { BaseEntity, IMetadataProvider } from '@memberjunction/core';
+import type { ComponentSpec } from '@memberjunction/interactive-component-types';
 import { AngularAdapterService } from '@memberjunction/ng-react';
 import { renderComponentFixture, query, text, StubLoadingComponent } from '@memberjunction/ng-test-utils';
 import { IsArtifactVersionWrittenByUser } from '../../utils/component-run-consent.util';
@@ -133,8 +134,8 @@ describe('ComponentArtifactViewerComponent (DOM) — a form spec written by a di
             inputs: { Provider: provider, artifactVersion: makeVersion('{}', { UserID: OTHER_USER_ID, User: 'Alice Author' }) },
             setup: (viewer) => {
                 viewer.isFormArtifact = true;
-                viewer.component = { name: 'SharedForm', componentRole: 'form', location: 'registry' } as never;
-                viewer.formRecord = {} as never;
+                viewer.component = { name: 'SharedForm', componentRole: 'form', location: 'registry' } as unknown as ComponentSpec;
+                viewer.formRecord = {} as BaseEntity;
             },
         });
         fixture.detectChanges();
