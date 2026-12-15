@@ -1489,6 +1489,7 @@ export class SQLServerDataProvider
     if (!payload) return null;
 
     const quotes = wrapRecordIdInQuotes ? "'" : '';
+    const safeRecordID = wrapRecordIdInQuotes ? String(recordID).replace(/'/g, "''") : recordID;
     const restoreClause = payload.source === 'Restore'
       ? `,
                                                                                         @Source='Restore',
@@ -1497,7 +1498,7 @@ export class SQLServerDataProvider
       : '';
 
     return `EXEC [${this.MJCoreSchemaName}].spCreateRecordChange_Internal @EntityName='${entityName}',
-                                                                                        @RecordID=${quotes}${recordID}${quotes},
+                                                                                        @RecordID=${quotes}${safeRecordID}${quotes},
                                                                                         @UserID='${payload.userID}',
                                                                                         @Type='${payload.type}',
                                                                                         @ChangesJSON='${payload.changesJSON}',
