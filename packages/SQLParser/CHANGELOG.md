@@ -1,5 +1,12 @@
 # @memberjunction/sql-parser
 
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- b27d08b: Refresh parser test expectations for the six shared-conversation SQL Server and PostgreSQL queries updated in #7563. No parser behavior changes.
+  - @memberjunction/sql-dialect@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

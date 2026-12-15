@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (627 classes)
+// @memberjunction/core-entities (631 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -586,6 +586,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -916,7 +920,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (140 classes)
+// @memberjunction/ng-dashboards (142 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -962,6 +966,7 @@ import {
     ComponentStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
+    ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
@@ -1032,6 +1037,7 @@ import {
     SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
+    TelemetrySharingComponent,
     TelephonyOperationsDashboardComponent,
     TestingAnalyticsResourceComponent,
     TestingDashboardComponent,
@@ -1654,6 +1660,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1689,14 +1699,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
-    MJUserRoutineRecipientEntity,
-    MJUserRoutineRunEntity,
-    MJUserSettingEntity,
-    MJUserViewCategoryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserRoutineRecipientEntity,
+    MJUserRoutineRunEntity,
+    MJUserSettingEntity,
+    MJUserViewCategoryEntity,
     MJUserViewEntity,
     MJUserViewEntityExtended,
     MJUserViewRunDetailEntity,
@@ -1893,14 +1903,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     RLSEnforcementBadgePanel,
     RecordProcessCategoryHierarchyPanel,
     RecordProcessFormComponentExtended,
-    RecordProcessFormPolicy,
-    RubricAuthorPanel,
-    RubricDiffPanel,
-    RubricEvaluationComparePanel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    RecordProcessFormPolicy,
+    RubricAuthorPanel,
+    RubricDiffPanel,
+    RubricEvaluationComparePanel,
     RubricEvaluationFormPolicy,
     RubricEvaluationResultPanel,
     RubricFormPolicy,
@@ -1962,6 +1972,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ComponentStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectionsComponent,
+    ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,
     CredentialsDashboardComponent,
@@ -2032,6 +2043,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     SystemHealthWidgetComponent,
     TabStripLabComponent,
     TagsResourceComponent,
+    TelemetrySharingComponent,
     TelephonyOperationsDashboardComponent,
     TestingAnalyticsResourceComponent,
     TestingDashboardComponent,
@@ -2085,7 +2097,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 969;
+export const CLASS_REGISTRATIONS_COUNT = 975;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

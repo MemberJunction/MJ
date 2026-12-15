@@ -64,8 +64,8 @@
                 type="button"
                 variant="flat"
                 size="sm"
-                title="Expand or collapse all applications"
-                aria-label="Expand or collapse all applications"
+                [title]="AnyRailAppGroupExpanded ? 'Collapse all applications' : 'Expand all applications'"
+                [attr.aria-label]="AnyRailAppGroupExpanded ? 'Collapse all applications' : 'Expand all applications'"
                 (click)="ToggleAllRailAppGroups()">
                 <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
               </button>
