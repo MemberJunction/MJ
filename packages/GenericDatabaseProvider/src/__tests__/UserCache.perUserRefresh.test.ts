@@ -48,6 +48,10 @@ class FakeDatabase {
     AfterNextStampRead: (() => void) | null = null;
     /** While set, an unfiltered user read returns what the table held when it was issued, but only once this settles. */
     HoldFullUserRead: Promise<void> | null = null;
+    /** One-shot: the next filtered `vwUserRoles` read is taken when issued and delivered once this settles. */
+    HoldNextFilteredRoleRead: Promise<void> | null = null;
+    /** Set when a read is being held by {@link HoldNextFilteredRoleRead}. */
+    FilteredRoleReadHeld = false;
     private clock = Date.UTC(2026, 11, 1);
     private roleSeq = 0;
 
@@ -160,19 +164,28 @@ let sqlCalls: Array<{ Sql: string; ContextUser: UserInfo | undefined }> = [];
 const cache = UserCache.Instance;
 type RefreshProvider = Parameters<UserCache['Refresh']>[0];
 
-function fakeProvider(): RefreshProvider {
+function fakeProvider(options?: { untrusted?: boolean }): RefreshProvider {
     const provider = {
         MJCoreSchemaName: '__mj',
         Entities: [],
         TransactionDepth: 0,
         LocalStorageProvider: store,
-        EntityByName: (): undefined => undefined,
+        EntityByName: (name: string): { SchemaName: string; BaseView: string; TrustServerCacheCompletely: boolean } | undefined =>
+            options?.untrusted && name === 'MJ: Users'
+                ? { SchemaName: '__mj', BaseView: 'vwUsers', TrustServerCacheCompletely: false }
+                : undefined,
         QuoteIdentifier: (name: string): string => `[${name}]`,
         QuoteSchemaAndView: (schema: string, view: string): string => `[${schema}].[${view}]`,
         ExecuteSQL: async (sql: string, _params?: unknown[], _options?: object, contextUser?: UserInfo): Promise<Row[] | undefined> => {
             sqlCalls.push({ Sql: sql, ContextUser: contextUser });
             const rows = db.Execute(sql); // the snapshot is taken now
             if (db.HoldFullUserRead !== null && /vwUsers\]?$/.test(sql)) await db.HoldFullUserRead; // and delivered later, as a long read is
+            const roleHold = db.HoldNextFilteredRoleRead;
+            if (roleHold !== null && /vwUserRoles\]? WHERE /.test(sql)) {
+                db.HoldNextFilteredRoleRead = null;
+                db.FilteredRoleReadHeld = true;
+                await roleHold;
+            }
             return rows;
         },
     };
@@ -270,6 +283,17 @@ afterAll(() => {
     UserCache.PeerNoticeJitterMs = original.PeerNoticeJitterMs;
     UserCache.AlsoWriteStamp = original.AlsoWriteStamp;
     UserCache.UsersChangedPublishTimeoutMs = original.UsersChangedPublishTimeoutMs;
+});
+
+it('compacts a full-size snapshot after removing B, without spreading it', () => {
+    const a = cache.Users[0];
+    const b = cache.Users[1];
+    const target = Array<UserInfo>(341_000).fill(a);
+    target.push(b, a);
+    cache['applyReconciledUsers'](target, [B], new Map(), cache['_readOrder'].BeginRead());
+    expect(target).toHaveLength(341_001);
+    expect(target.at(-1)).toBe(a);
+    expect(target.includes(b)).toBe(false);
 });
 
 describe('UserCache.RefreshUsers (MJ-126)', () => {
@@ -671,6 +695,139 @@ describe('UserCache publish delivery (MJ-126)', () => {
     });
 });
 
+describe('UserCache reloads that overlap (MJ-126, F-017)', () => {
+    /** Holds the next per-user roles read (its rows are those of the moment it was issued); returns its release. */
+    const holdNextPerUserRead = (): (() => void) => {
+        let release: () => void = () => undefined;
+        db.HoldNextFilteredRoleRead = new Promise<void>((resolve) => { release = resolve; });
+        return release;
+    };
+    /**
+     * Gives a competing reload the chance to finish while the older read is held: it settles at once
+     * when reloads are not ordered, and waits behind the held read when they are.
+     */
+    const finishedOrWaited = (competing: Promise<unknown>): Promise<unknown> =>
+        Promise.race([competing, new Promise((resolve) => setTimeout(resolve, 200))]);
+
+    it('an older per-user read that finishes last does not overwrite a newer one: a revoked role stays revoked', async () => {
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        const release = holdNextPerUserRead();
+        const first = cache.RefreshUsers([A]); // reads A with Staff, then waits
+        await until(() => db.FilteredRoleReadHeld, 'first read held');
+        db.Revoke(A, STAFF_ROLE);
+        const second = cache.RefreshUsers([A]); // reads A without Staff
+        await finishedOrWaited(second); // unserialized, the newer read applies here, before the older one
+        release();
+        await Promise.all([first, second]);
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member']);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('a full reload does not start while a per-user read is in flight, so the older read cannot land after it', async () => {
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        const release = holdNextPerUserRead();
+        const perUser = cache.RefreshUsers([A]);
+        await until(() => db.FilteredRoleReadHeld, 'per-user read held');
+        db.Revoke(A, STAFF_ROLE);
+        const full = cache.RefreshNow();
+        await finishedOrWaited(full);
+        release();
+        await Promise.all([perUser, full]);
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member']);
+    });
+
+    it('a change event\'s reload and a staleness-tick reload of the same user apply in order', async () => {
+        db.Grant(A, STAFF_ROLE, 'Staff');
+        const release = holdNextPerUserRead();
+        raise('MJ: User Roles', 'save', { UserID: A }, { SaveSubType: 'create' });
+        await until(() => db.FilteredRoleReadHeld, 'event reload held');
+        db.PutUser(A, 'ada@example.org', false); // deactivated after the event's read was taken
+        const tick = cache.RefreshIfChangedInDatabase();
+        await finishedOrWaited(tick);
+        release();
+        await tick;
+        await until(() => store.Published.length === 1, 'event batch finished');
+        expect(cache.UserByID(A)?.IsActive).toBe(false);
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member', 'Staff']);
+        expect(db.FullUserReads).toBe(0);
+    });
+
+    it('keeps the change that raced an older lookup', async () => {
+        db.PutUser(D, 'new@example.org');
+        const release = holdNextPerUserRead();
+        const find = cache.FindUser({ Email: 'new@example.org' });
+        await until(() => db.FilteredRoleReadHeld, 'lookup held');
+        db.PutUser(D, 'changed@example.org');
+        const refresh = cache.RefreshUsers([D]);
+        await finishedOrWaited(refresh);
+        release();
+        await Promise.all([find, refresh]);
+        expect(cache.UserByID(D)?.Email).toBe('changed@example.org');
+    });
+
+    it('a lookup that started after a held refresh read wins over it', async () => {
+        db.PutUser(D, 'new@example.org');
+        const release = holdNextPerUserRead();
+        const refresh = cache.RefreshUsers([D]); // reads D at new@, then waits
+        await until(() => db.FilteredRoleReadHeld, 'refresh read held');
+        db.PutUser(D, 'changed@example.org');
+        const found = await cache.FindUser({ Email: 'changed@example.org' }, { IgnoreRecentMiss: true });
+        expect(found?.Email).toBe('changed@example.org');
+        release();
+        await refresh;
+        expect(cache.UserByID(D)?.Email).toBe('changed@example.org');
+    });
+
+    it('a reconcile re-read is not overwritten by an older lookup', async () => {
+        db.PutUser(D, 'new@example.org');
+        let finish: () => void = () => undefined;
+        db.HoldFullUserRead = new Promise<void>((resolve) => { finish = resolve; });
+        const reload = cache.RefreshNow();
+        await until(() => db.FullUserReads === 1, 'full read issued');
+        const release = holdNextPerUserRead();
+        const olderFind = cache.FindUser({ Email: 'new@example.org' }); // reads D at new@, then waits
+        await until(() => db.FilteredRoleReadHeld, 'older lookup held');
+        expect((await cache.FindUser({ ID: D }))?.Email).toBe('new@example.org'); // applied during the full read
+        db.PutUser(D, 'changed@example.org');
+        db.HoldFullUserRead = null;
+        finish();
+        await reload; // the swap re-reads D, which the lookup changed meanwhile
+        expect(cache.UserByID(D)?.Email).toBe('changed@example.org');
+        release();
+        expect(await olderFind).toBeUndefined();
+        expect(cache.UserByID(D)?.Email).toBe('changed@example.org');
+    });
+
+    it('Refresh and RefreshNow called together run one full read', async () => {
+        db.Statements = [];
+        await Promise.all([cache.Refresh(fakeProvider()), cache.RefreshNow()]);
+        expect(db.FullUserReads).toBe(1);
+    });
+
+    it('a full reload drops the per-user read order it supersedes, so it stays bounded', async () => {
+        db.PutUser(D, 'new@example.org');
+        await cache.RefreshUsers([D, B]);
+        expect(cache['_readOrder'].TrackedUserCount).toBeGreaterThan(0);
+        await cache.RefreshNow();
+        expect(cache['_readOrder'].TrackedUserCount).toBe(0);
+        expect(cache.UserByID(D)?.Email).toBe('new@example.org');
+    });
+
+    it('a lookup that raced a deletion returns nothing and caches nothing', async () => {
+        db.PutUser(D, 'new@example.org');
+        const release = holdNextPerUserRead();
+        const find = cache.FindUser({ Email: 'new@example.org' });
+        await until(() => db.FilteredRoleReadHeld, 'lookup held');
+        db.DeleteUser(D);
+        const refresh = cache.RefreshUsers([D]);
+        await finishedOrWaited(refresh);
+        release();
+        expect(await find).toBeUndefined();
+        await refresh;
+        expect(cache.UserByID(D)).toBeUndefined();
+    });
+});
+
 describe('UserCache staleness check after per-user reloads (MJ-126)', () => {
     it('reloads the changed users only, and the next check is the stamp query alone', async () => {
         db.PutUser(D, 'new@example.org');
@@ -895,6 +1052,77 @@ describe('A full reload does not undo what happened while it was reading (MJ-126
         await cache.RefreshNow();
         expect(db.FilteredUserReads).toHaveLength(0);
         expect(emails()).toEqual(['ada@example.org', 'grace@example.org', 'linus@example.org']);
+    });
+
+    it('keeps D if the reconciliation query returns no result', async () => {
+        const held = startHeldReload();
+        await until(() => db.FullUserReads > 0, 'full read held');
+        db.PutUser(D, 'd@example.org');
+        await cache.FindUser({ Email: 'd@example.org' });
+        const execute = db.Execute.bind(db);
+        vi.spyOn(db, 'Execute').mockImplementation(sql =>
+            sql.includes('vwUsers') && sql.includes('WHERE') ? undefined : execute(sql));
+        held.Finish();
+        await expect(held.Reload).rejects.toThrow();
+        expect(cache.UserByID(D)?.Email).toBe('d@example.org');
+    });
+
+    it('drops D when the reconciliation query succeeds with no rows', async () => {
+        const held = startHeldReload();
+        await until(() => db.FullUserReads > 0, 'full read held');
+        db.PutUser(D, 'd@example.org');
+        await cache.FindUser({ Email: 'd@example.org' });
+        const execute = db.Execute.bind(db);
+        vi.spyOn(db, 'Execute').mockImplementation(sql =>
+            sql.includes('vwUsers') && sql.includes('WHERE') ? [] : execute(sql));
+        db.DeleteUser(D);
+        held.Finish();
+        await expect(held.Reload).resolves.toBeUndefined();
+        expect(cache.UserByID(D)).toBeUndefined();
+    });
+});
+
+describe('UserCache auto-refresh resilience (MJ-126)', () => {
+    it('a failed first Refresh still arms the auto-refresh timer', async () => {
+        cache.Dispose();
+        vi.useFakeTimers();
+        try {
+            const interval = 10_000;
+            const provider = fakeProvider({ untrusted: true });
+            db.Statements = [];
+            db.FailFullUserReads = 1;
+
+            await cache.Refresh(provider, interval);
+            expect(db.FullUserReads).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(interval);
+            expect(db.FullUserReads).toBe(2);
+        } finally {
+            vi.clearAllTimers();
+            cache.Dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('a failed reload on an auto-refresh tick does not stop the next tick', async () => {
+        vi.useFakeTimers();
+        try {
+            const interval = 10_000;
+            const provider = fakeProvider({ untrusted: true });
+            await cache.Refresh(provider, interval);
+            db.Statements = [];
+            db.FailFullUserReads = 1;
+
+            await vi.advanceTimersByTimeAsync(interval);
+            expect(db.FullUserReads).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(interval);
+            expect(db.FullUserReads).toBe(2);
+        } finally {
+            vi.clearAllTimers();
+            cache.Dispose();
+            vi.useRealTimers();
+        }
     });
 });
 
