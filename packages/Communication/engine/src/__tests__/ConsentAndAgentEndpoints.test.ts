@@ -454,12 +454,74 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       // Structured agent envelope attached on ContextData for direct A2A/MCP/Webhook providers
       const ctxData = delivered.ContextData as {
         AgentEndpoint?: { EndpointKind: string; AgentProtocol: string };
-        AgentPayload?: { action: string; data: { OfferCode: string }; agentCardUrl: string };
+        AgentPayload?: { action: string; data: { OfferCode: string }; agentCardUrl: string; correlationData?: Record<string, unknown> };
       };
       expect(ctxData?.AgentEndpoint?.EndpointKind).toBe('Agent');
       expect(ctxData?.AgentPayload?.action).toBe('evaluate-renewal-offer');
       expect(ctxData?.AgentPayload?.data?.OfferCode).toBe('RENEW2026');
       expect(ctxData?.AgentPayload?.agentCardUrl).toBe('https://agent.example.test/.well-known/agent.json');
+      // Internal Envelope/Recipient CorrelationData MUST NOT leak into the outbound agent envelope
+      expect(ctxData?.AgentPayload?.correlationData).toBeUndefined();
+      expect(delivered.ProcessedHTMLBody).not.toContain('camp-agent-1');
+      expect(delivered.ProcessedHTMLBody).not.toContain('AgentDualFormat');
+    });
+
+    it('includes explicit AgentPayload.CorrelationData when opted in and sanitizes X-MJ-Agent-Schema and X-MJ-Agent-Protocol headers against CR/LF and overlong values', async () => {
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-sanitize' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+        },
+        users.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(db, 'sanitize@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-sanitize',
+        AgentMetadataJSON: JSON.stringify({
+          SupportedSchemas: ['https://evil.example\r\nBcc: leak@evil.example'],
+          PreferDualFormat: true,
+        }),
+      });
+
+      const sendResult = await sendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+            CorrelationData: { InternalSecretCampaign: 'internal-only-123' },
+          },
+          Payload: {
+            Subject: 'Header Safety',
+            Body: 'Human text',
+            HTMLBody: '<html><body><p>Hello</p></body></html>',
+            AgentPayload: {
+              Protocol: 'A2A\r\nX-Injected: bad' as never,
+              Schema: `https://too-long.example/${'a'.repeat(300)}`,
+              Action: 'safe-action',
+              Data: { Safe: true },
+              CorrelationData: { PublicCorrelationId: 'ext-corr-42' },
+            },
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(agentEp.ID) } }],
+        },
+        users.CallerUser,
+        () => provider.AsProvider(),
+      );
+
+      expect(sendResult.Success).toBe(true);
+      const delivered = provider.Delivered[0];
+      expect(delivered.Headers?.['X-MJ-Agent-Protocol']).toBe('Email');
+      expect(delivered.Headers?.['X-MJ-Agent-Schema']).toBe('https://memberjunction.org/schemas/agent-message/v1');
+      expect(delivered.ProcessedHTMLBody).toContain('ext-corr-42');
+      expect(delivered.ProcessedHTMLBody).not.toContain('internal-only-123');
     });
   });
 });

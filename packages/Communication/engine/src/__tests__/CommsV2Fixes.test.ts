@@ -233,6 +233,64 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         expect(Number.isFinite(parsedMs)).toBe(true);
       }
     });
+
+    it('uses the database clock in tryAtomicClaimLog stale-reclaim SQL on both SQL Server and PostgreSQL without GETUTCDATE()', async () => {
+      for (const platformKey of ['sqlserver', 'postgresql'] as const) {
+        const db = new FakeCommsDb();
+        db.PlatformKey = platformKey;
+        const provider = new FakeSendProvider();
+        const service = new CommunicationSendService();
+        const users = InstallCommsEngine(db);
+        SeedSender(db);
+
+        const run = SeedRun(db);
+        const endpoint = SeedEndpoint(db, 'stale-claim@example.test');
+        const staleLog = db.Seed(ENTITY.Logs, {
+          CommunicationRunID: run.ID,
+          CommunicationProviderID: IDS.Provider,
+          CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+          CommunicationSenderID: IDS.Sender,
+          CommunicationEndpointID: endpoint.ID,
+          RecipientAddress: 'stale-claim@example.test',
+          MessageClass: 'Operational',
+          Direction: 'Sending',
+          Status: 'In-Progress',
+          ProviderMessageID: null,
+          MessageDate: new Date(Date.now() - 30 * 60_000),
+          __mj_UpdatedAt: new Date(Date.now() - 30 * 60_000),
+          IsDryRun: false,
+        });
+
+        const sendRes = await service.Send(
+          {
+            Envelope: {
+              SenderID: IDS.Sender,
+              ProviderID: IDS.Provider,
+              ChannelID: IDS.ChannelEmail,
+              MessageClass: 'Operational',
+              DeliveryGuarantee: 'At Least Once',
+            },
+            Payload: { Subject: 'Reclaimed', Body: 'Reclaimed body' },
+            Recipients: [{ Endpoint: { CommunicationEndpointID: String(endpoint.ID) } }],
+            CommunicationRunID: String(run.ID),
+          },
+          users.CallerUser,
+          () => provider.AsProvider(),
+        );
+        expect(sendRes.Success).toBe(true);
+        expect(sendRes.QueuedCount).toBe(1);
+
+        const claimCall = db.ExecuteSQLTrace.find((c) => c.description === 'CommunicationSendService.tryAtomicClaimLog');
+        expect(claimCall).toBeDefined();
+        expect(claimCall!.sql.toUpperCase()).not.toContain('GETUTCDATE');
+        if (platformKey === 'postgresql') {
+          expect(claimCall!.sql).toContain('CURRENT_TIMESTAMP');
+        } else {
+          expect(claimCall!.sql).toContain('SYSDATETIMEOFFSET()');
+        }
+        expect(claimCall!.params).toEqual([String(staleLog.ID), 1, 15]);
+      }
+    });
   });
 
   describe('Bug 3: InitiateDoubleOptIn verification token & pending consent audit API', () => {

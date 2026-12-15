@@ -1074,35 +1074,24 @@ export class CommunicationSendService {
     for (let i = 0; i < deferredSaves.length; i += LOG_BATCH_SIZE) {
       const batch = deferredSaves.slice(i, i + LOG_BATCH_SIZE);
       const claims = await Promise.all(
-        batch.map((item) =>
-          item.correlationData
-            ? this.claimOrCreateCommunicationLog(
-                params,
-                sender,
-                providerEntity.ID,
-                pmt?.ID,
-                run.ID,
-                item.target,
-                'Pending',
-                contextUser,
-                item.deferredPayload,
-                existingLogsByEndpoint,
-                undefined,
-                item.correlationData,
-              )
-            : this.claimOrCreateCommunicationLog(
-                params,
-                sender,
-                providerEntity.ID,
-                pmt?.ID,
-                run.ID,
-                item.target,
-                'Pending',
-                contextUser,
-                item.deferredPayload,
-                existingLogsByEndpoint,
-              ),
-        ),
+        batch.map((item) => {
+          const claimArgs: Parameters<CommunicationSendService['claimOrCreateCommunicationLog']> = [
+            params,
+            sender,
+            providerEntity.ID,
+            pmt?.ID,
+            run.ID,
+            item.target,
+            'Pending',
+            contextUser,
+            item.deferredPayload,
+            existingLogsByEndpoint,
+          ];
+          if (item.correlationData) {
+            claimArgs.push(undefined, item.correlationData);
+          }
+          return this.claimOrCreateCommunicationLog(...claimArgs);
+        }),
       );
       for (let j = 0; j < batch.length; j++) {
         const claim = claims[j];
@@ -1262,7 +1251,6 @@ export class CommunicationSendService {
         finalPayload,
         target.Endpoint.EndpointEntity,
         payload.AgentPayload,
-        parseCorrelationData(log.CorrelationData),
       );
       const dispatchPayload = agentFormatResult.Payload;
 
@@ -3698,32 +3686,57 @@ export class CommunicationSendService {
     }
     const schema = provider.MJCoreSchemaName ?? '__mj';
     const isPostgres = provider.PlatformKey === 'postgresql';
-    const nowUtc = asOfUtc ?? new Date();
-    const nowUtcIso = nowUtc.toISOString();
-    const staleCutoffIso = new Date(nowUtc.getTime() - STALE_IN_PROGRESS_MINUTES * 60_000).toISOString();
     try {
-      const claimSql = isPostgres
-        ? `UPDATE "${schema}"."CommunicationLog"
-           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $3::timestamptz
-           WHERE "ID" = $1
-             AND ("Status" IN ('Pending', 'Failed')
-                  OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
-                      AND "__mj_UpdatedAt" < $4::timestamptz))
-           RETURNING "ID"`
-        : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
-          // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
-          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-           UPDATE [${schema}].[CommunicationLog]
-           SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p2 AS DATETIMEOFFSET(7))
-           OUTPUT INSERTED.ID INTO @Claimed
-           WHERE ID = @p0
-             AND (Status IN ('Pending', 'Failed')
-                  OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
-                      AND __mj_UpdatedAt < CAST(@p3 AS DATETIMEOFFSET(7))));
-           SELECT ID FROM @Claimed;`;
+      let claimSql: string;
+      let claimParams: unknown[];
+      if (asOfUtc) {
+        const nowUtcIso = asOfUtc.toISOString();
+        const staleCutoffIso = new Date(asOfUtc.getTime() - STALE_IN_PROGRESS_MINUTES * 60_000).toISOString();
+        claimSql = isPostgres
+          ? `UPDATE "${schema}"."CommunicationLog"
+             SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $3::timestamptz
+             WHERE "ID" = $1
+               AND ("Status" IN ('Pending', 'Failed')
+                    OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                        AND "__mj_UpdatedAt" < $4::timestamptz))
+             RETURNING "ID"`
+          : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
+            // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
+            `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+             UPDATE [${schema}].[CommunicationLog]
+             SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p2 AS DATETIMEOFFSET(7))
+             OUTPUT INSERTED.ID INTO @Claimed
+             WHERE ID = @p0
+               AND (Status IN ('Pending', 'Failed')
+                    OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                        AND __mj_UpdatedAt < CAST(@p3 AS DATETIMEOFFSET(7))));
+             SELECT ID FROM @Claimed;`;
+        claimParams = [logId, reclaimStale ? 1 : 0, nowUtcIso, staleCutoffIso];
+      } else {
+        // Compute stale cutoff using the database clock so app-vs-DB clock skew cannot prematurely
+        // reclaim active In-Progress rows or delay genuine stale recovery.
+        claimSql = isPostgres
+          ? `UPDATE "${schema}"."CommunicationLog"
+             SET "Status" = 'In-Progress', "__mj_UpdatedAt" = CURRENT_TIMESTAMP
+             WHERE "ID" = $1
+               AND ("Status" IN ('Pending', 'Failed')
+                    OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                        AND "__mj_UpdatedAt" < CURRENT_TIMESTAMP - ($3 * INTERVAL '1 minute')))
+             RETURNING "ID"`
+          : `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+             UPDATE [${schema}].[CommunicationLog]
+             SET Status = 'In-Progress', __mj_UpdatedAt = SYSDATETIMEOFFSET()
+             OUTPUT INSERTED.ID INTO @Claimed
+             WHERE ID = @p0
+               AND (Status IN ('Pending', 'Failed')
+                    OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                        AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, SYSDATETIMEOFFSET())));
+             SELECT ID FROM @Claimed;`;
+        claimParams = [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES];
+      }
       const rows = await provider.ExecuteSQL<{ ID: string }>(
         claimSql,
-        [logId, reclaimStale ? 1 : 0, nowUtcIso, staleCutoffIso],
+        claimParams,
         { isMutation: true, description: 'CommunicationSendService.tryAtomicClaimLog' },
         contextUser,
       );
@@ -3966,27 +3979,66 @@ function parseAgentEndpointMetadata(
   }
 }
 
+/** Default agent protocol header value when omitted or rejected by header validation. */
+const DEFAULT_AGENT_PROTOCOL = 'Email';
+
+/** Default JSON-LD agent message schema URI when omitted or rejected by header validation. */
+const DEFAULT_AGENT_MESSAGE_SCHEMA_URI = 'https://memberjunction.org/schemas/agent-message/v1';
+
+/** Maximum character length for outbound `X-MJ-Agent-Protocol` and `X-MJ-Agent-Schema` headers. */
+const MAX_AGENT_HEADER_VALUE_LENGTH = 256; // bounded header length preventing header-bloat and MIME folding abuse
+
+const AGENT_HEADER_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const AGENT_PROTOCOL_HEADER_REGEX = /^[A-Za-z0-9._:/-]+$/;
+const AGENT_SCHEMA_HEADER_REGEX = /^[^\s\x00-\x1f\x7f]+$/;
+
+function sanitizeAgentHeaderValue(
+  raw: string | null | undefined,
+  pattern: RegExp,
+  fallback: string,
+): string {
+  if (typeof raw !== 'string') {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_AGENT_HEADER_VALUE_LENGTH ||
+    AGENT_HEADER_CONTROL_CHAR_REGEX.test(trimmed) ||
+    !pattern.test(trimmed)
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 /**
  * Formats an outgoing payload for an AI Agent endpoint (`EndpointKind === 'Agent'`).
  * Produces dual-format human HTML/text + embedded JSON-LD structured agent payload (`PreferDualFormat !== false`)
- * along with standard `X-MJ-Endpoint-Kind` / `X-MJ-Agent-Protocol` headers and `ContextData.AgentPayload`.
+ * along with sanitized `X-MJ-Endpoint-Kind` / `X-MJ-Agent-Protocol` / `X-MJ-Agent-Schema` headers and
+ * `ContextData.AgentPayload`. Only caller-explicit `AgentPayload.CorrelationData` is included in the
+ * outbound envelope — internal `CommunicationLog.CorrelationData` is never leaked externally.
  */
 function applyAgentEndpointDualFormat(
   payload: MessagePayload,
   endpoint: MJCommunicationEndpointEntity | undefined,
   agentPayload: StructuredAgentPayload | undefined,
-  correlationData: Record<string, unknown> | undefined,
 ): { Payload: MessagePayload; AgentContext?: Record<string, unknown> } {
   if (!endpoint || endpoint.EndpointKind !== 'Agent') {
     return { Payload: payload };
   }
 
   const metadata = parseAgentEndpointMetadata(endpoint);
-  const protocol = agentPayload?.Protocol ?? endpoint.AgentProtocol ?? 'Email';
-  const schema =
-    agentPayload?.Schema ??
-    metadata?.SupportedSchemas?.[0] ??
-    'https://memberjunction.org/schemas/agent-message/v1';
+  const protocol = sanitizeAgentHeaderValue(
+    agentPayload?.Protocol ?? endpoint.AgentProtocol,
+    AGENT_PROTOCOL_HEADER_REGEX,
+    DEFAULT_AGENT_PROTOCOL,
+  );
+  const schema = sanitizeAgentHeaderValue(
+    agentPayload?.Schema ?? metadata?.SupportedSchemas?.[0],
+    AGENT_SCHEMA_HEADER_REGEX,
+    DEFAULT_AGENT_MESSAGE_SCHEMA_URI,
+  );
 
   const structuredEnvelope: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -3997,9 +4049,7 @@ function applyAgentEndpointDualFormat(
     subject: payload.Subject ?? '',
     text: payload.Body ?? '',
     data: agentPayload?.Data ?? {},
-    ...(agentPayload?.CorrelationData ?? correlationData
-      ? { correlationData: agentPayload?.CorrelationData ?? correlationData }
-      : {}),
+    ...(agentPayload?.CorrelationData ? { correlationData: agentPayload.CorrelationData } : {}),
     ...(metadata?.AgentCardURL ? { agentCardUrl: metadata.AgentCardURL } : {}),
   };
 
