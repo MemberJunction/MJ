@@ -2879,3 +2879,161 @@ describe('Winner promotion and recommendation select highest BayesianProbBeatBes
     expect(tiedResults.RecommendedWinnerVariantID).toBeNull();
   });
 });
+
+describe('Bandit weight updates and online serving without a Primary goal', () => {
+  it('does not shift persisted TrafficWeight on phantom zero conversions when no Primary optimization goal is configured', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Bandit Without Primary Goal',
+        Slug: 'bandit-without-primary-goal',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Thompson Sampling',
+        MinSampleSizePerVariant: 2,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 50 },
+        ],
+        Goals: [],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    for (let i = 0; i < 10; i++) {
+      const vid = `82000001-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: created.VariantIDsByKey['control'],
+        SubjectKind: 'Visitor',
+        VisitorID: vid,
+        SubjectKey: `v:${vid}`,
+        AssignmentSource: 'Bandit',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        LastExposedAt: t0,
+        ExposureCount: 1,
+      });
+    }
+    for (let i = 0; i < 2; i++) {
+      const vid = `82000002-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: created.VariantIDsByKey['challenger'],
+        SubjectKind: 'Visitor',
+        VisitorID: vid,
+        SubjectKey: `v:${vid}`,
+        AssignmentSource: 'Bandit',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        LastExposedAt: t0,
+        ExposureCount: 1,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t0, Seed: 7 },
+    );
+    expect(snap.BanditWeightsUpdated).toBe(false);
+    expect(snap.UpdatedWeights).toEqual([]);
+    const persistedVariants = provider
+      .GetTableRows('MJ: Split Test Variants')
+      .filter((v) => v['SplitTestID'] === created.SplitTestID);
+    for (const variant of persistedVariants) {
+      expect(variant['TrafficWeight']).toBe(50);
+    }
+  });
+
+  it('never optimizes a Guardrail goal online during Assign and does not shift weights in ComputeSnapshots for Guardrail-only bandit tests', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const contextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Guardrail-Only UCB Test',
+        Slug: 'guardrail-only-ucb-test',
+        TargetKind: 'Page',
+        PartitionStrategy: 'Upper Confidence Bound',
+        MinSampleSizePerVariant: 5,
+        Configuration: { BanditMinWeightFloor: 0, AutoKillOnGuardrailBreach: false },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'challenger', Name: 'Challenger', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Bounce Guardrail',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Manual',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.5,
+          },
+        ],
+      },
+      { ContextUser: contextUser, Provider: provider, Now: t0 },
+    );
+
+    const guardrailId = created.GoalIDsByName['Bounce Guardrail'];
+    // Seed snapshots where challenger has a much better guardrail bounce rate (0% vs 40%)
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['control'],
+      SplitTestGoalID: guardrailId,
+      AssignedCount: 50,
+      ExposedCount: 50,
+      ConversionsCount: 20,
+      ValueSum: 0,
+      ConversionRate: 0.4,
+      BayesianProbBeatBest: 0.01,
+      SnapshotAt: t0,
+    });
+    provider.InsertRow('MJ: Split Test Snapshots', {
+      SplitTestID: created.SplitTestID,
+      SplitTestVariantID: created.VariantIDsByKey['challenger'],
+      SplitTestGoalID: guardrailId,
+      AssignedCount: 50,
+      ExposedCount: 50,
+      ConversionsCount: 0,
+      ValueSum: 0,
+      ConversionRate: 0,
+      BayesianProbBeatBest: 0.99,
+      SnapshotAt: t0,
+    });
+
+    // If Assign wrongly optimized the Guardrail goal under UCB with MinWeightFloor = 0,
+    // 100% of assignments would route to 'challenger'. Instead it must serve balanced by TrafficWeight (50/50).
+    const beforeAssignQueries = provider.RecordedRunViews.length;
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < 40; i++) {
+      const vid = `82000003-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      const assigned = await SplitTestEngine.Instance.Assign(
+        {
+          SplitTestID: created.SplitTestID,
+          Subject: { SubjectKind: 'Visitor', VisitorID: vid },
+        },
+        { ContextUser: contextUser, Provider: provider, Now: t0 },
+      );
+      counts[assigned.VariantKey] = (counts[assigned.VariantKey] ?? 0) + 1;
+    }
+
+    expect(counts['control'] ?? 0).toBeGreaterThanOrEqual(10);
+    expect(counts['challenger'] ?? 0).toBeGreaterThanOrEqual(10);
+
+    // Must not have queried Split Test Snapshots for the Guardrail goal during online serving
+    const snapshotQueries = provider.RecordedRunViews
+      .slice(beforeAssignQueries)
+      .filter((q) => q.EntityName === 'MJ: Split Test Snapshots');
+    expect(snapshotQueries).toHaveLength(0);
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser: contextUser, Provider: provider, Now: t0, Seed: 7 },
+    );
+    expect(snap.BanditWeightsUpdated).toBe(false);
+    expect(snap.UpdatedWeights).toEqual([]);
+  });
+});

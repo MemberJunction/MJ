@@ -2923,6 +2923,31 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     return counts;
   }
 
+  private resolveBanditOptimizationGoal<T extends { GoalRole: MJSplitTestGoalEntity['GoalRole'] }>(
+    goals: readonly T[],
+  ): T | null {
+    return goals.find((g) => g.GoalRole === 'Primary') ?? null;
+  }
+
+  private pickActiveVariantByHash(
+    splitTest: MJSplitTestEntity,
+    activeVariants: readonly MJSplitTestVariantEntity[],
+    subjectKey: string,
+  ): MJSplitTestVariantEntity {
+    const salt = this.parseSplitTestConfig(splitTest)?.HashSalt ?? splitTest.Slug;
+    const picked = PickVariantByHash(
+      salt,
+      subjectKey,
+      activeVariants.map((v) => ({
+        VariantID: v.ID,
+        VariantKey: v.VariantKey,
+        TrafficWeight: v.TrafficWeight,
+        Entity: v,
+      })),
+    );
+    return picked.Entity;
+  }
+
   private async selectBanditVariantOnline(
     rv: RunView,
     splitTest: MJSplitTestEntity,
@@ -2930,20 +2955,40 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     subjectKey: string,
     options: SplitTestExecutionOptions,
   ): Promise<MJSplitTestVariantEntity> {
-    const goals = await this.loadBanditGoalProjections(rv, splitTest.ID, options);
-    const primaryGoal = goals.find((g) => g.GoalRole === 'Primary') ?? goals[0];
     const activeVariants = variants.filter((v) => !v.IsHoldout);
-    const latestByVariant = primaryGoal
-      ? await this.loadLatestBanditSnapshots(rv, splitTest.ID, primaryGoal.ID, activeVariants, options)
-      : new UUIDMap<BanditSnapshotProjection>();
+    if (activeVariants.length === 0) {
+      return variants[0];
+    }
+    const goals = await this.loadBanditGoalProjections(rv, splitTest.ID, options);
+    const optimizationGoal = this.resolveBanditOptimizationGoal(goals);
+    if (!optimizationGoal) {
+      return this.pickActiveVariantByHash(splitTest, activeVariants, subjectKey);
+    }
+
+    const latestByVariant = await this.loadLatestBanditSnapshots(
+      rv,
+      splitTest.ID,
+      optimizationGoal.ID,
+      activeVariants,
+      options,
+    );
 
     const minSample = Math.max(0, Math.floor(splitTest.MinSampleSizePerVariant ?? DEFAULT_MIN_SAMPLE_SIZE));
-    const snapshotsClearBurnIn =
-      activeVariants.length > 0 &&
-      activeVariants.every((v) => (latestByVariant.Get(v.ID)?.ExposedCount ?? 0) >= minSample);
+    const snapshotsClearBurnIn = activeVariants.every(
+      (v) => (latestByVariant.Get(v.ID)?.ExposedCount ?? 0) >= minSample,
+    );
     const liveExposedByVariant = snapshotsClearBurnIn
       ? new UUIDMap<number>()
       : await this.loadLiveExposureCountsByVariant(rv, splitTest.ID, activeVariants, options);
+
+    if (!snapshotsClearBurnIn) {
+      const anyUnderLiveBurnIn = activeVariants.some(
+        (v) => Math.max(liveExposedByVariant.Get(v.ID) ?? 0, latestByVariant.Get(v.ID)?.ExposedCount ?? 0) < minSample,
+      );
+      if (!anyUnderLiveBurnIn) {
+        return this.pickActiveVariantByHash(splitTest, activeVariants, subjectKey);
+      }
+    }
 
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = latestByVariant.Get(v.ID);
@@ -2953,7 +2998,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
         VariantKey: v.VariantKey,
         IsHoldout: v.IsHoldout,
         TrafficWeight: v.TrafficWeight,
-        ExposedCount: Math.max(liveExposed, snap?.ExposedCount ?? 0),
+        ExposedCount: snapshotsClearBurnIn ? (snap?.ExposedCount ?? 0) : Math.max(liveExposed, snap?.ExposedCount ?? 0),
         ConversionsCount: snap?.ConversionsCount ?? 0,
         BayesianProbBeatBest: snap?.BayesianProbBeatBest ?? null,
         AlphaPrior: v.AlphaPrior,
@@ -2963,7 +3008,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     const chosen = SelectBanditArm(arms, {
       Strategy: splitTest.PartitionStrategy,
-      Direction: primaryGoal?.Direction ?? 'Maximize',
+      Direction: optimizationGoal.Direction,
       MinSampleSizePerVariant: minSample,
       MinWeightFloor: this.parseSplitTestConfig(splitTest)?.BanditMinWeightFloor,
       Seed: options.Seed ?? HashStringToSeed(`${splitTest.ID}:${subjectKey}`),
@@ -3409,6 +3454,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     PrimaryGoalDirection: MJSplitTestGoalEntity['Direction'];
   }> {
     const variantsById = IndexByUUID(batch.Variants, (v) => v.ID);
+    const optimizationGoal = this.resolveBanditOptimizationGoal(batch.Goals);
     const persistedSnapshots: VariantGoalSnapshotDTO[] = [];
     const guardrailInputs: GuardrailEvaluationInput[] = [];
     let primaryGoalStats: Map<string, VariantGoalSnapshotDTO> | null = null;
@@ -3436,7 +3482,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
       const goalSnapshots = await this.persistGoalSnapshots(md, splitTest.ID, goal, statsList, now, options);
       persistedSnapshots.push(...goalSnapshots);
 
-      if (goal.GoalRole === 'Primary' && !primaryGoalStats) {
+      if (optimizationGoal && UUIDsEqual(goal.ID, optimizationGoal.ID) && !primaryGoalStats) {
         primaryGoalDirection = goal.Direction;
         primaryGoalStats = new Map(goalSnapshots.map((s) => [s.SplitTestVariantID.toLowerCase(), s]));
       }
@@ -3549,6 +3595,7 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
 
     if (
       canMutateRunningTest &&
+      primaryGoalStats !== null &&
       (currentTest.PartitionStrategy === 'Thompson Sampling' ||
         currentTest.PartitionStrategy === 'Upper Confidence Bound')
     ) {
@@ -4705,6 +4752,9 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
     WeightsShifted: boolean;
     UpdatedWeights: BanditWeightUpdateInfo[];
   }> {
+    if (!primaryGoalStats) {
+      return { SplitTest: splitTest, WeightsShifted: false, UpdatedWeights: [] };
+    }
     const arms: BanditArmState[] = variants.map((v) => {
       const snap = primaryGoalStats?.get(v.ID.toLowerCase());
       return {
