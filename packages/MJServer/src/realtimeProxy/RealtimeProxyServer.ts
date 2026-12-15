@@ -4,6 +4,9 @@ import { WebSocket as WsClient, WebSocketServer, type RawData } from 'ws';
 import { BaseSingleton, ShutdownRegistry, type IShutdownable } from '@memberjunction/global';
 import { RealtimeProxyRegistry, REALTIME_PROXY_PATH, type RealtimeProxyTicketEntry } from '@memberjunction/ai';
 
+/** The largest message the proxy reads from a browser (2 MiB). A larger message closes the socket with 1009 while it is read. */
+export const REALTIME_PROXY_MAX_CLIENT_FRAME_BYTES = 2 * 1024 * 1024;
+
 /**
  * MJAPI's realtime websocket **proxy** — the transport half of the self-hosted realtime provider story.
  *
@@ -24,8 +27,11 @@ import { RealtimeProxyRegistry, REALTIME_PROXY_PATH, type RealtimeProxyTicketEnt
 export class RealtimeProxyServer extends BaseSingleton<RealtimeProxyServer> implements IShutdownable {
     public readonly ShutdownName = 'RealtimeProxyServer';
 
-    /** `noServer` so THIS server never binds its own upgrade listener — MJServer routes upgrades to it by path. */
-    private readonly wss = new WebSocketServer({ noServer: true });
+    /**
+     * `noServer` so THIS server never binds its own upgrade listener — MJServer routes upgrades to it by path.
+     * It applies the client frame cap, enforced while a frame is read.
+     */
+    private readonly wss = new WebSocketServer({ noServer: true, maxPayload: REALTIME_PROXY_MAX_CLIENT_FRAME_BYTES });
 
     /** Live browser↔upstream tunnels, tracked for shutdown teardown. */
     private readonly tunnels = new Set<RealtimeProxyTunnel>();
