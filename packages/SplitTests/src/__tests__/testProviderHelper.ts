@@ -37,6 +37,13 @@ export interface InMemorySplitTestProviderOptions {
   FailSaveOnEntities?: string[];
   /** When true, omits 'MJ: Users' from metadata (for testing missing-entity fail-loud behavior). */
   OmitUsersEntity?: boolean;
+  /**
+   * When set (> 0), emulates MJ's entity-level `UserViewMaxRows` cap (default 1000 in SQL/PG)
+   * whenever `RunViewParams.IgnoreMaxRows !== true` and `ResultType !== 'count_only'`.
+   */
+  UserViewMaxRows?: number;
+  /** Optional per-entity `UserViewMaxRows` overrides (`0` disables the cap for that entity). */
+  UserViewMaxRowsByEntity?: Record<string, number>;
 }
 
 export interface InMemorySplitTestProvider extends IMetadataProvider, IRunViewProvider {
@@ -556,8 +563,21 @@ export function CreateInMemorySplitTestProvider(
       };
     }
 
-    if (params.MaxRows && params.MaxRows > 0) {
-      matched = matched.slice(0, params.MaxRows);
+    const explicitMaxRows = params.MaxRows && params.MaxRows > 0 ? params.MaxRows : undefined;
+    const entityCap =
+      options.UserViewMaxRowsByEntity && entityName in options.UserViewMaxRowsByEntity
+        ? options.UserViewMaxRowsByEntity[entityName]
+        : options.UserViewMaxRows;
+    const userViewCap =
+      params.IgnoreMaxRows !== true && entityCap && entityCap > 0
+        ? entityCap
+        : undefined;
+    const effectiveLimit =
+      explicitMaxRows !== undefined && userViewCap !== undefined
+        ? Math.min(explicitMaxRows, userViewCap)
+        : (explicitMaxRows ?? userViewCap);
+    if (effectiveLimit !== undefined) {
+      matched = matched.slice(0, effectiveLimit);
     }
 
     const results = params.ResultType === 'entity_object'

@@ -2025,3 +2025,337 @@ describe('SelectBanditArm honors MinWeightFloor after burn-in', () => {
     ).toHaveLength(0);
   });
 });
+
+describe('ComputeSnapshots row-cap safety', () => {
+  it('never lets UserViewMaxRows truncate assignment/event loads', async () => {
+    const provider = CreateInMemorySplitTestProvider();
+    const ContextUser = CreateTestContextUser();
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'Cap Test',
+        Slug: 'cap-test',
+        TargetKind: 'Page',
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+        ],
+        Goals: [{ Name: 'Conv', GoalKind: 'Engagement Event', Configuration: { EventType: 'Checkout Complete' } }],
+      },
+      { ContextUser, Provider: provider },
+    );
+    provider.RecordedRunViews.length = 0;
+    await SplitTestEngine.Instance.ComputeSnapshots({ SplitTestID: created.SplitTestID }, { ContextUser, Provider: provider });
+    const fullSetLoads = provider.RecordedRunViews.filter(
+      (p) =>
+        (p.EntityName === 'MJ: Split Test Assignments' || p.EntityName === 'MJ: Engagement Events') &&
+        p.ResultType === 'simple' &&
+        !(p.MaxRows && p.MaxRows > 0),
+    );
+    expect(fullSetLoads.length).toBeGreaterThan(0);
+    for (const p of fullSetLoads) {
+      expect(p.IgnoreMaxRows === true || p.AfterKey !== undefined).toBe(true);
+    }
+  });
+
+  it('computes exact snapshots, guardrail decisions, and GetResults across >1000 assignments and events under UserViewMaxRows=1000', async () => {
+    const provider = CreateInMemorySplitTestProvider({ UserViewMaxRows: 1000 });
+    const ContextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'High Volume Cap Test',
+        Slug: 'high-volume-cap-test',
+        TargetKind: 'Page',
+        MinSampleSizePerVariant: 500,
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Checkout',
+            GoalRole: 'Primary',
+            GoalKind: 'Engagement Event',
+            Direction: 'Maximize',
+            Configuration: { EventType: 'Checkout Complete', ValuePropertyPath: 'Amount' },
+          },
+          {
+            Name: 'Bounce Guardrail',
+            GoalRole: 'Guardrail',
+            GoalKind: 'Engagement Event',
+            Direction: 'Minimize',
+            GuardrailKillThreshold: 0.25,
+            Configuration: { EventType: 'Custom' },
+          },
+        ],
+      },
+      { ContextUser, Provider: provider, Now: t0 },
+    );
+
+    const controlId = created.VariantIDsByKey['control'];
+    const variantBId = created.VariantIDsByKey['b'];
+
+    // Seed 1,200 exposed assignments (600 control + 600 variant B) so Variant B's rows sit past row 1000
+    for (let i = 0; i < 600; i++) {
+      const visitorId = `80000001-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: controlId,
+        SubjectKind: 'Visitor',
+        VisitorID: visitorId,
+        SubjectKey: `v:${visitorId}`,
+        AssignmentSource: 'Hash',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        LastExposedAt: t0,
+        ExposureCount: 1,
+      });
+      if (i < 120) {
+        provider.InsertRow('MJ: Engagement Events', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: controlId,
+          VisitorID: visitorId,
+          EventType: 'Checkout Complete',
+          Channel: 'Web',
+          IsMachineEvent: false,
+          Properties: JSON.stringify({ Amount: 10 }),
+          OccurredAt: t1,
+        });
+      }
+    }
+
+    for (let i = 0; i < 600; i++) {
+      const visitorId = `80000002-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      provider.InsertRow('MJ: Split Test Assignments', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: variantBId,
+        SubjectKind: 'Visitor',
+        VisitorID: visitorId,
+        SubjectKey: `v:${visitorId}`,
+        AssignmentSource: 'Hash',
+        AssignedAt: t0,
+        FirstExposedAt: t0,
+        LastExposedAt: t0,
+        ExposureCount: 1,
+      });
+      // Put 500 primary conversions and 200 guardrail events (>33% > 25% threshold) past the 1,000th event
+      if (i < 500) {
+        provider.InsertRow('MJ: Engagement Events', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: variantBId,
+          VisitorID: visitorId,
+          EventType: 'Checkout Complete',
+          Channel: 'Web',
+          IsMachineEvent: false,
+          Properties: JSON.stringify({ Amount: 10 }),
+          OccurredAt: t1,
+        });
+      }
+      if (i < 200) {
+        provider.InsertRow('MJ: Engagement Events', {
+          SplitTestID: created.SplitTestID,
+          SplitTestVariantID: variantBId,
+          VisitorID: visitorId,
+          EventType: 'Custom',
+          Channel: 'Web',
+          IsMachineEvent: false,
+          OccurredAt: t1,
+        });
+      }
+    }
+    // Add 300 filler non-goal engagement events before variant B's events? Already 120 + 500 + 200 = 820; add 400 page views -> 1,220 total human events!
+    for (let i = 0; i < 400; i++) {
+      const visitorId = `80000001-0000-0000-0000-${String(i).padStart(12, '0')}`;
+      provider.InsertRow('MJ: Engagement Events', {
+        SplitTestID: created.SplitTestID,
+        SplitTestVariantID: controlId,
+        VisitorID: visitorId,
+        EventType: 'Page View',
+        Channel: 'Web',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser, Provider: provider, Now: t1, Seed: 77 },
+    );
+
+    const controlPrimary = snap.Snapshots.find((s) => s.VariantKey === 'control' && s.GoalName === 'Checkout')!;
+    const variantBPrimary = snap.Snapshots.find((s) => s.VariantKey === 'b' && s.GoalName === 'Checkout')!;
+    const variantBGuardrail = snap.Snapshots.find((s) => s.VariantKey === 'b' && s.GoalName === 'Bounce Guardrail')!;
+
+    expect(controlPrimary.AssignedCount).toBe(600);
+    expect(controlPrimary.ExposedCount).toBe(600);
+    expect(controlPrimary.ConversionsCount).toBe(120);
+    expect(controlPrimary.ValueSum).toBe(1200);
+
+    expect(variantBPrimary.AssignedCount).toBe(600);
+    expect(variantBPrimary.ExposedCount).toBe(600);
+    expect(variantBPrimary.ConversionsCount).toBe(500);
+    expect(variantBPrimary.ValueSum).toBe(5000);
+
+    expect(variantBGuardrail.ExposedCount).toBe(600);
+    expect(variantBGuardrail.ConversionsCount).toBe(200);
+    expect(snap.InBurnIn).toBe(false);
+    expect(snap.Killed).toBe(true);
+    expect(snap.Status).toBe('Killed');
+    expect(snap.KillReason).toContain('Bounce Guardrail');
+
+    const results = await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser, Provider: provider },
+    );
+    const primaryRes = results.Goals.find((g) => g.GoalName === 'Checkout')!;
+    expect(primaryRes.Variants.find((v) => v.VariantKey === 'b')?.ConversionsCount).toBe(500);
+  });
+
+  it('sets IgnoreMaxRows on strata hydration, visitor promotion, comms logs/activities, entity condition, and GetResults full-set loads', async () => {
+    const provider = CreateInMemorySplitTestProvider({
+      UserViewMaxRows: 3,
+      UserViewMaxRowsByEntity: { 'MJ: List Details': 0 },
+    });
+    const ContextUser = CreateTestContextUser();
+    const t0 = new Date('2026-12-14T10:00:00.000Z');
+    const t1 = new Date('2026-12-14T11:00:00.000Z');
+    const contactEntityId = '10000000-0000-0000-0000-000000000012';
+    const commRunId = '90000000-0000-0000-0000-000000000011';
+
+    const sourceListId = '90000000-0000-0000-0000-000000000022';
+    provider.InsertRow('MJ: Lists', { ID: sourceListId, Name: 'Cap Test List', EntityID: contactEntityId });
+    for (let i = 1; i <= 6; i++) {
+      provider.InsertRow('Contacts', {
+        ID: `c-cap-${i}`,
+        Name: `Contact ${i}`,
+        Region: i <= 3 ? 'NA' : 'EMEA',
+        Tier: 'Enterprise',
+      });
+      provider.InsertRow('MJ: List Details', {
+        ListID: sourceListId,
+        RecordID: `c-cap-${i}`,
+        Status: 'Active',
+      });
+    }
+
+    const created = await SplitTestEngine.Instance.CreateAndPartition(
+      {
+        Name: 'All Full-Set Loads Cap Test',
+        Slug: 'all-full-set-loads-cap-test',
+        TargetKind: 'Email',
+        PartitionStrategy: 'Stratified',
+        StratifyByFields: ['Region'],
+        AudienceSource: { Kind: 'list', EntityName: 'Contacts', ListID: sourceListId },
+        Configuration: { Custom: { CommunicationRunID: commRunId } },
+        Variants: [
+          { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+          { VariantKey: 'b', Name: 'Variant B', TrafficWeight: 50 },
+        ],
+        Goals: [
+          {
+            Name: 'Email Click',
+            GoalRole: 'Primary',
+            GoalKind: 'Comms Activity',
+            Configuration: { CommsEventType: 'Clicked' },
+          },
+          {
+            Name: 'Enterprise Entity',
+            GoalRole: 'Secondary',
+            GoalKind: 'Entity Condition',
+            Configuration: { EntityName: 'Contacts', EntityFilter: "Tier = 'Enterprise'" },
+          },
+        ],
+      },
+      { ContextUser, Provider: provider, Now: t0 },
+    );
+
+    // Strata hydration must have seen all 6 contacts across both NA and EMEA strata despite UserViewMaxRows=3
+    expect(Object.keys(created.StrataBreakdown).sort()).toEqual(['Region=emea', 'Region=na']);
+
+    // Expose all 6 partitioned assignments and add 6 comms logs + 6 click activities
+    const assignments = provider.GetTableRows('MJ: Split Test Assignments');
+    expect(assignments).toHaveLength(6);
+    for (const row of assignments) {
+      row['ExposureCount'] = 1;
+      row['FirstExposedAt'] = t0;
+      row['LastExposedAt'] = t0;
+      const logRow = provider.InsertRow('MJ: Communication Logs', {
+        CommunicationRunID: commRunId,
+        EntityID: contactEntityId,
+        RecordID: row['RecordID'],
+      });
+      provider.InsertRow('MJ: Communication Activities', {
+        CommunicationLogID: logRow['ID'],
+        EventType: 'Clicked',
+        IsMachineEvent: false,
+        OccurredAt: t1,
+      });
+    }
+
+    const snap = await SplitTestEngine.Instance.ComputeSnapshots(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser, Provider: provider, Now: t1, Seed: 19 },
+    );
+    const totalCommsConversions = snap.Snapshots
+      .filter((s) => s.GoalName === 'Email Click')
+      .reduce((sum, s) => sum + s.ConversionsCount, 0);
+    const totalEntityConversions = snap.Snapshots
+      .filter((s) => s.GoalName === 'Enterprise Entity')
+      .reduce((sum, s) => sum + s.ConversionsCount, 0);
+    expect(totalCommsConversions).toBe(6);
+    expect(totalEntityConversions).toBe(6);
+
+    // GetResults must not truncate when >3 snapshot rows exist
+    const results = await SplitTestEngine.Instance.GetResults(
+      { SplitTestID: created.SplitTestID },
+      { ContextUser, Provider: provider },
+    );
+    expect(results.Goals).toHaveLength(2);
+    expect(results.Goals[0].Variants.reduce((s, v) => s + v.ConversionsCount, 0)).toBe(6);
+    expect(results.Goals[1].Variants.reduce((s, v) => s + v.ConversionsCount, 0)).toBe(6);
+
+    // Visitor bulk promotion across 5 tests must promote all 5 despite UserViewMaxRows=3
+    const visitorId = '80000003-0000-0000-0000-000000000099';
+    for (let idx = 1; idx <= 5; idx++) {
+      const t = await SplitTestEngine.Instance.CreateAndPartition(
+        {
+          Name: `Promo Cap ${idx}`,
+          Slug: `promo-cap-${idx}`,
+          TargetKind: 'Page',
+          Variants: [
+            { VariantKey: 'control', Name: 'Control', IsControl: true, TrafficWeight: 50 },
+            { VariantKey: 'b', Name: 'B', TrafficWeight: 50 },
+          ],
+        },
+        { ContextUser, Provider: provider, Now: t0 },
+      );
+      await SplitTestEngine.Instance.Assign(
+        { SplitTestID: t.SplitTestID, Subject: { SubjectKind: 'Visitor', VisitorID: visitorId } },
+        { ContextUser, Provider: provider, Now: t0 },
+      );
+    }
+    const promoRes = await SplitTestEngine.Instance.PromoteVisitorAssignments(
+      {
+        VisitorID: visitorId,
+        PrincipalEntityID: contactEntityId,
+        PrincipalRecordID: 'c-cap-promo-target',
+      },
+      { ContextUser, Provider: provider },
+    );
+    expect(promoRes.PromotedCount).toBe(5);
+
+    // Every unbounded full-set RunView issued by SplitTestEngine must explicitly carry IgnoreMaxRows: true
+    const splitTestEngineFullSetLoads = provider.RecordedRunViews.filter(
+      (p) =>
+        p.EntityName !== 'MJ: List Details' &&
+        p.ResultType !== 'count_only' &&
+        !(p.MaxRows && p.MaxRows > 0),
+    );
+    expect(splitTestEngineFullSetLoads.length).toBeGreaterThan(0);
+    for (const q of splitTestEngineFullSetLoads) {
+      expect(q.IgnoreMaxRows).toBe(true);
+    }
+  });
+});
