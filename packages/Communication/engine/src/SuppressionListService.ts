@@ -134,8 +134,46 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       };
     }
 
-    const activeMemberIds = await this.loadActiveListMemberIds(rv, sourceList.ID, contextUser);
-    const ownedActiveRows = await this.loadOwnedActiveSuppressions(rv, listConfig.ID, contextUser);
+    const memberLoad = await this.loadActiveListMemberIds(rv, sourceList.ID, contextUser);
+    if (
+      typeof memberLoad.TotalRowCount === 'number' &&
+      memberLoad.TotalRowCount > memberLoad.LoadedRowCount
+    ) {
+      return {
+        Success: false,
+        SuppressionListID: listConfig.ID,
+        ListID: listConfig.ListID,
+        AddedCount: 0,
+        RevokedCount: 0,
+        UnchangedCount: 0,
+        TotalMemberCount: memberLoad.Members.size,
+        Errors: [
+          `Aborted suppression sync for list '${listConfig.Name}': partial read of MJ: List Details (${memberLoad.LoadedRowCount} loaded vs TotalRowCount ${memberLoad.TotalRowCount})`,
+        ],
+      };
+    }
+
+    const ownedLoad = await this.loadOwnedActiveSuppressions(rv, listConfig.ID, contextUser);
+    if (
+      typeof ownedLoad.TotalRowCount === 'number' &&
+      ownedLoad.TotalRowCount > ownedLoad.LoadedRowCount
+    ) {
+      return {
+        Success: false,
+        SuppressionListID: listConfig.ID,
+        ListID: listConfig.ListID,
+        AddedCount: 0,
+        RevokedCount: 0,
+        UnchangedCount: 0,
+        TotalMemberCount: memberLoad.Members.size,
+        Errors: [
+          `Aborted suppression sync for list '${listConfig.Name}': partial read of owned MJ: Communication Suppressions (${ownedLoad.LoadedRowCount} loaded vs TotalRowCount ${ownedLoad.TotalRowCount})`,
+        ],
+      };
+    }
+
+    const activeMemberIds = memberLoad.Members;
+    const ownedActiveRows = ownedLoad.Rows;
 
     const ownedByRecordKey = new Map<string, MJCommunicationSuppressionEntity[]>();
     for (const row of ownedActiveRows) {
@@ -221,6 +259,7 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       {
         EntityName: 'MJ: Communication Suppression Lists',
         ExtraFilter: `Status='Active' AND AutoSync=1`,
+        IgnoreMaxRows: true,
         ResultType: 'entity_object',
       },
       contextUser,
@@ -279,12 +318,14 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
     rv: RunView,
     listID: string,
     contextUser: UserInfo,
-  ): Promise<Set<string>> {
+  ): Promise<{ Members: Set<string>; LoadedRowCount: number; TotalRowCount?: number }> {
     const res = await rv.RunView<Pick<MJListDetailEntity, 'RecordID' | 'Status'>>(
       {
         EntityName: 'MJ: List Details',
         ExtraFilter: `ListID='${EscapeSQLString(listID)}'`,
+        OrderBy: 'ID ASC',
         Fields: ['RecordID', 'Status'],
+        IgnoreMaxRows: true,
         ResultType: 'simple',
       },
       contextUser,
@@ -302,18 +343,24 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
         members.add(id);
       }
     }
-    return members;
+    return {
+      Members: members,
+      LoadedRowCount: res.Results.length,
+      TotalRowCount: res.TotalRowCount,
+    };
   }
 
   private async loadOwnedActiveSuppressions(
     rv: RunView,
     suppressionListID: string,
     contextUser: UserInfo,
-  ): Promise<MJCommunicationSuppressionEntity[]> {
+  ): Promise<{ Rows: MJCommunicationSuppressionEntity[]; LoadedRowCount: number; TotalRowCount?: number }> {
     const res = await rv.RunView<MJCommunicationSuppressionEntity>(
       {
         EntityName: 'MJ: Communication Suppressions',
         ExtraFilter: `CommunicationSuppressionListID='${EscapeSQLString(suppressionListID)}' AND Status='Active'`,
+        OrderBy: 'ID ASC',
+        IgnoreMaxRows: true,
         ResultType: 'entity_object',
       },
       contextUser,
@@ -322,12 +369,17 @@ export class SuppressionListService extends BaseSingleton<SuppressionListService
       throw new Error(`Failed loading owned suppressions for list '${suppressionListID}': ${res.ErrorMessage ?? 'RunView failed'}`);
     }
     // Enforce ownership in memory too so non-owned rows (NULL or other list IDs) can never be touched.
-    return res.Results.filter(
+    const rows = res.Results.filter(
       (row) =>
         row.Status === 'Active' &&
         row.CommunicationSuppressionListID !== null &&
         UUIDsEqual(row.CommunicationSuppressionListID, suppressionListID),
     );
+    return {
+      Rows: rows,
+      LoadedRowCount: res.Results.length,
+      TotalRowCount: res.TotalRowCount,
+    };
   }
 
   private async createOwnedSuppression(

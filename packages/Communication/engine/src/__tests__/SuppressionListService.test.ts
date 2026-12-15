@@ -1,7 +1,14 @@
 /**
  * Unit tests for SuppressionListService.SyncList non-destructive delta sync (REQ-2.2.3).
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  RunView,
+  type IMetadataProvider,
+  type RunViewParams,
+  type RunViewResult,
+  type UserInfo,
+} from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import {
@@ -251,5 +258,146 @@ describe('SuppressionListService.SyncList', () => {
     expect(forced.Success).toBe(true);
     expect(forced.AddedCount).toBe(1);
     expect(db.Rows(ENTITY.Suppressions)).toHaveLength(1);
+  });
+});
+
+describe('SuppressionListService.SyncList beyond default MaxRows', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('neither revokes nor duplicates suppressions for members past the entity row cap', async () => {
+    const LIST_ID = '11111111-1111-4111-8111-111111111111';
+    const SUPP_LIST_ID = '22222222-2222-4222-8222-222222222222';
+    const ENTITY_ID = '33333333-3333-4333-8333-333333333333';
+    const DEFAULT_MAX = 1000;
+    const members = Array.from({ length: 1500 }, (_, i) => `rec-${i}`);
+
+    interface MockEntityRecord {
+      [key: string]: unknown;
+      LatestResult: { CompleteMessage?: string } | null;
+      Save: ReturnType<typeof vi.fn>;
+    }
+    const mk = (o: Record<string, unknown>): MockEntityRecord => ({
+      ...o,
+      LatestResult: null,
+      Save: vi.fn(async () => true),
+    });
+
+    const listConfig = mk({
+      ID: SUPP_LIST_ID,
+      ListID: LIST_ID,
+      Name: 'L',
+      Status: 'Active',
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+    });
+    const owned = members.map((m, i) =>
+      mk({
+        ID: `s-${i}`,
+        RecordID: m,
+        Status: 'Active',
+        CommunicationSuppressionListID: SUPP_LIST_ID,
+      }),
+    );
+
+    const cap = <T>(p: RunViewParams, rows: T[]): T[] =>
+      p.IgnoreMaxRows ? rows : rows.slice(0, p.MaxRows ?? DEFAULT_MAX);
+
+    const fakeRv = {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+        switch (p.EntityName) {
+          case 'MJ: Communication Suppression Lists':
+            return { Success: true, Results: [listConfig], TotalRowCount: 1 };
+          case 'MJ: Lists':
+            return { Success: true, Results: [{ ID: LIST_ID, EntityID: ENTITY_ID }], TotalRowCount: 1 };
+          case 'MJ: List Details': {
+            const all = members.map((r) => ({ RecordID: r, Status: 'Active' }));
+            return { Success: true, Results: cap(p, all), TotalRowCount: all.length };
+          }
+          // unordered SELECT: DB returns owned rows in a different physical order
+          case 'MJ: Communication Suppressions': {
+            const all = [...owned].reverse();
+            return { Success: true, Results: cap(p, all), TotalRowCount: all.length };
+          }
+          default:
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        }
+      }),
+    };
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(fakeRv as never);
+    const md = { GetEntityObject: vi.fn(async () => mk({})) } as Partial<IMetadataProvider> as IMetadataProvider;
+    const caller = { ID: 'u-1' } as Partial<UserInfo> as UserInfo;
+
+    const res = await SuppressionListService.Instance.SyncList(SUPP_LIST_ID, caller, { Provider: md });
+    expect(res.Success).toBe(true);
+    expect(res.RevokedCount).toBe(0);
+    expect(res.AddedCount).toBe(0);
+    expect(res.UnchangedCount).toBe(1500);
+  });
+
+  it('aborts without revoking or creating rows when a RunView returns fewer rows than TotalRowCount', async () => {
+    const LIST_ID = '11111111-1111-4111-8111-111111111112';
+    const SUPP_LIST_ID = '22222222-2222-4222-8222-222222222223';
+    const ENTITY_ID = '33333333-3333-4333-8333-333333333334';
+    const members = Array.from({ length: 1200 }, (_, i) => `rec-${i}`);
+
+    const saveSpy = vi.fn(async () => true);
+    const listConfig = {
+      ID: SUPP_LIST_ID,
+      ListID: LIST_ID,
+      Name: 'TruncatedList',
+      Status: 'Active',
+      Reason: 'Admin Block',
+      CommunicationSenderID: null,
+      CommunicationPreferenceID: null,
+      BaseMessageTypeID: null,
+      LatestResult: null,
+      Save: saveSpy,
+    };
+    const owned = members.map((m, i) => ({
+      ID: `s-${i}`,
+      RecordID: m,
+      Status: 'Active',
+      CommunicationSuppressionListID: SUPP_LIST_ID,
+      LatestResult: null,
+      Save: saveSpy,
+    }));
+
+    // Simulate a server/provider that truncates results despite IgnoreMaxRows: true
+    const fakeRv = {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+        switch (p.EntityName) {
+          case 'MJ: Communication Suppression Lists':
+            return { Success: true, Results: [listConfig], TotalRowCount: 1 };
+          case 'MJ: Lists':
+            return { Success: true, Results: [{ ID: LIST_ID, EntityID: ENTITY_ID }], TotalRowCount: 1 };
+          case 'MJ: List Details':
+            return {
+              Success: true,
+              Results: members.slice(0, 1000).map((r) => ({ RecordID: r, Status: 'Active' })),
+              TotalRowCount: members.length,
+            };
+          case 'MJ: Communication Suppressions':
+            return { Success: true, Results: owned, TotalRowCount: owned.length };
+          default:
+            return { Success: true, Results: [], TotalRowCount: 0 };
+        }
+      }),
+    };
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue(fakeRv as never);
+    const md = { GetEntityObject: vi.fn(async () => ({ LatestResult: null, Save: saveSpy })) } as Partial<IMetadataProvider> as IMetadataProvider;
+    const caller = { ID: 'u-1' } as Partial<UserInfo> as UserInfo;
+
+    const res = await SuppressionListService.Instance.SyncList(SUPP_LIST_ID, caller, { Provider: md });
+    expect(res.Success).toBe(false);
+    expect(res.RevokedCount).toBe(0);
+    expect(res.AddedCount).toBe(0);
+    expect(res.Errors[0]).toMatch(/partial|TotalRowCount/i);
+    expect(saveSpy).not.toHaveBeenCalled();
   });
 });
