@@ -800,8 +800,9 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
                 contextUser,
                 provider,
             );
+            let persistedVisitor = existingOrNew.Visitor;
             if (!existingOrNew.Created && !existingOrNew.IsErased) {
-                await visitorService.UpdateConsentState(
+                const updatedVisitor = await visitorService.UpdateConsentState(
                     {
                         VisitorID: existingOrNew.Visitor.ID,
                         TrackingConsentState: consentState,
@@ -813,13 +814,29 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
                     contextUser,
                     provider,
                 );
+                if (updatedVisitor) {
+                    persistedVisitor = updatedVisitor;
+                }
+            }
+            let effectiveCategories: Record<string, boolean> | null = categories ?? null;
+            if (persistedVisitor.ConfigurationObject?.ConsentCategories) {
+                effectiveCategories = persistedVisitor.ConfigurationObject.ConsentCategories;
+            } else if (typeof persistedVisitor.Configuration === 'string' && persistedVisitor.Configuration.trim()) {
+                try {
+                    const parsedCfg = JSON.parse(persistedVisitor.Configuration) as { ConsentCategories?: Record<string, boolean> };
+                    if (parsedCfg?.ConsentCategories) {
+                        effectiveCategories = parsedCfg.ConsentCategories;
+                    }
+                } catch {
+                    // fall back to request categories
+                }
             }
             const decision = EvaluateVisitorConsent({
                 TrackingConsentState: consentState,
                 JurisdictionCode: jurisdictionCode,
                 GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
                 IsErased: existingOrNew.IsErased,
-                ConsentCategories: categories ?? null,
+                ConsentCategories: effectiveCategories,
             });
             res.status(200).json({
                 success: true,

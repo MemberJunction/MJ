@@ -1308,12 +1308,19 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const existingConfig = readVisitorConfiguration(existing);
         const gpc = input.GlobalPrivacyControl ?? existingConfig?.GlobalPrivacyControl ?? false;
         const effectiveConsent = input.TrackingConsentState ?? existing.TrackingConsentState;
+        const mergedConsentCategories =
+            existingConfig?.ConsentCategories || input.Configuration?.ConsentCategories
+                ? {
+                    ...(existingConfig?.ConsentCategories ?? {}),
+                    ...(input.Configuration?.ConsentCategories ?? {}),
+                }
+                : null;
         const decision = EvaluateVisitorConsent({
             TrackingConsentState: effectiveConsent,
             JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
             GlobalPrivacyControl: gpc,
             IsErased: existing.IsErased,
-            ConsentCategories: input.Configuration?.ConsentCategories ?? existingConfig?.ConsentCategories ?? null,
+            ConsentCategories: mergedConsentCategories,
         });
 
         if (existing.IsErased) {
@@ -1339,6 +1346,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const mergedConfig: VisitorConfiguration = {
                 ...(existingConfig ?? {}),
                 ...(input.Configuration ?? {}),
+                ...(mergedConsentCategories ? { ConsentCategories: mergedConsentCategories } : {}),
                 ...(input.GlobalPrivacyControl !== undefined
                     ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
                     : {}),

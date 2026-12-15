@@ -588,4 +588,66 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             expect(body.errorCode).toBe('payload_too_large');
         });
     });
+
+    it('reflects merged persisted ConsentCategories in /consent response when a partial update is sent', async () => {
+        const endpoint = makeEndpoint();
+        const fakeUser = new UserInfo(null, {
+            ID: 'u-sys',
+            Name: 'System',
+            Email: 'system@memberjunction.org',
+            Type: 'Owner',
+            IsActive: true,
+        });
+        const fakeProvider = {
+            Entities: [],
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const visitorService = new CoreVisitorService();
+        const mergedVisitor = {
+            ID: 'vis-partial',
+            ConfigurationObject: { ConsentCategories: { analytics: false, enrichment: true } },
+        } as import('@memberjunction/core-entities').MJVisitorEntity;
+        vi.spyOn(visitorService, 'GetOrCreateVisitor').mockResolvedValue({
+            Visitor: mergedVisitor,
+            Created: false,
+            VisitorKeyHash: HashVisitorKey('partial_consent_cookie'),
+            IsErased: false,
+            ConsentDecision: { TrackingAllowed: false, EnrichmentAllowed: true, Reason: 'category_denied' },
+        });
+        vi.spyOn(visitorService, 'UpdateConsentState').mockResolvedValue(mergedVisitor);
+
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => fakeProvider,
+            ResolveContextUser: async () => fakeUser,
+            VisitorService: visitorService,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const consentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=partial_consent_cookie`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    JurisdictionCode: 'US',
+                    ConsentCategories: { enrichment: true },
+                }),
+            });
+            expect(consentRes.status).toBe(200);
+            const consentJson = (await consentRes.json()) as {
+                trackingAllowed: boolean;
+                enrichmentAllowed: boolean;
+            };
+            expect(consentJson.trackingAllowed).toBe(false);
+            expect(consentJson.enrichmentAllowed).toBe(true);
+        });
+    });
 });

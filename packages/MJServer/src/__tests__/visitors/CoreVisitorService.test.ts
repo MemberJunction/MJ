@@ -772,4 +772,37 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(resolved).toBeUndefined();
         expect(runViewCalled).toBe(false);
     });
+
+    it('preserves existing ConsentCategories when GetOrCreateVisitor receives a partial category update', async () => {
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'partial-consent-cookie',
+                JurisdictionCode: 'US',
+                TrackingConsentState: 'Granted',
+                Configuration: { ConsentCategories: { analytics: false, enrichment: true } },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(created.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(created.ConsentDecision.EnrichmentAllowed).toBe(true);
+
+        const updated = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'partial-consent-cookie',
+                JurisdictionCode: 'US',
+                TrackingConsentState: 'Granted',
+                Configuration: { ConsentCategories: { enrichment: false } },
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(updated.Created).toBe(false);
+        expect(updated.Visitor.ConfigurationObject?.ConsentCategories).toEqual({
+            analytics: false,
+            enrichment: false,
+        });
+        expect(updated.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(updated.ConsentDecision.EnrichmentAllowed).toBe(false);
+    });
 });
