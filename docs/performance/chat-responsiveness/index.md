@@ -6,7 +6,7 @@
 
 ## Inline delivery and the first Sage turn
 
-[Read the live timing analysis](sage-trace.md) · [Download nine real turns](sage-timings.csv)
+[Read the live timing analysis](sage-trace.md) · [Download nine real turns](sage-timings.csv) · [Server follow-up and toast checks](server.md)
 
 When the Explorer sidebar is collapsed, **New conversation** appears beside **Show conversations**. The compose button calls the same command as the sidebar. It opens an unsaved chat, keeps the sidebar closed and shows **New Conversation** immediately. The first send creates the conversation record. The generated title replaces the default in place. Hosts that do not listen for `NewConversationRequested` get no extra button.
 

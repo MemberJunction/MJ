@@ -12,6 +12,8 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('mssql', async () => (await import('./helpers/mock-mssql')).createMockMssqlModule());
 
+import sql from 'mssql';
+import { EntityInfo, type BaseEntity } from '@memberjunction/core';
 import { GenericDatabaseProvider, NamedQueryParameter, TypedQueryParameter } from '@memberjunction/generic-database-provider';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
@@ -24,8 +26,22 @@ interface ProviderPrivateSurface {
   _needsDatetimeOffsetAdjustment: boolean;
 }
 
-function makeProvider(): SQLServerDataProvider {
-  const provider = new SQLServerDataProvider();
+class BindingTestProvider extends SQLServerDataProvider {
+  public ProjectMessage(message: string) {
+    const info = new EntityInfo({
+      Name: 'MJ: Conversation Details',
+      Fields: [
+        { Name: 'Role', Type: 'nvarchar', Length: 100, Status: 'Active' },
+        { Name: 'Message', Type: 'nvarchar', Length: -1, Status: 'Active' },
+      ],
+    }, this);
+    const entity = { EntityInfo: info, Get: (name: string) => name === 'Role' ? 'User' : message } as BaseEntity;
+    return this.BuildRLSSyntheticRowProjectionsParameterized(entity, info);
+  }
+}
+
+function makeProvider(): BindingTestProvider {
+  const provider = new BindingTestProvider();
   const surface = provider as unknown as ProviderPrivateSurface;
   surface._pool = new MockConnectionPool();
   surface._datetimeOffsetTestComplete = true;
@@ -72,6 +88,20 @@ describe('SQLServerDataProvider.ExecuteSQL parameter binding', () => {
 
     expect(mssqlState.Queries[0].sql).toBe("SELECT 'Why?' AS Q WHERE Name = @p0");
     expect(mssqlState.Queries[0].inputs).toEqual([{ name: 'p0', value: 'Ann' }]);
+  });
+
+  it('declares only typed Unicode MAX inputs in a mixed synthetic row, even for empty and long values', async () => {
+    const provider = makeProvider();
+    for (const message of ['', '🦊', '界'.repeat(4000), '界'.repeat(4001), '🦊'.repeat(8000)]) {
+      const { projections, parameters } = provider.ProjectMessage(message);
+      await provider.ExecuteSQL(`SELECT ${projections}`, parameters);
+      const executed = mssqlState.Queries.at(-1)!;
+      expect(executed.sql).toBe('SELECT CAST(@p0 AS NVARCHAR(50)) AS [Role], CAST(@p1 AS NVARCHAR(MAX)) AS [Message]');
+      expect(executed.inputs).toEqual([
+        { name: 'p0', value: 'User' },
+        { name: 'p1', type: sql.NVarChar(sql.MAX), value: message },
+      ]);
+    }
   });
 
   it('a materialized read without column types reaches the server with its `?`-bearing column name intact', async () => {

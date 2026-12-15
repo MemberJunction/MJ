@@ -772,6 +772,16 @@ export class SimpleVectorServiceProvider extends VectorDBBase {
     }
 
     /**
+     * Start the permission-scoped index load while the caller embeds its query. False means the
+     * load failed. Without a cacheable principal, defer the one read to QueryIndex. Always query
+     * through QueryIndex afterwards so an invalidation or permission change is respected.
+     */
+    public async PrepareIndex(entityDocumentId: string, contextUser: UserInfo): Promise<boolean> {
+        if (!entityDocumentId || UserScopedCacheKey(contextUser?.ID) === null) return true;
+        return (await this.loadIndex(entityDocumentId, contextUser)) !== null;
+    }
+
+    /**
      * Load (or refresh) the vector pool for an `EntityDocumentID`. Returns
      * null when the load fails; an EntityDocument with no embedded records
      * yet loads as an empty index, which the caller treats as no matches.
