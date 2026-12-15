@@ -658,7 +658,9 @@ function mapRawBeaconItemToInput(
     if (!IsValidEngagementChannel(rawChannel)) {
         return null;
     }
-    const itemVisitorKey = readStringField(raw.VisitorKey, raw.visitorKey) ?? resolvedRawVisitorKey;
+    // The first-party mj_vid cookie (and request-level key) always takes precedence over any
+    // per-event VisitorKey so individual event payloads cannot override the cookie identity.
+    const itemVisitorKey = resolvedRawVisitorKey ?? readStringField(raw.VisitorKey, raw.visitorKey);
     const rawProperties = raw.Properties ?? raw.properties;
     const properties: Record<string, unknown> | string | null =
         typeof rawProperties === 'string' || (typeof rawProperties === 'object' && rawProperties !== null && !Array.isArray(rawProperties))
@@ -844,13 +846,31 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             rawVisitorKey = bodyKey ?? undefined;
         }
 
+        let hasPerEventVisitorKey = false;
+        if (!rawVisitorKey) {
+            for (const item of rawItems) {
+                const itemKey = readStringField(item.VisitorKey, item.visitorKey);
+                if (itemKey) {
+                    if (itemKey.length > MAX_VISITOR_KEY_LENGTH) {
+                        res.status(400).json({
+                            success: false,
+                            errorCode: 'invalid_visitor_key',
+                            error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+                        });
+                        return;
+                    }
+                    hasPerEventVisitorKey = true;
+                }
+            }
+        }
+
         const initialConsent = EvaluateVisitorConsent({
             TrackingConsentState: 'Unknown',
             JurisdictionCode: edgeContext?.CountryCode ?? null,
             GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
             IsErased: false,
         });
-        if (!rawVisitorKey && initialConsent.TrackingAllowed) {
+        if (!rawVisitorKey && !hasPerEventVisitorKey && initialConsent.TrackingAllowed) {
             rawVisitorKey = GenerateVisitorKey();
             res.setHeader(
                 'Set-Cookie',

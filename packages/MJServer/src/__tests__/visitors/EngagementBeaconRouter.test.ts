@@ -771,6 +771,79 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             expect(oversizedBody.errorCode).toBe('payload_too_large');
         });
     });
+
+    it('lets the mj_vid cookie take precedence over per-event VisitorKey and accepts per-event VisitorKey only when no cookie is present', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        const cookieKey = 'authenticated-cookie-visitor-key';
+        const spoofedEventKey = 'spoofed-per-event-visitor-key';
+        const fallbackEventKey = 'no-cookie-per-event-visitor-key';
+
+        await withServer(app, async (baseUrl) => {
+            // 1. Cookie present + per-event VisitorKey -> cookie MUST take precedence
+            const withCookieRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=${cookieKey}`,
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    events: [
+                        { EventType: 'Page View', VisitorKey: spoofedEventKey },
+                        { eventType: 'Page CTA', visitorKey: spoofedEventKey },
+                    ],
+                }),
+            });
+            expect(withCookieRes.status).toBe(202);
+
+            // 2. No cookie + per-event VisitorKey -> per-event VisitorKey is accepted
+            const withoutCookieRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    events: [{ EventType: 'Page View', VisitorKey: fallbackEventKey }],
+                }),
+            });
+            expect(withoutCookieRes.status).toBe(202);
+
+            // 3. No cookie + oversized per-event VisitorKey -> 400 invalid_visitor_key
+            const oversizedItemKeyRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    events: [{ EventType: 'Page View', VisitorKey: 'z'.repeat(300) }],
+                }),
+            });
+            expect(oversizedItemKeyRes.status).toBe(400);
+            const errJson = (await oversizedItemKeyRes.json()) as { errorCode: string };
+            expect(errJson.errorCode).toBe('invalid_visitor_key');
+        });
+
+        await EngagementEventService.Instance.Flush();
+        const queued = publishedBatches.flatMap((b) => b.Events);
+        expect(queued).toHaveLength(3);
+        expect(queued[0].VisitorKeyHash).toBe(HashVisitorKey(cookieKey));
+        expect(queued[1].VisitorKeyHash).toBe(HashVisitorKey(cookieKey));
+        expect(queued[2].VisitorKeyHash).toBe(HashVisitorKey(fallbackEventKey));
+    });
 });
 
 describe('/engagement/forget failure semantics', () => {
