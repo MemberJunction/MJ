@@ -61,14 +61,14 @@ class LifecycleRenderer {
   readonly recordSelected = new EventEmitter<object>();
   readonly recordOpened = new EventEmitter<object>();
   readonly configChanged = new EventEmitter<object>();
-  readonly openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  readonly OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
   readonly DrilldownToGridRequested = new EventEmitter<ViewDrilldownFilterRequest>();
   readonly createRecordRequested = new EventEmitter<void>();
   readonly dataRequest = new EventEmitter<ViewDataRequest>();
   readonly configureRequested = new EventEmitter<void>();
 
   get ObservedOutputs(): number {
-    return [this.recordSelected, this.recordOpened, this.configChanged, this.openRelatedRecordRequested,
+    return [this.recordSelected, this.recordOpened, this.configChanged, this.OpenRelatedRecordRequested,
       this.DrilldownToGridRequested, this.createRecordRequested, this.dataRequest, this.configureRequested]
       .filter(output => output.observed).length;
   }
@@ -133,6 +133,77 @@ describe('Entity viewer renderer lifetime', () => {
     fixture.destroy();
     expect(first.ObservedOutputs).toBe(0);
     expect(replacement.ObservedOutputs).toBe(0);
+  });
+});
+
+/** Renderer exposing only the canonical PascalCase related-record output. */
+@Component({ standalone: true, selector: 'test-pascal-related-renderer', template: '' })
+class PascalRelatedRecordRenderer {
+  readonly OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+}
+
+/** External plug-in still written against the deprecated camelCase contract member. */
+@Component({ standalone: true, selector: 'test-legacy-related-renderer', template: '' })
+class LegacyRelatedRecordRenderer {
+  readonly openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>(); // case-violation-ok-legacy-back-compat: simulates a pre-rename external plug-in
+}
+
+/** Renderer aliasing one emitter under both names (GridViewRendererComponent's shape). */
+@Component({ standalone: true, selector: 'test-aliased-related-renderer', template: '' })
+class AliasedRelatedRecordRenderer {
+  readonly OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  /** @deprecated Use {@link OpenRelatedRecordRequested}. */
+  readonly openRelatedRecordRequested = this.OpenRelatedRecordRequested;
+}
+
+type RelatedRecordRendererType =
+  | typeof PascalRelatedRecordRenderer | typeof LegacyRelatedRecordRenderer | typeof AliasedRelatedRecordRenderer;
+
+describe('Entity viewer related-record routing from dynamic renderers', () => {
+  const NAV: ViewRelatedRecordNavigation = { entityName: 'Persons', recordKey: 'A1B2C3D4-0000-0000-0000-00000000F00D' };
+
+  function mount<T extends RelatedRecordRendererType>(rendererType: T): { viewer: EntityViewerComponent; renderer: InstanceType<T> } {
+    const viewer = render({ entity: ENTITY }).componentInstance;
+    const descriptor = new (class extends BaseViewTypeDescriptor {
+      readonly Name = rendererType.name;
+      readonly DisplayName = rendererType.name;
+      readonly Icon = 'fa-table';
+      readonly RendererComponent = rendererType;
+    })();
+    viewer['selectDynamicRenderer']({
+      viewTypeId: '33333333-3333-4333-8333-333333333333', descriptor, key: descriptor.Name,
+      label: descriptor.DisplayName, icon: descriptor.Icon, mode: null, isDynamic: true,
+    });
+    const instance = viewer['dynamicRendererRef']?.instance;
+    if (!(instance instanceof rendererType)) throw new Error('Renderer was not mounted');
+    return { viewer, renderer: instance as InstanceType<T> };
+  }
+
+  it('forwards a PascalCase OpenRelatedRecordRequested emission', () => {
+    const { viewer, renderer } = mount(PascalRelatedRecordRenderer);
+    const onNav = vi.fn();
+    viewer.OpenRelatedRecordRequested.subscribe(onNav);
+    renderer.OpenRelatedRecordRequested.emit(NAV);
+    expect(onNav).toHaveBeenCalledTimes(1);
+    expect(onNav).toHaveBeenCalledWith(NAV);
+  });
+
+  it('still forwards the deprecated camelCase openRelatedRecordRequested from legacy plug-ins', () => {
+    const { viewer, renderer } = mount(LegacyRelatedRecordRenderer);
+    const onNav = vi.fn();
+    viewer.OpenRelatedRecordRequested.subscribe(onNav);
+    renderer.openRelatedRecordRequested.emit(NAV);
+    expect(onNav).toHaveBeenCalledTimes(1);
+    expect(onNav).toHaveBeenCalledWith(NAV);
+  });
+
+  it('subscribes once when a renderer aliases one emitter under both names (no double emission)', () => {
+    const { viewer, renderer } = mount(AliasedRelatedRecordRenderer);
+    const onNav = vi.fn();
+    viewer.OpenRelatedRecordRequested.subscribe(onNav);
+    expect(renderer.OpenRelatedRecordRequested.observers.length).toBe(1);
+    renderer.OpenRelatedRecordRequested.emit(NAV);
+    expect(onNav).toHaveBeenCalledTimes(1);
   });
 });
 

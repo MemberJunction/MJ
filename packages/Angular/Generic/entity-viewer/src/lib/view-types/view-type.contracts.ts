@@ -122,6 +122,13 @@ export interface IViewRenderer<TConfig = unknown> {
    * foreign-key drill-through in a grid cell). Bubbles to the outer app for routing. Generic —
    * the container forwards it without acting on it.
    */
+  OpenRelatedRecordRequested?: EventEmitter<ViewRelatedRecordNavigation>;
+
+  /**
+   * @deprecated Use {@link OpenRelatedRecordRequested}. Still honored by the container so external
+   * renderer plug-ins written against the old name keep working; a renderer exposing both under
+   * the same emitter is subscribed once.
+   */
   openRelatedRecordRequested?: EventEmitter<ViewRelatedRecordNavigation>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
   /**
@@ -253,7 +260,7 @@ export interface ViewDrilldownFilterRequest {
 
 /**
  * A NAVIGATION request to open a record on a (possibly different) entity — the generic payload
- * for {@link IViewRenderer.openRelatedRecordRequested}. Routing lives in the outer app, so this
+ * for {@link IViewRenderer.OpenRelatedRecordRequested}. Routing lives in the outer app, so this
  * is one of the few signals that legitimately bubbles up. The container forwards it untouched.
  */
 export interface ViewRelatedRecordNavigation {
