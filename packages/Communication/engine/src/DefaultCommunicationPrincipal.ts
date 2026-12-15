@@ -287,8 +287,16 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     return map;
   }
 
+  private getMetadataProvider(): IMetadataProvider | undefined {
+    return this.provider ?? CommunicationEngineBase.Instance.ProviderToUse ?? Metadata.Provider;
+  }
+
   private getRunView(): RunView {
-    return new RunView(this.runViewProvider);
+    if (this.runViewProvider) {
+      return new RunView(this.runViewProvider);
+    }
+    const md = this.provider ?? CommunicationEngineBase.Instance.ProviderToUse;
+    return md ? RunView.FromMetadataProvider(md) : new RunView();
   }
 
   private async ensureRecordData(
@@ -303,8 +311,8 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
       .map((r) => r.RecordID);
     if (missingIds.length === 0) return rowMap;
 
-    const md = this.provider ?? Metadata.Provider;
-    const entityInfo: EntityInfo | undefined = md.Entities.find((e) => UUIDsEqual(e.ID, entityID));
+    const md = this.getMetadataProvider();
+    const entityInfo: EntityInfo | undefined = md?.Entities?.find((e) => UUIDsEqual(e.ID, entityID));
     if (!entityInfo) return rowMap;
 
     const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: single-column principal record PK lookup
@@ -382,7 +390,8 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
       }
     }
 
-    const md = this.provider ?? Metadata.Provider;
+    const md = this.getMetadataProvider();
+    if (!md) return byHash;
     const writeUser = CommunicationEngineBase.Instance.ContextUser ?? contextUser;
     for (const addrs of extracted.values()) {
       for (const addr of addrs) {
@@ -439,7 +448,8 @@ export class DefaultCommunicationPrincipal extends BaseCommunicationPrincipal {
     }
 
     const now = new Date();
-    const md = this.provider ?? Metadata.Provider;
+    const md = this.getMetadataProvider();
+    if (!md) return;
 
     for (const ref of records) {
       const addrs = extracted.get(PrincipalRecordKey(ref)) ?? [];

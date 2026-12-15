@@ -1,5 +1,6 @@
 import { EntityInfo, Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
 import {
+  CommunicationEngineBase,
   MessageRecipient,
   type CommunicationSendResult,
   type Message,
@@ -9,11 +10,19 @@ import {
   type RecipientSendTarget,
   type SendingEnvelope,
 } from '@memberjunction/communication-types';
-import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
+import type {
+  MJCommunicationEndpointEntity,
+  MJCommunicationEndpointPrincipalEntity,
+} from '@memberjunction/core-entities';
+import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AudienceResolver } from '@memberjunction/lists';
 import type { AudienceSource } from '@memberjunction/lists-base';
 
+import { ComputeEndpointHash, NormalizeEndpointAddress } from './DefaultCommunicationPrincipal';
 import { CommunicationEngine } from './Engine';
+
+const ENDPOINT_UPSERT_BATCH_SIZE = 200; // chunk size for batching IN-clause endpoint and endpoint-principal queries
+const LAST_SEEN_REFRESH_INTERVAL_MS = 86_400_000; // 24 hours between LastSeenAt refreshes on existing endpoint-principal links
 
 /**
  * Reasons a record was excluded or skipped from a `SendToAudience` send.
@@ -279,9 +288,12 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     }
     recipients.push(recipient);
 
+    // Omit column-projected `row` from Principal.RecordData so DefaultCommunicationPrincipal
+    // loads configured Jurisdiction and PrincipalAttributes slots from the database instead of
+    // treating the partial row projection as complete record data.
     complianceTargets.push({
       Principal: entityInfo.ID
-        ? { EntityID: entityInfo.ID, RecordID: recordId, RecordData: row }
+        ? { EntityID: entityInfo.ID, RecordID: recordId }
         : undefined,
       Endpoint: { Address: toStr },
       ...(correlationData ? { CorrelationData: correlationData } : {}),
@@ -311,11 +323,18 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
 
   // 5. Compliance V2 send path when Envelope is provided.
   if (args.Envelope) {
+    const resolvedTargets = await resolveAndUpsertAudienceEndpoints(
+      complianceTargets,
+      args.Envelope.ChannelID,
+      entityInfo.ID,
+      args.ContextUser,
+      args.Provider,
+    );
     const sendResult = await CommunicationEngine.Instance.Send(
       {
         Envelope: args.Envelope,
         Payload: args.Payload,
-        Recipients: complianceTargets,
+        Recipients: resolvedTargets,
       },
       args.ContextUser,
     );
@@ -438,4 +457,239 @@ function emptyResult(previewOnly: boolean): SendToAudienceResult {
 
 function unique<T>(items: readonly T[]): T[] {
   return Array.from(new Set(items));
+}
+
+interface NormalizedAudienceAddress {
+  NormalizedValue: string;
+  ValueHash: string;
+  Domain?: string;
+}
+
+/**
+ * Batch-resolves and upserts missing `MJ: Communication Endpoints` rows (and
+ * `MJ: Communication Endpoint Principals` links when `entityID` is present) for
+ * compliance-pipeline `SendToAudience` targets before dispatching via `CommunicationEngine.Send`.
+ */
+async function resolveAndUpsertAudienceEndpoints(
+  targets: RecipientSendTarget[],
+  channelID: string,
+  entityID: string | undefined,
+  contextUser: UserInfo,
+  provider?: IMetadataProvider,
+): Promise<RecipientSendTarget[]> {
+  if (targets.length === 0) {
+    return targets;
+  }
+
+  const writeProvider = provider ?? CommunicationEngineBase?.Instance?.ProviderToUse ?? Metadata.Provider;
+  if (!writeProvider || typeof writeProvider.GetEntityObject !== 'function') {
+    return targets;
+  }
+
+  const baseTypes = CommunicationEngineBase?.Instance?.BaseMessageTypes ?? [];
+  const channelType = baseTypes.find((t) => UUIDsEqual(t.ID, channelID))?.Type;
+  const normalizedByHash = new Map<string, NormalizedAudienceAddress>();
+  const targetHashes = new Map<number, string>();
+
+  for (let i = 0; i < targets.length; i++) {
+    const rawAddress = targets[i].Endpoint?.Address;
+    if (!rawAddress) continue;
+    const norm = NormalizeEndpointAddress(rawAddress, channelType);
+    if (!norm) continue;
+    const hash = ComputeEndpointHash(norm.NormalizedValue);
+    targetHashes.set(i, hash);
+    if (!normalizedByHash.has(hash)) {
+      normalizedByHash.set(hash, {
+        NormalizedValue: norm.NormalizedValue,
+        ValueHash: hash,
+        Domain: norm.Domain,
+      });
+    }
+  }
+
+  if (normalizedByHash.size === 0) {
+    return targets;
+  }
+
+  const rv = RunView.FromMetadataProvider(writeProvider);
+  const writeUser = CommunicationEngineBase?.Instance?.ContextUser ?? contextUser;
+  const endpointsByHash = await upsertAudienceEndpoints(
+    channelID,
+    normalizedByHash,
+    rv,
+    writeProvider,
+    contextUser,
+    writeUser,
+  );
+
+  if (entityID && endpointsByHash.size > 0) {
+    await upsertAudienceEndpointPrincipals(
+      targets,
+      targetHashes,
+      endpointsByHash,
+      rv,
+      writeProvider,
+      contextUser,
+      writeUser,
+    );
+  }
+
+  return targets.map((target, index) => {
+    const hash = targetHashes.get(index);
+    const ep = hash ? endpointsByHash.get(hash) : undefined;
+    if (!ep || !target.Endpoint?.Address) {
+      return target;
+    }
+    return {
+      ...target,
+      Endpoint: {
+        CommunicationEndpointID: ep.ID,
+        Address: target.Endpoint.Address,
+      },
+    };
+  });
+}
+
+async function upsertAudienceEndpoints(
+  channelID: string,
+  normalizedByHash: Map<string, NormalizedAudienceAddress>,
+  rv: RunView,
+  writeProvider: IMetadataProvider,
+  contextUser: UserInfo,
+  writeUser: UserInfo,
+): Promise<Map<string, MJCommunicationEndpointEntity>> {
+  const byHash = new Map<string, MJCommunicationEndpointEntity>();
+  const hashes = Array.from(normalizedByHash.keys());
+
+  for (let i = 0; i < hashes.length; i += ENDPOINT_UPSERT_BATCH_SIZE) {
+    const batch = hashes.slice(i, i + ENDPOINT_UPSERT_BATCH_SIZE);
+    const quoted = batch.map((h) => `'${EscapeSQLString(h)}'`).join(',');
+    const res = await rv.RunView<MJCommunicationEndpointEntity>(
+      {
+        EntityName: 'MJ: Communication Endpoints',
+        ExtraFilter: `BaseMessageTypeID='${EscapeSQLString(channelID)}' AND ValueHash IN (${quoted})`,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (res.Success && res.Results) {
+      for (const ep of res.Results) {
+        if (ep.ValueHash) {
+          byHash.set(ep.ValueHash, ep);
+        }
+      }
+    }
+  }
+
+  for (const [hash, addr] of normalizedByHash) {
+    if (byHash.has(hash)) continue;
+    const entity = await writeProvider.GetEntityObject<MJCommunicationEndpointEntity>(
+      'MJ: Communication Endpoints',
+      writeUser,
+    );
+    entity.BaseMessageTypeID = channelID;
+    entity.NormalizedValue = addr.NormalizedValue;
+    entity.ValueHash = hash;
+    entity.Domain = addr.Domain ?? null;
+    entity.Status = 'Active';
+    entity.SoftBounceCount = 0;
+    if (await entity.Save()) {
+      byHash.set(hash, entity);
+      continue;
+    }
+
+    // Re-read on duplicate-key race with a concurrent writer on (BaseMessageTypeID, ValueHash).
+    const reread = await rv.RunView<MJCommunicationEndpointEntity>(
+      {
+        EntityName: 'MJ: Communication Endpoints',
+        ExtraFilter: `BaseMessageTypeID='${EscapeSQLString(channelID)}' AND ValueHash='${EscapeSQLString(hash)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+        BypassCache: true,
+      },
+      contextUser,
+    );
+    if (reread.Success && reread.Results.length > 0) {
+      byHash.set(hash, reread.Results[0]);
+    } else {
+      LogError(
+        `SendToAudience: failed to upsert Communication Endpoint: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
+  }
+
+  return byHash;
+}
+
+async function upsertAudienceEndpointPrincipals(
+  targets: ReadonlyArray<RecipientSendTarget>,
+  targetHashes: Map<number, string>,
+  endpointsByHash: Map<string, MJCommunicationEndpointEntity>,
+  rv: RunView,
+  writeProvider: IMetadataProvider,
+  contextUser: UserInfo,
+  writeUser: UserInfo,
+): Promise<void> {
+  const endpointIds = Array.from(new UUIDSet(Array.from(endpointsByHash.values()).map((e) => e.ID)));
+  if (endpointIds.length === 0) {
+    return;
+  }
+
+  const existingLinks = new Map<string, MJCommunicationEndpointPrincipalEntity>();
+  for (let i = 0; i < endpointIds.length; i += ENDPOINT_UPSERT_BATCH_SIZE) {
+    const batch = endpointIds.slice(i, i + ENDPOINT_UPSERT_BATCH_SIZE);
+    const quoted = batch.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const res = await rv.RunView<MJCommunicationEndpointPrincipalEntity>(
+      {
+        EntityName: 'MJ: Communication Endpoint Principals',
+        ExtraFilter: `CommunicationEndpointID IN (${quoted})`,
+        ResultType: 'entity_object',
+      },
+      contextUser,
+    );
+    if (res.Success && res.Results) {
+      for (const link of res.Results) {
+        existingLinks.set(
+          `${link.CommunicationEndpointID.toLowerCase()}:${link.EntityID.toLowerCase()}:${link.RecordID}`,
+          link,
+        );
+      }
+    }
+  }
+
+  const now = new Date();
+  for (let i = 0; i < targets.length; i++) {
+    const principal = targets[i].Principal;
+    const hash = targetHashes.get(i);
+    if (!principal || !hash) continue;
+    const ep = endpointsByHash.get(hash);
+    if (!ep) continue;
+
+    const linkKey = `${ep.ID.toLowerCase()}:${principal.EntityID.toLowerCase()}:${principal.RecordID}`;
+    const existing = existingLinks.get(linkKey);
+    if (existing) {
+      if (existing.LastSeenAt instanceof Date && now.getTime() - existing.LastSeenAt.getTime() >= LAST_SEEN_REFRESH_INTERVAL_MS) {
+        existing.LastSeenAt = now;
+        if (!(await existing.Save())) {
+          LogError(
+            `SendToAudience: failed to update LastSeenAt on endpoint-principal link ${existing.ID}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+      }
+      continue;
+    }
+
+    const link = await writeProvider.GetEntityObject<MJCommunicationEndpointPrincipalEntity>(
+      'MJ: Communication Endpoint Principals',
+      writeUser,
+    );
+    link.CommunicationEndpointID = ep.ID;
+    link.EntityID = principal.EntityID;
+    link.RecordID = principal.RecordID;
+    link.FirstSeenAt = now;
+    link.LastSeenAt = now;
+    if (await link.Save()) {
+      existingLinks.set(linkKey, link);
+    }
+  }
 }

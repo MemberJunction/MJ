@@ -44,11 +44,11 @@ interface FailureRule<TSubject> {
   When?: (subject: TSubject) => boolean;
 }
 
-type EntityControls = Pick<BaseEntity, 'Save' | 'Delete' | 'GetAll' | 'LatestResult'>;
+type EntityControls = Pick<BaseEntity, 'Load' | 'Save' | 'Delete' | 'GetAll' | 'LatestResult'>;
 type ConstraintCheck = (row: FakeRow, others: FakeRow[]) => string | null;
 type RowPredicate = (row: FakeRow, now: Date) => boolean;
 
-const CONTROL_MEMBERS = new Set(['Save', 'Delete', 'GetAll', 'LatestResult']);
+const CONTROL_MEMBERS = new Set(['Load', 'Save', 'Delete', 'GetAll', 'LatestResult']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Columns whose names look like keys but are nvarchar in the schema, so they keep their casing. */
 const NVARCHAR_KEY_COLUMNS = new Set(['RecordID', 'ProviderMessageID', 'ProviderEventID']);
@@ -640,6 +640,17 @@ export class FakeCommsDb {
     const initial: FakeRow = isNew ? { ID: randomUUID().toUpperCase(), ...row } : { ...row };
 
     const controls: EntityControls = {
+      Load: async (id: string) => {
+        const found = this.table(entityName).find((stored) => sameText(stored.ID, id));
+        if (!found) {
+          latest = this.result('load', false, `Record '${id}' not found in ${entityName}`);
+          return false;
+        }
+        exists = true;
+        Object.assign(entity, { ...found });
+        latest = this.result('load', true, '');
+        return true;
+      },
       Save: async () => {
         const outcome = this.saveEntity(entityName, this.snapshot(entity), !exists);
         latest = this.result(exists ? 'update' : 'create', outcome.Stored !== null, outcome.Message);

@@ -64,6 +64,14 @@ vi.mock('@memberjunction/core', () => {
 });
 
 vi.mock('@memberjunction/communication-types', () => ({
+  BaseCommunicationPrincipal: class {},
+  CommunicationEngineBase: {
+    Instance: {
+      BaseMessageTypes: [],
+      ProviderToUse: undefined,
+      ContextUser: undefined,
+    },
+  },
   MessageRecipient: class {
     To = '';
     FullName?: string;
@@ -278,9 +286,14 @@ describe('SendToAudience', () => {
     expect(sendMock).toHaveBeenCalledTimes(1);
     expect(sendMessagesMock).not.toHaveBeenCalled();
     const sendParams = sendMock.mock.calls[0][0] as {
-      Recipients: Array<{ Principal?: { RecordID: string }; CorrelationData?: Record<string, unknown> }>;
+      Recipients: Array<{
+        Principal?: { RecordID: string; RecordData?: Record<string, unknown> };
+        CorrelationData?: Record<string, unknown>;
+      }>;
     };
     expect(sendParams.Recipients).toHaveLength(2);
+    expect(sendParams.Recipients[0].Principal?.RecordData).toBeUndefined();
+    expect(sendParams.Recipients[1].Principal?.RecordData).toBeUndefined();
     expect(sendParams.Recipients[0].CorrelationData).toEqual({
       SplitTestArmID: 'arm-a',
       Segment: 'Enterprise',
