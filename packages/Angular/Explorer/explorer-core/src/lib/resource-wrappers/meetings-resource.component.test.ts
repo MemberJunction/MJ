@@ -5,6 +5,7 @@ import { ResourceData } from '@memberjunction/core-entities';
 const mockGetMeeting = vi.fn();
 const mockStartMeeting = vi.fn();
 const mockCreateMeetingGuestInvite = vi.fn();
+const mockUpdateQueryParams = vi.fn();
 const mockMarkForCheck = vi.fn();
 
 vi.mock('@angular/core', () => ({
@@ -29,7 +30,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
     public ProviderToUse = { CurrentUser: { ID: 'USER-HOST' } };
     protected NotifyLoadComplete(): void {}
     protected GetQueryParams(): Record<string, string> { return {}; }
-    protected UpdateQueryParams(_params: Record<string, string | null>): void {}
+    protected UpdateQueryParams(params: Record<string, string | null>): void { mockUpdateQueryParams(params); }
     public ngOnInit(): void {}
   },
 }));
@@ -398,6 +399,25 @@ describe('MeetingsResource', () => {
       expect(domBaseResource.ConfiguredExplorerBaseUrl).toBe('/sub/portal/');
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns to list and clears stale meetingId query params when deep-linked meeting is Ended or Cancelled', async () => {
+    for (const terminalStatus of ['Ended', 'Cancelled'] as const) {
+      vi.clearAllMocks();
+      const staleResource = new MeetingsResource();
+      mockGetMeeting.mockResolvedValueOnce({ ...sampleMeeting, Status: terminalStatus });
+      staleResource.Data = new ResourceData({
+        Configuration: { MeetingID: 'mtg-ended' },
+      });
+
+      staleResource.ngOnInit();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(mockGetMeeting).toHaveBeenCalledWith('mtg-ended');
+      expect(staleResource.ActiveMeeting).toBeNull();
+      expect(staleResource.Phase).toBe('list');
+      expect(mockUpdateQueryParams).toHaveBeenCalledWith({ meetingId: null, phase: null });
     }
   });
 });

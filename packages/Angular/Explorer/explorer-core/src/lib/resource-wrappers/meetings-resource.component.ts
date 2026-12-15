@@ -349,6 +349,13 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
       const meeting = await client.GetMeeting(meetingId);
       if (meeting) {
+        if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
+          this.ActiveMeeting = null;
+          this.Phase = 'list';
+          this.UpdateQueryParams?.({ meetingId: null, phase: null });
+          this.cdr.markForCheck();
+          return;
+        }
         this.GeneratedInviteUrl = null;
         this.InviteNotice = null;
         this.InviteError = null;
