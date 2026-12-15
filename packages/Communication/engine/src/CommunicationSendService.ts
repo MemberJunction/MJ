@@ -1063,9 +1063,10 @@ export class CommunicationSendService {
       correlationData?: Record<string, unknown>;
     }> = [];
 
+    const matchedIndices = new Set<number>();
     for (let i = 0; i < eligibility.Sendable.length; i++) {
       const target = eligibility.Sendable[i];
-      const rawRecipient = findMatchingRecipient(params.Recipients, target, params.Envelope.ChannelID);
+      const rawRecipient = findMatchingRecipient(params.Recipients, target, matchedIndices);
 
       if (target.Decision === 'Deferred' || scheduledInFuture) {
         if (delegatedContext) {
@@ -4205,26 +4206,42 @@ function applyAgentEndpointDualFormat(
 /**
  * Matches a sendable target back to its original `RecipientSendTarget` entry so per-recipient
  * overrides (`PayloadOverride`, `CorrelationData`) are preserved for principals, explicit endpoint IDs,
- * and raw addresses.
+ * CommunicationEndpointID-to-Address fallbacks, and shared/multi-endpoint batches without consuming any
+ * recipient index more than once.
  */
 function findMatchingRecipient(
   recipients: ReadonlyArray<RecipientSendTarget>,
   target: SendableRecipient,
-  channelID: string,
+  matchedIndices: Set<number>,
 ): RecipientSendTarget | undefined {
-  return recipients.find((r) => {
-    if (r.Principal && target.Principal) {
-      return PrincipalRecordKey(r.Principal) === PrincipalRecordKey(target.Principal);
+  for (let idx = 0; idx < recipients.length; idx++) {
+    if (matchedIndices.has(idx)) {
+      continue;
     }
-    if (r.Endpoint?.CommunicationEndpointID) {
-      return UUIDsEqual(r.Endpoint.CommunicationEndpointID, target.Endpoint.CommunicationEndpointID);
+    const r = recipients[idx];
+    if (Boolean(r.Principal) !== Boolean(target.Principal)) {
+      continue;
     }
-    if (!r.Principal && !target.Principal && r.Endpoint?.Address) {
-      const norm = NormalizeEndpointAddress(r.Endpoint.Address, channelID);
-      return norm?.NormalizedValue === target.Endpoint.NormalizedValue;
+    if (r.Principal && target.Principal && PrincipalRecordKey(r.Principal) !== PrincipalRecordKey(target.Principal)) {
+      continue;
     }
-    return false;
-  });
+    if (r.Endpoint) {
+      const idMatches = Boolean(
+        r.Endpoint.CommunicationEndpointID &&
+          UUIDsEqual(r.Endpoint.CommunicationEndpointID, target.Endpoint.CommunicationEndpointID),
+      );
+      const addrMatches = Boolean(
+        r.Endpoint.Address &&
+          NormalizeEndpointAddress(r.Endpoint.Address)?.NormalizedValue === target.Endpoint.NormalizedValue,
+      );
+      if (!idMatches && !addrMatches) {
+        continue;
+      }
+    }
+    matchedIndices.add(idx);
+    return r;
+  }
+  return undefined;
 }
 
 /**

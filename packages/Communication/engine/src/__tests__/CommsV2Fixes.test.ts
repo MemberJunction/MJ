@@ -180,6 +180,92 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         Arm: 'A',
       });
     });
+
+    it('preserves CorrelationData and PayloadOverride when CommunicationEndpointID misses and falls back to Address', async () => {
+      SeedEndpoint(db, 'fallback-corr@example.test');
+
+      const res = await service.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Operational',
+          },
+          Payload: { Subject: 'Hi', Body: 'Body' },
+          Recipients: [
+            {
+              Endpoint: {
+                CommunicationEndpointID: '99999999-9999-4999-8999-999999999999',
+                Address: 'fallback-corr@example.test',
+              },
+              PayloadOverride: { Subject: 'Fallback Subject' },
+              CorrelationData: { Arm: 'FallbackArm' },
+            },
+          ],
+        },
+        users.CallerUser,
+        () => provider.AsProvider(),
+      );
+      expect(res.QueuedCount).toBe(1);
+      const log = db.Rows(ENTITY.Logs)[0];
+      expect(JSON.parse(String(log.CorrelationData))).toEqual({ Arm: 'FallbackArm' });
+      expect(provider.Delivered[0].ProcessedSubject).toBe('Fallback Subject');
+    });
+
+    it('isolates per-recipient CorrelationData and PayloadOverride across multi-endpoint same-principal and mixed principal/ad-hoc batches', async () => {
+      const epA = SeedEndpoint(db, 'multi-a@example.test');
+      const epB = SeedEndpoint(db, 'multi-b@example.test');
+      const epAdHoc = SeedEndpoint(db, 'adhoc-only@example.test');
+      const sharedPrincipal = { EntityID: IDS.ContactsEntity, RecordID: 'contact-multi' };
+
+      const res = await service.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Operational',
+          },
+          Payload: { Subject: 'Default', Body: 'Body' },
+          Recipients: [
+            {
+              Principal: sharedPrincipal,
+              Endpoint: { CommunicationEndpointID: String(epA.ID) },
+              PayloadOverride: { Subject: 'Subject A' },
+              CorrelationData: { Slot: 'Principal-A' },
+            },
+            {
+              Principal: sharedPrincipal,
+              Endpoint: { Address: 'multi-b@example.test' },
+              PayloadOverride: { Subject: 'Subject B' },
+              CorrelationData: { Slot: 'Principal-B' },
+            },
+            {
+              Endpoint: { CommunicationEndpointID: String(epAdHoc.ID) },
+              PayloadOverride: { Subject: 'Subject AdHoc' },
+              CorrelationData: { Slot: 'AdHoc' },
+            },
+          ],
+        },
+        users.CallerUser,
+        () => provider.AsProvider(),
+      );
+
+      expect(res.QueuedCount).toBe(3);
+      const logs = db.Rows(ENTITY.Logs);
+      const logA = logs.find((l) => l.RecipientAddress === 'multi-a@example.test');
+      const logB = logs.find((l) => l.RecipientAddress === 'multi-b@example.test');
+      const logAdHoc = logs.find((l) => l.RecipientAddress === 'adhoc-only@example.test');
+
+      expect(JSON.parse(String(logA?.CorrelationData))).toEqual({ Slot: 'Principal-A' });
+      expect(JSON.parse(String(logB?.CorrelationData))).toEqual({ Slot: 'Principal-B' });
+      expect(JSON.parse(String(logAdHoc?.CorrelationData))).toEqual({ Slot: 'AdHoc' });
+
+      expect(provider.Delivered.find((m) => m.To === 'multi-a@example.test')?.ProcessedSubject).toBe('Subject A');
+      expect(provider.Delivered.find((m) => m.To === 'multi-b@example.test')?.ProcessedSubject).toBe('Subject B');
+      expect(provider.Delivered.find((m) => m.To === 'adhoc-only@example.test')?.ProcessedSubject).toBe('Subject AdHoc');
+    });
   });
 
   describe('Bug 2: Portable UTC timestamp parameter replacing GETUTCDATE() in deferral sweep', () => {
