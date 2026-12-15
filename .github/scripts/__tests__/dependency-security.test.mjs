@@ -611,6 +611,21 @@ describe('dependency security in this repository', () => {
         const text = readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8');
         const found = tracker.matchStrings.map((pattern) => new RegExp(pattern).exec(text)).find(Boolean);
         expect(found?.groups?.currentValue).toBe(config.constraints.npm);
+        // Another tool's constraint placed before npm must not hide it, or be taken for it.
+        const reordered = '"constraints": {\n    "node": "22.11.0",\n    "npm": "11.21.3"\n  }';
+        expect(new RegExp(tracker.matchStrings[0]).exec(reordered)?.groups?.currentValue).toBe('11.21.3');
+        // A person approves every npm version, and only a non-major one is labelled Tier 1: a major
+        // one keeps the shared policy's Tier 2 label, which a label set for all update types here
+        // would overwrite, because this file's rules apply after the policy's.
+        const npmRules = (config.packageRules ?? []).filter((rule) => rule.matchDepNames?.includes('npm'));
+        for (const rule of npmRules) expect(rule.matchManagers, rule.description).toEqual(['custom.regex']);
+        const always = npmRules.filter((rule) => !rule.matchUpdateTypes);
+        expect(always.some((rule) => rule.automerge === false && rule.rebaseWhen === 'conflicted')).toBe(true);
+        for (const rule of always) expect(rule.labels, rule.description).toBeUndefined();
+        const labelled = npmRules.filter((rule) => rule.labels);
+        expect(labelled.map((rule) => rule.labels)).toEqual([['dependencies', 'deps:tier-1']]);
+        expect(labelled[0].matchUpdateTypes).toEqual(['minor', 'patch']);
+        for (const rule of npmRules) expect(rule.automerge, rule.description).not.toBe(true);
         // npm/cli also tags its sub-packages and pre-releases; only vX.Y.Z is an npm release.
         const version = new RegExp(tracker.extractVersionTemplate);
         expect(version.exec('v11.21.3')?.groups?.version).toBe('11.21.3');

@@ -18,9 +18,9 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The npm version in constraints.npm above. Versions come from the GitHub releases of npm/cli, whose tags are vX.Y.Z; its sub-packages are tagged name-vX.Y.Z and pre-releases carry a suffix, and extractVersionTemplate drops both.",
+      "description": "The npm version in constraints.npm above; the pattern finds npm wherever it sits in that block. Versions come from the GitHub releases of npm/cli, whose tags are vX.Y.Z; its sub-packages are tagged name-vX.Y.Z and pre-releases carry a suffix, and extractVersionTemplate drops both.",
       "managerFilePatterns": ["/^renovate\\.json$/"],
-      "matchStrings": ["\"constraints\":\\s*\\{\\s*\"npm\":\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
+      "matchStrings": ["\"constraints\":\\s*\\{[^}]*\"npm\":\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
       "depNameTemplate": "npm",
       "packageNameTemplate": "npm/cli",
       "datasourceTemplate": "github-releases",
@@ -30,13 +30,19 @@
   ],
   "packageRules": [
     {
-      "description": "Tier 1. The npm version Renovate itself runs for npm lockfiles (constraints.npm). A person approves, because this is the npm that writes docs-site/package-lock.json from then on.",
+      "description": "The npm version Renovate itself runs for npm lockfiles (constraints.npm). A person always approves, because this is the npm that writes docs-site/package-lock.json from then on. No label is set here, so a major version keeps the shared policy's Tier 2 label along with its Dependency Dashboard approval.",
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["npm"],
       "automerge": false,
       "rebaseWhen": "conflicted",
-      "labels": ["dependencies", "deps:tier-1"],
       "commitMessageTopic": "the npm version Renovate uses"
+    },
+    {
+      "description": "Tier 1. A non-major npm version for Renovate opens a pull request on its own, for a person to approve.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "labels": ["dependencies", "deps:tier-1"]
     }
   ],
   "ignorePaths": [
