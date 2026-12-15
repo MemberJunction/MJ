@@ -555,7 +555,12 @@ function parseBeaconBodyMiddleware(maxBodyBytes: number): RequestHandler {
         if (contentType.startsWith('text/plain')) {
             textParser(req, res, (err?: unknown) => {
                 if (err) {
-                    res.status(400).json({ success: false, errorCode: 'invalid_body', error: 'Failed reading beacon text payload.' });
+                    const status = typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413 ? 413 : 400;
+                    res.status(status).json({
+                        success: false,
+                        errorCode: status === 413 ? 'payload_too_large' : 'invalid_body',
+                        error: status === 413 ? 'Beacon payload exceeds body limit.' : 'Failed reading beacon text payload.',
+                    });
                     return;
                 }
                 if (typeof req.body === 'string' && req.body.trim()) {
@@ -744,45 +749,45 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
     router.post('/beacon', handleBeaconIngest);
 
     router.post('/consent', async (req: Request, res: Response): Promise<void> => {
-        const provider = options.ResolveProvider?.();
-        const contextUser = await options.ResolveContextUser?.();
-        if (!provider || !contextUser) {
-            res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
-            return;
-        }
-        const body = (req.body ?? {}) as ConsentRequestBody;
-        const consentState = body.TrackingConsentState ?? body.trackingConsentState;
-        if (!isValidConsentState(consentState)) {
-            res.status(400).json({ success: false, errorCode: 'invalid_consent_state', error: "TrackingConsentState must be 'Unknown', 'Granted', or 'Denied'." });
-            return;
-        }
-        const rawVisitorKey =
-            ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
-            readStringField(body.VisitorKey, body.visitorKey) ??
-            undefined;
-        if (!rawVisitorKey) {
-            res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
-            return;
-        }
-        if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
-            res.status(400).json({
-                success: false,
-                errorCode: 'invalid_visitor_key',
-                error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-            });
-            return;
-        }
-
-        const edgeContext = GetPublicEdgeGuardContext(res);
-        const jurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
-        const jurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode) ?? edgeContext?.CountryCode ?? null;
-        const rawCategories = body.ConsentCategories ?? body.consentCategories;
-        const categories =
-            typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
-                ? (rawCategories as Record<string, boolean>)
-                : undefined;
-
         try {
+            const provider = options.ResolveProvider?.();
+            const contextUser = await options.ResolveContextUser?.();
+            if (!provider || !contextUser) {
+                res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
+                return;
+            }
+            const body = (req.body ?? {}) as ConsentRequestBody;
+            const consentState = body.TrackingConsentState ?? body.trackingConsentState;
+            if (!isValidConsentState(consentState)) {
+                res.status(400).json({ success: false, errorCode: 'invalid_consent_state', error: "TrackingConsentState must be 'Unknown', 'Granted', or 'Denied'." });
+                return;
+            }
+            const rawVisitorKey =
+                ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
+                readStringField(body.VisitorKey, body.visitorKey) ??
+                undefined;
+            if (!rawVisitorKey) {
+                res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+                return;
+            }
+            if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
+                res.status(400).json({
+                    success: false,
+                    errorCode: 'invalid_visitor_key',
+                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
+                });
+                return;
+            }
+
+            const edgeContext = GetPublicEdgeGuardContext(res);
+            const jurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
+            const jurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode) ?? edgeContext?.CountryCode ?? null;
+            const rawCategories = body.ConsentCategories ?? body.consentCategories;
+            const categories =
+                typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
+                    ? (rawCategories as Record<string, boolean>)
+                    : undefined;
+
             const existingOrNew = await visitorService.GetOrCreateVisitor(
                 {
                     RawVisitorKey: rawVisitorKey,

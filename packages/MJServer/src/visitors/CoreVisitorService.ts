@@ -1655,10 +1655,27 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
         const sourceConfig = readVisitorConfiguration(source);
         const targetConfig = readVisitorConfiguration(target);
-        if (sourceConfig?.GlobalPrivacyControl === true && targetConfig?.GlobalPrivacyControl !== true) {
+        const mergedGpc = sourceConfig?.GlobalPrivacyControl === true || targetConfig?.GlobalPrivacyControl === true;
+        const sourceCategories = sourceConfig?.ConsentCategories;
+        const targetCategories = targetConfig?.ConsentCategories;
+        let mergedCategories: Record<string, boolean> | undefined;
+        if (sourceCategories || targetCategories) {
+            mergedCategories = { ...(targetCategories ?? {}) };
+            for (const [category, allowed] of Object.entries(sourceCategories ?? {})) {
+                if (allowed === false || !(category in mergedCategories)) {
+                    mergedCategories[category] = allowed;
+                }
+            }
+        }
+        const gpcChanged = mergedGpc && targetConfig?.GlobalPrivacyControl !== true;
+        const categoriesChanged =
+            mergedCategories !== undefined &&
+            JSON.stringify(mergedCategories) !== JSON.stringify(targetCategories);
+        if (gpcChanged || categoriesChanged) {
             this.assignConfiguration(target, {
                 ...(targetConfig ?? {}),
-                GlobalPrivacyControl: true,
+                ...(mergedGpc ? { GlobalPrivacyControl: true } : {}),
+                ...(mergedCategories ? { ConsentCategories: mergedCategories } : {}),
             });
         }
     }

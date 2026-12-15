@@ -528,7 +528,7 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
         });
 
         await withServer(app, async (baseUrl) => {
-            const res = await fetch(`${baseUrl}/engagement/forget`, {
+            const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
                 method: 'POST',
                 headers: {
                     'content-type': 'application/json',
@@ -538,10 +538,54 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
                 },
                 body: JSON.stringify({}),
             });
-            expect(res.status).toBe(500);
+            expect(forgetRes.status).toBe(500);
+            const forgetBody = (await forgetRes.json()) as { success: boolean; errorCode: string };
+            expect(forgetBody.success).toBe(false);
+            expect(forgetBody.errorCode).toBe('forget_failed');
+
+            const consentRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=consent_err_cookie`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Granted' }),
+            });
+            expect(consentRes.status).toBe(500);
+            const consentBody = (await consentRes.json()) as { success: boolean; errorCode: string };
+            expect(consentBody.success).toBe(false);
+            expect(consentBody.errorCode).toBe('consent_update_failed');
+        });
+    });
+
+    it('returns 413 payload_too_large for oversized text/plain sendBeacon payloads', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const oversizedPayload = JSON.stringify({
+                EventType: 'Page View',
+                Properties: { padding: 'x'.repeat(70_000) },
+            });
+            const res = await fetch(`${baseUrl}/engagement/beacon`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'text/plain',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: oversizedPayload,
+            });
+            expect(res.status).toBe(413);
             const body = (await res.json()) as { success: boolean; errorCode: string };
             expect(body.success).toBe(false);
-            expect(body.errorCode).toBe('forget_failed');
+            expect(body.errorCode).toBe('payload_too_large');
         });
     });
 });

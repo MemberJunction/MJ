@@ -719,6 +719,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
                 RawVisitorKey: 'consent-merge-target-granted',
                 JurisdictionCode: 'US',
                 TrackingConsentState: 'Granted',
+                Configuration: { ConsentCategories: { analytics: true, enrichment: true } },
             },
             harness.User,
             harness.Provider,
@@ -729,6 +730,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
                 JurisdictionCode: 'US',
                 TrackingConsentState: 'Denied',
                 GlobalPrivacyControl: true,
+                Configuration: { ConsentCategories: { enrichment: false } },
             },
             harness.User,
             harness.Provider,
@@ -746,6 +748,8 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(merged.Success).toBe(true);
         expect(merged.CanonicalVisitor?.TrackingConsentState).toBe('Denied');
         expect(merged.CanonicalVisitor?.ConfigurationObject?.GlobalPrivacyControl).toBe(true);
+        expect(merged.CanonicalVisitor?.ConfigurationObject?.ConsentCategories?.enrichment).toBe(false);
+        expect(merged.CanonicalVisitor?.ConfigurationObject?.ConsentCategories?.analytics).toBe(true);
     });
 
     it('rejects unsafe SQL identifiers in ResolveIdentityByEmail EmailField without executing RunView', async () => {

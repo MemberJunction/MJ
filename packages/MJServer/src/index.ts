@@ -2008,7 +2008,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     {
       onInvalid: (message) => LogError(message),
       onOverlap: (message) => LogStatus(message),
-      extraReservedRoots: CoreReservedServerExtensionRoots(),
+      extraReservedRoots: [...CoreReservedServerExtensionRoots(), ENGAGEMENT_BEACON_MOUNT_PATH],
       apiRootPath: ApiRootPath(),
     },
   );
