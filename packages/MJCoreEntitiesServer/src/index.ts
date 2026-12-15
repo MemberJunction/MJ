@@ -1,5 +1,6 @@
 export * from './custom/MJAIPromptEntityServer.server';
 export * from './custom/ownerOnlyWrites';
+export * from './custom/pendingEntityPermissions';
 export * from './custom/MJApplicationRoleEntityServer.server';
 export * from './custom/MJAuthorizationRoleEntityServer.server';
 export * from './custom/MJAuthorizationEntityServer.server';
@@ -57,6 +58,7 @@ export * from './custom/MJRecordProcessEntityServer.server';
 export * from './custom/MJScheduledJobEntityServer.server';
 export * from './custom/RecordProcessOnChangeReconciler';
 export * from './custom/MJCompanyIntegrationEntityServer.server';
+export * from './custom/CompanyIntegrationMultiInstance';
 export * from './custom/MJAIAgentEntityServer.server';
 export * from './custom/MJAIAgentTypeEntityServer.server';
 export * from './custom/MJAIAgentCategoryEntityServer.server';

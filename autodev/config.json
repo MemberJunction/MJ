@@ -7,6 +7,7 @@
     "pr-mining": { "enabled": true, "weight": 3 },
     "bug": { "enabled": true, "weight": 1 },
     "assigned-issue": { "enabled": true, "weight": 1, "label": "agent-ok" },
+    "dependency-advisory": { "enabled": true, "weight": 1 },
     "performance": { "enabled": false, "weight": 0 },
     "memory": { "enabled": false, "weight": 0 }
   },

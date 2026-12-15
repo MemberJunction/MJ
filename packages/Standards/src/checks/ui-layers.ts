@@ -144,10 +144,15 @@ export interface ImportRecord {
  */
 export function ParseImports(source: string): ImportRecord[] {
     const results: ImportRecord[] = [];
-    const re = /(?:^|\n)\s*(?:import|export)\s*(?:type\s+)?(?:([\s\S]*?)\s*from\s*)?['"]([^'"]+)['"]/g;
+    // Bound import/export clauses to valid clause tokens (`ident`, `* as ns`, `{ ... }`) so
+    // non-re-export `export interface/class/function` declarations never scan across the file.
+    const re =
+        /(?:^|\n)[ \t]*(?:import\b(?:\s+type\b)?(?:\s*(?:([A-Za-z_$][\w$]*(?:\s*,\s*(?:\*\s*as\s+[A-Za-z_$][\w$]*|\{[^};]*\}))?|\*\s*as\s+[A-Za-z_$][\w$]*|\{[^};]*\})\s*from\s*)|\s*)|export\b(?:\s+type\b)?\s*(\*(?:\s*as\s+[A-Za-z_$][\w$]*)?|\{[^};]*\})\s*from\s*)['"]([^'"]+)['"]/g;
     let match: RegExpExecArray | null;
     while ((match = re.exec(source)) !== null) {
-        const [full, clause = '', specifier] = match;
+        const full = match[0];
+        const clause = match[1] ?? match[2] ?? '';
+        const specifier = match[3];
         const line = source.slice(0, match.index + full.indexOf(specifier)).split('\n').length;
         const names: string[] = [];
         const braced = /\{([\s\S]*?)\}/.exec(clause);

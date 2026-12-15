@@ -2,77 +2,20 @@
   "TestId": "3E109CA9-864E-4AF6-8992-7AD51207647B",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "45f716d5",
-  "RecordedAt": "2026-12-05T16:42:55.832Z",
+  "GoalHash": "7c5dfd43",
+  "RecordedAt": "2026-12-09T17:06:32.990Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "I am currently on the Home app. I need to switch to the Knowledge Hub app using the application switcher dropdown.",
-      "UrlBefore": "%baseUrl%/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Switch application — current: Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
-          "BoundingBox": {
-            "XMin": 62,
-            "YMin": 12,
-            "XMax": 172,
-            "YMax": 48
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The application switcher is open and Knowledge Hub is visible at index 4. I will click it to switch to the Knowledge Hub app.",
-      "UrlBefore": "%baseUrl%/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "link",
-          "Name": "Knowledge Hub",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[1]",
-          "Scope": "group:Recent applications",
-          "BoundingBox": {
-            "XMin": 217,
-            "YMin": 186,
-            "XMax": 492,
-            "YMax": 265
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/home/Home"
-      },
-      "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
-      }
-    },
-    {
-      "Instruction": "We are now in the Knowledge Hub app. The Analytics section is under the 'More navigation items' menu in the top bar (index 4). I will click it to reveal Analytics.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Classify",
+      "Instruction": "I am in the Knowledge Hub app on the Classify page. Analytics is not directly visible in the top nav bar, so I will click 'More navigation items' (index 6) to find Analytics.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -80,11 +23,11 @@
         "Target": {
           "Role": "button",
           "Name": "More navigation items",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
           "BoundingBox": {
-            "XMin": 429,
+            "XMin": 649,
             "YMin": 13,
-            "XMax": 547,
+            "XMax": 766,
             "YMax": 47
           }
         }
@@ -92,12 +35,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
       }
     },
     {
-      "Instruction": "The 'More' navigation menu is open and 'Analytics' is at index 10. I will click it to open the Analytics section.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Classify",
+      "Instruction": "The More navigation menu is open and shows Analytics at index 9. I will click it to open the Analytics section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -105,52 +48,27 @@
         "Target": {
           "Role": "link",
           "Name": "Analytics",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[5]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
           "BoundingBox": {
-            "XMin": 431,
-            "YMin": 212,
-            "XMax": 629,
-            "YMax": 250
+            "XMin": 581,
+            "YMin": 136,
+            "XMax": 779,
+            "YMax": 174
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Classify"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub"
       },
       "Postcondition": {
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     },
     {
-      "Instruction": "We are currently on Knowledge Hub Analytics, in the Tags section. To complete the first checkpoint (analytics-drilldown) in order, I will click 'Overview' in the left-nav rail (index 11).",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Overview",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-analytics-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-left-nav[1]/aside[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 8,
-            "YMin": 183,
-            "XMax": 231,
-            "YMax": 219
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
-      }
-    },
-    {
-      "Instruction": "Overview is now rendered with its KPI cards and widget grid. Next, I will click 'Quality' in the left-nav rail (index 15) to confirm the main content swaps.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
+      "Instruction": "I am on Knowledge Hub Analytics -> Overview, which shows the KPI cards and widget grid. Next, I will click 'Quality' (index 16) in the left-nav rail to confirm the main content swaps.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -170,12 +88,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     },
     {
-      "Instruction": "The Quality section is now displayed, confirming the main content swaps. Now I will click 'Overview' (index 11) to return to Overview and click a KPI card for the drill-down.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
+      "Instruction": "I have confirmed the Quality section swapped the main content. Now I will click 'Overview' (index 12) in the left-nav rail to return to Overview and test the KPI card drill-down.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -195,12 +113,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     },
     {
-      "Instruction": "We are back on Overview. I will click the 'Total Tags' KPI card (index 23) to open the drill-down detail panel.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
+      "Instruction": "I am back on Overview. Now I will click the 'Total Tags' KPI card (index 24) to open its drill-down detail panel.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -220,12 +138,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     },
     {
-      "Instruction": "The Detail View drill-down panel is now open showing 'No data available', completing the analytics-drilldown checkpoint. Next, I will click 'Tags' in the left-nav rail (index 12) to proceed to the coo",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
+      "Instruction": "Clicking 'Total Tags' opened the Detail View drill-down panel with a table of tags. This completes the 'analytics-drilldown' checkpoint. Next, I will click 'Tags' (index 13) in the left-nav rail to be",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -245,12 +163,63 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      },
+      "CheckpointsSeen": [
+        "analytics-drilldown"
+      ]
+    },
+    {
+      "Instruction": "I am on the Tags section. I need to scroll down to find the 'Frequently Paired Tags' (co-occurrence) sub-section.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432,
+        "PointX": 640,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     },
     {
-      "Instruction": "The 'Recompute co-occurrence data' button is available in the Interactive Elements list at index 17. Clicking it by index will scroll it into view and click it.",
-      "UrlBefore": "%baseUrl%/app/knowledge-hub/Analytics",
+      "Instruction": "The Tags section is shown with Top 20 Tags and Tag Depth Distribution. The Frequently Paired Tags sub-section is further down. I need to scroll down the main content area to find it.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 864,
+        "PointX": 896,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "On the Tags section. The Frequently Paired Tags sub-section is below the charts. I need to scroll down the main content area. The previous two scrolls appear to have not moved the view, possibly becau",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 576,
+        "PointX": 896,
+        "PointY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
+      }
+    },
+    {
+      "Instruction": "The 'Recompute co-occurrence data' button is present in the interactive elements at index 18. Clicking it by index will automatically scroll it into view and trigger the recompute.",
+      "UrlBefore": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -270,15 +239,18 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics"
+        "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/knowledge-hub/Analytics",
+      "UrlPattern": "http://localhost:4200/app/knowledge-hub/Analytics",
       "Description": "final URL of the passing run"
     }
+  ],
+  "EndCheckpoints": [
+    "cooccurrence-recompute"
   ]
 }

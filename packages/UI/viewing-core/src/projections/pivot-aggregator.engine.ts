@@ -1,7 +1,7 @@
 import { EntityInfo, IsDateOnlySQLType, UserInfo } from '@memberjunction/core';
 import { FormatDateBucket, type ChartDateBucket } from './chart-series.engine.js';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
-import { SafeFormatCurrency } from '../types/view-config-schemas.js';
+import { CreateCurrencyFormatter } from '../types/view-config-schemas.js';
 
 /** Aggregation functions supported by {@link PivotAggregatorEngine}. */
 export type PivotAggregateOp = 'sum' | 'avg' | 'count' | 'count_distinct' | 'min' | 'max';
@@ -150,7 +150,8 @@ interface MetricAccumulator {
   Sum: number;
   Min: number | null;
   Max: number | null;
-  DistinctValues: Set<string>;
+  /** Distinct strings are consumed only by count_distinct, including subtotals. */
+  DistinctValues: Set<string> | null;
 }
 
 const KEY_SEPARATOR = '\u001f';
@@ -162,6 +163,14 @@ const KEY_SEPARATOR = '\u001f';
  * heatmap/data-bar metric bounds, and `.xlsx`/`.csv` matrix flattening while omitting FLS-denied fields.
  */
 export class PivotAggregatorEngine {
+  // One formatter per live metric. The settings can be edited in place.
+  private static readonly formatters = new WeakMap<PivotValueConfig, {
+    Format: PivotValueConfig['Format'];
+    Decimals: PivotValueConfig['Decimals'];
+    CurrencyCode: PivotValueConfig['CurrencyCode'];
+    Formatter: (value: number) => string;
+  }>();
+
   /**
    * Builds a {@link PivotTableProjection} over `records`.
    */
@@ -194,7 +203,7 @@ export class PivotAggregatorEngine {
     const cellAccumulators = new Map<string, Map<string, MetricAccumulator[]>>();
     const rowTotalAccumulators = new Map<string, MetricAccumulator[]>();
     const colTotalAccumulators = new Map<string, MetricAccumulator[]>();
-    const grandTotalAccumulators = this.createAccumulatorTuple(values.length);
+    const grandTotalAccumulators = this.createAccumulatorTuple(values);
 
     // Subtotal accumulators for multi-level hierarchies (depth 0..rowFields.length-2)
     const showSubtotals = Boolean(config.ShowSubtotals && rowFields.length > 1);
@@ -217,18 +226,18 @@ export class PivotAggregatorEngine {
 
       if (!rowLabelsMap.has(rKey)) {
         rowLabelsMap.set(rKey, rTuple);
-        rowTotalAccumulators.set(rKey, this.createAccumulatorTuple(values.length));
+        rowTotalAccumulators.set(rKey, this.createAccumulatorTuple(values));
         cellAccumulators.set(rKey, new Map<string, MetricAccumulator[]>());
       }
       if (!colLabelsMap.has(cKey)) {
         colLabelsMap.set(cKey, cTuple);
-        colTotalAccumulators.set(cKey, this.createAccumulatorTuple(values.length));
+        colTotalAccumulators.set(cKey, this.createAccumulatorTuple(values));
       }
 
       const rowCells = cellAccumulators.get(rKey)!;
       let cellAccs = rowCells.get(cKey);
       if (!cellAccs) {
-        cellAccs = this.createAccumulatorTuple(values.length);
+        cellAccs = this.createAccumulatorTuple(values);
         rowCells.set(cKey, cellAccs);
       }
 
@@ -243,13 +252,13 @@ export class PivotAggregatorEngine {
           const prefixKey = prefixTuple.join(KEY_SEPARATOR);
           if (!subtotalLabelsMap.has(prefixKey)) {
             subtotalLabelsMap.set(prefixKey, prefixTuple);
-            subtotalRowAccs.set(prefixKey, this.createAccumulatorTuple(values.length));
+            subtotalRowAccs.set(prefixKey, this.createAccumulatorTuple(values));
             subtotalCellAccs.set(prefixKey, new Map<string, MetricAccumulator[]>());
           }
           const subMap = subtotalCellAccs.get(prefixKey)!;
           let subCell = subMap.get(cKey);
           if (!subCell) {
-            subCell = this.createAccumulatorTuple(values.length);
+            subCell = this.createAccumulatorTuple(values);
             subMap.set(cKey, subCell);
           }
           activeSubtotalRefs.push({ cell: subCell, row: subtotalRowAccs.get(prefixKey)! });
@@ -257,7 +266,8 @@ export class PivotAggregatorEngine {
       }
 
       values.forEach((metric, idx) => {
-        const raw = metric.Field === '*' ? 1 : record[metric.Field];
+        // A row count includes nulls and needs no value conversions.
+        const raw = metric.Op === 'count' ? null : metric.Field === '*' ? 1 : record[metric.Field];
         this.pushObservation(cellAccs![idx], raw);
         this.pushObservation(rowTotals[idx], raw);
         this.pushObservation(colTotals[idx], raw);
@@ -422,22 +432,28 @@ export class PivotAggregatorEngine {
       const pct = showAs !== 'value' ? value * 100 : value;
       return `${pct.toFixed(decimals)}%`;
     }
-    switch (metric?.Format) {
-      case 'currency':
-        return SafeFormatCurrency(value, metric.CurrencyCode, 'en-US', metric.Decimals ?? 0);
-      case 'compact':
-        return new Intl.NumberFormat('en-US', {
-          notation: 'compact',
-          maximumFractionDigits: metric.Decimals ?? 1,
-        }).format(value);
-      case 'integer':
-        return Math.round(value).toLocaleString('en-US');
-      case 'number':
-      default:
-        return Number.isInteger(value)
-          ? value.toLocaleString('en-US')
-          : value.toLocaleString('en-US', { maximumFractionDigits: metric?.Decimals ?? 2 });
+    if (metric?.Format === 'integer') return Math.round(value).toLocaleString('en-US');
+    if (metric?.Format !== 'compact' && metric?.Format !== 'currency' && Number.isInteger(value)) {
+      return value.toLocaleString('en-US');
     }
+    if (!metric) return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const formatter = PivotAggregatorEngine.formatterFor(metric);
+    return formatter ? formatter(value) : value.toLocaleString('en-US');
+  }
+
+  private static formatterFor(metric: PivotValueConfig): ((value: number) => string) | undefined {
+    const cached = this.formatters.get(metric);
+    const { Format, Decimals, CurrencyCode } = metric;
+    if (cached && cached.Format === Format && cached.Decimals === Decimals && cached.CurrencyCode === CurrencyCode) {
+      return cached.Formatter;
+    }
+    const formatter = Format === 'currency'
+      ? CreateCurrencyFormatter(CurrencyCode, 'en-US', Decimals ?? 0)
+      : new Intl.NumberFormat('en-US', Format === 'compact'
+        ? { notation: 'compact', maximumFractionDigits: Decimals ?? 1 }
+        : { maximumFractionDigits: Decimals ?? 2 }).format;
+    if (formatter) this.formatters.set(metric, { Format, Decimals, CurrencyCode, Formatter: formatter });
+    return formatter;
   }
 
   /**
@@ -753,21 +769,24 @@ export class PivotAggregatorEngine {
     return str.length > 0 ? str : blankLabel;
   }
 
-  private static createAccumulatorTuple(count: number): MetricAccumulator[] {
-    return Array.from({ length: count }, () => ({
+  private static createAccumulatorTuple(values: readonly PivotValueConfig[]): MetricAccumulator[] {
+    return values.map(metric => ({
       Count: 0,
       NumericCount: 0,
       Sum: 0,
       Min: null,
       Max: null,
-      DistinctValues: new Set<string>(),
+      DistinctValues: metric.Op === 'count_distinct' ? new Set<string>() : null,
     }));
   }
 
   private static pushObservation(acc: MetricAccumulator, raw: ViewingFieldValue): void {
     acc.Count++;
     if (raw !== null && raw !== undefined && raw !== '') {
-      acc.DistinctValues.add(raw instanceof Date ? raw.toISOString() : String(raw));
+      if (acc.DistinctValues) {
+        acc.DistinctValues.add(raw instanceof Date ? raw.toISOString() : String(raw));
+        return;
+      }
       const num = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? (raw ? 1 : 0) : Number(raw);
       if (Number.isFinite(num)) {
         acc.NumericCount++;
@@ -805,7 +824,7 @@ export class PivotAggregatorEngine {
       case 'count':
         return acc.Count;
       case 'count_distinct':
-        return acc.DistinctValues.size;
+        return acc.DistinctValues?.size ?? 0;
       case 'sum':
         return acc.NumericCount > 0 ? acc.Sum : null;
       case 'avg':

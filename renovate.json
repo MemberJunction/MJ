@@ -1,0 +1,61 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "MJ follows the shared policy in renovate/default.json; see guides/DEPENDENCY_SECURITY_GUIDE.md.",
+    "github-actions is off here only because Dependabot already keeps this repository's Actions current (.github/dependabot.yml). Turn it on and drop Dependabot's github-actions block together, never both.",
+    "ignorePaths is not merged with the inherited value, so the config:recommended defaults are restated before MJ's own entries.",
+    "Every package-lock.json in this repository sits outside the pnpm workspace. Renovate updates one only where an .npmrc beside it sets min-release-age (docs-site); the rest are ignored here. constraints.npm keeps Renovate on an npm that enforces that setting: 11.10 is the first, and older versions ignore it.",
+    "constraints.npm must be one exact version, never a range. To resolve a range Renovate downloads every release of the npm package, a 26 MB document; that request timed out on the runner, and Renovate ends the whole run on a registry error, so no pull request was created or rebuilt. An exact version is installed as written, with no lookup. A test checks that it is exact and at least 11.10.0.",
+    "customManagers keeps that version current: it reads the constraints.npm line of this file and takes new versions from the GitHub releases of npm/cli, not from the npm registry, so it never needs the document that timed out. Renovate then opens a pull request for a newer npm like any other update, after the same release-age wait, and a person approves it."
+  ],
+  "extends": ["local>MemberJunction/MJ//renovate/default"],
+  "github-actions": {
+    "enabled": false
+  },
+  "constraints": {
+    "npm": "11.21.3"
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The npm version in constraints.npm above; the pattern finds npm wherever it sits in that block. Versions come from the GitHub releases of npm/cli, whose tags are vX.Y.Z; its sub-packages are tagged name-vX.Y.Z and pre-releases carry a suffix, and extractVersionTemplate drops both.",
+      "managerFilePatterns": ["/^renovate\\.json$/"],
+      "matchStrings": ["\"constraints\":\\s*\\{[^}]*\"npm\":\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
+      "depNameTemplate": "npm",
+      "packageNameTemplate": "npm/cli",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The npm version Renovate itself runs for npm lockfiles (constraints.npm). A person always approves, because this is the npm that writes docs-site/package-lock.json from then on. No label is set here, so a major version keeps the shared policy's Tier 2 label along with its Dependency Dashboard approval.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["npm"],
+      "automerge": false,
+      "rebaseWhen": "conflicted",
+      "commitMessageTopic": "the npm version Renovate uses"
+    },
+    {
+      "description": "Tier 1. A non-major npm version for Renovate opens a pull request on its own, for a person to approve.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "labels": ["dependencies", "deps:tier-1"]
+    }
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/examples/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "Demos/**",
+    "experiments/**",
+    "packages/React/test-harness/react-test-example/**"
+  ]
+}

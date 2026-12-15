@@ -16,6 +16,7 @@ import {
     type MJAIPromptEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import type { EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
+import type { AgentDefaultAccessKind } from '@memberjunction/ng-agents';
 
 /** Section keys for the modern AI Agent form's first-class left-rail contributions. */
 export const AGENT_SECTION_KEYS = {
@@ -544,4 +545,52 @@ export interface LatestRunStepOverlay {
     StartedAt: Date | string | null;
     CompletedAt: Date | string | null;
     ErrorMessage: string | null;
+}
+
+/**
+ * The agent-level access shown on the Overview badge.
+ * - `loading` — not checked yet.
+ * - `open` — root agent with no permission rows: every user can view and run it.
+ * - `private` — derived agent with no permission rows: only its owner can use it.
+ * - `restricted` — permission rows limit access to the owner and the users/roles they name.
+ * - `unknown` — the permission rows could not be read, so nothing is claimed.
+ */
+export type AgentAccessBadgeState = 'loading' | 'open' | 'private' | 'restricted' | 'unknown';
+
+/** Display text for an {@link AgentAccessBadgeState}. */
+export interface AgentAccessBadge {
+    Label: string;
+    /** Font Awesome classes for the badge icon. */
+    Icon: string;
+    /** Longer explanation for the tooltip and accessible name. */
+    Title: string;
+}
+
+/** Maps an agent's default-access classification onto the badge state. */
+export function AccessBadgeStateFor(kind: AgentDefaultAccessKind): AgentAccessBadgeState {
+    switch (kind) {
+        case 'public':
+            return 'open';
+        case 'owner-only':
+            return 'private';
+        case 'acl':
+            return 'restricted';
+    }
+}
+
+const ACCESS_BADGES: Record<AgentAccessBadgeState, AgentAccessBadge> = {
+    loading: { Label: 'Checking access…', Icon: 'fa-solid fa-spinner fa-spin', Title: 'Loading who can use this agent' },
+    open: { Label: 'Open to everyone', Icon: 'fa-solid fa-lock-open', Title: 'No permission records: every user can view and run this agent' },
+    private: { Label: 'Private to owner', Icon: 'fa-solid fa-user-lock', Title: 'No permission records on a derived agent: only its owner can use it' },
+    restricted: { Label: 'Restricted access', Icon: 'fa-solid fa-lock', Title: 'Permission records limit who can use this agent' },
+    unknown: {
+        Label: 'Access unknown',
+        Icon: 'fa-solid fa-triangle-exclamation',
+        Title: "This agent's permissions couldn't be loaded, so who can use it is unknown",
+    },
+};
+
+/** Label, icon and tooltip for an access badge state. */
+export function DescribeAgentAccessBadge(state: AgentAccessBadgeState): AgentAccessBadge {
+    return ACCESS_BADGES[state];
 }

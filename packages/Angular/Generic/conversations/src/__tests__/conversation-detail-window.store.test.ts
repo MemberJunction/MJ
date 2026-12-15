@@ -141,6 +141,33 @@ describe('ConversationDetailWindowStore', () => {
         expect(snapshot.Cursor.HasMoreAbove).toBe(false);
     });
 
+    it('keeps a send that beats an empty first read connected to subsequent history', async () => {
+        const pending = deferred<DetailWindowLoadResult>();
+        load.mockReturnValueOnce(pending.promise);
+        const opening = store.LoadLatest('conv-a', contextUser);
+        store.ApplyLocalDetail(detail(1, { Role: 'User', Status: 'Complete' }));
+        pending.resolve(windowResult());
+        await opening;
+
+        // If the stale empty read erased the cursor, this refresh would take only the
+        // latest ten rows, leaving an invisible gap after the user's first message.
+        const sequences = Array.from({ length: 20 }, (_, i) => i + 1);
+        load.mockResolvedValueOnce(pageOf(sequences, false));
+        await store.RefreshLatest(contextUser);
+        expect(sequencesOf(store.GetSnapshot().Details)).toEqual(sequences);
+    });
+
+    it('flags a rejected initial read and clears the error on retry', async () => {
+        load.mockRejectedValueOnce(new Error('network down'));
+        await expect(store.LoadLatest('conv-a', contextUser)).rejects.toThrow('network down');
+        expect(store.LoadFailed).toBe(true);
+        expect(store.IsLoadingLatest).toBe(false);
+
+        load.mockResolvedValueOnce(pageOf([1], false));
+        await store.LoadLatest('conv-a', contextUser);
+        expect(store.LoadFailed).toBe(false);
+    });
+
     it('advances NewestSequence on a local append without disturbing HasMoreAbove', async () => {
         load.mockResolvedValueOnce(pageOf([20, 21, 22], true));
         await store.LoadLatest('conv-a', contextUser);

@@ -65,6 +65,12 @@
     border-color: var(--mj-status-error-border);
 }
 
+/* No keys yet: nothing to score, so the banner is neutral rather than "healthy". */
+.health-banner.health-empty {
+    background: var(--mj-bg-surface);
+    border-color: var(--mj-border-default);
+}
+
 .health-score-container {
     margin-right: 24px;
 }
@@ -137,6 +143,15 @@
 
 .health-banner.health-critical .health-label {
     color: var(--mj-color-error-600);
+}
+
+.health-banner.health-empty .health-label {
+    color: var(--mj-text-secondary);
+}
+
+.health-empty-text {
+    color: var(--mj-text-muted);
+    font-size: 14px;
 }
 
 .health-details {

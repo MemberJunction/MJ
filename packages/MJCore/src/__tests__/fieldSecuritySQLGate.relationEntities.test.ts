@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
 import { EntityInfo } from '../generic/entityInfo';
 import { FieldSecuritySQLGate } from '../generic/fieldSecuritySQLGate';
+import { ClearDeclaredQueryRelations, RegisterDeclaredQueryRelation } from '../generic/dataHooks';
 
 /**
  * `RelationEntities` lists the entities a statement reads as relations, so a saved query is
@@ -47,5 +48,26 @@ describe('FieldSecuritySQLGate.RelationEntities', () => {
 
     it('returns null for text it cannot read', () => {
         expect(names("SELECT 'unterminated FROM vwPeople")).toBeNull();
+    });
+});
+
+describe('FieldSecuritySQLGate.DeclaredRelationsRead (#7624)', () => {
+    afterEach(() => ClearDeclaredQueryRelations());
+
+    it('lists each schema-qualified declared view or table function the statement reads, once', () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: 'vwPayFacts', ReadsEntities: ['Payroll'] });
+        RegisterDeclaredQueryRelation({ SchemaName: 'app', ObjectName: 'fnToday', ReadsEntities: [] });
+        const read = FieldSecuritySQLGate.DeclaredRelationsRead(
+            'SELECT f.Total FROM [__mj].[vwPayFacts] f CROSS JOIN app.fnToday() t JOIN __mj.vwPayFacts g ON 1 = 1', 'sqlserver');
+        expect(read?.map(r => `${r.SchemaName}.${r.ObjectName}`).sort()).toEqual(['__mj.vwPayFacts', 'app.fnToday']);
+    });
+
+    it('lists nothing for entity views, unqualified names, or a declared name in another schema', () => {
+        RegisterDeclaredQueryRelation({ SchemaName: '__mj', ObjectName: 'vwPayFacts', ReadsEntities: ['Payroll'] });
+        expect(FieldSecuritySQLGate.DeclaredRelationsRead('SELECT 1 FROM vwPeople p JOIN vwPayFacts f ON 1 = 1 JOIN other.vwPayFacts o ON 1 = 1', 'sqlserver')).toEqual([]);
+    });
+
+    it('returns null for text it cannot read', () => {
+        expect(FieldSecuritySQLGate.DeclaredRelationsRead("SELECT 1 FROM __mj.vwPayFacts WHERE x = 'open", 'sqlserver')).toBeNull();
     });
 });

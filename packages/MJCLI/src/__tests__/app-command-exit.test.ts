@@ -13,13 +13,21 @@ import { fileURLToPath } from 'node:url';
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
+    InstallAppPackages: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     UpgradeApp: vi.fn(async () => ({ Success: false, ErrorMessage: 'Cannot read Acme/Private.' })),
     RemoveApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
     EnableApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
     DisableApp: vi.fn(async () => ({ Success: false, ErrorMessage: "App 'no-such-app' is not installed" })),
 }));
+// Post-install derived-security rebuild opens a real database connection; covered by
+// derived-security.test.ts and app-derived-security-wiring.test.ts.
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => true),
+}));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({})),
+    BuildPackageStepContext: vi.fn(() => ({})),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');

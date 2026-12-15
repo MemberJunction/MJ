@@ -161,6 +161,40 @@ describe('ConversationChatAreaComponent conversation scope', () => {
   });
 
   describe('conversation load', () => {
+    it.each(['pin count', 'agent reconciliation', 'polling'])('keeps loaded messages when %s fails', async failure => {
+      const h = createHarness(null);
+      const rows = [{ ID: 'DETAIL-1', ConversationID: 'CONV-1', Status: 'Complete', ParentID: null }];
+      const error = new Error(failure);
+      h.open['messageInputMetadataCache'] = new Map();
+      h.open['engine'] = { HasCachedDetails: () => false };
+      h.open['resetConversationScopedViewState'] = vi.fn();
+      h.open['windowStore'] = {
+        ...h.windowStore,
+        LoadLatest: vi.fn().mockResolvedValue(undefined),
+        GetSnapshot: () => ({ Details: rows, UserAvatars: new Map() }),
+      };
+      h.open['UserAvatarMap'] = new Map();
+      h.open['markUserAvatarMapChanged'] = vi.fn();
+      h.open['updateAttachmentSupport'] = vi.fn();
+      h.open['loadBranchesOrEmpty'] = vi.fn().mockResolvedValue([]);
+      h.open['followTranscript'] = vi.fn();
+      h.open['loadPeripheralData'] = vi.fn().mockResolvedValue(undefined);
+      h.open['detectAndReconcileAgentRuns'] = vi.fn().mockResolvedValue(undefined);
+      h.open['handlePendingArtifactNavigation'] = vi.fn().mockResolvedValue(undefined);
+      if (failure === 'pin count') {
+        h.runView.mockRejectedValueOnce(error);
+      } else if (failure === 'agent reconciliation') {
+        h.open['detectAndReconcileAgentRuns'] = vi.fn().mockRejectedValueOnce(error);
+      } else {
+        h.agentState.startPolling.mockImplementationOnce(() => { throw error; });
+      }
+
+      await call(h, 'onConversationChanged', 'CONV-1');
+
+      expect(console.error).toHaveBeenCalledWith(expect.any(String), error);
+      expect(h.component.DisplayMessages).toEqual(rows);
+    });
+
     it('keeps the branch rows before the pin count runs', async () => {
       const h = createHarness('BRANCH-B');
       const keep = vi.spyOn(h.open as { setBranchRows: (id: string, r: ConversationBranchRow[]) => void }, 'setBranchRows');
@@ -224,6 +258,38 @@ describe('ConversationChatAreaComponent conversation scope', () => {
   });
 
   describe('agent-run poll', () => {
+    it.each([
+      ['the matching initial handoff', 'CONV-1', 'USER-1', false, true],
+      ['a different target', 'CONV-2', 'USER-1', false, false],
+      ['a different user', 'CONV-1', 'USER-2', false, false],
+      ['an existing transcript', 'CONV-1', 'USER-1', true, false],
+    ] as const)('only skips history reads once for a new conversation – %s', async (_, createdID, userID, cached, fast) => {
+      const h = createHarness(null);
+      const load = vi.fn().mockResolvedValue(undefined);
+      const restore = vi.fn().mockResolvedValue(undefined);
+      const reset = vi.fn();
+      Object.assign(h.component, {
+        firstTurn: { Stage: 'sending', ConversationID: createdID, UserID: userID },
+        freshlyCreatedId: createdID,
+        messageInputMetadataCache: new Map(),
+        messages: [],
+        engine: { HasCachedDetails: () => cached },
+        resetConversationScopedViewState: vi.fn(),
+        windowStore: { Reset: reset },
+        applyWindowSnapshot: vi.fn(),
+        loadMessages: load,
+        restoreActiveTasks: restore,
+      });
+      await call(h, 'onConversationChanged', 'CONV-1');
+      expect(load).toHaveBeenCalledTimes(fast ? 0 : 1);
+      expect(restore).toHaveBeenCalledTimes(fast ? 0 : 1);
+      expect(reset).toHaveBeenCalledTimes(fast ? 1 : 0);
+      if (fast) expect(reset).toHaveBeenCalledWith('CONV-1');
+      expect(h.agentState.startPolling).toHaveBeenCalledTimes(1);
+      await call(h, 'onConversationChanged', 'CONV-1');
+      expect(load).toHaveBeenCalledTimes(fast ? 1 : 2);
+    });
+
     it('starts the poll with the scope of the current branch on open', async () => {
       const h = createHarness('BRANCH-B');
       h.open['conversationLoadToken'] = 0;

@@ -266,6 +266,76 @@ describe('Outer bounding chrome cleanup — header & composer (DOM + unit)', () 
       expect(el.querySelector('.with-chip')).not.toBeNull();
     });
 
+    it('keeps the new chat title in place until automatic naming and waits for a record before enabling actions', () => {
+      setupChatAreaTestBed();
+      const fixture = TestBed.createComponent(ConversationChatAreaComponent);
+      const comp = fixture.componentInstance;
+      const el: HTMLElement = fixture.nativeElement;
+      comp.CurrentUser = { ID: USER_ID } as UserInfo;
+      comp.IsNewConversation = true;
+      comp.ShowSidebarToggle = false;
+      comp.ShowExportButton = true;
+      // Simulate counts retained by the view from its previous conversation.
+      comp.ArtifactCountDisplay = 1;
+      comp.MemberCount = 2;
+      fixture.detectChanges();
+
+      const title = el.querySelector('.chat-header .chat-title');
+      expect(title?.textContent?.trim()).toBe('New Conversation');
+      expect(el.querySelector('.chat-title-rename, .chat-actions button')).toBeNull();
+      expect(comp.CanShareConversation).toBe(false);
+      expect(comp.Conversation).toBeFalsy();
+
+      fixture.componentRef.setInput('IsNewConversation', false);
+      fixture.componentRef.setInput('ConversationId', CONV_ID);
+      fixture.componentRef.setInput('Conversation', makeConversation({ Name: '' }));
+      fixture.detectChanges();
+      expect(el.querySelector('.chat-title')).toBe(title);
+      expect(title?.textContent?.trim()).toBe('New Conversation');
+      expect(el.querySelector('.chat-header-overflow-btn')).not.toBeNull();
+
+      fixture.componentRef.setInput('Conversation', makeConversation({ Name: 'Workshop plans' }));
+      fixture.detectChanges();
+      expect(el.querySelector('.chat-title')).toBe(title);
+      expect(title?.textContent?.trim()).toBe('Workshop plans');
+    });
+
+    it('offers direct compose only to a listening host with a collapsed sidebar and an existing chat', () => {
+      setupChatAreaTestBed();
+      const fixture = TestBed.createComponent(ConversationChatAreaComponent);
+      const comp = fixture.componentInstance;
+      const el: HTMLElement = fixture.nativeElement;
+      comp.CurrentUser = { ID: USER_ID } as UserInfo;
+      comp.ConversationId = CONV_ID;
+      comp.Conversation = makeConversation();
+      comp.messages = [makeDetail('m1', null)];
+      comp.ShowSidebarToggle = true;
+      const compose = () => el.querySelector<HTMLButtonElement>('.chat-navigation [aria-label="New conversation"]');
+      fixture.detectChanges();
+      expect(compose()).toBeNull();
+
+      const start = vi.fn();
+      const expand = vi.fn();
+      comp.NewConversationRequested.subscribe(start);
+      comp.SidebarToggleClicked.subscribe(expand);
+      fixture.changeDetectorRef.markForCheck();
+      fixture.detectChanges();
+      compose()?.click();
+      expect(start).toHaveBeenCalledOnce();
+      expect(expand).not.toHaveBeenCalled();
+
+      fixture.componentRef.setInput('ShowSidebarToggle', false);
+      fixture.detectChanges();
+      expect(compose()).toBeNull();
+      fixture.componentRef.setInput('ShowSidebarToggle', true);
+      fixture.componentRef.setInput('Conversation', null);
+      fixture.componentRef.setInput('ConversationId', null);
+      fixture.componentRef.setInput('IsNewConversation', true);
+      fixture.detectChanges();
+      expect(compose()).toBeNull();
+      expect(el.querySelector('.sidebar-toggle-btn')).not.toBeNull();
+    });
+
     it('does not render an empty pre-conversation header bar when no sidebar toggle or headerActions slot is set', () => {
       setupChatAreaTestBed();
       const fixture = TestBed.createComponent(ConversationChatAreaComponent);

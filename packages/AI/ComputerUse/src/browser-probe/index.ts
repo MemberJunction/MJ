@@ -28,6 +28,8 @@ export interface RawInteractiveElement {
     scope: string;
     /** Current value of form controls (`input`, `textarea`, `select`), or `null` for non-form elements. */
     value: string | null;
+    /** Option labels of a `<select>`; null for every other element. */
+    options?: string[] | null;
     /** Left viewport coordinate in CSS pixels (`getBoundingClientRect().left`). */
     x: number;
     /** Top viewport coordinate in CSS pixels (`getBoundingClientRect().top`). */
@@ -57,6 +59,7 @@ export function MapRawToInteractiveElement(r: RawInteractiveElement, index: numb
     el.Selector = `xpath=${r.xpath}`;
     el.Scope = r.scope || undefined;
     el.Value = r.value ?? undefined;
+    el.Options = r.options ?? undefined;
     el.Scrollable = r.scrollable;
     el.Disabled = r.disabled;
     if (r.width > 0 && r.height > 0) {
@@ -80,7 +83,7 @@ export function MapRawToInteractiveElement(r: RawInteractiveElement, index: numb
  * Kept as a single self-contained function with zero external closure references so `Function.prototype.toString()`
  * serialization works in `page.evaluate`.
  */
-export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
+export const INTERACTIVITYPROBE = (wholePage: boolean = false): RawInteractiveElement[] => {
     const INTERACTIVE_SELECTOR = [
         'a[href]', 'button', 'input', 'select', 'textarea', 'summary',
         '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="radio"]',
@@ -222,8 +225,7 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
     const vh = window.innerHeight;
     const seen = new Set<Element>();
 
-    document.querySelectorAll(INTERACTIVE_SELECTOR).forEach(node => {
-        const el = node as HTMLElement;
+    const offer = (el: HTMLElement): void => {
         if (seen.has(el)) return;
         seen.add(el);
 
@@ -259,10 +261,14 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) return;
         // Viewport + near-viewport (one screen of slack each way) so off-screen bloat is filtered.
-        if (rect.bottom < -vh || rect.top > vh * 2 || rect.right < -vw || rect.left > vw * 2) return;
+        // A whole-page search keeps every element, wherever it is.
+        if (!wholePage && (rect.bottom < -vh || rect.top > vh * 2 || rect.right < -vw || rect.left > vw * 2)) return;
 
         const disabled = (el as HTMLInputElement).disabled === true || el.getAttribute('aria-disabled') === 'true';
         const isFormValue = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+        const isSelect = el instanceof HTMLSelectElement;
+        const optionLabels = isSelect ? Array.from(el.options).map(o => (o.label || o.text || '').trim()) : [];
+        const selectedLabel = isSelect && el.selectedIndex >= 0 ? optionLabels[el.selectedIndex] : '';
         const scrollable = (el.scrollHeight > el.clientHeight + 4) &&
             (style.overflowY === 'auto' || style.overflowY === 'scroll');
 
@@ -277,7 +283,8 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
             name: nameOf(el),
             xpath: xpathOf(el),
             scope: scopeOf(el),
-            value: isFormValue ? String((el as HTMLInputElement).value ?? '') : null,
+            value: isSelect ? selectedLabel : isFormValue ? String((el as HTMLInputElement).value ?? '') : null,
+            options: isSelect ? optionLabels : null,
             x: rect.left,
             y: rect.top,
             width: rect.width,
@@ -285,6 +292,21 @@ export const INTERACTIVITYPROBE = (): RawInteractiveElement[] => {
             scrollable,
             disabled,
         });
+    };
+
+    document.querySelectorAll(INTERACTIVE_SELECTOR).forEach(node => offer(node as HTMLElement));
+
+    // Elements that are clickable only by style: a pointer cursor and no interactive role, for
+    // example a card with a framework click handler. Only the outermost such element is offered,
+    // and never one inside an interactive element (a tabindex alone does not count).
+    document.body?.querySelectorAll('*').forEach(node => {
+        const el = node as HTMLElement;
+        if (seen.has(el) || el.tagName === 'LABEL') return;
+        if (window.getComputedStyle(el).cursor !== 'pointer') return;
+        const parent = el.parentElement;
+        if (parent && window.getComputedStyle(parent).cursor === 'pointer') return;
+        if (el.closest(INTERACTIVE_WITHOUT_TABINDEX)) return;
+        offer(el);
     });
 
     return results;
@@ -501,7 +523,10 @@ export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInterac
     const rect = candidate.getBoundingClientRect();
     const style = window.getComputedStyle(candidate);
     const disabled = (candidate as HTMLInputElement).disabled === true || candidate.getAttribute('aria-disabled') === 'true';
-    const isFormValue = candidate instanceof HTMLInputElement || candidate instanceof HTMLTextAreaElement || candidate instanceof HTMLSelectElement;
+    const selectEl = candidate instanceof HTMLSelectElement ? candidate : null;
+    const isFormValue = candidate instanceof HTMLInputElement || candidate instanceof HTMLTextAreaElement || selectEl !== null;
+    const optionLabels = selectEl ? Array.from(selectEl.options).map(o => (o.label || o.text || '').trim()) : [];
+    const selectedLabel = selectEl && selectEl.selectedIndex >= 0 ? optionLabels[selectEl.selectedIndex] : '';
     const scrollable = (candidate.scrollHeight > candidate.clientHeight + 4) &&
         (style.overflowY === 'auto' || style.overflowY === 'scroll');
 
@@ -510,7 +535,8 @@ export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInterac
         name: nameOf(candidate),
         xpath: xpathOf(candidate),
         scope: scopeOf(candidate),
-        value: isFormValue ? String((candidate as HTMLInputElement).value ?? '') : null,
+        value: selectEl ? selectedLabel : isFormValue ? String((candidate as HTMLInputElement).value ?? '') : null,
+        options: selectEl ? optionLabels : null,
         x: rect.left,
         y: rect.top,
         width: rect.width,
@@ -527,12 +553,12 @@ export const ELEMENTATPOINTPROBE = (point: { x: number; y: number }): RawInterac
  * Used by `ContentScriptBrowserAdapter` in the MJ Browser Extension to share 100% of
  * `PlaywrightBrowserAdapter`'s element-grounding semantics without Playwright.
  */
-export function ProbeDomInteractiveElements(): InteractiveElement[] {
+export function ProbeDomInteractiveElements(wholePage: boolean = false): InteractiveElement[] {
     if (typeof document === 'undefined' || typeof window === 'undefined') {
         return [];
     }
     try {
-        const raws = INTERACTIVITYPROBE();
+        const raws = INTERACTIVITYPROBE(wholePage);
         return raws.map((r, i) => MapRawToInteractiveElement(r, i));
     } catch {
         return [];

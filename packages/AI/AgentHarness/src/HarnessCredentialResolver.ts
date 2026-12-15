@@ -493,6 +493,7 @@ export function DetectLocalCliLoginSession(
     switch (driverClass) {
         case 'AntigravityCliAdapter':
             candidates.push(path.join(resolvedHome, '.gemini', 'antigravity'));
+            candidates.push(path.join(resolvedHome, '.gemini', 'antigravity-cli'));
             if (xdgConfigHome) {
                 candidates.push(path.join(xdgConfigHome, 'antigravity'));
             }

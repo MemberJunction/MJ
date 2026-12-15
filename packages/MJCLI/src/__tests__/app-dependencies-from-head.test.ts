@@ -11,10 +11,18 @@ import { InstallApp, UpgradeApp } from '@memberjunction/open-app-engine';
 vi.mock('@memberjunction/open-app-engine', () => ({
     NormalizeAppSource: vi.fn((source: string) => ({ Success: true, Source: source })),
     InstallApp: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
+    InstallAppPackages: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
     UpgradeApp: vi.fn(async () => ({ Success: true, AppName: 'crm', Version: '1.0.0' })),
+}));
+// Post-install derived-security rebuild opens a real database connection; covered by
+// derived-security.test.ts and app-derived-security-wiring.test.ts.
+vi.mock('../lib/derived-security.js', () => ({
+    ReconcileDerivedSecurityAfterAppChange: vi.fn(async () => true),
 }));
 vi.mock('../utils/open-app-context.js', () => ({
     BuildOrchestratorContext: vi.fn(async () => ({})),
+    BuildPackageStepContext: vi.fn(() => ({})),
+    CloseConnectionPool: vi.fn(async () => undefined),
 }));
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');

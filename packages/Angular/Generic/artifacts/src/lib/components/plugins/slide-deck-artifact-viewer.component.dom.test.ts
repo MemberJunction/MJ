@@ -45,14 +45,14 @@ afterEach(() => {
   TestBed.resetTestingModule();
 });
 
-function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-dom-1'): MJArtifactVersionEntity {
+function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-dom-1', versionNumber = 1): MJArtifactVersionEntity {
   const deck = customDeck ?? SlideDeckEngine.Instance.CreateDefaultDeck('Board Deck', 'deck-dom-1');
   const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
   Object.defineProperties(ver, {
-    ID: { value: 'sv-dom-1', enumerable: true },
+    ID: { value: `sv-dom-${versionNumber}`, enumerable: true },
     ArtifactID: { value: artifactId, enumerable: true },
     Name: { value: 'Board Deck', enumerable: true },
-    VersionNumber: { value: 1, enumerable: true },
+    VersionNumber: { value: versionNumber, enumerable: true },
     ContentMode: { value: 'Text', enumerable: true },
     Configuration: { value: null, enumerable: true },
     Content: { value: SlideDeckEngine.Instance.SerializeDeckSpec(deck), enumerable: true },
@@ -60,7 +60,7 @@ function makeSlideVersion(customDeck?: SlideDeckSpec, artifactId = 'art-slide-do
   return ver;
 }
 
-function makeDeckFixture(options: { readonly?: boolean; customDeck?: SlideDeckSpec; provider?: IMetadataProvider | null } = {}) {
+function makeDeckFixture(options: { readonly?: boolean; version?: number; customDeck?: SlideDeckSpec; provider?: IMetadataProvider | null } = {}) {
   const isReadonly = options.readonly ?? false;
   const f = renderComponentFixture(SlideDeckArtifactViewerComponent, {
     imports: [
@@ -75,7 +75,7 @@ function makeDeckFixture(options: { readonly?: boolean; customDeck?: SlideDeckSp
     declarations: [SlideDeckArtifactViewerComponent, MjContextMenuComponent],
     providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
     inputs: {
-      artifactVersion: makeSlideVersion(options.customDeck, isReadonly ? 'art-slide-dom-1' : ''),
+      artifactVersion: makeSlideVersion(options.customDeck, isReadonly ? 'art-slide-dom-1' : '', options.version),
       readonly: isReadonly,
       ...(options.provider ? { Provider: options.provider } : {}),
     },
@@ -126,6 +126,45 @@ describe('SlideDeckArtifactViewerComponent DOM', () => {
     const f = makeDeckFixture({ readonly: true });
     expect(f.componentInstance.IsEditable).toBe(false);
     expect(query(f, '.mj-slides-shell')).not.toBeNull();
+  });
+
+  it('keeps saved slides outside the live session and rejoins on return to the latest version', async () => {
+    const createSession = vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession');
+    const permissions = vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+      .mockImplementation(async (artifactId) => ({
+        ArtifactID: artifactId, CanRead: true, CanEdit: true, CanShare: true, CanDelete: true,
+        Source: 'Owner', Reason: 'Owner',
+      }));
+    const provider = {
+      CurrentUser: new UserInfo(undefined, { ID: 'viewer' }),
+      EntityByName: vi.fn(),
+    } as Partial<IMetadataProvider> as IMetadataProvider;
+    const f = makeDeckFixture({ readonly: true, provider, version: 2 });
+    await f.whenStable();
+    const viewer = f.componentInstance;
+    const latest = viewer.artifactVersion;
+    const originalSession = viewer.CollaborationSession;
+    expect(originalSession).not.toBeNull();
+    permissions.mockClear();
+
+    f.componentRef.setInput('IsHistoricalVersion', true);
+    f.componentRef.setInput('artifactVersion', makeSlideVersion(makeThreeSlideDeck()));
+    await f.whenStable();
+    f.detectChanges();
+    expect(permissions).toHaveBeenCalledWith(latest.ArtifactID, provider);
+    expect(viewer.CollaborationSession).toBeNull();
+    expect(viewer.HasUnsavedChanges).toBe(false);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(viewer.IsEditable).toBe(false);
+    expect((f.nativeElement as HTMLElement).textContent).toContain('Second Slide');
+
+    f.componentRef.setInput('IsHistoricalVersion', false);
+    f.componentRef.setInput('artifactVersion', latest);
+    await f.whenStable();
+    f.detectChanges();
+    expect(viewer.CollaborationSession).not.toBeNull();
+    expect(viewer.CollaborationSession).not.toBe(originalSession);
+    expect((f.nativeElement as HTMLElement).textContent).not.toContain('Second Slide');
   });
 
   it('toggles filmstrip rail visibility via ToggleFilmstrip', () => {

@@ -141,6 +141,24 @@ describe('vwSQLColumnsAndEntityFields — generated columns report no default (#
     });
 });
 
+describe('spUpdateExistingEntityFieldsFromSchema — generated columns keep syncing type and nullability', () => {
+    const body = section('-- 3. spUpdateExistingEntityFieldsFromSchema');
+
+    it('detects type/length/precision/scale/nullability changes for generated columns (not frozen with view-only virtual fields)', () => {
+        expect(body).toContain('OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (');
+        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type"`);
+        expect(body).toContain(`CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END`);
+    });
+
+    it('updates Type/Length/Precision/Scale/AllowsNull for generated columns while keeping view-only virtual fields frozen', () => {
+        expect(body).toContain('"Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END');
+        expect(body).toContain('"Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END');
+        expect(body).toContain('"Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END');
+        expect(body).toContain('"Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END');
+        expect(body).toContain('"AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END');
+    });
+});
+
 describe('the DDL is a valid TypeScript template literal and a valid schema substitution', () => {
     it('contains no backtick, which would terminate the String.raw template', () => {
         expect(ddl).not.toContain('`');
@@ -169,5 +187,31 @@ describe('R__RefreshMetadata.pg-only.sql calls the new routine', () => {
 
     it('still invokes the field prune it already had', () => {
         expect(repeatable).toContain('"spDeleteUnneededEntityFields"');
+    });
+});
+
+/**
+ * R__RefreshMetadata.pg-only.sql carries a generated copy of this DDL, so a migrate-only install
+ * gets the same routines a CodeGen'd one does (#6570). scripts/sync-pg-metadata-support-objects.mjs
+ * writes it and its `--check` runs in the PostgreSQL migrations workflow, which is not a required
+ * check; this test is. It runs whenever CodeGenLib is affected — the PR shape that drifts the copy,
+ * an edit to metadataSupportObjects.ts — and the full suite on every push to next is the backstop
+ * for a PR that edits only the R__ file. The markers and the trailing newline match the script.
+ */
+describe('R__RefreshMetadata.pg-only.sql generated section matches BuildMetadataSupportObjectsSQL', () => {
+    const BEGIN_MARKER = '-- >>> BEGIN GENERATED: CodeGen metadata support objects (scripts/sync-pg-metadata-support-objects.mjs) — do not edit by hand';
+    const END_MARKER = '-- <<< END GENERATED: CodeGen metadata support objects';
+    const repeatable = readFileSync(
+        join(__dirname, '../../../../../../../migrations-pg/v5/R__RefreshMetadata.pg-only.sql'),
+        'utf8'
+    );
+
+    it('holds exactly the current DDL for __mj; run node scripts/sync-pg-metadata-support-objects.mjs to fix', () => {
+        const start = repeatable.indexOf(BEGIN_MARKER);
+        const end = repeatable.indexOf(END_MARKER);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+        const section = repeatable.slice(start + BEGIN_MARKER.length + 1, end);
+        expect(section).toBe(`${BuildMetadataSupportObjectsSQL('__mj').trim()}\n`);
     });
 });

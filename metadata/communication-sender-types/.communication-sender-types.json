@@ -21,5 +21,23 @@
       "lastModified": "2026-11-24T20:27:55.165Z",
       "checksum": "402b05c51534890b64a26b6b21be28d517118c36e1d6ef27933194442f880e23"
     }
+  },
+  {
+    "fields": {
+      "Name": "Brand",
+      "Description": "Brand sender backed by MJ: Brands. One brand can back multiple functional communication senders while inheriting TemplateContext from its linked Brand Kit.",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Brands",
+      "DriverClass": null,
+      "Configuration": {
+        "Slots": {
+          "Name": "Name",
+          "Website": "WebsiteURL"
+        }
+      },
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "B9BE887A-F5D3-471D-BF6C-29E29CF2AF1E"
+    }
   }
 ]

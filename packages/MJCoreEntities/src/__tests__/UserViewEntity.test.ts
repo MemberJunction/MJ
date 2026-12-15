@@ -104,6 +104,8 @@ vi.mock('../generated/entity_subclasses', () => ({
         ContextCurrentUser: { ID: string; Type: string } | null = null;
         ResultHistory: unknown[] = [];
         Fields: unknown[] = [];
+        LoadFromData() { return Promise.resolve(true); }
+        Load() { return Promise.resolve(true); }
         Set(_name: string, _value: unknown) { /* no-op */ }
         CheckPermissions() { return true; }
         Save(_options?: unknown) { return Promise.resolve(true); }
@@ -1487,6 +1489,35 @@ describe('MJUserViewEntityExtended', () => {
     // ViewEntityInfo getter
     // ----------------------------------------------------------------
     describe('ViewEntityInfo', () => {
+        it('uses the provider bound to each saved view without enumerating metadata', async () => {
+            const id = '8086A525-1F19-4CD3-8444-498AB760E601';
+            for (const name of ['First provider', 'Second provider']) {
+                const info = { ID: id, Name: name };
+                const EntityByID = vi.fn((key: string) => key.toUpperCase() === id ? info : undefined);
+                const provider = {
+                    EntityByID,
+                    get Entities(): never { throw new Error('Unexpected metadata scan'); }
+                };
+                const item = createView({ ProviderToUse: provider, EntityID: id.toLowerCase() });
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(EntityByID).toHaveBeenCalledTimes(1);
+                expect(await item.LoadFromData({ EntityID: id })).toBe(true);
+                expect(await item.Load('saved-view')).toBe(true);
+                expect(EntityByID).toHaveBeenCalledTimes(3);
+                expect(item.ViewEntityInfo).toBe(info);
+                await expect(item.LoadFromData({ EntityID: 'missing' })).rejects.toThrow('Unable to find entity info for entity ID: missing');
+            }
+        });
+
+        it('falls back to case-insensitive search when there is no provider index', async () => {
+            const info = { ID: 'AbC', Name: 'Local entity' };
+            const item = createView({ ProviderToUse: { Entities: [info] } });
+            expect(await item.LoadFromData({ EntityID: 'aBc' })).toBe(true);
+            expect(item.ViewEntityInfo).toBe(info);
+            await expect(item.LoadFromData({ EntityID: 'no-match' })).rejects.toThrow('Unable to find entity info');
+        });
+
         it('should return null by default', () => {
             expect(view.ViewEntityInfo).toBeNull();
         });

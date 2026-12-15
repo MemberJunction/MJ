@@ -10,11 +10,12 @@
 
 import { Router, json, urlencoded, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import { LogError, LogStatus, LogStatusEx, type AuthProviderConfig } from '@memberjunction/core';
+import { LogError, LogStatusEx, type AuthProviderConfig } from '@memberjunction/core';
 import { AuthProviderFactory } from '@memberjunction/auth-providers';
 import { configInfo, type MagicLinkConfig } from '../../config.js';
 import { MagicLinkKeyManager } from './MagicLinkKeys.js';
 import { MagicLinkService } from './MagicLinkService.js';
+import { BuildEmbedFrameAncestorsCsp, DoesEmbedOriginMatchAllowedDomains } from './magicLinkCore.js';
 import { BuildRedeemLandingHtml } from './redeemLanding.js';
 import type { CreateMagicLinkInviteParams, RedeemMagicLinkResult } from './types.js';
 import { ApiRoute } from '../../apiRoot.js';
@@ -92,18 +93,19 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
     const explorerUrl = config.explorerUrl?.replace(/\/$/, '');
     if (explorerUrl && !wantsJson) {
       if (result.success && result.token) {
-        // Deep-link into the invited app's route (e.g. /app/data-explorer) rather
-        // than Explorer's root — root falls through to Explorer's default resource,
-        // which isn't the scoped app. Use the app's URL Path (what Explorer's
-        // GetAppByPath matches on); fall back to a name-slug only when Path is
-        // absent. Do NOT hand-roll a slug from the name when Path exists — the two
-        // can diverge and Explorer would fail to resolve the app.
-        const appSlug = result.applicationPath
-          ? result.applicationPath
-          : result.applicationName
-          ? result.applicationName.trim().toLowerCase().replace(/\s+/g, '-')
-          : '';
-        const path = appSlug ? `/app/${encodeURIComponent(appSlug)}` : '/';
+        // Deep-link into RedirectPathTemplate when resolved, else the invited app's route
+        // (/app/<slug>) rather than Explorer's root.
+        let path: string;
+        if (result.redirectPath) {
+          path = result.redirectPath;
+        } else {
+          const appSlug = result.applicationPath
+            ? result.applicationPath
+            : result.applicationName
+            ? result.applicationName.trim().toLowerCase().replace(/\s+/g, '-')
+            : '';
+          path = appSlug ? `/app/${encodeURIComponent(appSlug)}` : '/';
+        }
         res.redirect(302, `${explorerUrl}${path}#token=${encodeURIComponent(result.token)}`);
       } else {
         res.redirect(302, `${explorerUrl}/?mlError=${encodeURIComponent(result.errorCode ?? 'invalid')}`);
@@ -111,9 +113,16 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
       return;
     }
     // API/JSON flow.
+    // domain_not_allowed is 403 Forbidden;
     // not_found / expired / consumed / revoked are client-side conditions (410 Gone);
     // server_error / provisioning_failed are 500.
-    const status = result.success ? 200 : result.errorCode === 'server_error' || result.errorCode === 'provisioning_failed' ? 500 : 410;
+    const status = result.success
+      ? 200
+      : result.errorCode === 'domain_not_allowed'
+      ? 403
+      : result.errorCode === 'server_error' || result.errorCode === 'provisioning_failed'
+      ? 500
+      : 410;
     res.status(status).json(result);
   };
 
@@ -121,12 +130,43 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
   // scanners routinely fetch URLs; a side-effectful GET would let them burn the
   // single-use token before the human clicks. So GET renders an interstitial and
   // the actual redemption happens only on POST (below), gated by a user click.
-  publicRouter.get('/redeem', redeemLimiter, (req: Request, res: Response) => {
+  publicRouter.get('/redeem', redeemLimiter, async (req: Request, res: Response) => {
+    // Always fail-closed on framing until an active anonymous-embed invite proves otherwise
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     const rt = typeof req.query.rt === 'string' ? req.query.rt : undefined;
     if (!token) {
       res.status(400).json({ success: false, error: 'Missing token.' });
       return;
+    }
+    const embedPolicy = await service.GetEmbedFramePolicyForToken(token);
+    res.setHeader('Content-Security-Policy', embedPolicy.CspHeader);
+
+    let embedFrameNonce: string | undefined;
+    if (embedPolicy.IsAnonymousEmbed) {
+      // Fail closed when AllowedDomains is empty even if Origin and Referer are absent
+      if (embedPolicy.AllowedDomains.length === 0) {
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+        res.status(403).json({
+          success: false,
+          errorCode: 'domain_not_allowed',
+          error: 'No allowed framing domains configured for this anonymous-embed invite.',
+        });
+        return;
+      }
+      const originOrReferer = req.get('origin')?.trim() || req.get('referer')?.trim();
+      if (originOrReferer && !DoesEmbedOriginMatchAllowedDomains(originOrReferer, embedPolicy.AllowedDomains)) {
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+        res.status(403).json({
+          success: false,
+          errorCode: 'domain_not_allowed',
+          error: 'Framing origin is not permitted for this anonymous-embed invite.',
+        });
+        return;
+      }
+      // Embed a short-lived HMAC-signed framing nonce proving GET enforced frame-ancestors
+      embedFrameNonce = service.SignEmbedFrameNonce(token);
     }
     // API callers must POST — GET never redeems.
     if (req.query.format === 'json') {
@@ -136,19 +176,22 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
     res
       .status(200)
       .type('html')
-      .send(BuildRedeemLandingHtml(token, ApiRoute(`${MAGIC_LINK_MOUNT_PATH}/redeem`), rt));
+      .send(BuildRedeemLandingHtml(token, ApiRoute(`${MAGIC_LINK_MOUNT_PATH}/redeem`), rt, embedFrameNonce));
   });
 
   // POST /redeem performs the actual (side-effectful) redemption. Token arrives
   // from the interstitial form body, an API client's JSON body, or the query.
   publicRouter.post('/redeem', redeemLimiter, urlencoded({ extended: false }), json(), async (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as { token?: string; rt?: string };
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+
+    const body = (req.body ?? {}) as { token?: string; rt?: string; efn?: string };
     const token =
       (typeof body.token === 'string' && body.token) ||
       (typeof req.query.token === 'string' ? req.query.token : '');
     const rt =
       (typeof body.rt === 'string' && body.rt) ||
       (typeof req.query.rt === 'string' ? req.query.rt : undefined);
+    const efn = typeof body.efn === 'string' && body.efn.trim() ? body.efn.trim() : undefined;
     const wantsJson = req.query.format === 'json' || req.is('application/json') === 'application/json';
 
     if (!token) {
@@ -164,7 +207,12 @@ export function CreateMagicLinkHandler(publicUrl: string, config: MagicLinkConfi
       ipAddress: req.ip,
       userAgent: req.get('user-agent') ?? undefined,
       origin: req.get('origin') ?? undefined,
+      referer: req.get('referer') ?? undefined,
+      embedFrameNonce: efn,
     });
+    if (result.kind === 'anonymous-embed' && result.allowedFrameDomains && result.allowedFrameDomains.length > 0) {
+      res.setHeader('Content-Security-Policy', BuildEmbedFrameAncestorsCsp(result.allowedFrameDomains));
+    }
     sendRedeemResult(res, result, wantsJson, verifiedRedirectUrl);
   });
 
