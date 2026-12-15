@@ -18,6 +18,8 @@ const FILTER = 'Magic Link: Own Rows by UserID';
 const ROLE_LOOKUP = '@lookup:MJ: Roles.Name=Magic Link Baseline';
 const FILTER_LOOKUP = `@lookup:MJ: Row Level Security Filters.Name=${FILTER}`;
 const OPERATIONS = ['Read', 'Create', 'Update', 'Delete'] as const;
+/** Tests that scan every migration file get more than vitest's 5s default on loaded CI runners. */
+const MIGRATION_SCAN_TIMEOUT_MS = 30_000;
 
 /** Permission record ID → entity it grants. */
 const GRANTS: Record<string, string> = {
@@ -38,8 +40,13 @@ function loadGrant(id: string): PermissionRecord['fields'] {
     return record!.fields;
 }
 
+/** Migration reads per root; reading every version folder is slow, so each root is read once. */
+const migrationCache = new Map<string, Map<string, string>>();
+
 /** Every versioned migration under `root` (all version folders), keyed by file name. */
 function migrations(root: string): Map<string, string> {
+    const cached = migrationCache.get(root);
+    if (cached) return cached;
     const out = new Map<string, string>();
     const base = join(repoRoot, root);
     for (const folder of readdirSync(base, { withFileTypes: true }).filter((d) => d.isDirectory())) {
@@ -48,6 +55,7 @@ function migrations(root: string): Map<string, string> {
             out.set(file, readFileSync(join(dir, file), 'utf8'));
         }
     }
+    migrationCache.set(root, out);
     return out;
 }
 
@@ -73,7 +81,7 @@ describe('Magic Link Baseline grants on per-user records', () => {
             ([file, text]) => !file.includes('Line_Metadata_Sync') && text.includes(`'${FILTER}'`),
         );
         expect(seeded).toBe(true);
-    });
+    }, MIGRATION_SCAN_TIMEOUT_MS);
 
     it.each(['migrations', 'migrations-pg'])('sets the same links in the line metadata-sync migration (%s)', (root) => {
         const text = lineSync(root);
@@ -93,7 +101,7 @@ describe('Magic Link Baseline grants on per-user records', () => {
                 expect(checks, `post-check of ${id} ${op}`).toMatch(new RegExp(`'${id}'[^\\n]*'${op}RLSFilterID', ${root === 'migrations' ? 'N' : ''}'${FILTER}'`));
             }
         }
-    });
+    }, MIGRATION_SCAN_TIMEOUT_MS);
 });
 
 describe('Caching on the magic-link filtered per-user entities', () => {
@@ -118,5 +126,5 @@ describe('Caching on the magic-link filtered per-user entities', () => {
             expect(checks, `caching check of ${name}`).toContain(`'${name}'`);
         }
         expect(checks).toMatch(/AllowCaching\]?"? <> (0|FALSE)/);
-    });
+    }, MIGRATION_SCAN_TIMEOUT_MS);
 });
