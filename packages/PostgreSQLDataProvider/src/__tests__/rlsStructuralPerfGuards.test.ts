@@ -304,6 +304,21 @@ function buildProductionEntityCatalog(snapshot: readonly SnapshotEntityRecord[])
         ['MLModelID', 'uniqueidentifier'],
         ['MLModelScoringBindingID', 'uniqueidentifier'],
     ]);
+    ensureCatalogEntity(entities, 'D2A67D87-F495-43E3-A91B-5A46E5553C31', 'MJ: Meetings', 'Meeting', [
+        ['ID', 'uniqueidentifier'],
+        ['HostUserID', 'uniqueidentifier'],
+    ]);
+    ensureCatalogEntity(entities, 'DB511323-5673-45F9-A47F-5A4604FB19B0', 'MJ: Meeting Participants', 'MeetingParticipant', [
+        ['ID', 'uniqueidentifier'],
+        ['MeetingID', 'uniqueidentifier'],
+        ['UserID', 'uniqueidentifier'],
+        ['BannedAt', 'datetimeoffset'],
+    ]);
+    ensureCatalogEntity(entities, '32B37498-8C27-4240-A557-C046AF0F91C1', 'MJ: Meeting Recording Segments', 'MeetingRecordingSegment', [
+        ['ID', 'uniqueidentifier'],
+        ['MeetingID', 'uniqueidentifier'],
+        ['FileID', 'uniqueidentifier'],
+    ]);
 
     const entityById = new Map<string, EntityInfo>(entities.map(e => [e.ID, e]));
     for (const entity of entities) {
