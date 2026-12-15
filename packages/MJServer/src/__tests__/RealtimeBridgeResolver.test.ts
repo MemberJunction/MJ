@@ -26,7 +26,21 @@ const h = vi.hoisted(() => ({
   setAgentVisionResolver: vi.fn(),
   setFailedStartRecorder: vi.fn(),
   getBridgeRuntime: vi.fn(),
-  stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE' })),
+  stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE', OutputLocation: 'room-1/seg-1.mp4', OutputDurationMs: 32_000 })),
+  pauseMeetingRecording: vi.fn(async (roomName: string, egressID?: string) => ({
+    EgressID: egressID ?? 'eg-1',
+    RoomName: roomName,
+    Status: 'EGRESS_COMPLETE',
+    OutputLocation: `${roomName}/seg-1.mp4`,
+    OutputSizeBytes: 2048,
+    OutputDurationMs: 28_000,
+    SegmentID: 'seg-1',
+    SegmentIndex: 1,
+    RecordingMode: 'Composite',
+    Paused: true,
+  })),
+  setRoomE2EE: vi.fn(async () => null),
+  updateRoomE2EEState: vi.fn(async () => ({ Success: true })),
   setAgentVision: vi.fn(async (): Promise<{ Success: boolean; NotInRoom?: boolean; ErrorMessage?: string }> => ({ Success: true })),
   writeConsentAudit: vi.fn(async () => undefined),
   getRoomForEgress: vi.fn(async (_id: string): Promise<string | undefined> => 'room-1'),
@@ -40,7 +54,10 @@ const h = vi.hoisted(() => ({
 // These two are instantiated with `new` by the resolver, so they must be constructible. They were
 // `vi.fn(() => ({...}))`, which vitest 3 tolerated as a constructor but vitest 4 rejects with
 // "is not a constructor" — classes express the intent and work under both.
-vi.mock('@memberjunction/livekit-room-server', () => ({
+vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/livekit-room-server')>();
+  return {
+  ...actual,
   LiveKitTokenService: class {
     MintClientToken = h.mintClientToken;
   },
@@ -85,15 +102,18 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
     SetAgentVision = h.setAgentVision;
     RemoveParticipant = vi.fn(async () => ({ Success: true }));
     BroadcastModerationEvent = h.broadcastModerationEvent;
+    UpdateRoomE2EEState = h.updateRoomE2EEState;
     IsConfigured = true;
   },
   LiveKitRoomRegistryService: {
     Instance: {
       GetTurnState: vi.fn(async () => null),
       AdjustSessionBridgeCount: vi.fn(async () => null),
+      SetRoomE2EE: h.setRoomE2EE,
     },
   },
-}));
+  };
+});
 
 // Mock the consent audit writer so the thin resolver is tested in isolation. Its own behavior is covered by
 // agentVisionConsentAudit.test.ts.
@@ -133,13 +153,16 @@ vi.mock('../resolvers/meetingRecordingRegistration', () => ({
 // meetingRecordingStorage.test.ts.
 vi.mock('../resolvers/meetingRecordingStorage', () => ({
   StartMeetingRoomRecording: vi.fn(async (roomName: string, _user: unknown, _provider: unknown, layout?: string) => h.startRecording({ RoomName: roomName, Layout: layout })),
+  PauseMeetingRoomRecording: vi.fn(async (roomName: string, egressID?: string) => h.pauseMeetingRecording(roomName, egressID)),
+  ResumeMeetingRoomRecording: vi.fn(async (roomName: string, _user: unknown, _provider: unknown, opts?: unknown) => h.startRecording({ RoomName: roomName, Options: opts })),
 }));
 
 import { buildSchema, Query, Resolver } from 'type-graphql';
 import type { GraphQLObjectType } from 'graphql';
 import { GetRealtimeModelVoices } from '@memberjunction/ai-agents';
+import { RegisterMeetingRecordingFile } from '../resolvers/meetingRecordingRegistration';
 import { StartMeetingRoomRecording } from '../resolvers/meetingRecordingStorage';
-import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
+import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, PauseLiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
 import { RoomAuthorizationService } from '@memberjunction/livekit-room-server';
 import type { AppContext } from '../types.js';
 import type { SessionManager } from '../agentSessions/SessionManager.js';
@@ -287,7 +310,11 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(true);
       expect(result.EgressID).toBe('eg-1');
       expect(result.Status).toBe('EGRESS_ACTIVE');
-      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, 'grid'); // this suite's context has no provider
+      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, {
+        Layout: 'grid',
+        RecordingMode: 'Composite',
+        E2EEEnabled: undefined,
+      }); // this suite's context has no provider
     });
 
     it('stops a recording, registers the MP4, and returns the RecordingFileID', async () => {
@@ -321,6 +348,81 @@ describe('RealtimeBridgeResolver', () => {
       const result = await resolver.StartLiveKitRecording(input, ctx);
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toMatch(/current user/i);
+    });
+
+    it('P0-1: refuses cross-room PauseLiveKitRoomRecording with FORBIDDEN and never registers victim file', async () => {
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      h.pauseMeetingRecording.mockRejectedValueOnce(new Error("FORBIDDEN: Recording egress 'eg-victim' does not belong to room 'room-attacker'."));
+
+      const input = Object.assign(new PauseLiveKitRecordingInput(), { RoomName: 'room-attacker', EgressID: 'eg-victim' });
+      const result = await resolver.PauseLiveKitRoomRecording(input, ctx);
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toMatch(/FORBIDDEN/);
+      expect(RegisterMeetingRecordingFile).not.toHaveBeenCalled();
+    });
+
+    it('P0-1: refuses StopLiveKitRecording with FORBIDDEN when LiveKit egress room disagrees with MeetingRecordingSegment room', async () => {
+      h.getRoomForEgress.mockResolvedValueOnce('room-livekit-a');
+      h.stopRecording.mockClear();
+      const mismatchProvider = {
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Meeting Recording Segments') {
+            return { Success: true, Results: [{ MeetingID: 'mtg-b' }] };
+          }
+          if (params.EntityName === 'MJ: Meetings') {
+            return { Success: true, Results: [{ RoomName: 'room-segment-b' }] };
+          }
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+      const providerCtx = { providers: [{ type: 'Read-Write', provider: mismatchProvider }] } as unknown as AppContext;
+
+      const res = await resolver.StopLiveKitRecording('eg-mismatch', providerCtx);
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/FORBIDDEN/);
+      expect(h.stopRecording).not.toHaveBeenCalled();
+    });
+
+    it('P2: authorizeHostRecordingMutation fails closed when meeting lookup fails or meeting load returns null', async () => {
+      const failingProvider = {
+        RunView: vi.fn(async () => ({ Success: false, Results: [], ErrorMessage: 'DB timeout' })),
+      } as unknown as IMetadataProvider;
+      const failCtx = { providers: [{ type: 'Read-Write', provider: failingProvider }] } as unknown as AppContext;
+
+      const input = Object.assign(new LiveKitRecordingInput(), { RoomName: 'mj-mtg-fail-closed' });
+      const res = await resolver.StartLiveKitRecording(input, failCtx);
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/FORBIDDEN|Unable to verify/i);
+    });
+
+    it('P1-3: forwards OutputDurationMs from PauseLiveKitRoomRecording and StopLiveKitRecording into RegisterMeetingRecordingFile', async () => {
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      const pauseInput = Object.assign(new PauseLiveKitRecordingInput(), { RoomName: 'room-1', EgressID: 'eg-1' });
+      const pauseRes = await resolver.PauseLiveKitRoomRecording(pauseInput, ctx);
+      expect(pauseRes.Success).toBe(true);
+      expect(RegisterMeetingRecordingFile).toHaveBeenCalledWith(
+        expect.objectContaining({ EgressID: 'eg-1', OutputDurationMs: 28_000, OutputSizeBytes: 2048 }),
+        resolver.user,
+        null,
+      );
+
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      const stopRes = await resolver.StopLiveKitRecording('eg-1', ctx);
+      expect(stopRes.Success).toBe(true);
+      expect(RegisterMeetingRecordingFile).toHaveBeenCalledWith(
+        expect.objectContaining({ EgressID: 'eg-1', OutputDurationMs: 32_000 }),
+        resolver.user,
+        null,
+      );
+    });
+
+    it('P1-4: persists server-authoritative E2EE state when MintLiveKitClientToken receives E2EEEnabled: true', async () => {
+      h.setRoomE2EE.mockClear();
+      const mintInput = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'room-e2ee-mint', E2EEEnabled: true });
+      const mintRes = await resolver.MintLiveKitClientToken(mintInput, ctx);
+      expect(mintRes.Success).toBe(true);
+      expect(h.setRoomE2EE).toHaveBeenCalledWith('room-e2ee-mint', true, expect.anything(), null);
+      expect(h.updateRoomE2EEState).toHaveBeenCalledWith('room-e2ee-mint', true);
     });
   });
 

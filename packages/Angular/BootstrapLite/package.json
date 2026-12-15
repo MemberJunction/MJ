@@ -54,6 +54,7 @@
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.4",
     "@memberjunction/ng-explorer-core": "6.3.0-edge.4",
     "@memberjunction/ng-file-storage": "6.3.0-edge.4",
+    "@memberjunction/ng-mj-livekit-room": "6.3.0-edge.4",
     "@memberjunction/ng-shared": "6.3.0-edge.4",
     "@memberjunction/ng-shared-generic": "6.3.0-edge.4",
     "@memberjunction/rubrics-base": "6.3.0-edge.4",

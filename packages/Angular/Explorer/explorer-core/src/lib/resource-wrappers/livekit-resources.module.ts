@@ -8,16 +8,21 @@ import {
   MJMeetingListComponent,
   MJMeetingScheduleFormComponent,
   MJMeetingLobbyComponent,
+  MJMeetSchedulePanelComponent,
+  MJMeetEmbedCardComponent,
+  MeetQuickLaunchWidgetComponent,
+  MJMeetingReplayComponent,
 } from '@memberjunction/ng-mj-livekit-room';
 
 import { LiveKitRoomResource } from './livekit-room-resource.component';
 import { HumanHandoffConsoleResource } from './human-handoff-console-resource.component';
-import { MeetingsResource } from './meetings-resource.component';
+import { MeetingsResource, LoadMeetingsResource } from './meetings-resource.component';
 
 /**
- * Lazy-loaded module containing the LiveKit room, human-handoff console, and
- * meetings resource wrappers so `livekit-client` (~6 MB) stays out of the
- * initial Explorer shell bundle until a realtime/meetings tab is opened.
+ * Lazy-loaded module containing the unified Meet Home hub (`MeetingsResource`),
+ * LiveKit room wrapper (`LiveKitRoomResource`), and human-handoff console so
+ * `livekit-client` (~6 MB) stays out of the initial Explorer shell bundle until
+ * a realtime/meetings tab is opened.
  */
 @NgModule({
   declarations: [
@@ -36,6 +41,10 @@ import { MeetingsResource } from './meetings-resource.component';
     MJMeetingListComponent,
     MJMeetingScheduleFormComponent,
     MJMeetingLobbyComponent,
+    MJMeetSchedulePanelComponent,
+    MJMeetEmbedCardComponent,
+    MeetQuickLaunchWidgetComponent,
+    MJMeetingReplayComponent,
   ],
   exports: [
     LiveKitRoomResource,
@@ -47,4 +56,5 @@ export class LiveKitResourcesModule {}
 
 export { LiveKitRoomResource } from './livekit-room-resource.component';
 export { HumanHandoffConsoleResource } from './human-handoff-console-resource.component';
-export { MeetingsResource } from './meetings-resource.component';
+export { MeetingsResource, LoadMeetingsResource } from './meetings-resource.component';
+export * from './meet-home-bizapps-merge';

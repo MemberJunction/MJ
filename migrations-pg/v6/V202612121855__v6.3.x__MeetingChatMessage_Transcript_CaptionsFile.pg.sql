@@ -1,4 +1,4 @@
--- @mj-pg-provenance: split-bake v1 source=V202612121855__v6.3.x__MeetingChatMessage_Transcript_CaptionsFile.sql source-sha256=e9ecfb0679724d46991f73691da54e2be405cadab832dbb8a3f489dbba482fb2 mode=needs-hand-rebaked
+-- @mj-pg-provenance: split-bake v1 source=V202612121855__v6.3.x__MeetingChatMessage_Transcript_CaptionsFile.sql source-sha256=940a5b90e291976864955ffede6d14703a1a0b87fbc2cfafe822b94a426d2157 mode=needs-hand-rebaked
 -- ============================================================================
 -- MemberJunction PostgreSQL Migration — V202612121855__v6.3.x__MeetingChatMessage_Transcript_CaptionsFile.sql
 -- Split-and-regenerate with INLINE NATIVE CodeGen baking: hand-written DDL transpiled

@@ -133,5 +133,16 @@
       "lastModified": "2026-12-13T10:14:57.148Z",
       "checksum": "96ec82c24500eb0779d22b428fa28f06ea519ac62efa0aa27946107be7645f98"
     }
+  },
+  {
+    "fields": {
+      "Name": "UI: Meeting Recording Segments - Readable Rows",
+      "Description": "Allows reading MJ: Meeting Recording Segments only when the caller is HostUserID of the parent Meeting or an unbanned MeetingParticipant of that Meeting.",
+      "FilterText": "([MeetingID] IN (SELECT [m].[ID] FROM [__mj].[Meeting] [m] WHERE [m].[HostUserID] = '{{UserID}}') OR [MeetingID] IN (SELECT [mp].[MeetingID] FROM [__mj].[MeetingParticipant] [mp] WHERE [mp].[UserID] = '{{UserID}}' AND [mp].[BannedAt] IS NULL))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"MeetingID\\\" IN (SELECT m.\\\"ID\\\" FROM \\\"__mj\\\".\\\"Meeting\\\" m WHERE m.\\\"HostUserID\\\" = '{{UserID}}') OR \\\"MeetingID\\\" IN (SELECT mp.\\\"MeetingID\\\" FROM \\\"__mj\\\".\\\"MeetingParticipant\\\" mp WHERE mp.\\\"UserID\\\" = '{{UserID}}' AND mp.\\\"BannedAt\\\" IS NULL))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "A6311887-5E0A-4B84-878B-7BCB40F6D2CC"
+    }
   }
 ]

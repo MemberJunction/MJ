@@ -396,6 +396,23 @@ export interface RSVPMeetingInput {
   InviteStatus: 'Accepted' | 'Declined' | 'Tentative';
 }
 
+/** Ordered recording segment persisted in `MJ: Meeting Recording Segments` for multi-segment replay. */
+export interface MeetingRecordingSegmentInfo {
+  ID: string;
+  MeetingID: string;
+  FileID?: string;
+  EgressID: string;
+  SegmentIndex: number;
+  RecordingMode: 'Composite' | 'AudioOnly' | 'PerTrack';
+  Status: 'Recording' | 'Processing' | 'Ready' | 'Failed';
+  StartedAt: string;
+  EndedAt?: string;
+  DurationSeconds?: number;
+  FileSizeBytes?: number;
+  MimeType?: string;
+  ErrorMessage?: string;
+}
+
 /** Standard mutation response carrying a single {@link MeetingInfo} record on success. */
 export interface MeetingResult {
   Success: boolean;
@@ -1353,6 +1370,36 @@ export class GraphQLMeetingClient {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`GraphQLMeetingClient.UpdateMeetingScreenSharePolicy error: ${msg}`);
       return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Lists ordered `MJ: Meeting Recording Segments` for a meeting (strictly host/participant-authorized server-side). */
+  public async MeetingRecordingSegments(meetingID: string): Promise<MeetingRecordingSegmentInfo[]> {
+    try {
+      const query = gql`
+        query MeetingRecordingSegments($meetingID: String!) {
+          MeetingRecordingSegments(meetingID: $meetingID) {
+            ID
+            MeetingID
+            FileID
+            EgressID
+            SegmentIndex
+            RecordingMode
+            Status
+            StartedAt
+            EndedAt
+            DurationSeconds
+            FileSizeBytes
+            MimeType
+            ErrorMessage
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { meetingID });
+      return (result?.MeetingRecordingSegments ?? []) as MeetingRecordingSegmentInfo[];
+    } catch (error) {
+      LogError(`GraphQLMeetingClient.MeetingRecordingSegments error: ${error instanceof Error ? error.message : String(error)}`);
+      return [];
     }
   }
 }

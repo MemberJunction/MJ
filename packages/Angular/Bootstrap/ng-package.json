@@ -29,6 +29,7 @@
     "@memberjunction/ng-explorer-core",
     "@memberjunction/ng-explorer-settings",
     "@memberjunction/ng-file-storage",
+    "@memberjunction/ng-mj-livekit-room",
     "@memberjunction/ng-shared",
     "@memberjunction/rubrics-base",
     "@memberjunction/tag-engine-base",

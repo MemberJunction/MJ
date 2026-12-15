@@ -543,6 +543,45 @@ export class LiveKitParticipantService {
     }
   }
 
+  /**
+   * Stamps `e2eeEnabled` into LiveKit room metadata so server-side services (cloud egress, agent join)
+   * can independently verify E2EE status without trusting client mutation arguments.
+   */
+  public async UpdateRoomE2EEState(roomName: string, enabled: boolean): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.updateRoomMetadata) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.updateRoomMetadata is unavailable.' };
+    }
+    try {
+      let existingMeta: Record<string, string | number | boolean | null> = {};
+      if (this.client.listRooms) {
+        const rooms = await this.client.listRooms([roomName]);
+        const room = rooms.find((r) => r.name === roomName) ?? rooms[0];
+        if (room?.metadata) {
+          try {
+            existingMeta = JSON.parse(room.metadata) as Record<string, string | number | boolean | null>;
+          } catch {
+            existingMeta = {};
+          }
+        }
+      }
+      const nextMeta = {
+        ...existingMeta,
+        e2eeEnabled: enabled,
+        e2eeUpdatedAt: new Date().toISOString(),
+      };
+      await this.client.updateRoomMetadata(roomName, JSON.stringify(nextMeta));
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   /** Sets (or, with `''`, removes) a participant's attributes; reports LiveKit's refusal instead of throwing. */
   private async updateAttributes(roomName: string, identity: string, attributes: Record<string, string>): Promise<ParticipantUpdateResult> {
     if (!this.configured) {

@@ -902,3 +902,45 @@ export class CreateMeetingGuestInviteInput {
   @Field(() => Number, { nullable: true })
   MaxUses?: number;
 }
+
+@ObjectType()
+export class MeetingRecordingSegmentType {
+  @Field(() => String)
+  ID: string;
+
+  @Field(() => String)
+  MeetingID: string;
+
+  @Field(() => String, { nullable: true })
+  FileID?: string;
+
+  @Field(() => String)
+  EgressID: string;
+
+  @Field(() => Number)
+  SegmentIndex: number;
+
+  @Field(() => String)
+  RecordingMode: string;
+
+  @Field(() => String)
+  Status: string;
+
+  @Field(() => Date)
+  StartedAt: Date;
+
+  @Field(() => Date, { nullable: true })
+  EndedAt?: Date;
+
+  @Field(() => Number, { nullable: true })
+  DurationSeconds?: number;
+
+  @Field(() => Number, { nullable: true })
+  FileSizeBytes?: number;
+
+  @Field(() => String, { nullable: true })
+  MimeType?: string;
+
+  @Field(() => String, { nullable: true })
+  ErrorMessage?: string;
+}

@@ -227,7 +227,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (614 classes)
+// @memberjunction/core-entities (615 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -654,6 +654,7 @@ import {
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -2388,6 +2389,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
@@ -2494,11 +2496,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTagEntity,
     MJTagScopeEntity,
     MJTagSuggestionEntity,
-    MJTagSynonymEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJTagSynonymEntity,
     MJTaggedItemEntity,
     MJTaskDependencyEntity,
     MJTaskEntity,
@@ -2698,11 +2700,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     HootSuiteDeleteScheduledPostAction,
     HootSuiteGetAnalyticsAction,
     HootSuiteGetScheduledPostsAction,
-    HootSuiteGetSocialProfilesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    HootSuiteGetSocialProfilesAction,
     HootSuiteSearchPostsAction,
     HootSuiteUpdateScheduledPostAction,
     InstagramCreatePostAction,
@@ -2902,11 +2904,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     StandardNotetaker,
     SubAgentStepHandler,
     SuccessStepHandler,
-    TasksStepHandler,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    TasksStepHandler,
     TeamsChatSurface,
     TextToolLibrary,
     WhileStepHandler,
@@ -3106,11 +3108,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJUserConnectedAccountBindingEntityServer,
     MJUserConnectedAccountEntityServer,
     MJUserConnectedAccountTokenEntityServer,
-    MJUserConnectedAccountTypeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJUserConnectedAccountTypeEntityServer,
     MJUserEntityServer,
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
@@ -3310,11 +3312,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
     RevokeListInvitationAction,
-    RunAdhocQueryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    RunAdhocQueryAction,
     RunCanonDreamingCycleAction,
     RunCanonHarnessRefinerAction,
     RunCanonScorecardAction,
@@ -3452,7 +3454,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1519;
+export const CLASS_REGISTRATIONS_COUNT = 1520;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

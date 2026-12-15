@@ -23,7 +23,8 @@ export class MJMeetingFormComponent extends BaseFormComponent {
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJMeetingParticipants', sectionName: 'Meeting Participants', isExpanded: false },
             { sectionKey: 'mJMeetingChatMessages', sectionName: 'Meeting Chat Messages', isExpanded: false },
-            { sectionKey: 'mJMeetingWaitingRoomEntries', sectionName: 'Meeting Waiting Room Entries', isExpanded: false }
+            { sectionKey: 'mJMeetingWaitingRoomEntries', sectionName: 'Meeting Waiting Room Entries', isExpanded: false },
+            { sectionKey: 'mJMeetingRecordingSegments', sectionName: 'Meeting Recording Segments', isExpanded: false }
         ]);
     }
 }

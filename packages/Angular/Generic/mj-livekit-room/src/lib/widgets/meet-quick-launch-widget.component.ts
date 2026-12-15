@@ -145,7 +145,7 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
         meetingId: meeting.ID,
         joinCode: joinCode ?? '',
       });
-      this.RequestOpenNavItem('Meetings', 'Meet', {
+      this.RequestOpenNavItem('Meet Home', 'Meet', {
         meetingId: meeting.ID,
         ...(joinCode ? { joinCode } : {}),
       });
@@ -161,13 +161,13 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
     const joinUrl = FormatMeetingJoinUrl(event.JoinCode, this.PublicBaseUrl);
     this.JoinRequested.emit(new MeetJoinRequestedEventArgs(null, event.JoinCode, joinUrl));
     this.EmitPartEvent('JoinByCodeRequested', { joinCode: event.JoinCode });
-    this.RequestOpenNavItem('Meetings', 'Meet', { joinCode: event.JoinCode });
+    this.RequestOpenNavItem('Meet Home', 'Meet', { joinCode: event.JoinCode });
   }
 
   public OnSchedule(_event: AfterQuickScheduleEventArgs): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('quick-launch'));
     this.EmitPartEvent('ScheduleRequested', { phase: 'schedule' });
-    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
+    this.RequestOpenNavItem('Meet Home', 'Meet', { phase: 'schedule' });
   }
 
   private resolveMeetingClient(): GraphQLMeetingClient {

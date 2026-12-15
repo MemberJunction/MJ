@@ -5298,7 +5298,7 @@ SET
 SET
   @EnforcementLayer_5e38eeb7bc91 = N'Application'
 SET
-  @EnforcementAnalyzedAt_5e38eeb7bc91 = '2026-12-13T00:54:58.821Z' SET @ID_9041678e6bb1 = COALESCE(@ID_9041678e6bb1, 'B7F9E1C2-3A4D-4E5F-8B6C-1D2E3F4A5B6C');
+  @EnforcementAnalyzedAt_5e38eeb7bc91 = '2026-12-13T00:54:58.821Z'
 IF NOT EXISTS (
     SELECT
       1
@@ -5695,7 +5695,10 @@ SET
 SET
   @CanDelete_9041678e6bb1 = 0
 SET
-  @Type_9041678e6bb1 = N'Allow' IF NOT EXISTS (
+  @Type_9041678e6bb1 = N'Allow'
+SET
+  @ID_9041678e6bb1 = COALESCE(@ID_9041678e6bb1, 'B7F9E1C2-3A4D-4E5F-8B6C-1D2E3F4A5B6C');
+IF NOT EXISTS (
     SELECT
       1
     FROM

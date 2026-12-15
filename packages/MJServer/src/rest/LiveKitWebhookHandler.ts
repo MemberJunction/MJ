@@ -64,12 +64,33 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
 
   LiveKitWebhookDispatcher.Instance.SetEgressEndedHandler(
     async (event: LiveKitRoomWebhookEvent, egress: WebhookEgressInfo): Promise<LiveKitEgressDispatchOutcome> => {
+      const contextUser = resolveSystemUser();
+      const roomName = egress.RoomName || event.RoomName;
+
       if (egress.IsFailed && !egress.IsCompleted) {
         const failureReason = egress.Error ?? `LiveKit egress ${egress.EgressID} ended with failure status ${egress.Status}.`;
-        LogError(`[LiveKitWebhook] egress_ended failed for room "${egress.RoomName}" (egress ${egress.EgressID}): ${failureReason}`);
+        LogError(`[LiveKitWebhook] egress_ended failed for room "${roomName}" (egress ${egress.EgressID}): ${failureReason}`);
+        let segmentID: string | undefined;
+        let segmentIndex: number | undefined;
+        if (contextUser) {
+          const failOutcome = await registerFn(
+            {
+              EgressID: egress.EgressID,
+              RoomName: roomName,
+              IsFailed: true,
+              ErrorMessage: failureReason,
+            },
+            contextUser,
+            resolveProvider(),
+          );
+          segmentID = failOutcome.SegmentID;
+          segmentIndex = failOutcome.SegmentIndex;
+        }
         return {
           Success: false,
           ErrorMessage: failureReason,
+          SegmentID: segmentID,
+          SegmentIndex: segmentIndex,
         };
       }
 
@@ -79,20 +100,19 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
         return { Success: false, ErrorMessage: msg };
       }
 
-      const contextUser = resolveSystemUser();
       if (!contextUser) {
         const msg = 'Unable to resolve system user while registering egress_ended meeting recording.';
         LogError(`[LiveKitWebhook] ${msg}`);
         return { Success: false, ErrorMessage: msg };
       }
 
-      const roomName = egress.RoomName || event.RoomName;
       const result = await registerFn(
         {
           EgressID: egress.EgressID,
           RoomName: roomName,
           OutputLocation: egress.OutputLocation,
           OutputSizeBytes: egress.OutputSizeBytes,
+          OutputDurationMs: egress.OutputDurationMs,
         },
         contextUser,
         resolveProvider(),
@@ -108,6 +128,8 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
         Success: result.Success,
         RecordingFileID: result.RecordingFileID,
         ConversationID: result.ConversationID,
+        SegmentID: result.SegmentID,
+        SegmentIndex: result.SegmentIndex,
         ErrorMessage: result.ErrorMessage,
       };
     },

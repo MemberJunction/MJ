@@ -10,6 +10,8 @@ import {
   LiveKitRoomTurnState,
   RealtimeModelVoices,
   RealtimeVoiceOption,
+  type LiveKitRecordingMode,
+  type LiveKitRecordingStorageStatus,
   type MeetingParticipantInfo,
   type WaitingRoomEntryInfo,
 } from '@memberjunction/graphql-dataprovider';
@@ -382,6 +384,59 @@ export interface AgentInRoom {
             <span>Show shared screen ({{ sharer.DisplayName }})</span>
           </button>
         }
+      }
+
+      @if (EnableRecording && Mode !== 'preview' && EffectiveIsHost) {
+        <div class="mj-lk-rec-toolbar" data-testid="mj-recording-controls-bar">
+          @if (RecordingStorageStatus && !RecordingStorageStatus.Configured) {
+            <mj-alert
+              class="mj-lk-rec-toolbar__warning"
+              Variant="warning"
+              Size="sm"
+              Title="Cloud recording storage not configured"
+              [Message]="RecordingStorageStatus.WarningMessage || 'Configure MJ_MEETING_RECORDING_STORAGE_PROVIDER to enable cloud recordings.'"
+              [Dismissible]="true"
+              data-testid="mj-recording-storage-warning"
+            ></mj-alert>
+          }
+          <div class="mj-lk-rec-toolbar__controls">
+            <label class="mj-lk-share-policy__check" data-testid="mj-recording-audio-only-wrap">
+              <input
+                type="checkbox"
+                data-testid="mj-recording-audio-only-toggle"
+                [checked]="RecordingMode === 'AudioOnly'"
+                [disabled]="IsRecording"
+                (change)="OnRecordingAudioOnlyChange($event)"
+              />
+              <span>Audio-only recording</span>
+            </label>
+            @if (IsRecording && !IsRecordingPaused) {
+              <button
+                mjButton
+                type="button"
+                Variant="warning"
+                Size="sm"
+                data-testid="mj-recording-pause-btn"
+                (click)="OnPauseRecording()"
+              >
+                <i class="fa-solid fa-pause" aria-hidden="true"></i>
+                <span>Pause Recording</span>
+              </button>
+            } @else if (IsRecordingPaused) {
+              <button
+                mjButton
+                type="button"
+                Variant="primary"
+                Size="sm"
+                data-testid="mj-recording-resume-btn"
+                (click)="OnResumeRecording()"
+              >
+                <i class="fa-solid fa-play" aria-hidden="true"></i>
+                <span>Resume Recording (Seg {{ RecordingSegmentIndex + 1 }})</span>
+              </button>
+            }
+          </div>
+        </div>
       }
 
       @if (EnableScreenShareControl || EffectiveIsHost) {
@@ -1050,6 +1105,22 @@ export interface AgentInRoom {
         top: 60px;
         right: 16px;
         z-index: 26;
+      }
+      .mj-lk-rec-toolbar {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-elevated);
+        color: var(--mj-text-primary);
+      }
+      .mj-lk-rec-toolbar__controls {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
       }
       .mj-lk-share-policy {
         position: absolute;
@@ -1896,6 +1967,14 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
   public set isRecording(value) {
     this.IsRecording = value;
   }
+  /** Whether recording is currently paused between ordered segments while the room stays alive. */
+  public IsRecordingPaused = false;
+  /** Capture mode selected by the host for cloud recording (`Composite` or `AudioOnly`). */
+  public RecordingMode: LiveKitRecordingMode = 'Composite';
+  /** Current 1-based recording segment ordinal active or last paused. */
+  public RecordingSegmentIndex = 0;
+  /** Diagnostic storage account readiness check fetched for host recording controls. */
+  public RecordingStorageStatus: LiveKitRecordingStorageStatus | null = null;
   /** The active egress id, when recording. */
   private currentEgressId: string | null = null;
 
@@ -2069,10 +2148,20 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
           this.cdr.markForCheck();
         } else if (mod.Action === 'RecordingStarted') {
           this.IsRecording = true;
+          this.IsRecordingPaused = false;
           this.RecordingConsentAcceptedForRoom = false;
           void this.evaluateRecordingConsent(true);
+        } else if (mod.Action === 'RecordingPaused') {
+          this.IsRecording = false;
+          this.IsRecordingPaused = true;
+          this.cdr.markForCheck();
+        } else if (mod.Action === 'RecordingResumed') {
+          this.IsRecording = true;
+          this.IsRecordingPaused = false;
+          this.cdr.markForCheck();
         } else if (mod.Action === 'RecordingStopped') {
           this.IsRecording = false;
+          this.IsRecordingPaused = false;
           this.RecordingConsentVisible = false;
           this.pausedMediaForConsent = null;
           this.cdr.markForCheck();
@@ -2467,6 +2556,9 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       await this.withTimeout(connect, this.ConnectTimeoutMs);
       if (this.ServerUrl && this.Token) {
         await this.evaluateRecordingConsent(this.IsRecording);
+        if (this.EnableRecording && this.EffectiveIsHost) {
+          void this.CheckRecordingStorageStatus();
+        }
       }
     } catch (err) {
       this.fail(err instanceof Error ? err.message : String(err));
@@ -3134,7 +3226,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.fail('RoomName is required when Mode is "join".');
       return;
     }
-    const result = await client.MintClientToken({ RoomName: this.RoomName, DisplayName: this.DisplayName ?? undefined });
+    const hasE2EE = Boolean(this.E2EEPassphrase?.trim());
+    const result = await client.MintClientToken({
+      RoomName: this.RoomName,
+      DisplayName: this.DisplayName ?? undefined,
+      ...(hasE2EE ? { E2EEEnabled: true } : {}),
+    });
     if (!result.Success) {
       this.fail(result.ErrorMessage ?? 'Failed to obtain a room token.');
       return;
@@ -3203,6 +3300,70 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
     return badges;
   }
 
+  /** Queries the server to verify whether cloud recording storage is configured before recording starts. */
+  public async CheckRecordingStorageStatus(): Promise<LiveKitRecordingStorageStatus | null> {
+    try {
+      const client = new GraphQLLiveKitClient(this.graphQLProvider);
+      const status = await client.GetRecordingStorageStatus();
+      this.RecordingStorageStatus = status;
+      this.cdr.markForCheck();
+      return status;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Toggles between `Composite` (video + audio) and `AudioOnly` recording mode prior to starting/resuming. */
+  public OnRecordingAudioOnlyChange(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.RecordingMode = checked ? 'AudioOnly' : 'Composite';
+    this.cdr.markForCheck();
+  }
+
+  /** Pauses active recording cleanly (closing current segment while keeping the meeting alive). */
+  public async OnPauseRecording(): Promise<void> {
+    if (!this.ResolvedRoomName || !this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const paused = await client.PauseRecording(this.ResolvedRoomName, this.currentEgressId ?? undefined);
+    if (paused.Success) {
+      this.IsRecording = false;
+      this.IsRecordingPaused = true;
+      this.currentEgressId = null;
+      if (paused.SegmentIndex) {
+        this.RecordingSegmentIndex = paused.SegmentIndex;
+      }
+      if (paused.RecordingFileID) {
+        this.RecordingFileId = paused.RecordingFileID;
+      }
+    } else {
+      this.DeviceNotice = paused.ErrorMessage ?? 'Failed to pause recording.';
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Resumes a paused recording by launching the next ordered recording segment. */
+  public async OnResumeRecording(): Promise<void> {
+    if (!this.ResolvedRoomName || this.IsRecording) {
+      return;
+    }
+    const client = new GraphQLLiveKitClient(this.graphQLProvider);
+    const resumed = await client.ResumeRecording(this.ResolvedRoomName, undefined, {
+      RecordingMode: this.RecordingMode,
+      E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
+    });
+    if (resumed.Success) {
+      this.IsRecording = true;
+      this.IsRecordingPaused = false;
+      this.currentEgressId = resumed.EgressID;
+      this.RecordingSegmentIndex = resumed.SegmentIndex ?? this.RecordingSegmentIndex + 1;
+    } else {
+      this.DeviceNotice = resumed.ErrorMessage ?? 'Failed to resume recording.';
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Toggles room recording via the RealtimeBridge GraphQL surface (server-authorized egress). */
   public async OnToggleRecording(): Promise<void> {
     if (!this.ResolvedRoomName) {
@@ -3214,12 +3375,17 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
         this.pendingRecordingStartAfterConsent = true;
         return;
       }
+      if (this.IsRecordingPaused) {
+        await this.OnResumeRecording();
+        return;
+      }
       await this.startRecordingAfterConsent();
     } else if (this.currentEgressId) {
       const client = new GraphQLLiveKitClient(this.graphQLProvider);
       const stopped = await client.StopRecording(this.currentEgressId);
       if (stopped.Success) {
         this.IsRecording = false;
+        this.IsRecordingPaused = false;
         this.currentEgressId = null;
         void this.roomComponent?.Controller?.SendData?.(
           JSON.stringify({ Version: 1, Action: 'RecordingStopped', RequestedBy: this.ResolvedDisplayName || 'The host' }),
@@ -3241,15 +3407,21 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       return;
     }
     const client = new GraphQLLiveKitClient(this.graphQLProvider);
-    const result = await client.StartRecording(this.ResolvedRoomName);
+    const result = await client.StartRecording(this.ResolvedRoomName, undefined, {
+      RecordingMode: this.RecordingMode,
+      E2EEEnabled: Boolean(this.E2EEPassphrase?.trim()),
+    });
     if (result.Success) {
       this.IsRecording = true;
+      this.IsRecordingPaused = false;
       this.currentEgressId = result.EgressID;
+      this.RecordingSegmentIndex = result.SegmentIndex ?? Math.max(1, this.RecordingSegmentIndex + 1);
       void this.roomComponent?.Controller?.SendData?.(
         JSON.stringify({ Version: 1, Action: 'RecordingStarted', RequestedBy: this.ResolvedDisplayName || 'The host' }),
         LIVEKIT_MODERATION_TOPIC,
       );
     } else {
+      this.DeviceNotice = result.ErrorMessage ?? 'Failed to start recording.';
       this.fail(result.ErrorMessage ?? 'Failed to start recording.');
     }
     this.cdr.markForCheck();

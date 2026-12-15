@@ -4856,6 +4856,9 @@ importers:
       '@memberjunction/ng-file-storage':
         specifier: 6.3.0-edge.4
         version: link:../Generic/file-storage
+      '@memberjunction/ng-mj-livekit-room':
+        specifier: 6.3.0-edge.4
+        version: link:../Generic/mj-livekit-room
       '@memberjunction/ng-shared':
         specifier: 6.3.0-edge.4
         version: link:../Explorer/shared

@@ -77,6 +77,8 @@ export interface LiveKitEgressDispatchOutcome {
   Success: boolean;
   RecordingFileID?: string;
   ConversationID?: string;
+  SegmentID?: string;
+  SegmentIndex?: number;
   ErrorMessage?: string;
 }
 

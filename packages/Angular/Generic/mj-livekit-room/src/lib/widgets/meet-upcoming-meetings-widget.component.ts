@@ -366,7 +366,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
       meetingId: event.MeetingID,
       joinCode: event.JoinCode ?? '',
     });
-    this.RequestOpenNavItem('Meetings', 'Meet', {
+    this.RequestOpenNavItem('Meet Home', 'Meet', {
       meetingId: event.MeetingID,
       ...(event.JoinCode ? { joinCode: event.JoinCode } : {}),
     });
@@ -374,7 +374,7 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
 
   public OnReplayClicked(event: AfterOpenReplayEventArgs): void {
     this.ReplayRequested.emit(new MeetReplayRequestedEventArgs(event.MeetingID));
-    this.RequestOpenNavItem('Meetings', 'Meet', {
+    this.RequestOpenNavItem('Meet Home', 'Meet', {
       meetingId: event.MeetingID,
       phase: 'replay',
     });
@@ -386,6 +386,6 @@ export class MeetUpcomingMeetingsWidgetComponent extends BaseDashboardPart {
 
   public OnScheduleClicked(): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('upcoming-meetings'));
-    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
+    this.RequestOpenNavItem('Meet Home', 'Meet', { phase: 'schedule' });
   }
 }

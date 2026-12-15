@@ -355,6 +355,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Meeting Recording Segments Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingRecordingSegments"
+        SectionName="Meeting Recording Segments"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingRecordingSegments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Recording Segments','MeetingID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Recording Segments','MeetingID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingRecordingSegments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingRecordingSegments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         
