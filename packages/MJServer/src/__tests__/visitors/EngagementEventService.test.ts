@@ -9,13 +9,14 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
-import { BaseWorkHandler } from '@memberjunction/work-queue-engine';
+import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import type { WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
 import { BotEventClassifier, ClassifyEngagementEvent } from '../../visitors/BotEventClassifier.js';
 import { CoreVisitorService, HashVisitorKey } from '../../visitors/CoreVisitorService.js';
 import {
     BoundEventOccurredAt,
     BuildRetroactiveAttributionSQL,
+    ConfigureEngagementWorkQueue,
     DEFAULT_OCCURRED_AT_MAX_FUTURE_MS,
     DEFAULT_OCCURRED_AT_MAX_PAST_MS,
     ENGAGEMENT_INGEST_HANDLER_KEY,
@@ -1291,5 +1292,27 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(result.SkippedConsentOrErasedCount).toBe(2);
         expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(0);
         expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+    });
+
+    it('does not call WorkQueueEngine.Publish on Flush when ConfigureEngagementWorkQueue(false) disables the work queue', async () => {
+        const publishSpy = vi.spyOn(WorkQueueEngine.Instance, 'Publish').mockResolvedValue([]);
+        try {
+            ConfigureEngagementWorkQueue(false, { FlushIntervalMs: 60_000, MaxBatchSize: 10 });
+            const enqueued = EngagementEventService.Instance.EnqueueEvent({
+                EventType: 'Page View',
+                Channel: 'Web',
+                PageURL: 'https://example.com/no-queue',
+                BotSignals: { UserAgent: 'Mozilla/5.0 Chrome/131.0' },
+            });
+            expect(enqueued.Accepted).toBe(true);
+            expect(EngagementEventService.Instance.PendingCount).toBe(1);
+
+            await EngagementEventService.Instance.Flush();
+
+            expect(EngagementEventService.Instance.PendingCount).toBe(0);
+            expect(publishSpy).not.toHaveBeenCalled();
+        } finally {
+            publishSpy.mockRestore();
+        }
     });
 });

@@ -679,7 +679,10 @@ export function BuildRetroactiveAttributionSQL(options: RetroactiveAttributionSQ
 
 /**
  * Configures {@link EngagementEventService} to publish flushed batches onto the durable
- * `engagement.ingest` WorkQueue topic when `workQueueEnabled` is true.
+ * `engagement.ingest` WorkQueue topic when `workQueueEnabled` is `true`.
+ *
+ * When `workQueueEnabled` is `false`, installs an explicit no-op `PublishBatch` handler so
+ * buffered batches drain cleanly without invoking `WorkQueueEngine.Instance.Publish`.
  */
 export function ConfigureEngagementWorkQueue(
     workQueueEnabled: boolean = true,
@@ -704,7 +707,9 @@ export function ConfigureEngagementWorkQueue(
                 );
             }
         }
-        : undefined;
+        : async (_payload: EngagementIngestWorkPayload): Promise<void> => {
+            // WorkQueue disabled: explicit no-op publisher drains buffered batches without publishing.
+        };
 
     EngagementEventService.Instance.Configure({
         ...options,
