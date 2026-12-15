@@ -682,4 +682,150 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             );
         });
     });
+
+    describe('CommsWebhookRouter RequestUrl propagation for URL-signed dynamic providers', () => {
+        it('populates WebhookNotificationInput.RequestUrl and Method so URL-bound HMAC signatures (Twilio X-Twilio-Signature) verify cleanly', async () => {
+            const authToken = 'twilio-webhook-secret';
+            const computeTwilioSig = (url: string, params: Record<string, string>): string => {
+                const data = Object.keys(params)
+                    .sort()
+                    .reduce((acc, key) => acc + key + params[key], url);
+                return crypto.createHmac('sha1', authToken).update(data, 'utf8').digest('base64');
+            };
+
+            await withMountedApp(
+                (app) => {
+                    app.use(
+                        '/comms/webhooks',
+                        CreateCommsWebhookRouter({
+                            PublishActivity: async () => undefined,
+                            ResolveDynamicProvider: async (key) =>
+                                key === 'twilio'
+                                    ? {
+                                          CommunicationProviderID: 'prov-twilio-1',
+                                          ProviderInstance: {
+                                              ParseNotification: async (input: {
+                                                  RawBody: string;
+                                                  Headers: Record<string, string>;
+                                                  RequestUrl?: string;
+                                                  Method?: string;
+                                              }) => {
+                                                  const params = Object.fromEntries(new URLSearchParams(input.RawBody));
+                                                  const expected = computeTwilioSig(input.RequestUrl ?? '', params);
+                                                  const valid =
+                                                      Boolean(input.RequestUrl) &&
+                                                      input.Method === 'POST' &&
+                                                      input.Headers['x-twilio-signature'] === expected;
+                                                  return {
+                                                      Success: true,
+                                                      SignatureValid: valid,
+                                                      Notifications: [{ Kind: 'activity' as const, MessageIDs: [], ActivityEvents: [] }],
+                                                      SuggestedResponseStatus: 200,
+                                                  };
+                                              },
+                                          } as never,
+                                      }
+                                    : null,
+                        }),
+                    );
+                },
+                async (baseUrl) => {
+                    const url = `${baseUrl}/comms/webhooks/twilio/cred-tw-1`;
+                    const formParams = { MessageSid: 'SM12345', MessageStatus: 'delivered' };
+                    const body = new URLSearchParams(formParams).toString();
+                    const sig = computeTwilioSig(url, formParams);
+
+                    const res = await fetch(url, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            'X-Twilio-Signature': sig,
+                        },
+                        body,
+                    });
+                    expect(res.status).toBe(202);
+                },
+            );
+        });
+
+        it('reconstructs proxy-aware RequestUrl from X-Forwarded-Proto/Host and honors custom ResolveRequestUrl option', async () => {
+            const seenUrls: string[] = [];
+
+            await withMountedApp(
+                (app) => {
+                    app.use(
+                        '/comms/webhooks',
+                        CreateCommsWebhookRouter({
+                            PublishActivity: async () => undefined,
+                            ResolveDynamicProvider: async (key) =>
+                                key === 'proxy-provider'
+                                    ? {
+                                          CommunicationProviderID: 'prov-proxy-1',
+                                          ProviderInstance: {
+                                              ParseNotification: async (input: { RequestUrl?: string; Method?: string }) => {
+                                                  seenUrls.push(`${input.Method ?? ''} ${input.RequestUrl ?? ''}`);
+                                                  return {
+                                                      Success: true,
+                                                      SignatureValid: true,
+                                                      Notifications: [],
+                                                      SuggestedResponseStatus: 200,
+                                                  };
+                                              },
+                                          } as never,
+                                      }
+                                    : null,
+                        }),
+                    );
+                    app.use(
+                        '/custom/webhooks',
+                        CreateCommsWebhookRouter({
+                            PublishActivity: async () => undefined,
+                            ResolveRequestUrl: (req) => `https://override.example.test${req.originalUrl}`,
+                            ResolveDynamicProvider: async (key) =>
+                                key === 'proxy-provider'
+                                    ? {
+                                          CommunicationProviderID: 'prov-proxy-2',
+                                          ProviderInstance: {
+                                              ParseNotification: async (input: { RequestUrl?: string; Method?: string }) => {
+                                                  seenUrls.push(`${input.Method ?? ''} ${input.RequestUrl ?? ''}`);
+                                                  return {
+                                                      Success: true,
+                                                      SignatureValid: true,
+                                                      Notifications: [],
+                                                      SuggestedResponseStatus: 200,
+                                                  };
+                                              },
+                                          } as never,
+                                      }
+                                    : null,
+                        }),
+                    );
+                },
+                async (baseUrl) => {
+                    const proxyRes = await fetch(`${baseUrl}/comms/webhooks/proxy-provider?foo=bar`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'X-Forwarded-Proto': 'https, http',
+                            'X-Forwarded-Host': 'public.example.test, internal.local',
+                        },
+                        body: '{}',
+                    });
+                    expect(proxyRes.status).toBe(202);
+
+                    const customRes = await fetch(`${baseUrl}/custom/webhooks/proxy-provider/cred-9`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}',
+                    });
+                    expect(customRes.status).toBe(202);
+
+                    expect(seenUrls).toEqual([
+                        'POST https://public.example.test/comms/webhooks/proxy-provider?foo=bar',
+                        'POST https://override.example.test/custom/webhooks/proxy-provider/cred-9',
+                    ]);
+                },
+            );
+        });
+    });
 });

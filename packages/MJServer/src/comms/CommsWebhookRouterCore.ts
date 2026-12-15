@@ -58,6 +58,8 @@ export interface CommsWebhookRequestContext {
     Headers: Record<string, string>;
     /** Single-string HTTP query parameters. */
     QueryParams: Record<string, string>;
+    /** Full public request URL (reconstructed from forwarded proxy headers or custom `ResolveRequestUrl`). */
+    RequestUrl: string;
     /** Express request object for provider-specific inspection. */
     Request: express.Request;
     /** Clock accessor returning current Unix epoch seconds. */
@@ -109,6 +111,8 @@ export interface CommsWebhookRouterOptions {
         providerKey: string,
         credentialId?: string,
     ) => Promise<DynamicWebhookProviderResolution | null>;
+    /** Optional public URL resolver override (for URL-signed webhooks like Twilio behind reverse proxies). */
+    ResolveRequestUrl?: (req: express.Request) => string;
 }
 
 /**
@@ -184,12 +188,14 @@ export class CommsWebhookRouterCore {
             return;
         }
 
+        const resolveRequestUrl = this.Options.ResolveRequestUrl ?? defaultResolveRequestUrl;
         const ctx: CommsWebhookRequestContext = {
             ProviderKey: normalizedKey,
             CredentialID: credentialId || undefined,
             RawBody: rawBody,
             Headers: normalizeHeaders(req.headers),
             QueryParams: normalizeQueryParams(req.query),
+            RequestUrl: resolveRequestUrl(req),
             Request: req,
             NowSeconds: this.Options.NowSeconds ?? (() => Math.floor(Date.now() / 1000)),
             PublishActivity: this.Options.PublishActivity ?? defaultNoopPublishError,
@@ -239,6 +245,8 @@ export class CommsWebhookRouterCore {
                     RawBody: ctx.RawBody.toString('utf8'),
                     Headers: ctx.Headers,
                     QueryParams: ctx.QueryParams,
+                    RequestUrl: ctx.RequestUrl,
+                    Method: ctx.Request.method,
                 },
                 resolved.Credentials,
             );
@@ -479,6 +487,14 @@ function getSystemUser() {
 
 async function defaultNoopPublishError(): Promise<void> {
     throw new Error('CommsWebhookRouter: PublishActivity callback is not configured');
+}
+
+function defaultResolveRequestUrl(req: express.Request): string {
+    const protoHeader = req.headers['x-forwarded-proto'];
+    const proto = typeof protoHeader === 'string' && protoHeader.trim() ? protoHeader.split(',')[0].trim() : req.protocol;
+    const hostHeader = req.headers['x-forwarded-host'] ?? req.headers['host'] ?? '';
+    const host = typeof hostHeader === 'string' ? hostHeader.split(',')[0].trim() : '';
+    return host ? `${proto}://${host}${req.originalUrl}` : req.originalUrl;
 }
 
 function normalizeProviderSlug(raw: string): string | null {

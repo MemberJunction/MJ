@@ -275,6 +275,8 @@ export interface CommsWebhookHandlerOptions {
         providerKey: string,
         credentialId?: string,
     ) => Promise<DynamicWebhookProviderResolution | null>;
+    /** Optional public URL resolver override for URL-signed webhook providers behind reverse proxies. */
+    ResolveRequestUrl?: (req: express.Request) => string;
 }
 
 /**
@@ -318,6 +320,7 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
         '/inbound',
         CreateCommsInboundHandler({
             RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
+            ResolveRequestUrl: options.ResolveRequestUrl,
         }),
     );
 
@@ -331,6 +334,7 @@ export function CreateCommsWebhookHandler(options: CommsWebhookHandlerOptions = 
             RateLimit: MergeRouteRateLimit(options.RateLimit, options.WebhookRateLimit),
             Providers: options.WebhookProviders,
             ResolveDynamicProvider: options.ResolveDynamicWebhookProvider,
+            ResolveRequestUrl: options.ResolveRequestUrl,
         }),
     );
 
