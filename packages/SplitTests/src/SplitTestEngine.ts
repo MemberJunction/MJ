@@ -402,6 +402,13 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
    * Assigns a subject to a split test variant with sticky `(SplitTestID, SubjectKey)` persistence,
    * anonymous-to-principal promotion (`PromotedFromVisitorID`), and HMAC-verified cross-channel
    * carryover (`?mj_stg=<groupId>:<variantKey>:<sig>`).
+   *
+   * When an existing principal supplies an orphaned `AnonymousVisitorID` (or `Subject.VisitorID`)
+   * on a `Running` test, the visitor row is merged atomically inside `RunInEntityTransaction`
+   * (failing open on the serving path if the merge cannot complete so sticky serving never throws
+   * or inflates `ExposureCount`). Secondary visitors merged into a principal that already carries a
+   * different `PromotedFromVisitorID` are retained as variant-aligned visitor rows so anonymous
+   * lookups stay sticky.
    */
   public async Assign(
     input: AssignSubjectInput,
@@ -527,6 +534,14 @@ export class SplitTestEngine extends BaseSingleton<SplitTestEngine> {
    * Bulk-promotes all anonymous visitor assignments to a resolved principal while
    * preserving `PromotedFromVisitorID` and deduplicating against any pre-existing
    * principal assignment on the same split test.
+   *
+   * Merges execute atomically inside `RunInEntityTransaction` with concurrent-delete
+   * recovery. When merging across different variants, the principal's pre-existing
+   * variant wins and exposures from the visitor's prior variant are intentionally not
+   * transferred (historical `'Split Test Expose'` rows in `MJ: Engagement Events`
+   * remain intact for contamination auditing). When the principal already records a
+   * different `PromotedFromVisitorID`, the secondary visitor row is retained and
+   * aligned to the principal's variant so future anonymous lookups stay sticky.
    */
   public async PromoteVisitorAssignments(
     input: PromoteVisitorInput,
