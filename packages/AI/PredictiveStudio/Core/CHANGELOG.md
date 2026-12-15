@@ -1,5 +1,15 @@
 # @memberjunction/predictive-studio-core
 
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

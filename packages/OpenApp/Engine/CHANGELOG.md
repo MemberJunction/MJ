@@ -1,5 +1,55 @@
 # @memberjunction/open-app-engine
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- a49cb28: PostgreSQL: repair existing installs that run `mj migrate` without `mj codegen` (#6570). `R__RefreshMetadata.pg-only.sql` now installs CodeGen's current metadata support objects (generated from CodeGenLib and checked in CI) and runs the same metadata refresh as SQL Server's `R__RefreshMetadata.sql`: base views that miss columns are reported, and entity, schema and field metadata are synced from the live schema. Fields that CodeGen parked at `Sequence + 100000` are numbered again, and generated columns no longer report their expression as a default (#6511). A new PG-only migration restores 8 hierarchy EntityField rows that upgraded databases lost and gives back `AllowsNull = false` on the 7 fields of `MJ: Latest Feature Values` that the old refresh set to true. The refresh also recreates 25 unique indexes with `NULLS NOT DISTINCT` so they refuse the same duplicates SQL Server does (#5194). **An index whose table already holds such duplicates, or that a foreign key depends on, is left NULLS DISTINCT, and only a WARNING in the PostgreSQL server log names it (`mj migrate` does not print it).** Every later `mj migrate` tries it again, so it is rebuilt once the duplicates or the foreign key are gone; `scripts/pg-migrate-only-invariants.sql` lists any index still left. Grants on the recreated support objects are kept, including on databases with default privileges. The Open App metadata refresh no longer sets `AllowsNull = true` on the fields of a virtual entity. The PostgreSQL migrations workflow now also checks the migrate-only invariants on a fresh install and on an upgrade from the latest stable release.
+
+### Patch Changes
+
+- 1157106: `mj app install` can run its package step and its database step separately, for Docker images. `--packages-only` changes only `package.json`, the lockfile, `mj.config.cjs` and `angular.json` for the app and its dependencies, and opens no database connection, so it can run in a Docker build. `--database-only` creates the schema, runs the migrations, records the app and runs its post-install steps, and changes no files, so it can run at container start. The flags cannot be used together. The engine adds `InstallAppPackages` with a `PackageStepContext` (no database members) and the `PackagesOnly` / `DatabaseOnly` install options.
+- 6c90f9c: An Open App's migrations now run with a 30-minute per-request timeout when none is configured, the same default as `mj migrate`. Before, the install used Skyway's 5-minute default, which a large data migration can exceed. `MJ_MIGRATION_REQUEST_TIMEOUT` (milliseconds) or `dbRequestTimeout` in mj.config.cjs still sets it.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/record-cloning@6.3.0-edge.5
+  - @memberjunction/sql-dialect@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes
