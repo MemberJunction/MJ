@@ -581,14 +581,41 @@ export class ComplianceGate {
       }
 
       // Agent endpoints unconditionally inherit owner principal consent expiry even when the
-      // agent principal also carries its own unexpired PrincipalPreference row.
+      // agent principal also carries its own unexpired PrincipalPreference row or when the
+      // owner's opt-in comes strictly from an external consent bridge without a local row.
       if (
         !blockedReason &&
-        isAgentWithOwnerPref &&
-        ctx.OwnerPrincipalPreference &&
+        ctx.Endpoint.EndpointKind === 'Agent' &&
         isConsentExpiryRule(group.RuleType.Name, group.RuleType.DriverClass)
       ) {
-        if (ownerSupersededByExternal) {
+        if (ctx.OwnerPrincipalPreference) {
+          if (ownerSupersededByExternal) {
+            if (effectiveRegimeExternalOptIn !== bridgeEvaluation.OwnerExternalOptIn) {
+              const ownerExtExpiryOutcome = driver.Evaluate(merged, {
+                ...evalCtx,
+                PrincipalPreference: undefined,
+                ExternalOptIn: bridgeEvaluation.OwnerExternalOptIn,
+              });
+              if (!ownerExtExpiryOutcome.Passed && ownerExtExpiryOutcome.Decision !== 'Deferred') {
+                blockedReason =
+                  ownerExtExpiryOutcome.FailureReason ?? `Owner principal consent blocked by ${group.RuleType.Name}`;
+              }
+            }
+          } else if (effectiveRegimePrincipalPref !== ctx.OwnerPrincipalPreference) {
+            const ownerExpiryOutcome = driver.Evaluate(merged, {
+              ...evalCtx,
+              PrincipalPreference: ctx.OwnerPrincipalPreference,
+              ExternalOptIn: undefined,
+            });
+            if (!ownerExpiryOutcome.Passed && ownerExpiryOutcome.Decision !== 'Deferred') {
+              blockedReason =
+                ownerExpiryOutcome.FailureReason ?? `Owner principal consent blocked by ${group.RuleType.Name}`;
+            }
+          }
+        } else if (
+          bridgeEvaluation.OwnerExternalOptIn?.Satisfied &&
+          effectiveRegimeExternalOptIn !== bridgeEvaluation.OwnerExternalOptIn
+        ) {
           const ownerExtExpiryOutcome = driver.Evaluate(merged, {
             ...evalCtx,
             PrincipalPreference: undefined,
@@ -597,16 +624,6 @@ export class ComplianceGate {
           if (!ownerExtExpiryOutcome.Passed && ownerExtExpiryOutcome.Decision !== 'Deferred') {
             blockedReason =
               ownerExtExpiryOutcome.FailureReason ?? `Owner principal consent blocked by ${group.RuleType.Name}`;
-          }
-        } else if (effectiveRegimePrincipalPref !== ctx.OwnerPrincipalPreference) {
-          const ownerExpiryOutcome = driver.Evaluate(merged, {
-            ...evalCtx,
-            PrincipalPreference: ctx.OwnerPrincipalPreference,
-            ExternalOptIn: undefined,
-          });
-          if (!ownerExpiryOutcome.Passed && ownerExpiryOutcome.Decision !== 'Deferred') {
-            blockedReason =
-              ownerExpiryOutcome.FailureReason ?? `Owner principal consent blocked by ${group.RuleType.Name}`;
           }
         }
       }
@@ -735,6 +752,9 @@ export class ComplianceGate {
       return bridgeEvaluation.HasDistinctOwner
         ? bridgeEvaluation.OwnerExternalOptIn
         : (bridgeEvaluation.RecipientExternalOptIn ?? bridgeEvaluation.OwnerExternalOptIn);
+    }
+    if (ctx.Endpoint.EndpointKind === 'Agent' && bridgeEvaluation.Owner !== null) {
+      return bridgeEvaluation.RecipientExternalOptIn ?? bridgeEvaluation.OwnerExternalOptIn;
     }
     return bridgeEvaluation.RecipientExternalOptIn;
   }

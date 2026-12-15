@@ -1214,4 +1214,122 @@ describe('JurisdictionResolver & ComplianceGate', () => {
       expect(doubleOptInOwner.Obligations.AllowClickTracking).toBe(true);
     });
   });
+
+  describe('Agent owner external opt-in without local OwnerPrincipalPreference', () => {
+    it('allows valid external owner opt-in when OwnerPrincipalPreference is absent and blocks expired external owner opt-in even if Agent PrincipalPreference is valid', () => {
+      const owner = { EntityID: '11111111-1111-4111-8111-111111111111', RecordID: 'owner-ext-1' };
+      const agent = { EntityID: '22222222-2222-4222-8222-222222222222', RecordID: 'agent-ext-1' };
+      const gate = new ComplianceGate(
+        new JurisdictionResolver({
+          Jurisdictions: [{ ID: 'jur-ca', Code: 'CA', Name: 'Canada', Type: 'Country', Status: 'Active' }],
+          JurisdictionMembers: [],
+          ComplianceRuleTypes: [
+            { ID: 'rt-cm', Name: 'ConsentModel', DriverClass: 'ConsentModelRuleDriver', Status: 'Active' },
+            { ID: 'rt-exp', Name: 'ConsentExpiry', DriverClass: 'ConsentExpiryRuleDriver', Status: 'Active' },
+          ],
+          ComplianceRegimes: [
+            { ID: 'reg-casl', Name: 'CASL', AppliesBy: 'Recipient', AppliesWhenJurisdictionUnknown: true, Status: 'Active' },
+          ],
+          ComplianceRegimeJurisdictions: [{ ID: 'rj-ca', CommunicationComplianceRegimeID: 'reg-casl', JurisdictionID: 'jur-ca' }],
+          ComplianceRegimeRules: [
+            {
+              ID: 'r-cm',
+              CommunicationComplianceRegimeID: 'reg-casl',
+              CommunicationComplianceRuleTypeID: 'rt-cm',
+              BaseMessageTypeID: null,
+              MessageClass: 'Marketing',
+              Parameters: JSON.stringify({ model: 'opt-in', softOptIn: false }),
+              Status: 'Active',
+            },
+            {
+              ID: 'r-exp',
+              CommunicationComplianceRegimeID: 'reg-casl',
+              CommunicationComplianceRuleTypeID: 'rt-exp',
+              BaseMessageTypeID: null,
+              MessageClass: 'Marketing',
+              Parameters: JSON.stringify({ maxDays: 90 }),
+              Status: 'Active',
+            },
+          ],
+        } as never),
+      );
+
+      const baseCtx = {
+        Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null } as MJCommunicationSenderEntity,
+        SenderAncestors: [] as string[],
+        Principal: agent,
+        Endpoint: {
+          ID: 'ep-agent-1',
+          Status: 'Active',
+          EndpointKind: 'Agent',
+          OwnerPrincipalEntityID: owner.EntityID,
+          OwnerPrincipalRecordID: owner.RecordID,
+        } as MJCommunicationEndpointEntity,
+        Preference: {
+          ID: 'p1',
+          Name: 'News',
+          Status: 'Active',
+          MessageClass: 'Marketing',
+          DefaultState: 'Opted Out',
+        } as MJCommunicationPreferenceEntity,
+        MessageClass: 'Marketing' as const,
+        ChannelID: '11111111-1111-4111-8111-111111111119',
+        OwnerPrincipal: owner,
+        OwnerPrincipalPreference: undefined,
+        Now: new Date('2026-06-15T12:00:00Z'),
+      };
+
+      const allowed = gate.Evaluate(baseCtx, {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        OwnerExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Opted In', ConsentAt: new Date('2026-06-01T00:00:00Z') } },
+        ],
+      });
+      expect(allowed.Decision).toBe('Allowed');
+
+      const expiredOwner = gate.Evaluate(
+        {
+          ...baseCtx,
+          PrincipalPreference: {
+            State: 'Opted In',
+            OptInMethod: 'Double',
+            ConsentSource: 'Signup Form',
+            ConsentAt: new Date('2026-06-10T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        {
+          Suppressions: [],
+          RecipientJurisdiction: 'CA',
+          OwnerExternalBridgeDecisions: [
+            { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Opted In', ConsentAt: new Date('2026-01-01T00:00:00Z') } },
+          ],
+        },
+      );
+      expect(expiredOwner.Decision).toBe('Blocked');
+
+      // Owner external opt-in MUST still never override a local Opted Out row on the Agent's own PrincipalPreference
+      const localAgentOptOut = gate.Evaluate(
+        {
+          ...baseCtx,
+          PrincipalPreference: {
+            State: 'Opted Out',
+            OptInMethod: null,
+            ConsentSource: 'Preference Center',
+            ConsentAt: new Date('2026-05-01T00:00:00Z'),
+            ExpiresAt: null,
+          } as MJCommunicationPrincipalPreferenceEntity,
+        },
+        {
+          Suppressions: [],
+          RecipientJurisdiction: 'CA',
+          OwnerExternalBridgeDecisions: [
+            { BridgeKey: 'crm', Principal: owner, Decision: { State: 'Opted In', ConsentAt: new Date('2026-06-01T00:00:00Z') } },
+          ],
+        },
+      );
+      expect(localAgentOptOut.Decision).toBe('Blocked');
+    });
+  });
 });
