@@ -220,6 +220,11 @@ const NO_DETAILS: MJConversationDetailEntity[] = [];
 /** No fork rows; one shared instance for the same reason. */
 const NO_BRANCHES: ConversationBranchRow[] = [];
 
+/** Local display time until the saved detail supplies its creation time. */
+interface DisplayedSend extends ChatSendProgress {
+  SubmittedAt: number;
+}
+
 /** What {@link ConversationChatAreaComponent.StoppableDetailIds} depends on; compared by reference. */
 interface StoppableDetailIdsKey {
   inFlight: string[];
@@ -1977,8 +1982,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
   // UI only. Neither optimistic text nor files are part of agent context or the
   // window's paging cursors. Each attempt survives a tab switch independently.
-  private readonly outgoing = new Map<string, ChatSendProgress>();
-  private firstTurn?: ChatSendProgress;
+  private readonly outgoing = new Map<string, DisplayedSend>();
+  private firstTurn?: DisplayedSend;
   /** One handoff only, from our own blank global chat to its first composer. */
   private freshlyCreatedId?: string;
   public EditingBlocked: string | null = null;
@@ -2000,7 +2005,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   /** Keep the pending row through creation, the host round trip and initial load. */
-  public get FirstTurnFeedback(): ChatSendProgress | undefined {
+  public get FirstTurnFeedback(): DisplayedSend | undefined {
     const turn = this.firstTurn;
     if (!turn || !UUIDsEqual(turn.UserID, this.CurrentUser?.ID) || this.AccessDeniedMessage) return;
     if (this.IsNewConversation || !this.ConversationId) return turn;
@@ -2013,7 +2018,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       && ((!turn.BranchID && !branch) || UUIDsEqual(turn.BranchID, branch));
   }
 
-  public get SendFeedback(): ChatSendProgress[] {
+  public get SendFeedback(): DisplayedSend[] {
     const first = this.FirstTurnFeedback;
     if (first) return [first];
     if (!this.outgoing.size || this.AccessDeniedMessage || this.IsNewConversation) return [];
@@ -2084,13 +2089,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         UUIDsEqual(this._pendingMessageReservedTargetId, turn.ConversationID)) {
       this.initialAttempt = turn.AttemptID;
     }
+    let submittedAt = previous?.SubmittedAt;
     if (turn.Stage === 'sending' && UUIDsEqual(this.firstTurn?.ConversationID, turn.ConversationID)) {
+      submittedAt = this.firstTurn?.SubmittedAt;
       this.firstTurn = undefined;
     }
     if (turn.Stage === 'settled' || turn.Stage === 'cancelled') {
       this.outgoing.delete(turn.AttemptID);
     } else {
-      this.outgoing.set(turn.AttemptID, turn);
+      this.outgoing.set(turn.AttemptID, { ...turn, SubmittedAt: submittedAt ?? Date.now() });
     }
     if (this.initialAttempt === turn.AttemptID && ['failed', 'cancelled', 'saved'].includes(turn.Stage)) {
       // A failed card (or cancelled draft) owns any retry. Reopening the
@@ -2106,7 +2113,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private canRecover(turn: ChatSendProgress): boolean {
-    return turn.Stage === 'failed' && !this.EffectiveReadOnly && !this.IsProcessing && this.SendFeedback.includes(turn);
+    return turn.Stage === 'failed' && !this.EffectiveReadOnly && !this.IsProcessing
+      && this.SendFeedback.some(visible => visible === turn);
   }
 
   private removeFailure(turn: ChatSendProgress): void {
@@ -9384,8 +9392,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       return;
     }
 
-    const turn: ChatSendProgress = {
-      AttemptID: 'creating', UserID: this.CurrentUser.ID, ConversationID: '',
+    const turn: DisplayedSend = {
+      AttemptID: 'creating', UserID: this.CurrentUser.ID, ConversationID: '', SubmittedAt: Date.now(),
       ExpectedAgentID: this.AgentTurnHandler ? undefined : ExpectedAgentID({
         Text: text.trim(), ReplyMode: this.AgentReplyMode, AllowedAgentIDs: this.AllowedAgentIDs,
         HostDefaultAgentId: this.DefaultAgentId, ConversationManagerAgentId: this.conversationManagerAgent?.ID ?? null

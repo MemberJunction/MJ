@@ -39,7 +39,7 @@ Cold compilation matters. In C3 the detail creation procedure took 1,545 ms for 
 
 ## What changed in this revision
 
-- The pending user row shares the durable row’s dimensions. A dotted outline and Sending status give way to the confirmed text. When local routing identifies an eligible responder, its icon and Getting ready indicator appear directly below. Ambiguous and human-directed messages stay neutral. The real reply replaces the preview by parent detail ID.
+- The user row uses normal transcript styling and a local timestamp through conversation creation and upload. The saved row supplies the authoritative timestamp. When local routing identifies an eligible responder, its icon and italic *Getting ready…* appear in the live reply layout. Ambiguous and human-directed messages stay neutral. The real reply replaces the preview by parent detail ID.
 - A one-use handoff seeds an empty transcript only for a matching, locally created, unlinked global chat. Normal reads remain for other users, cached conversations, reopened threads, forks and embedded host routing. Branches, pin counts, task restoration and history no longer block this new chat.
 - The first unmentioned, top-level manager turn can skip the prior preset lookup only when the saved sequence is 1. An empty client window alone is insufficient. Reruns and follow-ups retain normal routing. Local composer draft writes no longer invalidate agent metadata.
 

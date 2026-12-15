@@ -345,16 +345,21 @@
                 <div class="message-content">
                   <div class="message-header">
                     <span class="message-sender">{{ CurrentUser.Name }}</span>
-                    <span class="delivery-status" role="status">
-                      @if (failed) {
+                    @if (failed) {
+                      <span class="delivery-status" role="alert">
                         <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> Not sent
-                      } @else {
+                      </span>
+                    } @else {
+                      <span class="message-time">{{ turn.SubmittedAt | date:'short' }}</span>
+                    }
+                    @if (turn.Stage === 'uploading') {
+                      <span class="delivery-status" role="status">
                         <span class="delivery-dot" aria-hidden="true"></span>
-                        {{ turn.Stage === 'uploading' ? 'Uploading attachments…' : 'Sending…' }}
-                      }
-                    </span>
+                        Uploading attachments…
+                      </span>
+                    }
                   </div>
-                  <div class="message-text send-preview" dir="auto">{{ SendPreview(turn.Text) }}</div>
+                  <div class="message-text send-preview" role="status" dir="auto">{{ SendPreview(turn.Text) }}</div>
                   @for (file of turn.Attachments; track file.id) {
                     <div class="send-file"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> {{ file.fileName }}</div>
                   }

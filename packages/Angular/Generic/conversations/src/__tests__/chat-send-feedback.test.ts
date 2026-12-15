@@ -67,19 +67,28 @@ describe('Chat send feedback', () => {
     });
     const result = component.OnEmptyStateMessageSent({ text: turn.Text, attachments: [file] });
     expect(component.SendFeedback).toMatchObject([{ Text: turn.Text, Stage: 'sending', Attachments: [file] }]);
+    const submittedAt = component.SendFeedback[0].SubmittedAt;
+    expect(submittedAt).toEqual(expect.any(Number));
     ready.resolve({ ID: turn.ConversationID });
     await result;
     component.ConversationId = turn.ConversationID;
     expect(component.SendFeedback).toHaveLength(1);
-    component.OnSendProgress(turn);
-    expect(component.SendFeedback).toEqual([turn]);
+    const later = vi.spyOn(Date, 'now').mockReturnValue(submittedAt + 60_000); // Cross a minute boundary during setup.
+    try {
+      component.OnSendProgress(turn);
+      expect(component.SendFeedback).toEqual([{ ...turn, SubmittedAt: submittedAt }]);
+      component.OnSendProgress({ ...turn, Stage: 'uploading' });
+      expect(component.SendFeedback[0].SubmittedAt).toBe(submittedAt);
+    } finally {
+      later.mockRestore();
+    }
     expect(component.messages).toHaveLength(0);
   });
 
   it('does not leak text or offer retry in a different conversation, fork or user context', () => {
     const { component, input } = harness();
-    const failure: ChatSendProgress = { ...turn, Stage: 'failed' };
-    component.OnSendProgress(failure);
+    component.OnSendProgress({ ...turn, Stage: 'failed' });
+    const [failure] = component.SendFeedback;
     component.ConversationId = 'chat-2';
     expect(component.SendFeedback).toHaveLength(0);
     component.RetrySend(failure);
@@ -128,7 +137,7 @@ describe('Chat send feedback', () => {
       } as MJConversationDetailEntity;
     }
     await component.OnMessageSent(reply('other', 'different-row'));
-    expect(component.SendFeedback).toEqual([preparing]);
+    expect(component.SendFeedback).toMatchObject([preparing]);
     await component.OnMessageSent(reply('response', saved.ID));
     expect(component.SendFeedback).toEqual([]);
     expect(component.messages.map(row => row.ID)).toEqual([saved.ID, 'other', 'response']);
@@ -163,8 +172,9 @@ describe('Chat send feedback', () => {
     const { component, input, remove } = harness();
     component.messages = [saved];
     component.OnSendProgress({ ...turn, Stage: 'uploading', DetailID: saved.ID });
-    const failure: ChatSendProgress = { ...turn, Stage: 'failed', Attachments: [file] };
-    component.OnSendProgress(failure);
+    component.OnSendProgress({ ...turn, Stage: 'failed', Attachments: [file] });
+    const [failure] = component.SendFeedback;
+    expect(failure).toMatchObject({ Stage: 'failed', Attachments: [file] });
     expect(component.messages).toHaveLength(0);
     expect(remove).toHaveBeenCalledWith(saved.ID);
     component.EditSend(failure);

@@ -1819,9 +1819,6 @@
 }
 
 .send-feedback {
-  outline: 1px dotted color-mix(in srgb, var(--mj-brand-primary) 70%, var(--mj-border-default));
-  outline-offset: -3px;
-  border-radius: var(--mj-radius-md);
   overflow-wrap: anywhere;
 }
 
@@ -1869,13 +1866,9 @@
   background: var(--mj-brand-primary);
 }
 
-.send-agent-preview {
-  background: color-mix(in srgb, var(--mj-brand-primary) 6%, transparent);
-  box-shadow: inset 3px 0 var(--mj-brand-primary);
-}
-
 .send-agent-preview .message-text {
   color: var(--mj-text-secondary);
+  font-weight: 500;
   font-style: italic;
 }
 
@@ -1899,7 +1892,9 @@
 }
 
 .send-failed {
-  outline-color: var(--mj-status-error);
+  outline: 1px solid var(--mj-status-error);
+  outline-offset: -3px;
+  border-radius: var(--mj-radius-md);
 }
 
 .send-failed .delivery-status {

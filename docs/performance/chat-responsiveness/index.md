@@ -8,7 +8,11 @@
 
 [Read the live timing analysis](sage-trace.md) · [Download nine real turns](sage-timings.csv)
 
-The first 40 sends below measured the earlier delivery UI at commit `7781f8419a`. The follow-up places the pending text at its transcript position, with a dotted outline until confirmation. A known responder appears immediately below the text. In the revised browser checks, the user text stayed at the same x/y position through confirmation in Explorer at 1400 and 390 CSS pixels. One held save and one agent run produced no duplicate user or agent rows. A plain General post had no agent preview and launched no run. The Collaboration host at 390 px left the chat pane with zero usable height for both pending and saved rows. That host layout needs separate work.
+The first 40 sends below measured the earlier delivery UI at commit `7781f8419a`. The current UI shows a normal transcript row with the local submission time from the first frame. A known responder appears just below it with *Getting ready…* in the same position as the live reply. Confirmation replaces the local time with the server timestamp. Uploads still show progress. A rejected write shows **Not sent**, **Retry** and **Edit**.
+
+In a held-write Chromium check, the user text, Sage avatar and status line stayed at the same x/y coordinates as the live run started at 1400 and 390 CSS pixels. There was one detail write and one agent request. Across 939 sampled frames from the first local row onward, neither row disappeared from the DOM or appeared twice. The responsive sidebar briefly covered text during viewport resizes. A profile image can replace the fallback avatar when it loads. This was a layout check with an artificial hold, separate from the timing samples.
+
+A human-only General post showed no agent preview and launched no run. In a second check, Chromium rejected the write and its retry before either reached the server. Edit restored the original draft. The Collaboration host at 390 px left the chat pane with zero usable height for both pending and saved rows. That host layout needs separate work.
 
 The first new Sage chat on a cold SQL restore took 13.71 seconds to answer in one trace. In the revised client, the two waits between the three requests totaled 43 and 58 ms. SQL and discovery remain material costs. The busiest revised run still took 15.92 seconds to answer.
 

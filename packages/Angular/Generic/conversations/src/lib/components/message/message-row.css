@@ -6,6 +6,20 @@
   position: relative;
 }
 
+/* Keep the responder in the same position when its run takes over. */
+.message-item.send-agent-preview,
+.message-item.in-progress {
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+  border-left: 3px solid var(--mj-brand-primary);
+}
+
+/* Even a collapsed details section contributes space below a saved message.
+   Reserve it only while the local user row still precedes the responder. */
+.agent-details-section,
+.send-feedback + .send-agent-preview {
+  margin-top: var(--mj-space-2);
+}
+
 .message-avatar {
   flex-shrink: 0;
 }
