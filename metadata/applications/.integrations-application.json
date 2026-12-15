@@ -31,6 +31,13 @@
         "Icon": "fa-solid fa-calendar-check",
         "ResourceType": "Custom",
         "DriverClass": "IntegrationSchedules"
+      },
+      {
+        "Label": "Connector analytics",
+        "Description": "What each connector did in its sync runs: HTTP calls, objects, failure causes and undeclared fields",
+        "Icon": "fa-solid fa-chart-column",
+        "ResourceType": "Custom",
+        "DriverClass": "IntegrationConnectorAnalytics"
       }
     ]
   },
