@@ -12,7 +12,7 @@
  *          STILL returns AggregateResults (the cache must not drop them).
  *
  * Fixture: none — pure cold-slot reads via an always-true unique filter, no mutation. The
- * entity defaults to 'MJ: User Settings' (small, always present); override via selector
+ * entity defaults to 'MJ: Roles' (small, always present, cache-eligible); override via selector
  * config `entityName`.
  */
 import { RunView, LocalCacheManager } from '@memberjunction/core';
@@ -21,7 +21,7 @@ import { Assert, AssertEqual } from '@memberjunction/testing-integration';
 import { IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
-const DEFAULT_AGG_ENTITY = 'MJ: User Settings';
+const DEFAULT_AGG_ENTITY = 'MJ: Roles';
 
 /** The aggregate entity for this run: selector config `entityName`, else the default. */
 function aggEntity(ctx: IntegrationCheckContext): string {
