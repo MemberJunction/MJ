@@ -1030,7 +1030,7 @@ import {
     UserRoutineDispatcherDriver,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (51 classes)
+// @memberjunction/core-entities-server (55 classes)
 import {
     MJAIAgentCoAgentEntityServer,
     MJAIAgentEntityServer,
@@ -1049,9 +1049,13 @@ import {
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJConversationDetailAttachmentEntityServer,
@@ -2045,9 +2049,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAISkillPermissionEntityServer,
     MJAPIApplicationScopeEntityServer,
     MJAPIKeyScopeEntityServer,
+    MJActionAuthorizationEntityServer,
     MJActionEntityServer,
     MJApplicationEntityServer,
+    MJApplicationRoleEntityServer,
     MJArtifactVersionEntityServer,
+    MJAuthorizationEntityServer,
+    MJAuthorizationRoleEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJConversationDetailAttachmentEntityServer,
@@ -2069,15 +2077,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRemoteOperationEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJSearchScopeEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTemplateContentEntityServer,
     MJUserEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     MJUserRoleEntityServer,
     MJUserRoutineEntityServer,
     MJUserRoutineRecipientEntityServer,
@@ -2253,7 +2261,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 961;
+export const CLASS_REGISTRATIONS_COUNT = 965;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

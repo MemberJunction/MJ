@@ -1,4 +1,4 @@
-import { BaseEntity, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
+import { BaseEntity, EntityInfo, IMetadataProvider, LoadRecordPassingReadHooks, LogError, Metadata, RunView, RunQuery, UserInfo, CompositeKey} from "@memberjunction/core";
 import { UserCache } from "@memberjunction/generic-database-provider";
 import { a2aServerSettings } from './config.js';
 
@@ -113,7 +113,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, this.contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), this.contextUser);
             if (loaded) {
                 const result = await this.convertEntityObjectToJSON(record);
                 return { success: true, result };
@@ -181,7 +181,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, this.contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), this.contextUser);
             if (loaded) {
                 // Remove primary keys from update parameters
                 const updateParams = { ...parameters };
@@ -228,7 +228,7 @@ export class EntityOperations {
             const record = await this.provider.GetEntityObject(entity.Name, this.contextUser);
             const keyPairs = this.createKeyPairsForLoading(entity, parameters);
             
-            const loaded = await record.InnerLoad(new CompositeKey(keyPairs));
+            const loaded = await LoadRecordPassingReadHooks(record, new CompositeKey(keyPairs), this.contextUser);
             if (loaded) {
                 const success = await record.Delete();
                 

@@ -19,6 +19,7 @@ import {
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { MJEntityFieldPermissionEntity } from '@memberjunction/core-entities';
 import { SystemUserFieldAccessLossReason, SystemUserHoldsRole, UserCache } from '@memberjunction/generic-database-provider';
+import { ApplyOwnerOnlyValidation, CallerIsOwner, OwnerOnlyRecordLabel, OwnerOnlyRefusal, RecordOwnerOnlyRefusal } from './ownerOnlyWrites';
 
 /**
  * Server-side `MJ: Entity Field Permissions` entity — the save-time half of the
@@ -52,6 +53,11 @@ import { SystemUserFieldAccessLossReason, SystemUserHoldsRole, UserCache } from 
  */
 @RegisterClass(BaseEntity, 'MJ: Entity Field Permissions')
 export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermissionEntity {
+    private static readonly ownerOnlyLabel: OwnerOnlyRecordLabel = {
+        WithArticle: 'a field permission',
+        Consequence: 'Field permissions decide which columns a role can read, update or create.',
+    };
+
     public override get EnforceSyncValidateOnTransactionVariable(): boolean {
         return true;
     }
@@ -93,8 +99,8 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
             result.Errors.push(new ValidationErrorInfo('RoleID', roleRejection, this.RoleID, ValidationErrorType.Failure));
         }
 
-        result.Success = result.Success && result.Errors.length === 0;
-        return result;
+        // Only an Owner may create or change a field rule — see ownerOnlyWrites.ts.
+        return ApplyOwnerOnlyValidation(result, this.ActiveUser, this.IsSaved, this.ID, MJEntityFieldPermissionEntityServer.ownerOnlyLabel);
     }
 
     /**
@@ -111,6 +117,10 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      * the half-built state.
      */
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        // ReplayOnly skips Validate(), where the Owner-only rule lives — refuse it for non-Owners.
+        if (options?.ReplayOnly && !CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'replay'));
+        }
         if (this.IsSaved) {
             const rejection = await this.systemUserAccessLossReason(false);
             if (rejection) {
@@ -129,6 +139,9 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      * down) or whose field became unrestrictable (forced open regardless).
      */
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (!CallerIsOwner(this.ActiveUser)) {
+            return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'delete'));
+        }
         const rejection = await this.systemUserAccessLossReason(true);
         if (rejection) {
             return this.refuse(rejection, 'delete');
