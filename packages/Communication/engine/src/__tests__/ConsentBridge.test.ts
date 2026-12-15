@@ -26,6 +26,7 @@ import {
 } from './helpers/CommsDispatchHarness';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
+import '../compliance/rules';
 import { ComplianceGate } from '../compliance/ComplianceGate';
 import { JurisdictionResolver } from '../compliance/JurisdictionResolver';
 import { CommsActivityWorker } from '../CommsActivityWorker';
@@ -1455,5 +1456,309 @@ describe('agent owner external opt-out inheritance', () => {
       expect(prefRow?.State).toBe(targetState);
       expect(prefRow?.ConfirmationToken).toBeNull();
     }
+  });
+});
+
+describe('External consent bridge Opted In recency and opt-in regime compatibility', () => {
+  const makeGateWithRules = (rules: Array<{
+    ID: string;
+    RuleTypeID: string;
+    RuleTypeName: string;
+    DriverClass: string;
+    Parameters: string;
+  }>) =>
+    new ComplianceGate(
+      new JurisdictionResolver({
+        Jurisdictions: [{ ID: 'jur-ca', Code: 'CA', Name: 'Canada', Type: 'Country', Status: 'Active' }],
+        JurisdictionMembers: [],
+        ComplianceRuleTypes: rules.map((r) => ({
+          ID: r.RuleTypeID,
+          Name: r.RuleTypeName,
+          DriverClass: r.DriverClass,
+          Status: 'Active',
+        })),
+        ComplianceRegimes: [
+          { ID: 'reg-casl', Name: 'CASL', AppliesBy: 'Recipient', AppliesWhenJurisdictionUnknown: true, Status: 'Active' },
+        ],
+        ComplianceRegimeJurisdictions: [{ ID: 'rj-ca', CommunicationComplianceRegimeID: 'reg-casl', JurisdictionID: 'jur-ca' }],
+        ComplianceRegimeRules: rules.map((r) => ({
+          ID: r.ID,
+          CommunicationComplianceRegimeID: 'reg-casl',
+          CommunicationComplianceRuleTypeID: r.RuleTypeID,
+          BaseMessageTypeID: null,
+          MessageClass: 'Marketing',
+          Parameters: r.Parameters,
+          Status: 'Active',
+        })),
+      } as never),
+    );
+
+  const caslGate = makeGateWithRules([
+    {
+      ID: 'r-cm',
+      RuleTypeID: 'rt-cm',
+      RuleTypeName: 'ConsentModel',
+      DriverClass: 'ConsentModelRuleDriver',
+      Parameters: JSON.stringify({ model: 'opt-in', softOptIn: false }),
+    },
+  ]);
+
+  const baseCtx = {
+    Sender: { ID: 's1', EnforcementMode: 'Enforce', JurisdictionID: null },
+    SenderAncestors: [],
+    Principal: { EntityID: '55555555-5555-4555-8555-555555555555', RecordID: 'c-1' },
+    Endpoint: { ID: 'ep-1', Status: 'Active', EndpointKind: 'Human' },
+    Preference: { ID: 'p1', Name: 'News', Status: 'Active', MessageClass: 'Marketing', DefaultState: 'Opted Out' },
+    MessageClass: 'Marketing' as const,
+    ChannelID: '11111111-1111-4111-8111-111111111119',
+    Now: new Date('2026-06-15T12:00:00Z'),
+  };
+
+  it('allows external bridge Opted In under ConsentModel=opt-in when no local row exists and when strictly newer than a stale local Opted Out, while blocking equal-timestamp ties', () => {
+    const tOld = new Date('2026-01-01T00:00:00Z');
+    const tNew = new Date('2026-06-01T00:00:00Z');
+
+    // 1. External Opted In with no local preference row under CASL opt-in regime
+    const externalOnly = caslGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+      ],
+    });
+    expect(externalOnly.Decision).toBe('Allowed');
+
+    // 2. Strictly newer external Opted In (tNew > tOld) overrides older local Opted Out
+    const newerExternal = caslGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted Out',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Preference Center',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+        ],
+      },
+    );
+    expect(newerExternal.Decision).toBe('Allowed');
+
+    // 3. Equal timestamp tie (tOld === tOld) fails closed as Blocked
+    const tieRes = caslGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted Out',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Preference Center',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tOld } },
+        ],
+      },
+    );
+    expect(tieRes.Decision).toBe('Blocked');
+
+    // 4. Missing timestamp on external Opted In fails closed against local Opted Out
+    const missingTsRes = caslGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted Out',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Preference Center',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In' } },
+        ],
+      },
+    );
+    expect(missingTsRes.Decision).toBe('Blocked');
+  });
+
+  it('supersedes stale local Pending with strictly newer external Opted In, never bypasses User Unsubscribe suppressions, and enforces TrackingConsent, ConsentExpiry, RequireDoubleOptIn, and ConsentEvidence', () => {
+    const tOld = new Date('2026-01-01T00:00:00Z');
+    const tNew = new Date('2026-06-01T00:00:00Z');
+    const tExpired = new Date('2026-02-01T00:00:00Z');
+
+    // 1. Strictly newer external Opted In supersedes stale local Pending
+    const newerOverPending = caslGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Pending',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: 'Double',
+          ConsentSource: 'Signup Form',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+        ],
+      },
+    );
+    expect(newerOverPending.Decision).toBe('Allowed');
+
+    // 2. External Opted In NEVER bypasses a local User Unsubscribe suppression
+    const blockedByUnsub = caslGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted Out',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Preference Center',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [
+          {
+            ID: 'supp-unsub-local',
+            Status: 'Active',
+            ExpiresAt: null,
+            CommunicationEndpointID: null,
+            EntityID: baseCtx.Principal.EntityID,
+            RecordID: baseCtx.Principal.RecordID,
+            CommunicationSenderID: null,
+            BaseMessageTypeID: null,
+            CommunicationPreferenceID: null,
+            Reason: 'User Unsubscribe',
+            EffectiveAt: tOld,
+          } as never,
+        ],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+        ],
+      },
+    );
+    expect(blockedByUnsub.Decision).toBe('Blocked');
+    expect(blockedByUnsub.Reason).toBe('User Unsubscribe');
+
+    // 3. TrackingConsent recognizes external Opted In; ConsentExpiry checks MaxDays against external ConsentAt
+    const trackAndExpiryGate = makeGateWithRules([
+      {
+        ID: 'r-cm',
+        RuleTypeID: 'rt-cm',
+        RuleTypeName: 'ConsentModel',
+        DriverClass: 'ConsentModelRuleDriver',
+        Parameters: JSON.stringify({ model: 'opt-in', softOptIn: false }),
+      },
+      {
+        ID: 'r-track',
+        RuleTypeID: 'rt-track',
+        RuleTypeName: 'TrackingConsent',
+        DriverClass: 'TrackingConsentRuleDriver',
+        Parameters: JSON.stringify({ openPixel: 'consent-required', clickTracking: 'consent-required' }),
+      },
+      {
+        ID: 'r-exp',
+        RuleTypeID: 'rt-exp',
+        RuleTypeName: 'ConsentExpiry',
+        DriverClass: 'ConsentExpiryRuleDriver',
+        Parameters: JSON.stringify({ maxDays: 90 }),
+      },
+    ]);
+
+    const freshTrackRes = trackAndExpiryGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+      ],
+    });
+    expect(freshTrackRes.Decision).toBe('Allowed');
+    expect(freshTrackRes.Obligations.AllowOpenPixel).toBe(true);
+    expect(freshTrackRes.Obligations.AllowClickTracking).toBe(true);
+
+    const expiredExtRes = trackAndExpiryGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tExpired } },
+      ],
+    });
+    expect(expiredExtRes.Decision).toBe('Blocked');
+    expect(expiredExtRes.Reason).toBe('ComplianceRegime');
+
+    // 4. RequireDoubleOptIn and ConsentEvidence continue to fail closed on external Opted In (no fabricated proof)
+    const doiGate = makeGateWithRules([
+      {
+        ID: 'r-doi',
+        RuleTypeID: 'rt-doi',
+        RuleTypeName: 'RequireDoubleOptIn',
+        DriverClass: 'RequireDoubleOptInRuleDriver',
+        Parameters: JSON.stringify({ required: true }),
+      },
+    ]);
+    const doiExtRes = doiGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+      ],
+    });
+    expect(doiExtRes.Decision).toBe('Blocked');
+
+    const evidenceGate = makeGateWithRules([
+      {
+        ID: 'r-ev',
+        RuleTypeID: 'rt-ev',
+        RuleTypeName: 'ConsentEvidence',
+        DriverClass: 'ConsentEvidenceRuleDriver',
+        Parameters: JSON.stringify({ requireConsentText: true }),
+      },
+    ]);
+    const evidenceExtRes = evidenceGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted Out',
+          ConsentAt: tOld,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Preference Center',
+          ConsentText: 'Old opt-out text that must not count as opt-in evidence',
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        ExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In', ConsentAt: tNew } },
+        ],
+      },
+    );
+    expect(evidenceExtRes.Decision).toBe('Blocked');
   });
 });

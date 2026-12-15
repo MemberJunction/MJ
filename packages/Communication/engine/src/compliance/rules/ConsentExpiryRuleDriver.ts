@@ -42,24 +42,39 @@ export class ConsentExpiryRuleDriver extends BaseComplianceRule<ConsentExpiryMer
   }
 
   public Evaluate(merged: ConsentExpiryMerged, ctx: ComplianceEvalContext): ComplianceRuleOutcome {
-    if (ctx.MessageClass === 'Transactional' || !ctx.PrincipalPreference) {
+    if (ctx.MessageClass === 'Transactional') {
       return { Passed: true };
     }
 
     const nowMs = ctx.Now.getTime();
-    if (ctx.PrincipalPreference.ExpiresAt && ctx.PrincipalPreference.ExpiresAt.getTime() <= nowMs) {
-      return {
-        Passed: false,
-        Decision: 'Blocked',
-        FailureReason: 'Consent has expired (ExpiresAt)',
-      };
+    if (ctx.PrincipalPreference) {
+      if (ctx.PrincipalPreference.ExpiresAt && ctx.PrincipalPreference.ExpiresAt.getTime() <= nowMs) {
+        return {
+          Passed: false,
+          Decision: 'Blocked',
+          FailureReason: 'Consent has expired (ExpiresAt)',
+        };
+      }
+
+      if (merged.MaxDays !== null && ctx.PrincipalPreference.ConsentAt) {
+        if (merged.ImpliedOnly && this.isExpressConsent(ctx.PrincipalPreference)) {
+          return { Passed: true };
+        }
+        const expiresAtMs = ctx.PrincipalPreference.ConsentAt.getTime() + merged.MaxDays * MS_PER_DAY;
+        if (expiresAtMs <= nowMs) {
+          return {
+            Passed: false,
+            Decision: 'Blocked',
+            FailureReason: `Consent has exceeded maximum validity of ${merged.MaxDays} days`,
+          };
+        }
+      }
+
+      return { Passed: true };
     }
 
-    if (merged.MaxDays !== null && ctx.PrincipalPreference.ConsentAt) {
-      if (merged.ImpliedOnly && this.isExpressConsent(ctx.PrincipalPreference)) {
-        return { Passed: true };
-      }
-      const expiresAtMs = ctx.PrincipalPreference.ConsentAt.getTime() + merged.MaxDays * MS_PER_DAY;
+    if (ctx.ExternalOptIn?.Satisfied && merged.MaxDays !== null && ctx.ExternalOptIn.ConsentAt) {
+      const expiresAtMs = ctx.ExternalOptIn.ConsentAt.getTime() + merged.MaxDays * MS_PER_DAY;
       if (expiresAtMs <= nowMs) {
         return {
           Passed: false,

@@ -663,6 +663,22 @@ export interface ComplianceGateResult {
   AuditSnapshot: ComplianceAuditSnapshot;
 }
 
+/**
+ * External consent-bridge opt-in state propagated into compliance rule drivers when a
+ * ClassFactory-registered `BaseCommunicationConsentBridge` satisfies opt-in consent
+ * (either with no local preference row or with a strictly newer `ConsentAt` than a stale
+ * local `'Opted Out'` or `'Pending'` row).
+ *
+ * Intentionally omits `OptInMethod` and `ConsentText` so `RequireDoubleOptIn` and
+ * `ConsentEvidence` continue to fail closed unless explicitly proven.
+ */
+export interface ExternalOptInConsent {
+  /** `true` when an applicable external consent bridge satisfied opt-in consent. */
+  Satisfied: boolean;
+  /** Latest valid `ConsentAt` timestamp reported by the qualifying external bridge, when supplied. */
+  ConsentAt?: Date;
+}
+
 /** Everything a compliance rule driver may read about one recipient of one send. */
 export interface ComplianceEvalContext {
   /** The sending `MJ: Communication Senders` row. */
@@ -697,6 +713,11 @@ export interface ComplianceEvalContext {
    * and pending double opt-in state from the owner principal.
    */
   OwnerPrincipalPreference?: MJCommunicationPrincipalPreferenceEntity;
+  /**
+   * Qualifying external consent-bridge opt-in state propagated by `ComplianceGate` when no local
+   * `'Opted In'` row governs the send.
+   */
+  ExternalOptIn?: ExternalOptInConsent;
   /** Attributes resolved for the principal. */
   PrincipalAttributes?: PrincipalAttributes;
   /**
