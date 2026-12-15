@@ -92,6 +92,7 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
 import { LoadMeetingsResource, MeetingsResource } from './meetings-resource.component';
 import {
   BIZAPPS_MEETINGS_ENTITY_NAME,
+  BuildBizAppsUpcomingMeetingsFilter,
   LoadBizAppsUpcomingMeetings,
   MergeAndDeduplicateMeetHomeMeetings,
   SaveCoreMeetingToBizApps,
@@ -658,6 +659,60 @@ describe('MeetingsResource', () => {
         CreatedAt: '2026-12-15T00:00:00Z',
       });
       expect(mockOpenEntityRecord).toHaveBeenCalledWith('MJ: Artifacts', expect.anything());
+    });
+
+    it('opens actual SourceEntityID entity (never mispairing BizApps entity name with non-BizApps SourceRecordID), consumes duplicate BizApps rows, filters upcoming queries, and deduplicates SaveToBizApps (P2)', async () => {
+      // 1. Core meeting with non-BizApps provenance (e.g. Deals) + TWO BizApps rows linked to it
+      const dealEntityId = 'deal-ent-uuid-1';
+      const dealRecordId = 'deal-rec-999';
+      const coreWithDeal: MeetingInfo = {
+        ...sampleMeeting,
+        ID: 'DDDD4444-4444-4444-4444-444444444444',
+        Title: 'Enterprise Deal Review',
+        SourceEntityID: dealEntityId,
+        SourceRecordID: dealRecordId,
+      };
+      const duplicateBizRows = [
+        { ID: 'biz-dup-1', Title: 'Dup 1', CoreMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+        { ID: 'biz-dup-2', Title: 'Dup 2', VideoMeetingID: coreWithDeal.ID, Status: 'Scheduled' },
+      ];
+
+      const merged = MergeAndDeduplicateMeetHomeMeetings(
+        [coreWithDeal],
+        duplicateBizRows,
+        (entityID) => (entityID === dealEntityId ? 'CRM: Deals' : null),
+      );
+
+      // BOTH matching BizApps rows consumed -> only 1 tile!
+      expect(merged).toHaveLength(1);
+      expect(merged[0].SourceEntityName).toBe('CRM: Deals');
+      expect(merged[0].SourceRecordID).toBe(dealRecordId);
+      expect(merged[0].BizAppsMeetingID).toBe('biz-dup-1');
+
+      // OpenBusinessMeeting navigates to 'CRM: Deals' with dealRecordId (NOT BizApps!)
+      await resource.OpenBusinessMeeting(merged[0]);
+      expect(mockOpenEntityRecord).toHaveBeenCalledWith('CRM: Deals', expect.anything());
+
+      // 2. BuildBizAppsUpcomingMeetingsFilter adds Status + recent cutoff filter
+      const filter = BuildBizAppsUpcomingMeetingsFilter(
+        { Fields: [{ Name: 'Status' }, { Name: 'EndTime' }] } as never,
+        new Date('2026-12-15T12:00:00.000Z'),
+      );
+      expect(filter).toContain("Status IN ('Scheduled', 'In Progress', 'Live')");
+      expect(filter).toContain("EndTime >= '2026-12-14T12:00:00.000Z'");
+
+      // 3. SaveCoreMeetingToBizApps checks for existing row by CoreMeetingID and avoids creating a duplicate
+      mockEntityByName.mockReturnValue({
+        ID: 'biz-ent-id',
+        Name: BIZAPPS_MEETINGS_ENTITY_NAME,
+        Fields: [{ Name: 'ID' }, { Name: 'Title' }, { Name: 'CoreMeetingID' }],
+      });
+      mockRunView.mockResolvedValueOnce({ Success: true, Results: [{ ID: 'existing-biz-row-55' }] });
+      mockGetEntityObject.mockClear();
+
+      const dedupSave = await SaveCoreMeetingToBizApps(resource.ProviderToUse as never, coreWithDeal);
+      expect(dedupSave).toEqual({ Success: true, BizAppsMeetingID: 'existing-biz-row-55' });
+      expect(mockGetEntityObject).not.toHaveBeenCalled();
     });
   });
 });

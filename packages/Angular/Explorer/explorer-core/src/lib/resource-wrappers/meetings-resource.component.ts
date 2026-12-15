@@ -750,15 +750,30 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   /** Opens a linked BizApps or source business entity record via Explorer `NavigationService`. */
   public async OpenBusinessMeeting(item: MeetHomeUnifiedMeetingItem): Promise<void> {
-    if (!item.SourceRecordID || !this.navigationService?.OpenEntityRecord) {
+    if (!this.navigationService?.OpenEntityRecord) {
       return;
     }
-    const entityName =
-      item.SourceEntityName ||
-      (item.SourceEntityID
-        ? this.ProviderToUse?.Entities?.find((e) => UUIDsEqual(e.ID, item.SourceEntityID!))?.Name ?? BIZAPPS_MEETINGS_ENTITY_NAME
-        : BIZAPPS_MEETINGS_ENTITY_NAME);
-    const key = BuildBusinessRecordCompositeKey(this.ProviderToUse, entityName, item.SourceRecordID);
+    let entityName: string | null = null;
+    let recordID: string | null = null;
+
+    if (item.SourceEntityID && item.SourceRecordID) {
+      entityName =
+        item.SourceEntityName ??
+        this.ProviderToUse?.Entities?.find((e) => UUIDsEqual(e.ID, item.SourceEntityID!))?.Name ??
+        null;
+      recordID = item.SourceRecordID;
+    } else if (item.BizAppsMeetingID) {
+      entityName = BIZAPPS_MEETINGS_ENTITY_NAME;
+      recordID = item.BizAppsMeetingID;
+    } else if (item.SourceEntityName && item.SourceRecordID) {
+      entityName = item.SourceEntityName;
+      recordID = item.SourceRecordID;
+    }
+
+    if (!entityName || !recordID) {
+      return;
+    }
+    const key = BuildBusinessRecordCompositeKey(this.ProviderToUse, entityName, recordID);
     await this.navigationService.OpenEntityRecord(entityName, key);
   }
 

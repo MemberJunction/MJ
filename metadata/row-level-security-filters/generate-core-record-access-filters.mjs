@@ -654,6 +654,47 @@ export async function BuildSlice4CoreFilterOutputs() {
         OwnerColumn: 'UserID',
       },
       {
+        Kind: 'OwnerChain',
+        OuterMatchColumn: 'ID',
+        Hops: [
+          {
+            SchemaName: '__mj',
+            TableName: 'MeetingRecordingSegment',
+            Alias: 'mrs_h',
+            MatchLeftColumn: 'FileID',
+            NextJoinColumn: 'MeetingID',
+          },
+          {
+            SchemaName: '__mj',
+            TableName: 'Meeting',
+            Alias: 'm_mrs',
+            MatchLeftColumn: 'ID',
+          },
+        ],
+        OwnerColumn: 'HostUserID',
+      },
+      {
+        Kind: 'OwnerChain',
+        OuterMatchColumn: 'ID',
+        Hops: [
+          {
+            SchemaName: '__mj',
+            TableName: 'MeetingRecordingSegment',
+            Alias: 'mrs_p',
+            MatchLeftColumn: 'FileID',
+            NextJoinColumn: 'MeetingID',
+          },
+          {
+            SchemaName: '__mj',
+            TableName: 'MeetingParticipant',
+            Alias: 'mp_mrs',
+            MatchLeftColumn: 'MeetingID',
+            FilterIsNullColumn: 'BannedAt',
+          },
+        ],
+        OwnerColumn: 'UserID',
+      },
+      {
         Kind: 'CatalogReadCheck',
         OuterMatchColumn: 'ID',
         TableSchema: '__mj',
@@ -881,7 +922,7 @@ export async function BuildSlice4CoreFilterOutputs() {
     makeFilterRecord(
       '4A10F2E1-6C11-4A10-9F11-111111110009',
       'UI: Accessible Files',
-      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, or CatalogReadCheck links.',
+      'Allows reading MJ: Files via direct RecordAccessGrant, FileEntityRecordLink targets, ArtifactVersion, Conversation/Attachment, NotetakerSession, AI Agent/Prompt Run Media, MeetingRecordingSegment (Host or unbanned MeetingParticipant), or CatalogReadCheck links.',
       fileCompiled.SqlServerFilterText,
       fileCompiled.PostgresFilterText,
       fileCompiled.PlatformVariantsJSON

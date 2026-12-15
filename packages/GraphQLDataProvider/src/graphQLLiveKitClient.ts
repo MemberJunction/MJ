@@ -22,6 +22,8 @@ export interface MintLiveKitClientTokenInput {
   RoomName: string;
   /** The display name to publish (defaults to the current user's name server-side). */
   DisplayName?: string;
+  /** When `true`, marks the room E2EE server-side so cloud recording cannot be started even if omitted later. */
+  E2EEEnabled?: boolean;
 }
 
 /** Result of minting a client token. */

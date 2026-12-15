@@ -28,11 +28,14 @@ import { MintMediaAccessUrl } from '@memberjunction/ng-media-player';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
   BuildReplayPlaylist,
+  BuildWebVttForSegment,
   BuildWebVttFromTranscriptCues,
   CanUserAccessMeetingReplay,
   FindActiveCueIndex,
   FormatReplayTimestamp,
   ResolveSegmentForTimestamp,
+  ResolveTranscriptCueSeekTarget,
+  ResolveTranscriptMsForPlayback,
   type MeetingReplayChatItem,
   type MeetingReplaySegment,
   type MeetingReplayTranscriptCue,
@@ -753,6 +756,8 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   @Input() public SavedWhiteboardsOverride: MeetingReplayWhiteboardItem[] | null = null;
   /** Optional preloaded WebVTT string override (tests). */
   @Input() public CaptionsVttOverride: string | null = null;
+  /** Optional ISO timestamp anchoring transcript `StartMs = 0` when overriding cues in tests. */
+  @Input() public TranscriptOriginOverride: string | null = null;
   /** Optional GraphQLMeetingClient injection seam (tests). */
   @Input() public MeetingClientOverride: GraphQLMeetingClient | null = null;
   /** Optional media URL resolver injection seam (tests). */
@@ -789,6 +794,8 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   private loadSeq = 0;
   private pendingSeekOffsetSec: number | null = null;
   private generatedCaptionObjectUrl: string | null = null;
+  private transcriptOriginMs: number | null = null;
+  private resolvedCaptionsFileUrl: string | null = null;
 
   /** Active playlist entry currently loaded in the media player. */
   public get ActiveEntry(): ReplayPlaylistEntry | null {
@@ -899,7 +906,13 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     this.ActiveMediaUrl = entry.Segment.MediaUrl ?? null;
     const clampedOffset = Math.max(0, offsetSeconds);
     this.CumulativeCurrentSeconds = entry.CumulativeStartSeconds + clampedOffset;
-    this.ActiveCueIndex = FindActiveCueIndex(this.TranscriptCues, this.CumulativeCurrentSeconds * MS_PER_SECOND);
+    const activeTranscriptMs = ResolveTranscriptMsForPlayback(
+      this.Playlist,
+      index,
+      clampedOffset,
+      this.transcriptOriginMs,
+    );
+    this.ActiveCueIndex = FindActiveCueIndex(this.TranscriptCues, activeTranscriptMs);
     this.pendingSeekOffsetSec = clampedOffset;
 
     const media = this.MediaElementRef?.nativeElement;
@@ -912,6 +925,7 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
 
     if (changed) {
+      this.rebuildActiveSegmentCaptionsTrack();
       this.SegmentChanged.emit({ SegmentIndex: entry.Segment.SegmentIndex, Segment: entry.Segment });
     }
     this.cdr.markForCheck();
@@ -929,9 +943,14 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     this.SelectSegment(target.PlaylistIndex, target.OffsetSeconds);
   }
 
-  /** Click handler for any transcript line — seeks the matching segment and timestamp offset. */
+  /** Click handler for any transcript line — maps transcript time onto the owning segment & local offset. */
   public OnTranscriptCueClick(cue: MeetingReplayTranscriptCue): void {
-    this.SeekToCumulativeSeconds(cue.StartMs / MS_PER_SECOND);
+    const target = ResolveTranscriptCueSeekTarget(this.Playlist, cue.StartMs, this.transcriptOriginMs);
+    if (!target) {
+      this.SeekToCumulativeSeconds(cue.StartMs / MS_PER_SECOND);
+      return;
+    }
+    this.SelectSegment(target.PlaylistIndex, target.OffsetSeconds);
   }
 
   /** Handles HTMLMediaElement `timeupdate` events to keep cumulative offset and active cue in sync. */
@@ -943,7 +962,13 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
     const localSec = Number.isFinite(el.currentTime) ? el.currentTime : 0;
     this.CumulativeCurrentSeconds = entry.CumulativeStartSeconds + localSec;
-    this.ActiveCueIndex = FindActiveCueIndex(this.TranscriptCues, this.CumulativeCurrentSeconds * MS_PER_SECOND);
+    const activeTranscriptMs = ResolveTranscriptMsForPlayback(
+      this.Playlist,
+      this.ActivePlaylistIndex,
+      localSec,
+      this.transcriptOriginMs,
+    );
+    this.ActiveCueIndex = FindActiveCueIndex(this.TranscriptCues, activeTranscriptMs);
     this.cdr.markForCheck();
   }
 
@@ -998,7 +1023,7 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       }
 
       this.ResolvedMeeting = meeting;
-      const [segments, cues, chat, whiteboards] = await Promise.all([
+      const [segments, transcriptData, chat, whiteboards] = await Promise.all([
         this.loadSegmentsWithUrls(meeting.ID),
         this.loadTranscriptCues(meeting),
         this.loadChatArchive(meeting.ID),
@@ -1008,6 +1033,9 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
         return;
       }
 
+      const cues = transcriptData.Cues;
+      this.transcriptOriginMs = transcriptData.OriginMs;
+      this.resolvedCaptionsFileUrl = null;
       this.Playlist = BuildReplayPlaylist(segments);
       this.TranscriptCues = cues;
       this.ChatMessages = chat;
@@ -1015,9 +1043,10 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       this.ActivePlaylistIndex = 0;
       this.ActiveMediaUrl = this.Playlist[0]?.Segment.MediaUrl ?? null;
       this.CumulativeCurrentSeconds = 0;
-      this.ActiveCueIndex = FindActiveCueIndex(cues, 0);
+      const initialTranscriptMs = ResolveTranscriptMsForPlayback(this.Playlist, 0, 0, this.transcriptOriginMs);
+      this.ActiveCueIndex = FindActiveCueIndex(cues, initialTranscriptMs);
 
-      await this.resolveCaptionsTrack(meeting, cues);
+      await this.resolveCaptionsTrack(meeting, cues, seq);
     } catch (error) {
       if (seq !== this.loadSeq) {
         return;
@@ -1041,6 +1070,8 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     this.ChatMessages = [];
     this.SavedWhiteboards = [];
     this.CaptionsTrackUrl = null;
+    this.resolvedCaptionsFileUrl = null;
+    this.transcriptOriginMs = null;
     this.revokeCaptionObjectUrl();
     this.cdr.markForCheck();
   }
@@ -1074,35 +1105,69 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     return hydrated;
   }
 
-  private async loadTranscriptCues(meeting: MeetingInfo): Promise<MeetingReplayTranscriptCue[]> {
+  private async loadTranscriptCues(
+    meeting: MeetingInfo,
+  ): Promise<{ Cues: MeetingReplayTranscriptCue[]; OriginMs: number | null }> {
+    const overrideOriginMs = this.parseIsoMs(this.TranscriptOriginOverride) ?? this.parseIsoMs(meeting.StartedAt);
     if (this.TranscriptCuesOverride) {
-      return this.TranscriptCuesOverride.slice().sort((a, b) => a.StartMs - b.StartMs);
+      return {
+        Cues: this.TranscriptCuesOverride.slice().sort((a, b) => a.StartMs - b.StartMs),
+        OriginMs: overrideOriginMs,
+      };
     }
     if (!meeting.TranscriptID || !this.ProviderToUse) {
-      return [];
+      return { Cues: [], OriginMs: overrideOriginMs };
     }
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const res = await rv.RunView<TranscriptSegmentRow>(
-      {
-        EntityName: 'MJ: Transcript Segments',
-        ExtraFilter: `TranscriptID='${EscapeSQLString(meeting.TranscriptID)}'`,
-        Fields: ['ID', 'Sequence', 'StartMs', 'EndMs', 'SpeakerLabel', 'SpeakerKey', 'Text'],
-        OrderBy: 'Sequence ASC, StartMs ASC',
-        ResultType: 'simple',
-      },
-      this.ProviderToUse.CurrentUser,
-    );
-    if (!res.Success || !res.Results) {
-      return [];
+    const [segRes, transcriptRes] = await Promise.all([
+      rv.RunView<TranscriptSegmentRow>(
+        {
+          EntityName: 'MJ: Transcript Segments',
+          ExtraFilter: `TranscriptID='${EscapeSQLString(meeting.TranscriptID)}'`,
+          Fields: ['ID', 'Sequence', 'StartMs', 'EndMs', 'SpeakerLabel', 'SpeakerKey', 'Text'],
+          OrderBy: 'Sequence ASC, StartMs ASC',
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      ),
+      rv.RunView<{ __mj_CreatedAt?: string | Date | null }>(
+        {
+          EntityName: 'MJ: Transcripts',
+          ExtraFilter: `ID='${EscapeSQLString(meeting.TranscriptID)}'`,
+          Fields: ['__mj_CreatedAt'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        this.ProviderToUse.CurrentUser,
+      ),
+    ]);
+    const transcriptCreatedIso =
+      transcriptRes.Success && transcriptRes.Results && transcriptRes.Results.length > 0
+        ? transcriptRes.Results[0].__mj_CreatedAt
+        : null;
+    const originMs = this.parseIsoMs(transcriptCreatedIso) ?? overrideOriginMs;
+    if (!segRes.Success || !segRes.Results) {
+      return { Cues: [], OriginMs: originMs };
     }
-    return res.Results.map((row) => ({
-      ID: row.ID,
-      Sequence: Number(row.Sequence ?? 0),
-      StartMs: Number(row.StartMs ?? 0),
-      EndMs: Number(row.EndMs ?? 0),
-      SpeakerLabel: row.SpeakerLabel?.trim() || row.SpeakerKey?.trim() || 'Speaker',
-      Text: row.Text ?? '',
-    }));
+    return {
+      Cues: segRes.Results.map((row) => ({
+        ID: row.ID,
+        Sequence: Number(row.Sequence ?? 0),
+        StartMs: Number(row.StartMs ?? 0),
+        EndMs: Number(row.EndMs ?? 0),
+        SpeakerLabel: row.SpeakerLabel?.trim() || row.SpeakerKey?.trim() || 'Speaker',
+        Text: row.Text ?? '',
+      })),
+      OriginMs: originMs,
+    };
+  }
+
+  private parseIsoMs(value?: string | Date | null): number | null {
+    if (!value) {
+      return null;
+    }
+    const parsed = value instanceof Date ? value.getTime() : Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
   }
 
   private async loadChatArchive(meetingID: string): Promise<MeetingReplayChatItem[]> {
@@ -1154,18 +1219,41 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   private async resolveCaptionsTrack(
     meeting: MeetingInfo,
     cues: readonly MeetingReplayTranscriptCue[],
+    seq: number,
   ): Promise<void> {
     this.revokeCaptionObjectUrl();
     if (this.CaptionsVttOverride) {
+      if (seq !== this.loadSeq) {
+        return;
+      }
       this.CaptionsTrackUrl = this.buildSafeVttUrl(this.CaptionsVttOverride);
       return;
     }
+
+    // When transcript cues and a playlist exist, prefer per-segment shifted WebVTT so captions align
+    // accurately to 00:00:00.000 on Segment 1, Segment 2, ..., Segment N (accounting for pauses & lead-in).
+    if (cues.length > 0 && this.ActiveEntry) {
+      if (seq !== this.loadSeq) {
+        return;
+      }
+      this.rebuildActiveSegmentCaptionsTrack();
+      return;
+    }
+
     if (meeting.CaptionsFileID) {
       const url = await this.resolveMediaUrl(meeting.CaptionsFileID);
+      if (seq !== this.loadSeq) {
+        return;
+      }
       if (url) {
+        this.resolvedCaptionsFileUrl = url;
         this.CaptionsTrackUrl = this.sanitizer.bypassSecurityTrustResourceUrl(url);
         return;
       }
+    }
+
+    if (seq !== this.loadSeq) {
+      return;
     }
     if (cues.length > 0) {
       const vtt = BuildWebVttFromTranscriptCues(cues);
@@ -1175,7 +1263,30 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
   }
 
+  /** Rebuilds the WebVTT track URL aligned to the currently active segment's 00:00:00.000 origin. */
+  private rebuildActiveSegmentCaptionsTrack(): void {
+    if (this.CaptionsVttOverride) {
+      return;
+    }
+    const entry = this.ActiveEntry;
+    if (this.TranscriptCues.length > 0 && entry) {
+      const vtt = BuildWebVttForSegment(
+        this.TranscriptCues,
+        entry,
+        this.transcriptOriginMs,
+        this.Playlist[0]?.StartedAtMs ?? null,
+      );
+      this.CaptionsTrackUrl = this.buildSafeVttUrl(vtt);
+      return;
+    }
+    if (this.resolvedCaptionsFileUrl) {
+      this.revokeCaptionObjectUrl();
+      this.CaptionsTrackUrl = this.sanitizer.bypassSecurityTrustResourceUrl(this.resolvedCaptionsFileUrl);
+    }
+  }
+
   private buildSafeVttUrl(vttText: string): SafeResourceUrl {
+    this.revokeCaptionObjectUrl();
     if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined') {
       const blob = new Blob([vttText], { type: 'text/vtt' });
       const objectUrl = URL.createObjectURL(blob);

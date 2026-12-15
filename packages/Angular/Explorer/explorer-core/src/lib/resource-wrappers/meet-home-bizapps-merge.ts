@@ -6,7 +6,7 @@ import {
   type EntityInfo,
   type IMetadataProvider,
 } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
 
 /**
@@ -18,6 +18,8 @@ export const BIZAPPS_MEETINGS_ENTITY_NAME = 'MJ_BizApps_Tasks: Meetings';
 
 /** Maximum upcoming BizApps meeting rows queried per Meet Home hub refresh. */
 const MAX_BIZAPPS_MEETINGS_PER_LOAD = 50; // UI page ceiling for upcoming BizApps meetings merged into Meet Home
+/** Milliseconds in 24 hours used as the recent-window cutoff when filtering upcoming BizApps meetings. */
+const RECENT_BIZAPPS_WINDOW_MS = 24 * 60 * 60 * 1_000; // 24h lookback so just-started or ongoing meetings stay visible
 
 /** Lightweight `ResultType: 'simple'` projection returned from `MJ_BizApps_Tasks: Meetings`. */
 export interface BizAppsMeetingSimpleRow {
@@ -77,6 +79,35 @@ export function FindBizAppsMeetingsEntity(provider?: IMetadataProvider | null): 
 }
 
 /**
+ * Builds a status/date `ExtraFilter` for upcoming `MJ_BizApps_Tasks: Meetings` queries using only
+ * columns declared on the runtime entity metadata so old/archived rows do not crowd out upcoming calls.
+ */
+export function BuildBizAppsUpcomingMeetingsFilter(
+  entity: EntityInfo,
+  now: Date = new Date(),
+): string | undefined {
+  const fieldNames = new Set((entity.Fields ?? []).map((f) => f.Name));
+  const clauses: string[] = [];
+  if (fieldNames.has('Status')) {
+    clauses.push(`Status IN ('Scheduled', 'In Progress', 'Live')`);
+  }
+  const cutoffIso = EscapeSQLString(new Date(now.getTime() - RECENT_BIZAPPS_WINDOW_MS).toISOString());
+  const dateField = fieldNames.has('ScheduledEndAt')
+    ? 'ScheduledEndAt'
+    : fieldNames.has('EndTime')
+      ? 'EndTime'
+      : fieldNames.has('ScheduledStartAt')
+        ? 'ScheduledStartAt'
+        : fieldNames.has('StartTime')
+          ? 'StartTime'
+          : null;
+  if (dateField) {
+    clauses.push(`(${dateField} IS NULL OR ${dateField} >= '${cutoffIso}')`);
+  }
+  return clauses.length > 0 ? clauses.join(' OR ') : undefined;
+}
+
+/**
  * Loads upcoming `MJ_BizApps_Tasks: Meetings` rows using `RunView` (`ResultType: 'simple'`) when
  * the optional BizApps entity is installed; returns `[]` cleanly when uninstalled.
  */
@@ -88,10 +119,17 @@ export async function LoadBizAppsUpcomingMeetings(
     return [];
   }
   const rv = RunView.FromMetadataProvider(provider);
+  const fieldNames = new Set((entity.Fields ?? []).map((f) => f.Name));
+  const orderBy = fieldNames.has('ScheduledStartAt')
+    ? 'ScheduledStartAt ASC'
+    : fieldNames.has('StartTime')
+      ? 'StartTime ASC'
+      : '__mj_CreatedAt DESC';
   const result = await rv.RunView<BizAppsMeetingSimpleRow>(
     {
       EntityName: BIZAPPS_MEETINGS_ENTITY_NAME,
-      OrderBy: '__mj_CreatedAt DESC',
+      ExtraFilter: BuildBizAppsUpcomingMeetingsFilter(entity),
+      OrderBy: orderBy,
       MaxRows: MAX_BIZAPPS_MEETINGS_PER_LOAD,
       ResultType: 'simple',
     },
@@ -145,19 +183,31 @@ export function MergeAndDeduplicateMeetHomeMeetings(
   const items: MeetHomeUnifiedMeetingItem[] = [];
 
   for (const core of coreMeetings) {
-    const matchedBizApps = bizAppsRows.find((row) => DoesBizAppsRowMatchCoreMeeting(core, row)) ?? null;
-    if (matchedBizApps) {
-      consumedBizAppsIds.add(matchedBizApps.ID.toLowerCase());
+    const matchedBizAppsRows = bizAppsRows.filter((row) => DoesBizAppsRowMatchCoreMeeting(core, row));
+    for (const matchedRow of matchedBizAppsRows) {
+      consumedBizAppsIds.add(matchedRow.ID.toLowerCase());
     }
+    const matchedBizApps = matchedBizAppsRows[0] ?? null;
 
     const sourceEntityID = core.SourceEntityID ?? null;
-    const sourceRecordID = core.SourceRecordID ?? matchedBizApps?.ID ?? null;
-    const sourceEntityName =
-      matchedBizApps
-        ? BIZAPPS_MEETINGS_ENTITY_NAME
-        : sourceEntityID && resolveEntityName
-          ? resolveEntityName(sourceEntityID)
-          : null;
+    const resolvedCoreSourceEntityName =
+      sourceEntityID && typeof resolveEntityName === 'function' ? resolveEntityName(sourceEntityID) : null;
+
+    // Never pair BIZAPPS_MEETINGS_ENTITY_NAME with a non-BizApps core.SourceRecordID.
+    // Use (resolvedCoreSourceEntityName, core.SourceRecordID) when core has explicit provenance;
+    // otherwise pair (BIZAPPS_MEETINGS_ENTITY_NAME, matchedBizApps.ID) when linked via BizApps.
+    let sourceEntityName: string | null = null;
+    let sourceRecordID: string | null = null;
+    if (core.SourceRecordID && resolvedCoreSourceEntityName) {
+      sourceEntityName = resolvedCoreSourceEntityName;
+      sourceRecordID = core.SourceRecordID;
+    } else if (matchedBizApps) {
+      sourceEntityName = BIZAPPS_MEETINGS_ENTITY_NAME;
+      sourceRecordID = matchedBizApps.ID;
+    } else if (core.SourceRecordID && sourceEntityID) {
+      sourceEntityName = null;
+      sourceRecordID = core.SourceRecordID;
+    }
 
     items.push({
       Key: `core:${core.ID}`,
@@ -220,10 +270,17 @@ export async function SaveCoreMeetingToBizApps(
   }
 
   try {
+    const fieldNames = new Set((entityInfo.Fields ?? []).map((f) => f.Name));
+
+    // Idempotency check: prevent creating duplicate BizApps rows for the same Core MJ: Meetings record.
+    const existingId = await findExistingBizAppsMeetingId(provider, fieldNames, meeting.ID);
+    if (existingId) {
+      return { Success: true, BizAppsMeetingID: existingId };
+    }
+
     const record = await provider.GetEntityObject<BaseEntity>(BIZAPPS_MEETINGS_ENTITY_NAME, provider.CurrentUser);
     record.NewRecord();
 
-    const fieldNames = new Set(entityInfo.Fields.map((f) => f.Name));
     const payload: Record<string, string | Date | null> = {};
     if (fieldNames.has('Title')) {
       payload['Title'] = meeting.Title;
@@ -277,6 +334,48 @@ export function BuildBusinessRecordCompositeKey(
     return CompositeKey.FromURLSegment(entityInfo, recordID);
   }
   return CompositeKey.FromID(recordID); // first-pk-ok: fallback when optional BizApps entity metadata is absent in isolated unit tests
+}
+
+/** Checks whether a `MJ_BizApps_Tasks: Meetings` row already links to `coreMeetingID`. */
+async function findExistingBizAppsMeetingId(
+  provider: IMetadataProvider,
+  fieldNames: ReadonlySet<string>,
+  coreMeetingID: string,
+): Promise<string | null> {
+  if (!coreMeetingID?.trim() || typeof RunView.FromMetadataProvider !== 'function') {
+    return null;
+  }
+  const escaped = EscapeSQLString(coreMeetingID.trim());
+  const predicates: string[] = [];
+  if (fieldNames.has('CoreMeetingID')) {
+    predicates.push(`CoreMeetingID='${escaped}'`);
+  }
+  if (fieldNames.has('VideoMeetingID')) {
+    predicates.push(`VideoMeetingID='${escaped}'`);
+  }
+  if (predicates.length === 0) {
+    return null;
+  }
+  try {
+    const rv = RunView.FromMetadataProvider(provider);
+    const existing = await rv.RunView<{ ID: string }>(
+      {
+        EntityName: BIZAPPS_MEETINGS_ENTITY_NAME,
+        ExtraFilter: predicates.join(' OR '),
+        Fields: ['ID'],
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+      },
+      provider.CurrentUser,
+    );
+    if (existing.Success && Array.isArray(existing.Results) && existing.Results.length > 0 && existing.Results[0]?.ID) {
+      return existing.Results[0].ID;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function parseSortTime(iso?: string | null): number {

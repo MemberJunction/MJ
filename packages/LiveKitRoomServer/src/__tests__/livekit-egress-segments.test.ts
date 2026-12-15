@@ -3,7 +3,9 @@ import type { EgressInfo } from 'livekit-server-sdk';
 import {
   E2EE_RECORDING_UNSUPPORTED,
   E2EERecordingUnsupportedError,
+  InMemoryLiveKitRoomRegistryStore,
   LiveKitEgressService,
+  LiveKitRoomRegistryService,
   LiveKitWebhookDispatcher,
   NormalizeRecordingMode,
   RecordingMimeTypeForMode,
@@ -247,5 +249,74 @@ describe('LiveKitEgressService — multi-segment pause/resume, AudioOnly, E2EE r
     expect(NormalizeRecordingMode(undefined)).toBe('Composite');
     expect(RecordingMimeTypeForMode('AudioOnly')).toBe('audio/mp4');
     expect(RecordingMimeTypeForMode('Composite')).toBe('video/mp4');
+  });
+
+  it('refuses StartRoomRecording and ResumeRecording via server-side E2EE state even when caller passes E2EEEnabled: false (P1-4)', async () => {
+    const startMock = vi.fn();
+    const client: EgressClientLike = {
+      startRoomCompositeEgress: startMock as unknown as EgressClientLike['startRoomCompositeEgress'],
+      stopEgress: vi.fn() as unknown as EgressClientLike['stopEgress'],
+      listEgress: vi.fn() as unknown as EgressClientLike['listEgress'],
+    };
+
+    const serverE2EEChecker = vi.fn(async (roomName: string) => roomName === 'mj-mtg-e2ee-server');
+    const service = new LiveKitEgressService(
+      { ServerUrl: 'wss://lk.example.com', ApiKey: 'k', ApiSecret: 's' },
+      client,
+      serverE2EEChecker,
+    );
+
+    await expect(
+      service.StartRoomRecording({
+        RoomName: 'mj-mtg-e2ee-server',
+        Storage: TEST_S3_SINK,
+        E2EEEnabled: false,
+      }),
+    ).rejects.toMatchObject({ Code: E2EE_RECORDING_UNSUPPORTED });
+
+    await expect(
+      service.ResumeRecording({
+        RoomName: 'mj-mtg-e2ee-server',
+        Storage: TEST_S3_SINK,
+      }),
+    ).rejects.toBeInstanceOf(E2EERecordingUnsupportedError);
+
+    expect(startMock).not.toHaveBeenCalled();
+    expect(serverE2EEChecker).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses PauseRecording with FORBIDDEN when explicit EgressID belongs to a different room (P0-1)', async () => {
+    const stopMock = vi.fn();
+    const listMock = vi.fn(async () => [makeEgressInfo({ egressId: 'EG_VICTIM', roomName: 'mj-mtg-victim-room', status: 1 })]);
+    const client: EgressClientLike = {
+      startRoomCompositeEgress: vi.fn() as unknown as EgressClientLike['startRoomCompositeEgress'],
+      stopEgress: stopMock as unknown as EgressClientLike['stopEgress'],
+      listEgress: listMock as unknown as EgressClientLike['listEgress'],
+    };
+
+    const service = new LiveKitEgressService(
+      { ServerUrl: 'wss://lk.example.com', ApiKey: 'k', ApiSecret: 's' },
+      client,
+    );
+
+    await expect(
+      service.PauseRecording({ RoomName: 'mj-mtg-attacker-room', EgressID: 'EG_VICTIM' }),
+    ).rejects.toThrow(/FORBIDDEN/);
+    expect(stopMock).not.toHaveBeenCalled();
+  });
+
+  it('persists and reads server-authoritative room E2EE state via LiveKitRoomRegistryService (P1-4)', async () => {
+    const store = new InMemoryLiveKitRoomRegistryStore();
+    const prevStore = LiveKitRoomRegistryService.Instance.GetStore();
+    LiveKitRoomRegistryService.Instance.SetStore(store);
+    try {
+      expect(await LiveKitRoomRegistryService.Instance.IsRoomE2EE('mj-mtg-reg-e2ee')).toBe(false);
+      await LiveKitRoomRegistryService.Instance.SetRoomE2EE('mj-mtg-reg-e2ee', true);
+      expect(await LiveKitRoomRegistryService.Instance.IsRoomE2EE('mj-mtg-reg-e2ee')).toBe(true);
+      await LiveKitRoomRegistryService.Instance.SetRoomE2EE('mj-mtg-reg-e2ee', false);
+      expect(await LiveKitRoomRegistryService.Instance.IsRoomE2EE('mj-mtg-reg-e2ee')).toBe(false);
+    } finally {
+      LiveKitRoomRegistryService.Instance.SetStore(prevStore);
+    }
   });
 });

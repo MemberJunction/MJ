@@ -66,6 +66,7 @@ export {
   type RecordingStorageStatusOptions,
   type RecordingStorageStatus,
   type RecordingInfo,
+  type RoomE2EEStateResolver,
 } from './livekit-egress-service';
 
 export {

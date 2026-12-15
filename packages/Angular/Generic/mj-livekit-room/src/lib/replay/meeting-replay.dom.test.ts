@@ -5,9 +5,14 @@ import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MJMeetingReplayComponent } from './meeting-replay.component';
 import {
   BuildReplayPlaylist,
+  BuildWebVttForSegment,
   BuildWebVttFromTranscriptCues,
   CanUserAccessMeetingReplay,
+  EscapeWebVttSpeaker,
+  EscapeWebVttText,
   ResolveSegmentForTimestamp,
+  ResolveTranscriptCueSeekTarget,
+  ResolveTranscriptMsForPlayback,
   type MeetingReplayChatItem,
   type MeetingReplaySegment,
   type MeetingReplayTranscriptCue,
@@ -75,8 +80,8 @@ const SAMPLE_SEGMENTS: MeetingReplaySegment[] = [
     SegmentIndex: 2,
     RecordingMode: 'AudioOnly',
     Status: 'Ready',
-    StartedAt: '2026-12-14T17:10:00.000Z',
-    EndedAt: '2026-12-14T17:12:00.000Z',
+    StartedAt: '2026-12-14T17:00:30.000Z',
+    EndedAt: '2026-12-14T17:02:30.000Z',
     DurationSeconds: 120,
     MimeType: 'audio/mp4',
     MediaUrl: 'https://cdn.example.test/seg-2.m4a',
@@ -329,5 +334,200 @@ describe('<mj-meeting-replay> (P4-B synchronized post-meeting replay workspace)'
     expect(CanUserAccessMeetingReplay(makeMeeting(), 'user-attendee-1')).toBe(true);
     expect(CanUserAccessMeetingReplay(makeMeeting(), 'user-banned-1')).toBe(false);
     expect(CanUserAccessMeetingReplay(makeMeeting(), 'stranger')).toBe(false);
+  });
+
+  it('maps transcript seek and builds per-segment WebVTT accurately across late recording starts and paused gaps (P1-3)', async () => {
+    // Meeting & transcript start at 17:00:00Z.
+    // Recording Segment 1 starts 60s late (17:01:00Z..17:01:30Z, 30s).
+    // Paused for 5 minutes (17:01:30Z..17:06:30Z).
+    // Recording Segment 2 runs 17:06:30Z..17:08:30Z (120s).
+    const originIso = '2026-12-14T17:00:00.000Z';
+    const originMs = Date.parse(originIso);
+    const gappedSegments: MeetingReplaySegment[] = [
+      {
+        ID: 'gap-seg-1',
+        MeetingID: 'mtg-gap-1',
+        FileID: 'file-gap-1',
+        EgressID: 'EG_GAP_1',
+        SegmentIndex: 1,
+        RecordingMode: 'Composite',
+        Status: 'Ready',
+        StartedAt: '2026-12-14T17:01:00.000Z',
+        EndedAt: '2026-12-14T17:01:30.000Z',
+        DurationSeconds: 30,
+        MimeType: 'video/mp4',
+        MediaUrl: 'https://cdn.example.test/gap-seg-1.mp4',
+      },
+      {
+        ID: 'gap-seg-2',
+        MeetingID: 'mtg-gap-1',
+        FileID: 'file-gap-2',
+        EgressID: 'EG_GAP_2',
+        SegmentIndex: 2,
+        RecordingMode: 'Composite',
+        Status: 'Ready',
+        StartedAt: '2026-12-14T17:06:30.000Z',
+        EndedAt: '2026-12-14T17:08:30.000Z',
+        DurationSeconds: 120,
+        MimeType: 'video/mp4',
+        MediaUrl: 'https://cdn.example.test/gap-seg-2.mp4',
+      },
+    ];
+    const gappedCues: MeetingReplayTranscriptCue[] = [
+      { ID: 'c-leadin', Sequence: 0, StartMs: 20_000, EndMs: 25_000, SpeakerLabel: 'Host', Text: 'Pre-recording intro' },
+      { ID: 'c-seg1', Sequence: 1, StartMs: 70_000, EndMs: 78_000, SpeakerLabel: 'Host', Text: 'Ten seconds into segment 1' },
+      { ID: 'c-pause', Sequence: 2, StartMs: 180_000, EndMs: 185_000, SpeakerLabel: 'Host', Text: 'Spoken while paused' },
+      { ID: 'c-seg2', Sequence: 3, StartMs: 405_000, EndMs: 415_000, SpeakerLabel: 'Attendee', Text: 'Fifteen seconds into segment 2' },
+    ];
+
+    const playlist = BuildReplayPlaylist(gappedSegments);
+    // Lead-in cue clamps to Segment 1 @ 0s
+    expect(ResolveTranscriptCueSeekTarget(playlist, 20_000, originMs)).toEqual({
+      PlaylistIndex: 0,
+      OffsetSeconds: 0,
+      CumulativeSeconds: 0,
+    });
+    // 70s (17:01:10Z) -> Segment 1 @ 10s
+    expect(ResolveTranscriptCueSeekTarget(playlist, 70_000, originMs)).toEqual({
+      PlaylistIndex: 0,
+      OffsetSeconds: 10,
+      CumulativeSeconds: 10,
+    });
+    // 180s (17:03:00Z, during paused gap) -> Segment 2 @ 0s
+    expect(ResolveTranscriptCueSeekTarget(playlist, 180_000, originMs)).toEqual({
+      PlaylistIndex: 1,
+      OffsetSeconds: 0,
+      CumulativeSeconds: 30,
+    });
+    // 405s (17:06:45Z) -> Segment 2 @ 15s (cumulative 30 + 15 = 45s)
+    expect(ResolveTranscriptCueSeekTarget(playlist, 405_000, originMs)).toEqual({
+      PlaylistIndex: 1,
+      OffsetSeconds: 15,
+      CumulativeSeconds: 45,
+    });
+
+    // Reverse playback -> transcript ms maps Segment 2 @ 15s back to 405_000ms
+    expect(ResolveTranscriptMsForPlayback(playlist, 1, 15, originMs)).toBe(405_000);
+
+    // Per-segment WebVTT starts at 00:00:00.000 for each segment
+    const seg1Vtt = BuildWebVttForSegment(gappedCues, playlist[0], originMs);
+    expect(seg1Vtt).toContain('00:00:10.000 --> 00:00:18.000');
+    expect(seg1Vtt).toContain('Ten seconds into segment 1');
+    expect(seg1Vtt).not.toContain('Fifteen seconds into segment 2');
+
+    const seg2Vtt = BuildWebVttForSegment(gappedCues, playlist[1], originMs);
+    expect(seg2Vtt).toContain('00:00:15.000 --> 00:00:25.000');
+    expect(seg2Vtt).toContain('Fifteen seconds into segment 2');
+    expect(seg2Vtt).not.toContain('Ten seconds into segment 1');
+
+    // End-to-end component click on c-seg2 seeks to Segment 2 @ offset 15s and highlights c-seg2
+    const f = renderComponentFixture(MJMeetingReplayComponent, {
+      inputs: {
+        Provider: makeProvider('user-host-1'),
+        Meeting: makeMeeting({ ID: 'mtg-gap-1', StartedAt: originIso }),
+        SegmentsOverride: gappedSegments,
+        TranscriptCuesOverride: gappedCues,
+        ChatMessagesOverride: [],
+        SavedWhiteboardsOverride: [],
+      },
+    });
+    await settle(f);
+    const comp = f.componentInstance;
+    comp.OnTranscriptCueClick(gappedCues[3]);
+    expect(comp.ActivePlaylistIndex).toBe(1);
+    expect(comp.CumulativeCurrentSeconds).toBe(45);
+    expect(comp.ActiveCue?.ID).toBe('c-seg2');
+  });
+
+  it('escapes -->, blank lines, <, >, and & in WebVTT cue text and speaker labels (P2)', () => {
+    expect(EscapeWebVttSpeaker('Evil <v Admin>\nLine2 & Co')).toBe('Evil &lt;v Admin&gt; Line2 &amp; Co');
+    expect(EscapeWebVttText('Hi & <script>\n\n00:00:01.000 --> 00:00:09.000\nSpoofed')).toBe(
+      'Hi &amp; &lt;script&gt;\n00:00:01.000 --&gt; 00:00:09.000\nSpoofed',
+    );
+
+    const vtt = BuildWebVttFromTranscriptCues([
+      {
+        ID: 'spoof-1',
+        Sequence: 0,
+        StartMs: 1_000,
+        EndMs: 3_000,
+        SpeakerLabel: 'Mallory <v Host>',
+        Text: 'First\n\n00:00:05.000 --> 00:00:10.000\nFake & <b>bold</b>',
+      },
+    ]);
+    // Only ONE real cue arrow exists (the cue's own timing line)
+    expect(vtt.match(/-->/g)).toHaveLength(1);
+    expect(vtt).toContain('<v Mallory &lt;v Host&gt;>First\n00:00:05.000 --&gt; 00:00:10.000\nFake &amp; &lt;b&gt;bold&lt;/b&gt;');
+  });
+
+  it('prevents stale resolveCaptionsTrack races and revokes superseded blob URLs without leaks (P2)', async () => {
+    let resolveFirstUrl!: (value: string | null) => void;
+    const firstUrlPromise = new Promise<string | null>((resolve) => {
+      resolveFirstUrl = resolve;
+    });
+    let callNum = 0;
+    const resolveMediaUrl = vi.fn(async (fileID: string) => {
+      callNum += 1;
+      if (fileID === 'cap-file-1') {
+        return firstUrlPromise;
+      }
+      return `https://cdn.example.test/${fileID}.vtt`;
+    });
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => {
+      const u = `blob:test-vtt-${createdUrls.length + 1}`;
+      createdUrls.push(u);
+      return u;
+    });
+    URL.revokeObjectURL = vi.fn((u: string) => {
+      revokedUrls.push(u);
+    });
+
+    try {
+      const f = renderComponentFixture(MJMeetingReplayComponent, {
+        inputs: {
+          Provider: makeProvider('user-host-1'),
+          Meeting: makeMeeting({ ID: 'mtg-race-1', CaptionsFileID: 'cap-file-1' }),
+          SegmentsOverride: [],
+          TranscriptCuesOverride: [],
+          ChatMessagesOverride: [],
+          SavedWhiteboardsOverride: [],
+          ResolveMediaUrlOverride: resolveMediaUrl,
+        },
+      });
+      f.detectChanges();
+      await new Promise((r) => setTimeout(r, 0));
+
+      // Before cap-file-1 resolves, switch to a second meeting that generates a blob URL
+      const comp = f.componentInstance;
+      comp.Meeting = makeMeeting({ ID: 'mtg-race-2', CaptionsFileID: undefined });
+      comp.TranscriptCuesOverride = SAMPLE_CUES;
+      comp.SegmentsOverride = SAMPLE_SEGMENTS;
+      await comp.LoadReplay();
+      const newTrackAfterSecondLoad = comp.CaptionsTrackUrl;
+      expect(createdUrls).toHaveLength(1);
+
+      // Now let the stale first meeting's resolveMediaUrl settle — must NOT overwrite meeting 2's captions!
+      resolveFirstUrl('https://cdn.example.test/stale-meeting-1.vtt');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(comp.CaptionsTrackUrl).toBe(newTrackAfterSecondLoad);
+      expect(callNum).toBeGreaterThanOrEqual(1);
+
+      // Switching segment revokes the prior blob URL and allocates a new one cleanly
+      comp.SelectSegment(1, 0);
+      expect(revokedUrls).toContain('blob:test-vtt-1');
+      expect(createdUrls).toHaveLength(2);
+
+      // Destroy revokes the active blob URL (zero leaks)
+      comp.ngOnDestroy();
+      expect(revokedUrls).toContain('blob:test-vtt-2');
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });

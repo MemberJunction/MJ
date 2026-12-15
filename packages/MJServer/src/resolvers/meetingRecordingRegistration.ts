@@ -165,8 +165,10 @@ export async function RegisterMeetingRecordingFile(
     }
 
     // Idempotency guard on MeetingRecordingSegment: if this EgressID already finalized a Ready segment with a FileID,
-    // return cleanly without creating duplicate MJ: Files or MJ: Meeting Recording Segments rows.
+    // backfill any missing/zero duration, file size, ended-at, or MIME metadata from the later webhook without
+    // creating duplicate MJ: Files or MJ: Meeting Recording Segments rows.
     if (existingSegment?.Status === 'Ready' && existingSegment.FileID) {
+      await backfillReadySegmentMetadata(existingSegment, egress, systemUser, provider);
       LogStatus(
         `registerMeetingRecordingFile: egress ${egress.EgressID} already registered as segment ${existingSegment.ID} (index ${existingSegment.SegmentIndex}) with file ${existingSegment.FileID}.`,
       );
@@ -209,23 +211,22 @@ export async function RegisterMeetingRecordingFile(
       return { Success: false, ErrorMessage: 'Could not resolve or create the Meeting-Room Conversation for the recording.' };
     }
 
-    // Idempotency guard: if this egress already registered a File on the Conversation, also finalize the segment and return.
-    if (resolved.ExistingRecordingFileID) {
-      const segOutcome = await upsertRecordingSegmentOutcome(
-        egress,
-        existingSegment,
-        { Status: 'Ready', FileID: resolved.ExistingRecordingFileID },
-        systemUser,
-        provider,
-      );
-      LogStatus(`registerMeetingRecordingFile: egress ${egress.EgressID} already registered as file ${resolved.ExistingRecordingFileID} on conversation ${conversationID}.`);
-      return {
-        Success: true,
-        RecordingFileID: resolved.ExistingRecordingFileID,
-        ConversationID: conversationID,
-        SegmentID: segOutcome?.SegmentID,
-        SegmentIndex: segOutcome?.SegmentIndex,
-      };
+    // Standalone-room idempotency guard: only reuse Conversation.RecordingFileID when there is NO
+    // MeetingRecordingSegment row AND NO parent MJ: Meetings row tracking multi-segment recordings.
+    // For multi-segment meetings, idempotency is decided strictly from MeetingRecordingSegment (keyed by
+    // EgressID + FileID) so segment 2+ after Pause/Resume can NEVER inherit segment 1's file.
+    if (resolved.ExistingRecordingFileID && !existingSegment) {
+      const parentMeetingID = await resolveMeetingIDForRoom(egress.RoomName, systemUser, provider);
+      if (!parentMeetingID) {
+        LogStatus(
+          `registerMeetingRecordingFile: egress ${egress.EgressID} already registered as file ${resolved.ExistingRecordingFileID} on conversation ${conversationID}.`,
+        );
+        return {
+          Success: true,
+          RecordingFileID: resolved.ExistingRecordingFileID,
+          ConversationID: conversationID,
+        };
+      }
     }
 
     // v1: point the Files row directly at the egress output in the sink account (no byte copy). The
@@ -309,7 +310,12 @@ export async function CorrelateRecordingStart(roomName: string, egressID: string
     if (!(await conversation.Load(conversationMatch.ID))) {
       return false;
     }
+    const isNewEgress = conversation.EgressID !== egressID;
     conversation.EgressID = egressID;
+    if (isNewEgress) {
+      // Decouple subsequent segments (after Pause/Resume) from any previous segment's RecordingFileID.
+      conversation.RecordingFileID = null;
+    }
     if (await conversation.Save()) {
       return true;
     }
@@ -371,7 +377,7 @@ async function resolveMeetingConversationWithRecording(
   const byEgress = await findConversationByEgressID(egress.EgressID, contextUser, provider);
   if (byEgress) {
     const existingFile =
-      byEgress.RecordingFileID && (!byEgress.EgressID || byEgress.EgressID === egress.EgressID)
+      byEgress.RecordingFileID && byEgress.EgressID === egress.EgressID
         ? byEgress.RecordingFileID
         : undefined;
     return { ConversationID: byEgress.ID, ExistingRecordingFileID: existingFile };
@@ -570,6 +576,10 @@ interface ExistingSegmentSummary {
   SegmentIndex: number;
   RecordingMode: string;
   Status: string;
+  DurationSeconds?: number | null;
+  FileSizeBytes?: number | null;
+  EndedAt?: Date | string | null;
+  MimeType?: string | null;
 }
 
 /** Looks up an existing `MJ: Meeting Recording Segments` row by its unique `EgressID`. */
@@ -586,7 +596,7 @@ async function findRecordingSegmentByEgressID(
     {
       EntityName: RECORDING_SEGMENT_ENTITY,
       ExtraFilter: `EgressID='${EscapeSQLString(egressID)}'`,
-      Fields: ['ID', 'MeetingID', 'FileID', 'SegmentIndex', 'RecordingMode', 'Status'],
+      Fields: ['ID', 'MeetingID', 'FileID', 'SegmentIndex', 'RecordingMode', 'Status', 'DurationSeconds', 'FileSizeBytes', 'EndedAt', 'MimeType'],
       MaxRows: 1,
       SkipTotalRowCount: true,
       BypassCache: true,
@@ -595,6 +605,71 @@ async function findRecordingSegmentByEgressID(
     systemUser,
   );
   return res.Success && res.Results.length > 0 ? res.Results[0] : null;
+}
+
+/**
+ * Backfills missing or zero `DurationSeconds`, `FileSizeBytes`, `EndedAt`, and `MimeType` onto an already-`Ready`
+ * segment when a later `egress_ended` webhook arrives with richer output metadata than the synchronous Pause/Stop call.
+ * Strictly idempotent: never creates a new `MJ: Files` row or alters `FileID`.
+ */
+async function backfillReadySegmentMetadata(
+  existing: ExistingSegmentSummary,
+  egress: MeetingRecordingEgressResult,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<void> {
+  const incomingDuration =
+    typeof egress.OutputDurationMs === 'number' && Number.isFinite(egress.OutputDurationMs) && egress.OutputDurationMs > 0
+      ? Math.round(egress.OutputDurationMs / MS_PER_SECOND)
+      : null;
+  const incomingSize =
+    typeof egress.OutputSizeBytes === 'number' && Number.isFinite(egress.OutputSizeBytes) && egress.OutputSizeBytes > 0
+      ? Math.trunc(egress.OutputSizeBytes)
+      : null;
+  const mode = NormalizeRecordingMode(egress.RecordingMode ?? existing.RecordingMode);
+  const incomingMime = egress.OutputLocation ? inferMimeType(egress.OutputLocation, mode) : null;
+
+  const needsDuration = incomingDuration != null && (existing.DurationSeconds == null || existing.DurationSeconds <= 0);
+  const needsSize = incomingSize != null && (existing.FileSizeBytes == null || existing.FileSizeBytes <= 0);
+  const needsEndedAt = !existing.EndedAt;
+  const needsMime = Boolean(incomingMime) && !existing.MimeType;
+
+  if (!needsDuration && !needsSize && !needsEndedAt && !needsMime) {
+    return;
+  }
+
+  try {
+    const segment = await provider.GetEntityObject<MJMeetingRecordingSegmentEntity>(RECORDING_SEGMENT_ENTITY, systemUser);
+    if (!(await segment.Load(existing.ID))) {
+      return;
+    }
+    let dirty = false;
+    if (needsDuration && incomingDuration != null) {
+      segment.DurationSeconds = incomingDuration;
+      dirty = true;
+    }
+    if (needsSize && incomingSize != null) {
+      segment.FileSizeBytes = incomingSize;
+      dirty = true;
+    }
+    if (needsEndedAt && !segment.EndedAt) {
+      segment.EndedAt = new Date();
+      dirty = true;
+    }
+    if (needsMime && incomingMime && !segment.MimeType) {
+      segment.MimeType = incomingMime;
+      dirty = true;
+    }
+    if (dirty && !(await segment.Save())) {
+      LogError(
+        `registerMeetingRecordingFile: failed to backfill metadata on Ready segment ${existing.ID}: ${segment.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
+  } catch (error: unknown) {
+    LogError(
+      `registerMeetingRecordingFile: error backfilling Ready segment ${existing.ID}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /** Idempotently updates (or creates when missing) a `MJ: Meeting Recording Segments` row on egress completion/failure. */
@@ -741,9 +816,7 @@ async function stampConversationRecording(
     return false;
   }
   conversation.RecordingFileID = fileID;
-  if (!conversation.EgressID) {
-    conversation.EgressID = egressID;
-  }
+  conversation.EgressID = egressID;
   if (await conversation.Save()) {
     return true;
   }

@@ -43,6 +43,10 @@ export interface ReplayPlaylistEntry {
   DurationSeconds: number;
   CumulativeStartSeconds: number;
   CumulativeEndSeconds: number;
+  /** Parsed epoch ms of `Segment.StartedAt`, when valid. */
+  StartedAtMs: number | null;
+  /** Parsed epoch ms of `Segment.EndedAt` (or `StartedAtMs + DurationSeconds * 1000`), when valid. */
+  EndedAtMs: number | null;
 }
 
 /** Resolved playback target when seeking a cumulative timeline timestamp across multi-segment playlists. */
@@ -73,13 +77,26 @@ export function BuildReplayPlaylist(segments: readonly MeetingReplaySegment[]): 
   let cursorSec = 0;
   for (let i = 0; i < ready.length; i++) {
     const seg = ready[i];
-    const durationSec = Math.max(0, Number(seg.DurationSeconds ?? 0));
+    const startedAtMs = parseOptionalIsoMs(seg.StartedAt);
+    const parsedEndedAtMs = parseOptionalIsoMs(seg.EndedAt);
+    const explicitDuration = Number(seg.DurationSeconds ?? 0);
+    const durationSec =
+      Number.isFinite(explicitDuration) && explicitDuration > 0
+        ? explicitDuration
+        : startedAtMs != null && parsedEndedAtMs != null && parsedEndedAtMs > startedAtMs
+          ? Math.round((parsedEndedAtMs - startedAtMs) / MS_PER_SECOND)
+          : 0;
+    const endedAtMs =
+      parsedEndedAtMs ?? (startedAtMs != null && durationSec > 0 ? startedAtMs + durationSec * MS_PER_SECOND : null);
+
     entries.push({
       Segment: seg,
       PlaylistIndex: i,
       DurationSeconds: durationSec,
       CumulativeStartSeconds: cursorSec,
       CumulativeEndSeconds: cursorSec + durationSec,
+      StartedAtMs: startedAtMs,
+      EndedAtMs: endedAtMs,
     });
     cursorSec += durationSec;
   }
@@ -124,7 +141,97 @@ export function ResolveSegmentForTimestamp(
 }
 
 /**
- * Finds the index of the active transcript cue for the given cumulative playback timestamp (ms).
+ * Maps a transcript cue timestamp (`cueStartMs`, elapsed ms since `transcriptOriginMs` — e.g. meeting/scribe
+ * start) onto the owning recording segment and local intra-segment offset.
+ *
+ * When segments carry valid wall-clock `StartedAtMs`/`EndedAtMs` timestamps, this accounts accurately for
+ * late recording starts (lead-in before Segment 1) and paused gaps between Segment N and Segment N+1.
+ * Cues spoken during a paused gap snap cleanly to the start of the next recorded segment; cues before
+ * Segment 1 clamp to 0; cues after the final segment clamp to the end of the final segment.
+ * Falls back to cumulative recording duration mapping when wall-clock timestamps are unavailable.
+ */
+export function ResolveTranscriptCueSeekTarget(
+  playlist: readonly ReplayPlaylistEntry[],
+  cueStartMs: number,
+  transcriptOriginMs?: number | null,
+): ReplaySeekTarget | null {
+  if (playlist.length === 0) {
+    return null;
+  }
+  const safeCueMs = Math.max(0, Number.isFinite(cueStartMs) ? cueStartMs : 0);
+  const originMs = resolveEffectiveOriginMs(playlist, transcriptOriginMs);
+  const hasWallClockBounds =
+    originMs != null && playlist.every((entry) => entry.StartedAtMs != null && entry.EndedAtMs != null);
+
+  if (!hasWallClockBounds || originMs == null) {
+    return ResolveSegmentForTimestamp(playlist, safeCueMs / MS_PER_SECOND);
+  }
+
+  const cueWallMs = originMs + safeCueMs;
+  const first = playlist[0];
+  if (cueWallMs <= first.StartedAtMs!) {
+    return { PlaylistIndex: 0, OffsetSeconds: 0, CumulativeSeconds: 0 };
+  }
+
+  for (let i = 0; i < playlist.length; i++) {
+    const entry = playlist[i];
+    const segStart = entry.StartedAtMs!;
+    const segEnd = entry.EndedAtMs!;
+
+    if (cueWallMs >= segStart && cueWallMs <= segEnd) {
+      const rawOffset = (cueWallMs - segStart) / MS_PER_SECOND;
+      const offset = entry.DurationSeconds > 0 ? Math.min(rawOffset, entry.DurationSeconds) : Math.max(0, rawOffset);
+      return {
+        PlaylistIndex: i,
+        OffsetSeconds: offset,
+        CumulativeSeconds: entry.CumulativeStartSeconds + offset,
+      };
+    }
+
+    const next = playlist[i + 1];
+    if (next && cueWallMs > segEnd && cueWallMs < next.StartedAtMs!) {
+      // Spoken during a paused gap between Segment i and Segment i+1 — seek to the start of Segment i+1.
+      return {
+        PlaylistIndex: i + 1,
+        OffsetSeconds: 0,
+        CumulativeSeconds: next.CumulativeStartSeconds,
+      };
+    }
+  }
+
+  const last = playlist[playlist.length - 1];
+  return {
+    PlaylistIndex: playlist.length - 1,
+    OffsetSeconds: last.DurationSeconds,
+    CumulativeSeconds: last.CumulativeEndSeconds,
+  };
+}
+
+/**
+ * Converts a local playback position (`localOffsetSeconds` within `playlist[playlistIndex]`) back into
+ * transcript timeline milliseconds (elapsed ms since `transcriptOriginMs`) so active cue highlighting stays
+ * aligned across paused gaps and late recording starts.
+ */
+export function ResolveTranscriptMsForPlayback(
+  playlist: readonly ReplayPlaylistEntry[],
+  playlistIndex: number,
+  localOffsetSeconds: number,
+  transcriptOriginMs?: number | null,
+): number {
+  const entry = playlist[playlistIndex];
+  const safeLocal = Math.max(0, Number.isFinite(localOffsetSeconds) ? localOffsetSeconds : 0);
+  if (!entry) {
+    return safeLocal * MS_PER_SECOND;
+  }
+  const originMs = resolveEffectiveOriginMs(playlist, transcriptOriginMs);
+  if (originMs != null && entry.StartedAtMs != null) {
+    return Math.max(0, entry.StartedAtMs - originMs + safeLocal * MS_PER_SECOND);
+  }
+  return Math.max(0, (entry.CumulativeStartSeconds + safeLocal) * MS_PER_SECOND);
+}
+
+/**
+ * Finds the index of the active transcript cue for the given transcript timeline timestamp (ms).
  * Returns `-1` when no cue spans the timestamp.
  */
 export function FindActiveCueIndex(
@@ -170,6 +277,27 @@ export function FormatReplayWebVttTime(ms: number): string {
   );
 }
 
+/** Escapes WebVTT cue text so `&`, `<`, `>`, `-->`, and blank lines cannot corrupt or spoof cues. */
+export function EscapeWebVttText(text: string): string {
+  return (text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+}
+
+/** Escapes a WebVTT voice-tag speaker label (`<v Speaker>`) so delimiters or newlines cannot inject cue syntax. */
+export function EscapeWebVttSpeaker(speaker: string): string {
+  return (speaker ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .trim();
+}
+
 /** Generates a standards-compliant WebVTT document from transcript cues for closed-caption playback. */
 export function BuildWebVttFromTranscriptCues(cues: readonly MeetingReplayTranscriptCue[]): string {
   const lines: string[] = ['WEBVTT', ''];
@@ -177,14 +305,91 @@ export function BuildWebVttFromTranscriptCues(cues: readonly MeetingReplayTransc
     const cue = cues[i];
     const start = FormatReplayWebVttTime(cue.StartMs);
     const end = FormatReplayWebVttTime(cue.EndMs > cue.StartMs ? cue.EndMs : cue.StartMs + MS_PER_SECOND);
-    const speaker = cue.SpeakerLabel.trim();
-    const body = speaker ? `<v ${speaker}>${cue.Text}` : cue.Text;
+    const speaker = EscapeWebVttSpeaker(cue.SpeakerLabel);
+    const safeText = EscapeWebVttText(cue.Text);
+    const body = speaker ? `<v ${speaker}>${safeText}` : safeText;
     lines.push(`${i + 1}`);
     lines.push(`${start} --> ${end}`);
     lines.push(body);
     lines.push('');
   }
   return lines.join('\n');
+}
+
+/**
+ * Generates a segment-local WebVTT document for `entry`, filtering transcript cues that fall within
+ * the segment's wall-clock (or cumulative) window and shifting cue timestamps so playback starts at
+ * `00:00:00.000` for that specific `<video>` / `<audio>` element.
+ */
+export function BuildWebVttForSegment(
+  cues: readonly MeetingReplayTranscriptCue[],
+  entry: ReplayPlaylistEntry,
+  transcriptOriginMs?: number | null,
+  fallbackOriginMs?: number | null,
+): string {
+  if (cues.length === 0) {
+    return 'WEBVTT\n';
+  }
+  const effectiveOriginMs =
+    typeof transcriptOriginMs === 'number' && Number.isFinite(transcriptOriginMs)
+      ? transcriptOriginMs
+      : typeof fallbackOriginMs === 'number' && Number.isFinite(fallbackOriginMs)
+        ? fallbackOriginMs
+        : null;
+
+  let segWindowStartMs: number;
+  let segDurationMs: number;
+  if (effectiveOriginMs != null && entry.StartedAtMs != null) {
+    segWindowStartMs = entry.StartedAtMs - effectiveOriginMs;
+    segDurationMs =
+      entry.DurationSeconds > 0
+        ? entry.DurationSeconds * MS_PER_SECOND
+        : entry.EndedAtMs != null && entry.EndedAtMs > entry.StartedAtMs
+          ? entry.EndedAtMs - entry.StartedAtMs
+          : 0;
+  } else {
+    segWindowStartMs = entry.CumulativeStartSeconds * MS_PER_SECOND;
+    segDurationMs = entry.DurationSeconds * MS_PER_SECOND;
+  }
+  const segWindowEndMs = segDurationMs > 0 ? segWindowStartMs + segDurationMs : Number.POSITIVE_INFINITY;
+
+  const localCues: MeetingReplayTranscriptCue[] = [];
+  for (const cue of cues) {
+    const cueEnd = cue.EndMs > cue.StartMs ? cue.EndMs : cue.StartMs + MS_PER_SECOND;
+    if (cueEnd <= segWindowStartMs || cue.StartMs >= segWindowEndMs) {
+      continue;
+    }
+    const localStart = Math.max(0, cue.StartMs - segWindowStartMs);
+    const rawLocalEnd = Math.max(localStart + 1, cueEnd - segWindowStartMs);
+    const localEnd = segDurationMs > 0 ? Math.min(segDurationMs, rawLocalEnd) : rawLocalEnd;
+    if (localEnd <= localStart) {
+      continue;
+    }
+    localCues.push({
+      ...cue,
+      StartMs: localStart,
+      EndMs: localEnd,
+    });
+  }
+  return BuildWebVttFromTranscriptCues(localCues);
+}
+
+function parseOptionalIsoMs(iso?: string | null): number | null {
+  if (!iso) {
+    return null;
+  }
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function resolveEffectiveOriginMs(
+  playlist: readonly ReplayPlaylistEntry[],
+  transcriptOriginMs?: number | null,
+): number | null {
+  if (typeof transcriptOriginMs === 'number' && Number.isFinite(transcriptOriginMs)) {
+    return transcriptOriginMs;
+  }
+  return playlist[0]?.StartedAtMs ?? null;
 }
 
 /**

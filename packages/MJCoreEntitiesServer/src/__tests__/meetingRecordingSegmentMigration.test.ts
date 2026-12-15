@@ -69,4 +69,29 @@ describe('MeetingRecordingSegment dual-DB migration and Native RLS artifacts (P4
   it('registers MJ: Meeting Recording Segments in SENSITIVE_RLS_ENTITY_NAMES', () => {
     expect(SENSITIVE_RLS_ENTITY_NAMES.has('MJ: Meeting Recording Segments')).toBe(true);
   });
+
+  it('updates UI: Accessible Files RLS in BOTH SQL Server and PostgreSQL migrations to grant access to MeetingRecordingSegment files for host or unbanned participant (P1-2)', () => {
+    const sql = readFileSync(sqlPath, 'utf8');
+    const pgSql = readFileSync(pgSqlPath, 'utf8');
+
+    // SQL Server updates UI: Accessible Files (4A10F2E1-6C11-4A10-9F11-111111110009)
+    expect(sql).toContain("4A10F2E1-6C11-4A10-9F11-111111110009");
+    expect(sql).toContain('[mrs_h].[FileID]');
+    expect(sql).toContain('[m_mrs].[HostUserID]');
+    expect(sql).toContain('[mrs_p].[FileID]');
+    expect(sql).toContain('[mp_mrs].[BannedAt] IS NULL');
+
+    // PostgreSQL updates UI: Accessible Files (4A10F2E1-6C11-4A10-9F11-111111110009) with identical semantics
+    expect(pgSql).toContain("4A10F2E1-6C11-4A10-9F11-111111110009");
+    expect(pgSql).toContain('mrs_h.\\"FileID\\"');
+    expect(pgSql).toContain('m_mrs.\\"HostUserID\\"');
+    expect(pgSql).toContain('mrs_p.\\"FileID\\"');
+    expect(pgSql).toContain('mp_mrs.\\"BannedAt\\" IS NULL');
+
+    // Clean scoping: ZERO unrelated MetadataOverride / vwMetadataOverrides DDL in the PG migration (P2)
+    expect(pgSql).not.toContain('vwMetadataOverrides');
+    expect(pgSql).not.toContain('spCreateMetadataOverride');
+    expect(pgSql).not.toContain('spUpdateMetadataOverride');
+    expect(pgSql).not.toContain('spDeleteMetadataOverride');
+  });
 });

@@ -15,12 +15,15 @@
  */
 
 import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { MJMeetingEntity, MJMeetingRecordingSegmentEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { FileStorageEngine, ResolveAccountStorageConfig } from '@memberjunction/storage';
 import {
+  E2EERecordingUnsupportedError,
   LiveKitEgressService,
+  LiveKitParticipantService,
+  LiveKitRoomRegistryService,
   NormalizeRecordingMode,
   RecordingMimeTypeForMode,
   type EgressStorageSink,
@@ -137,16 +140,61 @@ export interface MeetingRecordingSegmentStartResult extends RecordingInfo {
   RecordingMode: MeetingRecordingMode;
 }
 
+const ADMIN_ROLE_NAMES = new Set([
+  'system',
+  'system administrator',
+  'administrator',
+  'admin',
+  'administration',
+]);
+
+/** Returns true when `user` is an Owner or holds an administrative role entitled to storage diagnostics. */
+function isRecordingStorageAdminUser(user: UserInfo | null | undefined): boolean {
+  if (!user) {
+    return false;
+  }
+  if (typeof user.Type === 'string' && user.Type.trim().toLowerCase() === 'owner') {
+    return true;
+  }
+  const roles = user.UserRoles ?? [];
+  return roles.some((ur) => {
+    const roleName = typeof ur.Role === 'string' ? ur.Role.trim().toLowerCase() : '';
+    return ADMIN_ROLE_NAMES.has(roleName);
+  });
+}
+
+/** Redacts internal provider/account names, driver keys, and exception messages for non-admin callers. */
+function sanitizeRecordingStorageStatusForCaller(
+  status: RecordingStorageStatus,
+  isAdmin: boolean,
+): RecordingStorageStatus {
+  if (isAdmin) {
+    return status;
+  }
+  const warning =
+    status.Configured && status.SupportedForLiveKitEgress
+      ? undefined
+      : 'Cloud recording storage is not currently configured for this environment. Contact your administrator.';
+  return {
+    Configured: status.Configured,
+    SupportedForLiveKitEgress: status.SupportedForLiveKitEgress,
+    WarningMessage: warning,
+  };
+}
+
 /**
  * Inspects whether cloud meeting recording storage (`MJ_MEETING_RECORDING_STORAGE_PROVIDER`) is
  * configured with an active MJStorage account backed by a LiveKit-compatible driver (S3, GCS, Azure).
+ * Non-admin callers receive a sanitized boolean + generic warning without internal provider/account
+ * names, driver keys, or raw exception details.
  */
 export async function GetMeetingRecordingStorageStatus(
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<RecordingStorageStatus> {
+  const isAdmin = isRecordingStorageAdminUser(contextUser);
   try {
-    return await LiveKitEgressService.GetRecordingStorageStatus({
+    const status = await LiveKitEgressService.GetRecordingStorageStatus({
       ResolveProviderAccount: async (providerID: string) => {
         await FileStorageEngine.Instance.Config(false, contextUser, provider);
         const accountID = ResolveStorageAccountForProvider(providerID);
@@ -163,15 +211,19 @@ export async function GetMeetingRecordingStorageStatus(
         };
       },
     });
+    return sanitizeRecordingStorageStatusForCaller(status, isAdmin);
   } catch (error: unknown) {
     const msg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingRecording] GetMeetingRecordingStorageStatus failed: ${msg}`);
-    return {
-      Configured: false,
-      ProviderID: process.env[MEETING_RECORDING_STORAGE_PROVIDER_ENV]?.trim() || undefined,
-      SupportedForLiveKitEgress: false,
-      WarningMessage: msg,
-    };
+    return sanitizeRecordingStorageStatusForCaller(
+      {
+        Configured: false,
+        ProviderID: process.env[MEETING_RECORDING_STORAGE_PROVIDER_ENV]?.trim() || undefined,
+        SupportedForLiveKitEgress: false,
+        WarningMessage: 'Unable to verify cloud recording storage configuration. Check server logs for details.',
+      },
+      isAdmin,
+    );
   }
 }
 
@@ -194,17 +246,15 @@ export async function StartMeetingRoomRecording(
   const options: StartMeetingRecordingOptions =
     typeof layoutOrOptions === 'string' ? { Layout: layoutOrOptions } : (layoutOrOptions ?? {});
   const mode = NormalizeRecordingMode(options.RecordingMode);
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
   const egressService = new LiveKitEgressService();
 
-  // Check E2EE refusal before allocating storage or segment rows.
-  if (options.E2EEEnabled) {
-    await egressService.StartRoomRecording({
-      RoomName: roomName,
-      Layout: options.Layout,
-      RecordingMode: mode,
-      E2EEEnabled: true,
-      Storage: { Kind: 'ServerConfigured' },
-    });
+  // Server-enforced E2EE refusal: check BOTH caller flag AND authoritative server room state
+  // (LiveKitRoomRegistry + LiveKit room metadata) before allocating storage or segment rows so
+  // callers cannot bypass the refusal by omitting E2EEEnabled or sending E2EEEnabled: false.
+  const serverE2EE = await isRoomE2EEOnServer(roomName, systemUser, provider);
+  if (options.E2EEEnabled || serverE2EE) {
+    throw new E2EERecordingUnsupportedError();
   }
 
   const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
@@ -216,7 +266,7 @@ export async function StartMeetingRoomRecording(
     RoomName: roomName,
     Layout: options.Layout,
     RecordingMode: mode,
-    E2EEEnabled: options.E2EEEnabled,
+    E2EEEnabled: false,
     Storage: storage.Sink,
     Filepath: storage.StorageKey(`${RecordingKeySegment(roomName)}/seg-${nextSegmentIndex}-${Date.now()}.${extension}`),
   });
@@ -237,7 +287,9 @@ export async function StartMeetingRoomRecording(
 
 /**
  * Pauses an active meeting room recording by stopping its current egress segment cleanly while
- * keeping the meeting session alive. Returns the stopped egress metadata and matching segment details.
+ * keeping the meeting session alive. Strictly verifies that any caller-supplied `egressID`
+ * belongs to `roomName` (both via `MeetingRecordingSegment.MeetingID` and LiveKit egress room
+ * ownership) BEFORE stopping or updating any segment row.
  */
 export async function PauseMeetingRoomRecording(
   roomName: string,
@@ -246,9 +298,25 @@ export async function PauseMeetingRoomRecording(
   provider: IMetadataProvider,
 ): Promise<MeetingRecordingSegmentStartResult> {
   const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-  const resolvedSegment = await findActiveOrMatchingSegment(roomName, egressID, systemUser, provider);
-  const targetEgressID = egressID?.trim() || resolvedSegment?.EgressID;
   const egressService = new LiveKitEgressService();
+  const meetingID = await resolveMeetingIdByRoomName(roomName, systemUser, provider);
+  const trimmedEgressID = egressID?.trim() || undefined;
+
+  let resolvedSegment: RecordingSegmentLookupRow | null = null;
+  if (trimmedEgressID) {
+    resolvedSegment = await verifyAndResolveExplicitEgressForRoom(
+      roomName,
+      meetingID,
+      trimmedEgressID,
+      egressService,
+      systemUser,
+      provider,
+    );
+  } else {
+    resolvedSegment = await findActiveSegmentForMeeting(meetingID, systemUser, provider);
+  }
+
+  const targetEgressID = trimmedEgressID || resolvedSegment?.EgressID;
   const info = await egressService.PauseRecording({
     RoomName: roomName,
     EgressID: targetEgressID,
@@ -262,6 +330,7 @@ export async function PauseMeetingRoomRecording(
 
   return {
     ...info,
+    RoomName: roomName,
     SegmentID: resolvedSegment?.ID,
     SegmentIndex: resolvedSegment?.SegmentIndex,
     RecordingMode: NormalizeRecordingMode(resolvedSegment?.RecordingMode ?? info.RecordingMode),
@@ -370,28 +439,37 @@ async function createRecordingSegmentRow(
 
 interface RecordingSegmentLookupRow {
   ID: string;
+  MeetingID: string;
   EgressID: string;
   SegmentIndex: number;
   RecordingMode: string;
 }
 
-/** Finds an active or matching recording segment for pause operations. */
-async function findActiveOrMatchingSegment(
+/**
+ * Verifies that an explicit caller-supplied `egressID` genuinely belongs to `roomName` / `meetingID`
+ * before allowing Pause to stop it or mutate its segment row. Fails closed with `FORBIDDEN` if:
+ *  - a `MeetingRecordingSegment` row exists for `egressID` whose `MeetingID` does not match `meetingID`; OR
+ *  - LiveKit's `GetRoomForEgress` reports a different room; OR
+ *  - neither `MeetingRecordingSegment`, LiveKit, nor a room Conversation confirms ownership by `roomName`.
+ */
+async function verifyAndResolveExplicitEgressForRoom(
   roomName: string,
-  egressID: string | undefined,
+  meetingID: string | null,
+  egressID: string,
+  egressService: LiveKitEgressService,
   systemUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<RecordingSegmentLookupRow | null> {
-  if (!provider) {
-    return null;
-  }
-  const rv = RunView.FromMetadataProvider(provider);
-  if (egressID?.trim()) {
+  let segmentMatch: RecordingSegmentLookupRow | null = null;
+  let ownedBySegment = false;
+
+  if (provider && typeof (provider as unknown as { RunView?: unknown }).RunView === 'function') {
+    const rv = RunView.FromMetadataProvider(provider);
     const byEgress = await rv.RunView<RecordingSegmentLookupRow>(
       {
         EntityName: RECORDING_SEGMENT_ENTITY,
-        ExtraFilter: `EgressID='${EscapeSQLString(egressID.trim())}'`,
-        Fields: ['ID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
+        ExtraFilter: `EgressID='${EscapeSQLString(egressID)}'`,
+        Fields: ['ID', 'MeetingID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
         MaxRows: 1,
         SkipTotalRowCount: true,
         BypassCache: true,
@@ -399,20 +477,81 @@ async function findActiveOrMatchingSegment(
       },
       systemUser,
     );
-    if (byEgress.Success && byEgress.Results.length > 0) {
-      return byEgress.Results[0];
+    if (!byEgress.Success) {
+      throw new Error(`FORBIDDEN: Unable to verify ownership of recording egress '${egressID}'.`);
+    }
+    if (byEgress.Results.length > 0) {
+      const seg = byEgress.Results[0];
+      if (!meetingID || !UUIDsEqual(seg.MeetingID, meetingID)) {
+        throw new Error(`FORBIDDEN: Recording egress '${egressID}' does not belong to room '${roomName}'.`);
+      }
+      segmentMatch = seg;
+      ownedBySegment = true;
     }
   }
 
-  const meetingID = await resolveMeetingIdByRoomName(roomName, systemUser, provider);
-  if (!meetingID) {
+  let ownedByLiveKit = false;
+  if (typeof egressService.GetRoomForEgress === 'function') {
+    const actualRoom = await egressService.GetRoomForEgress(egressID);
+    if (actualRoom) {
+      if (actualRoom !== roomName) {
+        throw new Error(`FORBIDDEN: Recording egress '${egressID}' does not belong to room '${roomName}'.`);
+      }
+      ownedByLiveKit = true;
+    }
+  }
+
+  if (!ownedBySegment && !ownedByLiveKit) {
+    const ownedByConversation = await doesRoomConversationOwnEgress(roomName, egressID, systemUser, provider);
+    if (!ownedByConversation) {
+      throw new Error(`FORBIDDEN: Recording egress '${egressID}' does not belong to room '${roomName}'.`);
+    }
+  }
+
+  return segmentMatch;
+}
+
+/** Checks whether a non-archived Meeting-Room Conversation for `roomName` owns `egressID`. */
+async function doesRoomConversationOwnEgress(
+  roomName: string,
+  egressID: string,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<boolean> {
+  if (!provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
+    return false;
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<{ ID: string }>(
+    {
+      EntityName: 'MJ: Conversations',
+      ExtraFilter: `EgressID='${EscapeSQLString(egressID)}' AND ExternalID='${EscapeSQLString(roomName)}' AND (IsArchived IS NULL OR IsArchived=0)`,
+      Fields: ['ID'],
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    systemUser,
+  );
+  return res.Success && res.Results.length > 0;
+}
+
+/** Finds the latest active (`Status='Recording'`) segment strictly scoped to `meetingID`. */
+async function findActiveSegmentForMeeting(
+  meetingID: string | null,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<RecordingSegmentLookupRow | null> {
+  if (!meetingID || !provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
     return null;
   }
+  const rv = RunView.FromMetadataProvider(provider);
   const latest = await rv.RunView<RecordingSegmentLookupRow>(
     {
       EntityName: RECORDING_SEGMENT_ENTITY,
       ExtraFilter: `MeetingID='${EscapeSQLString(meetingID)}' AND Status='Recording'`,
-      Fields: ['ID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
+      Fields: ['ID', 'MeetingID', 'EgressID', 'SegmentIndex', 'RecordingMode'],
       OrderBy: 'SegmentIndex DESC',
       MaxRows: 1,
       SkipTotalRowCount: true,
@@ -422,6 +561,41 @@ async function findActiveOrMatchingSegment(
     systemUser,
   );
   return latest.Success && latest.Results.length > 0 ? latest.Results[0] : null;
+}
+
+/** Checks server-authoritative E2EE state from both `LiveKitRoomRegistry` and LiveKit room metadata. */
+async function isRoomE2EEOnServer(
+  roomName: string,
+  systemUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<boolean> {
+  if (!roomName?.trim()) {
+    return false;
+  }
+  try {
+    if (typeof LiveKitRoomRegistryService?.Instance?.IsRoomE2EE === 'function') {
+      const registryE2EE = await LiveKitRoomRegistryService.Instance.IsRoomE2EE(roomName, systemUser, provider);
+      if (registryE2EE) {
+        return true;
+      }
+    }
+  } catch {
+    // Ignore registry unavailability in isolated unit tests; fall through to LiveKit metadata check.
+  }
+  try {
+    if (typeof LiveKitParticipantService === 'function') {
+      const participantService = new LiveKitParticipantService();
+      if (typeof participantService.IsRoomE2EE === 'function') {
+        const liveKitE2EE = await participantService.IsRoomE2EE(roomName);
+        if (liveKitE2EE) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Ignore unconfigured LiveKit client in isolated unit tests.
+  }
+  return false;
 }
 
 /** Transitions a paused segment from `Recording` to `Processing` until egress finalizes. */

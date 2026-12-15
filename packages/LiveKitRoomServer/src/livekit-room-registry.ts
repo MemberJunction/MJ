@@ -89,6 +89,8 @@ export interface LiveKitRoomStatePayload {
   LastWebhookEventID?: string;
   LastWebhookAt?: string;
   HostUpdatedAt?: string;
+  /** Server-tracked E2EE state for the room; once true, cloud egress & agent joins are refused server-side. */
+  E2EEEnabled?: boolean;
 }
 
 /** Input for updating host ownership and metadata on a registry row. */
@@ -1379,6 +1381,50 @@ export class LiveKitRoomRegistryService extends BaseSingleton<LiveKitRoomRegistr
     provider?: IMetadataProvider,
   ): Promise<LiveKitRoomRegistryRecord | null> {
     return this.store.RecordEgressOutcome(input, contextUser, provider);
+  }
+
+  /** Persists server-authoritative E2EE state for `roomName` into `RoomStateJSON`. */
+  public async SetRoomE2EE(
+    roomName: string,
+    enabled: boolean,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<LiveKitRoomRegistryRecord | null> {
+    if (!roomName?.trim()) {
+      return null;
+    }
+    const existing = await this.store.GetByRoomName(roomName, contextUser, provider);
+    return this.store.UpsertRoomHost(
+      {
+        RoomName: roomName,
+        HostInstanceID: existing?.HostInstanceID ?? null,
+        OwnerUserID: existing?.OwnerUserID ?? null,
+        RoomStatePatch: { E2EEEnabled: enabled },
+      },
+      contextUser,
+      provider,
+    );
+  }
+
+  /** Returns `true` when `LiveKitRoomRegistry` records E2EE as enabled for `roomName`. */
+  public async IsRoomE2EE(
+    roomName: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<boolean> {
+    if (!roomName?.trim()) {
+      return false;
+    }
+    try {
+      const rec = await this.store.GetByRoomName(roomName, contextUser, provider);
+      if (!rec?.RoomStateJSON) {
+        return false;
+      }
+      const parsed = JSON.parse(rec.RoomStateJSON) as LiveKitRoomStatePayload;
+      return parsed.E2EEEnabled === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Helper checking whether a given user UUID owns a registry row. */

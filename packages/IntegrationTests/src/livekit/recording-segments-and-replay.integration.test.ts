@@ -221,7 +221,36 @@ describe('P4-A + P4-B Cross-Stack Recording Segments, Idempotent Webhooks & Repl
     expect(regOutcome.RecordingFileID).toBe('file-existing-1');
     expect(regOutcome.SegmentID).toBe('seg-existing-1');
     expect(regOutcome.SegmentIndex).toBe(1);
-    expect(mockProvider.GetEntityObject).not.toHaveBeenCalled();
+    // Because seg-existing-1 had null DurationSeconds/FileSizeBytes/EndedAt/MimeType, backfill calls GetEntityObject
+    // on MJ: Meeting Recording Segments only — NEVER creating a duplicate MJ: Files row!
+    const fileCreatesOnBackfill = (mockProvider.GetEntityObject as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c) => c[0] === 'MJ: Files',
+    );
+    expect(fileCreatesOnBackfill).toHaveLength(0);
+  });
+
+  it('refuses cloud recording via server-side E2EE check even when caller omits E2EEEnabled or sends false (P1-4)', async () => {
+    const startMock = vi.fn();
+    const mockClient: EgressClientLike = {
+      startRoomCompositeEgress: startMock as never,
+      stopEgress: vi.fn() as never,
+      listEgress: vi.fn() as never,
+    };
+    const egress = new LiveKitEgressService(
+      { ServerUrl: 'wss://livekit.example.test', ApiKey: 'test-key', ApiSecret: 'test-secret' },
+      mockClient,
+      async (roomName) => roomName === 'mj-mtg-e2ee-int',
+    );
+
+    await expect(
+      egress.StartRoomRecording({
+        RoomName: 'mj-mtg-e2ee-int',
+        RecordingMode: 'Composite',
+        E2EEEnabled: false,
+        Storage: { Kind: 'ServerConfigured' },
+      }),
+    ).rejects.toMatchObject({ Code: E2EE_RECORDING_UNSUPPORTED });
+    expect(startMock).not.toHaveBeenCalled();
   });
 
   it('enforces strict Host/unbanned-participant authorization on ExecuteMeetingRecordingSegments', async () => {

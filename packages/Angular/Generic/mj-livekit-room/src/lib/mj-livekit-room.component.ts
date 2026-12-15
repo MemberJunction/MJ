@@ -3226,7 +3226,12 @@ export class MJLiveKitRoomComponent extends BaseAngularComponent implements OnIn
       this.fail('RoomName is required when Mode is "join".');
       return;
     }
-    const result = await client.MintClientToken({ RoomName: this.RoomName, DisplayName: this.DisplayName ?? undefined });
+    const hasE2EE = Boolean(this.E2EEPassphrase?.trim());
+    const result = await client.MintClientToken({
+      RoomName: this.RoomName,
+      DisplayName: this.DisplayName ?? undefined,
+      ...(hasE2EE ? { E2EEEnabled: true } : {}),
+    });
     if (!result.Success) {
       this.fail(result.ErrorMessage ?? 'Failed to obtain a room token.');
       return;

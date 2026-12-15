@@ -29,6 +29,7 @@ import {
   type RoomCompositeOptions,
 } from 'livekit-server-sdk';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
+import { LiveKitParticipantService } from './livekit-participant-service';
 
 /** Canonical error code returned when cloud recording is requested on an E2EE-enabled room. */
 export const E2EE_RECORDING_UNSUPPORTED = 'E2EE_RECORDING_UNSUPPORTED';
@@ -296,9 +297,13 @@ function assertSinkFields<S extends EgressStorageSink>(sink: S, fields: (keyof S
   }
 }
 
+/** Optional server-side E2EE room-state predicate injected into {@link LiveKitEgressService}. */
+export type RoomE2EEStateResolver = (roomName: string) => Promise<boolean>;
+
 /** Starts, pauses, resumes, stops, and lists LiveKit room recordings (composite / audio-only egress). */
 export class LiveKitEgressService {
   private readonly client: EgressClientLike;
+  private readonly roomE2EEChecker: RoomE2EEStateResolver | null;
   private readonly pausedRooms = new Map<string, PausedRecordingSessionState>();
   private readonly activeSegmentIndexByRoom = new Map<string, number>();
   private readonly activeModeByRoom = new Map<string, MeetingRecordingMode>();
@@ -308,22 +313,37 @@ export class LiveKitEgressService {
    *   {@link LiveKitTokenService}). The egress client uses the HTTP(S) form of the server URL.
    * @param client An injectable egress client (primarily for unit testing); defaults to a real
    *   `EgressClient` built from the resolved credentials.
+   * @param isRoomE2EE Optional server-side room E2EE checker; defaults to inspecting LiveKit room
+   *   metadata via {@link LiveKitParticipantService.IsRoomE2EE} when LiveKit is configured.
    */
-  constructor(config?: Partial<LiveKitServerConfig>, client?: EgressClientLike) {
+  constructor(
+    config?: Partial<LiveKitServerConfig>,
+    client?: EgressClientLike,
+    isRoomE2EE?: RoomE2EEStateResolver,
+  ) {
     const token = new LiveKitTokenService(config);
     const httpUrl = WsToHttpUrl(token.ServerUrl);
     this.client = client ?? new EgressClient(httpUrl, config?.ApiKey ?? process.env.LIVEKIT_API_KEY, config?.ApiSecret ?? process.env.LIVEKIT_API_SECRET);
+    if (isRoomE2EE) {
+      this.roomE2EEChecker = isRoomE2EE;
+    } else if (!client && token.IsConfigured) {
+      const participantService = new LiveKitParticipantService(config);
+      this.roomE2EEChecker = (roomName: string) => participantService.IsRoomE2EE(roomName);
+    } else {
+      this.roomE2EEChecker = null;
+    }
   }
 
   /**
    * Starts a composite or audio-only recording of a room. Refuses cloud egress with
-   * {@link E2EERecordingUnsupportedError} (`E2EE_RECORDING_UNSUPPORTED`) whenever E2EE is enabled.
+   * {@link E2EERecordingUnsupportedError} (`E2EE_RECORDING_UNSUPPORTED`) whenever E2EE is enabled
+   * either via the explicit parameter or server-side room metadata.
    *
    * @param params The recording parameters.
    * @returns The started recording info.
    */
   public async StartRoomRecording(params: StartRecordingParams): Promise<RecordingInfo> {
-    if (params.E2EEEnabled) {
+    if (params.E2EEEnabled || (await this.isRoomE2EE(params.RoomName))) {
       throw new E2EERecordingUnsupportedError();
     }
 
@@ -365,6 +385,15 @@ export class LiveKitEgressService {
       throw new Error(`No active recording found to pause for room '${params.RoomName}'.`);
     }
 
+    // Defense-in-depth: if an explicit egressID was provided and LiveKit reports a different owning room,
+    // refuse BEFORE stopping the egress so a caller can never stop another room's recording.
+    if (params.EgressID?.trim()) {
+      const actualRoom = await this.GetRoomForEgress(egressID);
+      if (actualRoom && actualRoom !== params.RoomName) {
+        throw new Error(`FORBIDDEN: Egress '${egressID}' does not belong to room '${params.RoomName}'.`);
+      }
+    }
+
     const stopped = await this.StopRecording(egressID);
     const currentIndex =
       params.CurrentSegmentIndex && params.CurrentSegmentIndex >= 1
@@ -395,7 +424,7 @@ export class LiveKitEgressService {
    * LiveKit egress run. Refuses cloud egress whenever `E2EEEnabled` is `true`.
    */
   public async ResumeRecording(params: ResumeRecordingParams): Promise<RecordingInfo> {
-    if (params.E2EEEnabled) {
+    if (params.E2EEEnabled || (await this.isRoomE2EE(params.RoomName))) {
       throw new E2EERecordingUnsupportedError();
     }
 
@@ -515,6 +544,18 @@ export class LiveKitEgressService {
       DriverKey: account.DriverKey,
       SupportedForLiveKitEgress: true,
     };
+  }
+
+  /** Checks server-side E2EE room metadata via the configured checker (never throws). */
+  private async isRoomE2EE(roomName: string): Promise<boolean> {
+    if (!this.roomE2EEChecker || !roomName?.trim()) {
+      return false;
+    }
+    try {
+      return (await this.roomE2EEChecker(roomName)) === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Resolves the active egress ID for a room from an explicit ID or `listEgress({ roomName, active: true })`. */
