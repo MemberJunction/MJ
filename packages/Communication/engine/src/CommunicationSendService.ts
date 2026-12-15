@@ -3773,7 +3773,7 @@ export class CommunicationSendService {
              WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'
              ORDER BY "ScheduledAt" ASC
              LIMIT $1
-             FOR UPDATE
+             FOR UPDATE SKIP LOCKED
            )
            UPDATE "${schema}"."CommunicationLog" AS target
            SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $2::timestamptz
@@ -3781,10 +3781,12 @@ export class CommunicationSendService {
            WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'
            RETURNING target."ID"`
         : // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
+          // UPDLOCK + READPAST mirror PG's FOR UPDATE SKIP LOCKED, and target.Status = 'Pending'
+          // guards against concurrent reclaim races.
           `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
            WITH Due AS (
              SELECT TOP (@p0) ID
-             FROM [${schema}].[CommunicationLog]
+             FROM [${schema}].[CommunicationLog] WITH (UPDLOCK, READPAST)
              WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'
              ORDER BY ScheduledAt ASC
            )
@@ -3792,7 +3794,8 @@ export class CommunicationSendService {
            SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p1 AS DATETIMEOFFSET(7))
            OUTPUT INSERTED.ID INTO @Claimed
            FROM [${schema}].[CommunicationLog] target
-           INNER JOIN Due ON target.ID = Due.ID;
+           INNER JOIN Due ON target.ID = Due.ID
+           WHERE target.Status = 'Pending';
            SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,

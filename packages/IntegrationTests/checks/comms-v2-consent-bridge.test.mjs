@@ -508,6 +508,10 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
         assert.equal(report.passed, true);
         assert.equal(report.platform, 'sqlserver');
         assert.equal(report.assertionsPassed, 6);
+        const claimSql = provider.RecordedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
+        assert.ok(claimSql, 'SQL Server claimDueDeferredLogs SQL must execute');
+        assert.ok(claimSql.sql.includes('WITH (UPDLOCK, READPAST)'), 'SQL Server claim must use UPDLOCK, READPAST');
+        assert.ok(claimSql.sql.includes("WHERE target.Status = 'Pending'"), 'SQL Server claim must guard target.Status = Pending');
     });
 
     it('passes all 6 cross-stack Comms V2 & ConsentBridge assertions on PostgreSQL', async () => {
@@ -516,6 +520,10 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
         assert.equal(report.passed, true);
         assert.equal(report.platform, 'postgresql');
         assert.equal(report.assertionsPassed, 6);
+        const claimSql = provider.RecordedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
+        assert.ok(claimSql, 'PostgreSQL claimDueDeferredLogs SQL must execute');
+        assert.ok(claimSql.sql.includes('FOR UPDATE SKIP LOCKED'), 'PostgreSQL claim must use FOR UPDATE SKIP LOCKED');
+        assert.ok(claimSql.sql.includes('target."Status" = \'Pending\''), 'PostgreSQL claim must guard target.Status = Pending');
     });
 
     it('in-memory simulation: exercises runCommsV2ConsentBridgeDbCheck end-to-end on PostgreSQL dialect', async () => {
@@ -613,9 +621,15 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
         assert.ok(claimSql, 'PostgreSQL claimDueDeferredLogs SQL must execute');
         assert.equal(claimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
         assert.ok(claimSql.sql.includes('$2::timestamptz'), 'PostgreSQL deferral sweep must use $2::timestamptz');
+        assert.ok(claimSql.sql.includes('FOR UPDATE SKIP LOCKED'), 'PostgreSQL deferral sweep must use FOR UPDATE SKIP LOCKED');
+        assert.ok(claimSql.sql.includes('target."Status" = \'Pending\''), 'PostgreSQL deferral sweep must guard target.Status = Pending');
         const staleClaimSql = pgProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.tryAtomicClaimLog');
         assert.ok(staleClaimSql, 'PostgreSQL tryAtomicClaimLog SQL must execute');
         assert.equal(staleClaimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
         assert.ok(staleClaimSql.sql.includes('CURRENT_TIMESTAMP'), 'PostgreSQL stale claim must use DB clock CURRENT_TIMESTAMP');
+        assert.ok(
+            staleClaimSql.sql.includes("CURRENT_TIMESTAMP - ($3 * INTERVAL '1 minute')"),
+            'PostgreSQL stale claim must compute cutoff using INTERVAL',
+        );
     });
 });

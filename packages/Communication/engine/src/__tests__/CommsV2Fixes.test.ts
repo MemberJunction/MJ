@@ -231,6 +231,16 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         const utcParam = claimCall!.params[1];
         const parsedMs = utcParam instanceof Date ? utcParam.getTime() : Date.parse(String(utcParam));
         expect(Number.isFinite(parsedMs)).toBe(true);
+        if (platformKey === 'postgresql') {
+          expect(claimCall!.sql).toContain('$2::timestamptz');
+          expect(claimCall!.sql).toContain('FOR UPDATE SKIP LOCKED');
+          expect(claimCall!.sql).toContain('target."Status" = \'Pending\'');
+          expect(claimCall!.sql).toContain('RETURNING target."ID"');
+        } else {
+          expect(claimCall!.sql).toContain('WITH (UPDLOCK, READPAST)');
+          expect(claimCall!.sql).toContain("WHERE target.Status = 'Pending'");
+          expect(claimCall!.sql).toContain('CAST(@p1 AS DATETIMEOFFSET(7))');
+        }
       }
     });
 
@@ -285,8 +295,12 @@ describe('Comms V2 Bug Fixes (REQ-2.2.1)', () => {
         expect(claimCall!.sql.toUpperCase()).not.toContain('GETUTCDATE');
         if (platformKey === 'postgresql') {
           expect(claimCall!.sql).toContain('CURRENT_TIMESTAMP');
+          expect(claimCall!.sql).toContain("CURRENT_TIMESTAMP - ($3 * INTERVAL '1 minute')");
+          expect(claimCall!.sql).toContain('RETURNING "ID"');
         } else {
           expect(claimCall!.sql).toContain('SYSDATETIMEOFFSET()');
+          expect(claimCall!.sql).toContain('DATEADD(MINUTE, -@p2, SYSDATETIMEOFFSET())');
+          expect(claimCall!.sql).toContain('OUTPUT INSERTED.ID INTO @Claimed');
         }
         expect(claimCall!.params).toEqual([String(staleLog.ID), 1, 15]);
       }
