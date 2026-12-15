@@ -2,6 +2,7 @@ export * from './BaseGraphEdgeProvider';
 export * from './EffectiveDateFilter';
 export * from './GraphEdgeSanitizer';
 export * from './WeightedPathFinder';
+export * from './MLModelCanonDrift';
 export * from './canon-members';
 export * from './GraphExpansion';
 export * from './GraphEngine';
