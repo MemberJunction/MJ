@@ -941,4 +941,91 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       expect(clearedRow?.ConfirmedAt).toBeNull();
     });
   });
+
+  describe('Deferred scheduled dispatch to URL-addressed AI Agent endpoints', () => {
+    it('preserves CommunicationEndpointID during ProcessDueScheduledLogs so non-email Agent URL endpoints resolve and dispatch', async () => {
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-deferred-agent' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+        },
+        users.CallerUser,
+      );
+
+      const agentEp = SeedEndpoint(db, 'https://agent.example.test/mcp', {
+        Domain: 'agent.example.test',
+        EndpointKind: 'Agent',
+        AgentProtocol: 'MCP',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-deferred-agent',
+        AgentMetadataJSON: JSON.stringify({ PreferDualFormat: false }),
+      });
+
+      const future = new Date(Date.now() + 300_000);
+      const deferred = await sendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+            ScheduledAt: future,
+          },
+          Payload: {
+            Subject: 'Scheduled Agent Task',
+            Body: 'Human fallback',
+            AgentPayload: { Action: 'run-audit', Data: { JobID: 'job-77' } },
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(agentEp.ID) } }],
+        },
+        users.CallerUser,
+        () => provider.AsProvider(),
+      );
+      expect(deferred.Success).toBe(true);
+      expect(deferred.DeferredCount).toBe(1);
+
+      const sweep = await sendService.ProcessDueScheduledLogs(
+        users.CallerUser,
+        () => provider.AsProvider(),
+        25,
+        new Date(future.getTime() + 1_000),
+      );
+      expect(sweep.Processed).toBe(1);
+      expect(sweep.Sent).toBe(1);
+      expect(sweep.Failed).toBe(0);
+      expect(provider.Delivered).toHaveLength(1);
+      expect(provider.Delivered[0].Headers?.['X-MJ-Endpoint-Kind']).toBe('Agent');
+      expect(provider.Delivered[0].Headers?.['X-MJ-Agent-Protocol']).toBe('MCP');
+      expect(provider.Delivered[0].ProcessedBody).toContain('"JobID":"job-77"');
+    });
+
+    it('falls back to Address resolution when CommunicationEndpointID does not match an existing endpoint row', async () => {
+      const seededEp = SeedEndpoint(db, 'fallback-user@example.test');
+      const eligibility = await sendService.EvaluateEligibility(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ChannelID: IDS.ChannelEmail,
+            MessageClass: 'Transactional',
+          },
+          Recipients: [
+            {
+              Endpoint: {
+                CommunicationEndpointID: '99999999-9999-4999-8999-999999999999',
+                Address: 'fallback-user@example.test',
+              },
+            },
+          ],
+        },
+        users.CallerUser,
+      );
+      expect(eligibility.Blocked).toHaveLength(0);
+      expect(eligibility.Sendable).toHaveLength(1);
+      expect(eligibility.Sendable[0].Endpoint.CommunicationEndpointID).toBe(String(seededEp.ID));
+      expect(eligibility.Sendable[0].Endpoint.NormalizedValue).toBe('fallback-user@example.test');
+    });
+  });
 });

@@ -2467,7 +2467,8 @@ export class CommunicationSendService {
     for (const rec of recipients) {
       if (rec.Endpoint?.CommunicationEndpointID) {
         ids.add(rec.Endpoint.CommunicationEndpointID);
-      } else if (rec.Endpoint?.Address) {
+      }
+      if (rec.Endpoint?.Address) {
         const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
         if (norm) {
           hashes.add(ComputeEndpointHash(norm.NormalizedValue));
@@ -2520,16 +2521,20 @@ export class CommunicationSendService {
       const entity =
         adHocEndpointMap?.get(rec.Endpoint.CommunicationEndpointID.toLowerCase()) ??
         (await this.loadEndpointEntity(rec.Endpoint.CommunicationEndpointID, contextUser));
-      if (!entity) return undefined;
-      return {
-        CommunicationEndpointID: entity.ID,
-        ChannelID: entity.BaseMessageTypeID,
-        NormalizedValue: entity.NormalizedValue ?? '',
-        ValueHash: entity.ValueHash,
-        RawValue: entity.NormalizedValue ?? '',
-        Domain: entity.Domain ?? undefined,
-        EndpointEntity: entity,
-      };
+      if (entity) {
+        return {
+          CommunicationEndpointID: entity.ID,
+          ChannelID: entity.BaseMessageTypeID,
+          NormalizedValue: entity.NormalizedValue ?? '',
+          ValueHash: entity.ValueHash,
+          RawValue: entity.NormalizedValue ?? '',
+          Domain: entity.Domain ?? undefined,
+          EndpointEntity: entity,
+        };
+      }
+      if (!rec.Endpoint.Address) {
+        return undefined;
+      }
     }
 
     if (rec.Endpoint?.Address) {
@@ -3611,7 +3616,10 @@ export class CommunicationSendService {
         };
         const recipient = {
           Principal: log.EntityID && log.RecordID ? { EntityID: log.EntityID, RecordID: log.RecordID } : undefined,
-          Endpoint: { Address: log.RecipientAddress },
+          Endpoint: {
+            ...(log.CommunicationEndpointID ? { CommunicationEndpointID: log.CommunicationEndpointID } : {}),
+            Address: log.RecipientAddress,
+          },
         };
 
         const eligibility = await this.EvaluateEligibility(
