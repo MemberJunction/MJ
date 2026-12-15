@@ -208,7 +208,7 @@ describe('SQLServerDataProvider save path (real Save() → GenerateSaveSQL → m
 
     // PK is tail-appended by RenderSaveCallBinding from entity.PrimaryKey.KeyValuePairs
     expect(sql).toContain(`@ID${sfx} UNIQUEIDENTIFIER`);
-    expect(sql).toContain(`SET @ID${sfx} = 'w-0001'`);
+    expect(sql).toContain(`SET @ID${sfx} = 'b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain(`@ID=@ID${sfx}`);
 
     // Nullable field that is null on update still gets its _Clear companion
@@ -336,27 +336,27 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
   it('emits the bare EXEC spDeleteWidget call with quoted PK when record changes are off', async () => {
     const provider = makeProvider();
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(true);
     expect(mssqlState.Queries).toHaveLength(1);
-    expect(mssqlState.Queries[0].sql).toBe(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(mssqlState.Queries[0].sql).toBe(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
   });
 
   it('with TrackRecordChanges: wraps the delete in @ResultTable capture + Delete record-change EXEC', async () => {
     const provider = makeProvider();
     provider.SetTestEntities([makeRecordChangesEntityInfo()]);
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo({ trackRecordChanges: true }), TEST_USER);
-    mssqlState.QueueResult({ rows: [{ ID: 'w-0001' }] });
+    mssqlState.QueueResult({ rows: [{ ID: 'b0000000-0000-4000-8000-000000000001' }] });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(true);
     const sql = mssqlState.Queries[0].sql;
     expect(sql).toContain('DECLARE @ResultTable TABLE');
-    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='w-0001'`);
+    expect(sql).toContain(`EXEC [dbo].[spDeleteWidget] @ID='b0000000-0000-4000-8000-000000000001'`);
     expect(sql).toContain('spCreateRecordChange_Internal');
     expect(sql).toContain(`@Type='Delete'`);
     expect(sql).toContain(`@EntityName='Widgets'`);
@@ -371,7 +371,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
 
     expect(deleted).toBe(false);
-    expect(entity.LatestResult?.Message).toContain('ID=w-0001 not found');
+    expect(entity.LatestResult?.Message).toContain('ID=b0000000-0000-4000-8000-000000000001 not found');
   });
 
   it('returns false when the proc returns no rows', async () => {
@@ -415,7 +415,7 @@ describe('SQLServerDataProvider delete path (real Delete() → GenerateDeleteSQL
     const entity = makeSavedWidgetEntity(makeWidgetEntityInfo(), TEST_USER);
     // First result set: cascade-deleted children; last result set: the record itself
     mssqlState.QueueResult({
-      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'w-0001' }]],
+      recordsets: [[{ ChildID: 'c-1' }, { ChildID: 'c-2' }], [{ ID: 'b0000000-0000-4000-8000-000000000001' }]],
     });
 
     const deleted = await provider.Delete(entity, new EntityDeleteOptions(), TEST_USER);
@@ -445,7 +445,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
     expect(sfxA).toBe(sfxB);
     expect(sfxA).toMatch(/^_[0-9a-f]{12}$/);
     expect(sfxA).toBe(
-      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']),
+      '_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']),
     );
   });
 
@@ -503,7 +503,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
 
       expect(mssqlState.EventKinds()).toEqual(['begin', 'query', 'query', 'commit']);
       const first = extractSuffix(mssqlState.Queries[0].sql, 'Name');
-      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']));
+      expect(first).toBe('_' + GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']));
       expect(extractSuffix(mssqlState.Queries[1].sql, 'Name')).toBe(`${first}_2`);
     });
 
@@ -540,7 +540,7 @@ describe('SQLServerDataProvider save-call variable suffix (loom #12 WP3)', () =>
       expect(names.length).toBeGreaterThan(3);
       expect(new Set(names).size).toBe(names.length);
       // The allocator's ordinal keeps the two same-record items apart …
-      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['w-0001']);
+      const hash = GenericDatabaseProvider.SaveCallVariableHash('dbo', 'Widget', ['b0000000-0000-4000-8000-000000000001']);
       expect(names).toContain(`Name_${hash}_mjb0`);
       expect(names).toContain(`Name_${hash}_2_mjb1`);
       // … and scopeItemVariables scopes EVERY declared local of every item, not just the first.
