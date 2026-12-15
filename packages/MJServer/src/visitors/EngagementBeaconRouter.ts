@@ -167,8 +167,6 @@ interface RawBeaconEventBody {
     eventType?: unknown;
     Channel?: unknown;
     channel?: unknown;
-    VisitorID?: unknown;
-    visitorId?: unknown;
     VisitorKey?: unknown;
     visitorKey?: unknown;
     SourceEntityID?: unknown;
@@ -618,7 +616,10 @@ function mapRawBeaconItemToInput(
     return {
         EventType: rawEventType as EngagementEventType,
         Channel: rawChannel as EngagementChannel,
-        VisitorID: readStringField(raw.VisitorID, raw.visitorId),
+        // Public beacon never trusts client-supplied VisitorID or pre-hashed VisitorKeyHash;
+        // identity comes exclusively from the first-party mj_vid cookie or an explicit raw VisitorKey.
+        VisitorID: null,
+        VisitorKeyHash: null,
         RawVisitorKey: itemVisitorKey ?? null,
         SourceEntityID: readStringField(raw.SourceEntityID, raw.sourceEntityId),
         SourceRecordID: readStringField(raw.SourceRecordID, raw.sourceRecordId),

@@ -650,4 +650,75 @@ describe('EngagementBeaconRouter — ApiRoute() mounting & PublicEdgeGuard enfor
             expect(consentJson.enrichmentAllowed).toBe(true);
         });
     });
+
+    it('ignores client-supplied VisitorID and VisitorKeyHash in public beacon bodies to prevent attribution spoofing', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        const victimVisitorId = '99999999-9999-4999-8999-999999999999';
+        const spoofedHash = HashVisitorKey('victim-secret-cookie');
+        const callerCookie = 'caller-own-cookie-token';
+
+        await withServer(app, async (baseUrl) => {
+            const withCookieRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=${callerCookie}`,
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    events: [
+                        {
+                            EventType: 'Page View',
+                            VisitorID: victimVisitorId,
+                            VisitorKeyHash: spoofedHash,
+                            PageURL: 'https://marketing.example.com/spoof-attempt-1',
+                        },
+                        {
+                            eventType: 'Page CTA',
+                            visitorId: victimVisitorId,
+                            visitorKeyHash: spoofedHash,
+                            pageUrl: 'https://marketing.example.com/spoof-attempt-2',
+                        },
+                    ],
+                }),
+            });
+            expect(withCookieRes.status).toBe(202);
+
+            const noCookieRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    'cf-ipcountry': 'DE',
+                    'user-agent': 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({
+                    EventType: 'Page View',
+                    VisitorID: victimVisitorId,
+                    VisitorKeyHash: spoofedHash,
+                }),
+            });
+            expect(noCookieRes.status).toBe(202);
+        });
+
+        await EngagementEventService.Instance.Flush();
+        const queued = publishedBatches.flatMap((b) => b.Events);
+        expect(queued).toHaveLength(3);
+        for (const ev of queued) {
+            expect(ev.VisitorID).toBeNull();
+            expect(ev.VisitorKeyHash).not.toBe(spoofedHash);
+        }
+        expect(queued[0].VisitorKeyHash).toBe(HashVisitorKey(callerCookie));
+        expect(queued[1].VisitorKeyHash).toBe(HashVisitorKey(callerCookie));
+        expect(queued[2].VisitorKeyHash).toBeNull();
+    });
 });
