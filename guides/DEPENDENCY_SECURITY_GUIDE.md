@@ -47,7 +47,7 @@ nothing a customer runs.
 | Shared Renovate policy | [`renovate/default.json`](../renovate/default.json) | One policy for every repository. Each repository extends it with one line. |
 | MJ's Renovate config | [`renovate.json`](../renovate.json) | Extends the policy. Actions stay with Dependabot here. |
 | Renovate runner | [`.github/workflows/renovate.yml`](../.github/workflows/renovate.yml) | Runs Renovate self-hosted on GitHub Actions using a dedicated GitHub App token (avoids Mend's 3 GB hosted memory cap). Reusable. |
-| Release-age wait | [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) `minimumReleaseAge` | No version resolves until it has been public for three days. |
+| Release-age wait | [`pnpm-workspace.yaml`](../pnpm-workspace.yaml) `minimumReleaseAge` | No version resolves until it has been public for three days. [`docs-site/.npmrc`](../docs-site/.npmrc) sets the same wait for the docs site, which installs with npm outside the workspace. |
 | Weekly report | [`.github/workflows/dependency-security.yml`](../.github/workflows/dependency-security.yml) | Audit → one row per package → one issue, updated each Monday. Reusable. |
 | Dependency PR gate | [`.github/workflows/dependency-pr-gate.yml`](../.github/workflows/dependency-pr-gate.yml) | Decides whether a Renovate PR may merge itself. Reusable. |
 | The tool behind both | [`.github/scripts/dependency-security.mjs`](../.github/scripts/dependency-security.mjs) | No dependencies. Its header documents every rule and exit code. |
@@ -170,7 +170,7 @@ One pull request per repository, cut from `next`:
        - '@askskip/*'
      ```
      `bizapps-collaboration` and `bizapps-community` already carry exclude lists for exact MJ edge versions, but set no wait.
-   - npm: `min-release-age=3` in `.npmrc` works only on an npm version that supports it (npm 12 documents it). Until then, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
+   - npm: `min-release-age=3` in `.npmrc`. npm 11.10 or later enforces it; older versions ignore it with a warning, so also set `"constraints": { "npm": ">=11.10.0" }` in `renovate.json`, as MJ does for `docs-site`. Without the `.npmrc` line, the gate hands every lockfile change in that repository to a person, which is the right answer for a production host such as AIDP Next.
 3. **Caller workflows**, `.github/workflows/dependency-security.yml` and `.github/workflows/renovate.yml`:
    ```yaml
    # .github/workflows/dependency-security.yml
@@ -244,6 +244,7 @@ Suggested order, from where code runs in production to where it does not:
 | The report step exits 2 and the issue is not updated | The audit did not run: a registry outage, a missing lockfile, or a zero-dependency scan. By design, a scan that inspected nothing never reports clean. |
 | `ERR_PNPM_NO_MATURE_MATCHING_VERSION` on `pnpm add` or `pnpm update` | Nothing in range is three days old yet. For a same-day security fix, add that one package to `minimumReleaseAgeExclude` in the same PR. Renovate's security PRs do this for the package they update (`toolSettings.pnpmMinimumReleaseAgeExcludeSecurityUpdates`), but not for new versions the fix pulls in underneath it; add those by hand if the PR shows a lockfile error. |
 | `pnpm add` installed an older version than the newest | The newest is younger than three days, and pnpm took the newest one old enough, with no warning. |
+| `Lockfile matches package.json` fails on "Every tarball dependency carries an integrity hash" | pnpm wrote a tarball dependency's lockfile entry without its hash. It does that on a `--lockfile-only` run when the store already holds the tarball from an earlier one, which is how Renovate runs. Restore the entry from the base branch. A dependency that is only published as a tarball belongs in [`vendor/`](../vendor/README.md), where pnpm computes the hash from the file every time. |
 | A Renovate PR is green but has not merged | It is Tier 1 or 2; or a ruleset requires a review; or Renovate has not run since the checks finished. |
 | A Renovate PR is behind `next` and Renovate has not rebuilt it | By design. Renovate rebuilds a Tier 1 or Tier 2 PR only when it conflicts, because each rebuild runs the full CI suite. Tick the rebase box in the PR body and it is rebuilt on the next run. Tier 0 PRs are kept current so they can merge themselves. |
 | A Dependency Dashboard checkbox was ticked but no PR opened yet | Renovate runs on a 4-hour schedule; wait for the next run or trigger `Renovate` manually via `workflow_dispatch`. |
