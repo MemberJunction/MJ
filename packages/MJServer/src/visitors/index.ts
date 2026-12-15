@@ -19,6 +19,7 @@ export {
     GenerateVisitorKey,
     ExtractVisitorKeyFromCookieHeader,
     BuildVisitorSetCookieHeader,
+    IsOptInTrackingJurisdiction,
     EvaluateVisitorConsent,
     ApplyVisitorTouchAttribution,
     CoreVisitorService,

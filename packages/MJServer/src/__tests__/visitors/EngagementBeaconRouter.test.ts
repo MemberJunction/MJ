@@ -889,3 +889,231 @@ describe('/engagement/forget failure semantics', () => {
         });
     });
 });
+
+describe('/engagement/consent jurisdiction precedence and active-status enforcement', () => {
+    function createConsentTestStore() {
+        const deId = '10000000-0000-4000-8000-000000000001';
+        const usId = '10000000-0000-4000-8000-000000000002';
+        const inactiveFrId = '10000000-0000-4000-8000-000000000003';
+        const jurisdictions: Array<Record<string, unknown>> = [
+            { ID: deId, Code: 'DE', Name: 'Germany', Status: 'Active' },
+            { ID: usId, Code: 'US', Name: 'United States', Status: 'Active' },
+            { ID: inactiveFrId, Code: 'FR', Name: 'France (Disabled)', Status: 'Inactive' },
+        ];
+        const visitors: Array<Record<string, unknown>> = [];
+        let nextVisitorSeq = 1;
+
+        const makeProxy = (table: Array<Record<string, unknown>>, state: Record<string, unknown>) => {
+            const host: Record<string, unknown> = {
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => {
+                    if (!state.ID) {
+                        state.ID = `20000000-0000-4000-8000-${String(nextVisitorSeq++).padStart(12, '0')}`;
+                    }
+                },
+                Save: async () => {
+                    if (!state.ID) {
+                        state.ID = `20000000-0000-4000-8000-${String(nextVisitorSeq++).padStart(12, '0')}`;
+                    }
+                    const idx = table.findIndex((r) => String(r.ID).toLowerCase() === String(state.ID).toLowerCase());
+                    if (idx >= 0) {
+                        table[idx] = { ...state };
+                    } else {
+                        table.push({ ...state });
+                    }
+                    return true;
+                },
+            };
+            return new Proxy(host, {
+                get: (target, prop: string) => {
+                    if (prop in target) return target[prop];
+                    if (prop.endsWith('Object')) {
+                        const raw = state[prop.slice(0, -6)];
+                        return typeof raw === 'string' && raw.trim() ? JSON.parse(raw) : raw ?? null;
+                    }
+                    return state[prop] ?? null;
+                },
+                set: (target, prop: string, val: unknown) => {
+                    if (prop in target) {
+                        target[prop] = val;
+                        return true;
+                    }
+                    state[prop] = val;
+                    return true;
+                },
+            });
+        };
+
+        const matchesFilter = (row: Record<string, unknown>, extraFilter?: string): boolean => {
+            if (!extraFilter) return true;
+            return extraFilter.split(/\s+AND\s+/i).every((part) => {
+                const eqMatch = part.trim().match(/^([A-Za-z0-9_]+)\s*=\s*'([^']*)'$/i);
+                if (!eqMatch) return true;
+                return String(row[eqMatch[1]] ?? '').toLowerCase() === eqMatch[2].toLowerCase();
+            });
+        };
+
+        const provider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>(entityName: string): Promise<T> => {
+                const table = entityName === 'MJ: Visitors' ? visitors : jurisdictions;
+                return makeProxy(table, { ID: '' }) as T;
+            },
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const table = params.EntityName === 'MJ: Visitors' ? visitors : jurisdictions;
+                const matched = table.filter((r) => matchesFilter(r, params.ExtraFilter));
+                const results = matched.map((r) => makeProxy(table, { ...r }) as T);
+                return {
+                    Success: true,
+                    Results: results,
+                    RowCount: results.length,
+                    TotalRowCount: results.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                    UserViewRunID: '',
+                };
+            },
+            RunViews: async <T>(ps: RunViewParams[]): Promise<RunViewResult<T>[]> =>
+                Promise.all(ps.map((p) => provider.RunView<T>(p))),
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const user = new UserInfo(null, {
+            ID: 'u-consent',
+            Name: 'System',
+            Email: 'system@example.com',
+            Type: 'Owner',
+            IsActive: true,
+        });
+
+        return { deId, usId, inactiveFrId, visitors, provider, user };
+    }
+
+    it('lets edge CountryCode DE override body US JurisdictionCode and JurisdictionID and keeps enrichment blocked', async () => {
+        const store = createConsentTestStore();
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => store.provider,
+            ResolveContextUser: async () => store.user,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // Edge DE + body US JurisdictionCode must persist DE jurisdiction and deny tracking/enrichment for Unknown consent
+            const resCode = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=eu-spoof-code-cookie`,
+                    'cf-ipcountry': 'DE',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'US' }),
+            });
+            expect(resCode.status).toBe(200);
+            const codeJson = (await resCode.json()) as { trackingAllowed: boolean; enrichmentAllowed: boolean };
+            expect(codeJson.trackingAllowed).toBe(false);
+            expect(codeJson.enrichmentAllowed).toBe(false);
+
+            const persistedByCode = store.visitors.find(
+                (v) => v.VisitorKeyHash === HashVisitorKey('eu-spoof-code-cookie'),
+            );
+            expect(persistedByCode?.JurisdictionID).toBe(store.deId);
+
+            // Edge DE + body US JurisdictionID must also persist DE jurisdiction
+            const resId = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=eu-spoof-id-cookie`,
+                    'cf-ipcountry': 'DE',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionID: store.usId }),
+            });
+            expect(resId.status).toBe(200);
+            const idJson = (await resId.json()) as { trackingAllowed: boolean; enrichmentAllowed: boolean };
+            expect(idJson.trackingAllowed).toBe(false);
+            expect(idJson.enrichmentAllowed).toBe(false);
+
+            const persistedById = store.visitors.find(
+                (v) => v.VisitorKeyHash === HashVisitorKey('eu-spoof-id-cookie'),
+            );
+            expect(persistedById?.JurisdictionID).toBe(store.deId);
+        });
+    });
+
+    it('accepts stricter client opt-in jurisdiction over edge US and rejects inactive JurisdictionID rows', async () => {
+        const store = createConsentTestStore();
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => store.provider,
+            ResolveContextUser: async () => store.user,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // Edge US + stricter body DE -> persists DE
+            const stricterRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=us-stricter-de-cookie`,
+                    'cf-ipcountry': 'US',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionCode: 'DE' }),
+            });
+            expect(stricterRes.status).toBe(200);
+            const stricterJson = (await stricterRes.json()) as { trackingAllowed: boolean; enrichmentAllowed: boolean };
+            expect(stricterJson.trackingAllowed).toBe(false);
+            expect(stricterJson.enrichmentAllowed).toBe(false);
+            const stricterVisitor = store.visitors.find(
+                (v) => v.VisitorKeyHash === HashVisitorKey('us-stricter-de-cookie'),
+            );
+            expect(stricterVisitor?.JurisdictionID).toBe(store.deId);
+
+            // Edge US + inactive FR JurisdictionID -> rejects inactive ID, falls back to US
+            const inactiveRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=us-inactive-id-cookie`,
+                    'cf-ipcountry': 'US',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionID: store.inactiveFrId }),
+            });
+            expect(inactiveRes.status).toBe(200);
+            const inactiveVisitor = store.visitors.find(
+                (v) => v.VisitorKeyHash === HashVisitorKey('us-inactive-id-cookie'),
+            );
+            expect(inactiveVisitor?.JurisdictionID).toBe(store.usId);
+
+            // No edge header + inactive FR JurisdictionID -> rejected, JurisdictionID stays null
+            const noEdgeInactiveRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=no-edge-inactive-cookie`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown', JurisdictionID: store.inactiveFrId }),
+            });
+            expect(noEdgeInactiveRes.status).toBe(200);
+            const noEdgeVisitor = store.visitors.find(
+                (v) => v.VisitorKeyHash === HashVisitorKey('no-edge-inactive-cookie'),
+            );
+            expect(noEdgeVisitor?.JurisdictionID).toBeNull();
+        });
+    });
+});

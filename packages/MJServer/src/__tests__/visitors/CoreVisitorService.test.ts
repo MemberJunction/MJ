@@ -1244,4 +1244,43 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(scope.Commit).not.toHaveBeenCalled();
         expect(scope.Rollback).toHaveBeenCalledTimes(1);
     });
+
+    it('restricts JurisdictionID lookups to Status=Active and does not persist inactive jurisdiction IDs', async () => {
+        const inactiveId = '10000000-0000-0000-0000-000000000099';
+        const activeDeId = '10000000-0000-0000-0000-000000000001';
+        harness.Tables.get('MJ: Jurisdictions')?.push({
+            ID: inactiveId,
+            Code: 'FR',
+            Name: 'France (Inactive)',
+            Type: 'Country',
+            Status: 'Inactive',
+        });
+
+        const inactiveMatch = await CoreVisitorService.Instance.FindActiveJurisdiction(
+            inactiveId,
+            null,
+            harness.User,
+            harness.Provider,
+        );
+        expect(inactiveMatch).toBeNull();
+
+        const activeMatch = await CoreVisitorService.Instance.FindActiveJurisdiction(
+            activeDeId,
+            null,
+            harness.User,
+            harness.Provider,
+        );
+        expect(activeMatch?.Code).toBe('DE');
+
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'inactive-jur-cookie',
+                JurisdictionID: inactiveId,
+                TrackingConsentState: 'Unknown',
+            },
+            harness.User,
+            harness.Provider,
+        );
+        expect(created.Visitor.JurisdictionID).toBeNull();
+    });
 });

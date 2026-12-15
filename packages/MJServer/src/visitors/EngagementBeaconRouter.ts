@@ -60,6 +60,7 @@ import {
     EvaluateVisitorConsent,
     ExtractVisitorKeyFromCookieHeader,
     GenerateVisitorKey,
+    IsOptInTrackingJurisdiction,
     MAX_VISITOR_KEY_LENGTH,
     VISITOR_COOKIE_NAME,
     type VisitorTrackingConsentState,
@@ -717,6 +718,72 @@ function isValidConsentState(value: unknown): value is VisitorTrackingConsentSta
     return value === 'Unknown' || value === 'Granted' || value === 'Denied';
 }
 
+interface ResolvedConsentJurisdiction {
+    JurisdictionID: string | null;
+    JurisdictionCode: string | null;
+}
+
+/**
+ * Resolves the effective jurisdiction for `/consent`:
+ * - Edge-detected `CountryCode` takes precedence over request-body jurisdiction fields so clients
+ *   cannot spoof a permissive region to unlock tracking/enrichment in opt-in regions (e.g., EU/DE).
+ * - Client-supplied `JurisdictionID` or `JurisdictionCode` is accepted only when the edge supplies
+ *   no country, or when the client value is strictly stricter (an opt-in jurisdiction).
+ * - Any client-supplied `JurisdictionID` is verified against `MJ: Jurisdictions` with `Status = 'Active'`.
+ */
+async function resolveConsentJurisdiction(
+    edgeCountryCode: string | null | undefined,
+    bodyJurisdictionID: string | null,
+    bodyJurisdictionCode: string | null,
+    visitorService: CoreVisitorService,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ResolvedConsentJurisdiction> {
+    const normalizedEdge = edgeCountryCode?.trim().toUpperCase() || null;
+    const normalizedBodyCode = bodyJurisdictionCode?.trim().toUpperCase() || null;
+
+    if (normalizedEdge && IsOptInTrackingJurisdiction(normalizedEdge)) {
+        return { JurisdictionID: null, JurisdictionCode: normalizedEdge };
+    }
+
+    let activeBodyJurisdiction: { ID: string; Code: string | null } | null = null;
+    if (bodyJurisdictionID) {
+        const matched = await visitorService.FindActiveJurisdiction(
+            bodyJurisdictionID,
+            null,
+            contextUser,
+            provider,
+        );
+        if (matched) {
+            activeBodyJurisdiction = {
+                ID: matched.ID,
+                Code: matched.Code?.trim().toUpperCase() || null,
+            };
+        }
+    }
+
+    if (normalizedEdge) {
+        if (activeBodyJurisdiction && IsOptInTrackingJurisdiction(activeBodyJurisdiction.Code)) {
+            return {
+                JurisdictionID: activeBodyJurisdiction.ID,
+                JurisdictionCode: activeBodyJurisdiction.Code,
+            };
+        }
+        if (normalizedBodyCode && IsOptInTrackingJurisdiction(normalizedBodyCode)) {
+            return { JurisdictionID: null, JurisdictionCode: normalizedBodyCode };
+        }
+        return { JurisdictionID: null, JurisdictionCode: normalizedEdge };
+    }
+
+    if (activeBodyJurisdiction) {
+        return {
+            JurisdictionID: activeBodyJurisdiction.ID,
+            JurisdictionCode: activeBodyJurisdiction.Code ?? normalizedBodyCode,
+        };
+    }
+    return { JurisdictionID: null, JurisdictionCode: normalizedBodyCode };
+}
+
 /**
  * Creates the public engagement beacon Express router protected by {@link PublicEdgeGuard}.
  * Mount exclusively through {@link MountEngagementBeaconRoute} (or `app.use(ApiRoute(...), ...)`).
@@ -847,8 +914,16 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             }
 
             const edgeContext = GetPublicEdgeGuardContext(res);
-            const jurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
-            const jurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode) ?? edgeContext?.CountryCode ?? null;
+            const bodyJurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
+            const bodyJurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode);
+            const resolvedJurisdiction = await resolveConsentJurisdiction(
+                edgeContext?.CountryCode,
+                bodyJurisdictionID,
+                bodyJurisdictionCode,
+                visitorService,
+                contextUser,
+                provider,
+            );
             const rawCategories = body.ConsentCategories ?? body.consentCategories;
             const categories =
                 typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
@@ -858,8 +933,8 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             const existingOrNew = await visitorService.GetOrCreateVisitor(
                 {
                     RawVisitorKey: rawVisitorKey,
-                    JurisdictionID: jurisdictionID,
-                    JurisdictionCode: jurisdictionCode,
+                    JurisdictionID: resolvedJurisdiction.JurisdictionID,
+                    JurisdictionCode: resolvedJurisdiction.JurisdictionCode,
                     TrackingConsentState: consentState,
                     GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
                     Configuration: categories ? { ConsentCategories: categories } : undefined,
@@ -873,8 +948,8 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
                     {
                         VisitorID: existingOrNew.Visitor.ID,
                         TrackingConsentState: consentState,
-                        JurisdictionID: jurisdictionID ?? undefined,
-                        JurisdictionCode: jurisdictionCode,
+                        JurisdictionID: resolvedJurisdiction.JurisdictionID ?? undefined,
+                        JurisdictionCode: resolvedJurisdiction.JurisdictionCode,
                         GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
                         ConsentCategories: categories,
                     },
@@ -884,6 +959,16 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
                 if (updatedVisitor) {
                     persistedVisitor = updatedVisitor;
                 }
+            }
+            let effectiveJurisdictionCode = resolvedJurisdiction.JurisdictionCode;
+            if (!effectiveJurisdictionCode && persistedVisitor.JurisdictionID) {
+                const persistedJurisdiction = await visitorService.FindActiveJurisdiction(
+                    persistedVisitor.JurisdictionID,
+                    null,
+                    contextUser,
+                    provider,
+                );
+                effectiveJurisdictionCode = persistedJurisdiction?.Code?.trim().toUpperCase() ?? null;
             }
             let effectiveCategories: Record<string, boolean> | null = categories ?? null;
             if (persistedVisitor.ConfigurationObject?.ConsentCategories) {
@@ -900,7 +985,7 @@ export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOpti
             }
             const decision = EvaluateVisitorConsent({
                 TrackingConsentState: consentState,
-                JurisdictionCode: jurisdictionCode,
+                JurisdictionCode: effectiveJurisdictionCode,
                 GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
                 IsErased: existingOrNew.IsErased,
                 ConsentCategories: effectiveCategories,

@@ -404,6 +404,15 @@ export function BuildVisitorSetCookieHeader(
 }
 
 /**
+ * Returns true when `jurisdictionCode` belongs to an explicit opt-in tracking jurisdiction
+ * (e.g., EU/EEA member states, GB/UK, CH, BR).
+ */
+export function IsOptInTrackingJurisdiction(jurisdictionCode: string | null | undefined): boolean {
+    const normalized = jurisdictionCode?.trim().toUpperCase() ?? '';
+    return normalized.length > 0 && OPT_IN_TRACKING_JURISDICTION_CODES.has(normalized);
+}
+
+/**
  * Pure policy evaluator determining whether behavioral tracking and 3P enrichment are allowed
  * given consent state, jurisdiction opt-in rules, `Sec-GPC`, granular categories, and erasure status.
  */
@@ -417,10 +426,8 @@ export function EvaluateVisitorConsent(input: VisitorConsentEvaluationInput): Vi
     if (input.GlobalPrivacyControl === true) {
         return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'global_privacy_control' };
     }
-    const normalizedCode = input.JurisdictionCode?.trim().toUpperCase() ?? '';
     const isOptInJurisdiction =
-        input.RequireOptIn === true ||
-        (normalizedCode.length > 0 && OPT_IN_TRACKING_JURISDICTION_CODES.has(normalizedCode));
+        input.RequireOptIn === true || IsOptInTrackingJurisdiction(input.JurisdictionCode);
     if (isOptInJurisdiction && input.TrackingConsentState !== 'Granted') {
         return {
             TrackingAllowed: false,
@@ -904,6 +911,19 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     }
 
     /**
+     * Resolves an active `MJ: Jurisdictions` record by `JurisdictionID` or ISO `JurisdictionCode`.
+     * Both lookup paths require `Status = 'Active'`.
+     */
+    public async FindActiveJurisdiction(
+        jurisdictionID: string | null | undefined,
+        jurisdictionCode: string | null | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJJurisdictionEntity | null> {
+        return this.resolveJurisdiction(jurisdictionID, jurisdictionCode, contextUser, provider);
+    }
+
+    /**
      * Resolves an existing visitor by SHA-256 `VisitorKeyHash` or creates a new anonymous `MJ: Visitors`
      * record without ever storing the raw cookie token. Enforces jurisdiction-aware consent and
      * respects `IsErased = true` (never re-hydrating erased PII or attribution).
@@ -918,7 +938,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             FollowMergeChain: true,
         });
         const jurisdiction = await this.resolveJurisdiction(
-            input.JurisdictionID ?? existing?.JurisdictionID ?? null,
+            input.JurisdictionID ?? (input.JurisdictionCode ? null : existing?.JurisdictionID ?? null),
             input.JurisdictionCode ?? null,
             contextUser,
             provider,
@@ -946,7 +966,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             return visitor;
         }
         const jurisdiction = await this.resolveJurisdiction(
-            input.JurisdictionID ?? visitor.JurisdictionID,
+            input.JurisdictionID ?? (input.JurisdictionCode ? null : visitor.JurisdictionID),
             input.JurisdictionCode ?? null,
             contextUser,
             provider,
@@ -1604,7 +1624,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitor.VisitorKeyHash = keyResolution.Hash;
         visitor.IdentityConfidence = 'Anonymous';
         visitor.TrackingConsentState = consentState;
-        visitor.JurisdictionID = jurisdiction?.ID ?? input.JurisdictionID ?? null;
+        visitor.JurisdictionID = jurisdiction?.ID ?? null;
         visitor.FirstSeenAt = seenAt;
         visitor.LastSeenAt = seenAt;
         visitor.IsErased = false;
@@ -1690,7 +1710,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
         const rv = createRunViewForProvider(provider);
         const filter = jurisdictionID
-            ? `ID = '${EscapeSQLString(jurisdictionID.trim())}'`
+            ? `ID = '${EscapeSQLString(jurisdictionID.trim())}' AND Status = 'Active'`
             : `Code = '${EscapeSQLString((jurisdictionCode ?? '').trim().toUpperCase())}' AND Status = 'Active'`;
         const result = await rv.RunView<MJJurisdictionEntity>(
             {
