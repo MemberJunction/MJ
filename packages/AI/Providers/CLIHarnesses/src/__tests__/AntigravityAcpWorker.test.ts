@@ -90,7 +90,7 @@ function createFakeAcpChild(): FakeChildControl {
 function defaultWorkerOptions() {
     return {
         BinaryPath: 'agy',
-        Model: 'gemini-4-neon-high',
+        Model: 'gemini-4-neon',
         Env: {},
         Cwd: '/tmp',
         TurnTimeoutMs: 300_000, // 5-minute timeout to prove failures reject immediately without hanging
@@ -181,7 +181,7 @@ describe('AntigravityAcpWorker — liveness, stdin error, and session isolation'
                         update: { sessionUpdate: 'agent_message_chunk', content: { text: 'Clean answer' } },
                     },
                 })}\n`);
-                fake.Stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: { model: 'gemini-4-neon-high' } })}\n`);
+                fake.Stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, result: { model: 'gemini-4-neon' } })}\n`);
             } else if (method === 'session/prompt' && turnNum === 2) {
                 // Non-JSON stdout error text before crash must be fed to ClassifyCliFailure
                 fake.Stdout.write('HTTP 429: Subscription quota exceeded\n');

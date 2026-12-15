@@ -109,7 +109,7 @@ describe('CLI Harness LLM Subclasses', () => {
                 OneShotResult: {
                     Stdout: JSON.stringify({
                         response: 'Antigravity answer',
-                        model: 'gemini-4-neon-high',
+                        model: 'gemini-4-neon',
                         usage_metadata: { prompt_token_count: 120, candidates_token_count: 45 },
                     }),
                 },
@@ -120,7 +120,7 @@ describe('CLI Harness LLM Subclasses', () => {
                 Runner,
                 CliProcessPool.CreateIsolated()
             );
-            const result = await llm.ChatCompletion(makeParams('gemini-4-neon-high', 'Explain MJ', { effortLevel: '80' }));
+            const result = await llm.ChatCompletion(makeParams('gemini-4-neon', 'Explain MJ', { effortLevel: '80' }));
 
             expect(result.success).toBe(true);
             expect(result.data.choices[0].message.content).toBe('Antigravity answer');
@@ -136,7 +136,7 @@ describe('CLI Harness LLM Subclasses', () => {
                 '--output-format',
                 'json',
                 '--model',
-                'gemini-4-neon-high',
+                'gemini-4-neon',
             ]);
             expect(spec.Args).toContain('--effort');
             expect(spec.Args[spec.Args.indexOf('--effort') + 1]).toBe('high');
@@ -162,7 +162,7 @@ describe('CLI Harness LLM Subclasses', () => {
                 Runner,
                 CliProcessPool.CreateIsolated()
             );
-            const result = await llm.ChatCompletion(makeParams('gemini-4-carbon-high', hugePrompt));
+            const result = await llm.ChatCompletion(makeParams('gemini-4-carbon', hugePrompt));
 
             expect(result.success).toBe(true);
             expect(result.data.choices[0].message.content).toBe('Handled huge prompt');
@@ -190,7 +190,7 @@ describe('CLI Harness LLM Subclasses', () => {
             const onComplete = vi.fn();
 
             const llm = new AntigravityHarnessLLM('', Runner, CliProcessPool.CreateIsolated());
-            const result = await llm.ChatCompletion(makeParams('gemini-4-hydrogen-high', 'Say hi', {
+            const result = await llm.ChatCompletion(makeParams('gemini-4-hydrogen', 'Say hi', {
                 streaming: true,
                 streamingCallbacks: {
                     OnContent: (chunk, done) => {
@@ -228,7 +228,7 @@ describe('CLI Harness LLM Subclasses', () => {
                 CliProcessPool.CreateIsolated()
             );
 
-            await llm.ChatCompletion(makeParams('claude-opus-5-5-high', 'ping'));
+            await llm.ChatCompletion(makeParams('claude-opus-5-5', 'ping'));
 
             const env = Specs[0].Env;
             expect(env['GEMINI_API_KEY']).toBeUndefined();
@@ -237,6 +237,45 @@ describe('CLI Harness LLM Subclasses', () => {
             expect(env['HOME']).toBe('/tmp/slot-a');
             expect(env['XDG_CONFIG_HOME']).toBe('/tmp/slot-a/.config');
             expect(env['CUSTOM_SLOT_TAG']).toBe('slot-a');
+        });
+
+        it('maps effort-agnostic APIName + dynamic effortLevel (low/medium/high/xhigh/omitted) and normalizes pre-suffixed slugs gracefully', async () => {
+            const { Runner, Specs } = createMockRunner({
+                OneShotResult: { Stdout: JSON.stringify({ response: 'ok' }) },
+            });
+            const llm = new AntigravityHarnessLLM(
+                JSON.stringify({ WarmPoolEnabled: false }),
+                Runner,
+                CliProcessPool.CreateIsolated()
+            );
+
+            // 1. Base model with omitted effortLevel -> no --effort flag
+            await llm.ChatCompletion(makeParams('gemini-4-neon', 'a'));
+            expect(Specs[0].Args[Specs[0].Args.indexOf('--model') + 1]).toBe('gemini-4-neon');
+            expect(Specs[0].Args).not.toContain('--effort');
+
+            // 2. Base model with numeric low / medium / xhigh effortLevel
+            await llm.ChatCompletion(makeParams('gemini-4-hydrogen', 'b', { effortLevel: '20' }));
+            expect(Specs[1].Args[Specs[1].Args.indexOf('--model') + 1]).toBe('gemini-4-hydrogen');
+            expect(Specs[1].Args[Specs[1].Args.indexOf('--effort') + 1]).toBe('low');
+
+            await llm.ChatCompletion(makeParams('gemini-4-carbon', 'c', { effortLevel: '50' }));
+            expect(Specs[2].Args[Specs[2].Args.indexOf('--model') + 1]).toBe('gemini-4-carbon');
+            expect(Specs[2].Args[Specs[2].Args.indexOf('--effort') + 1]).toBe('medium');
+
+            await llm.ChatCompletion(makeParams('gemini-4-neon', 'd', { effortLevel: '95' }));
+            expect(Specs[3].Args[Specs[3].Args.indexOf('--model') + 1]).toBe('gemini-4-neon');
+            expect(Specs[3].Args[Specs[3].Args.indexOf('--effort') + 1]).toBe('xhigh');
+
+            // 3. Pre-suffixed slug without explicit effortLevel extracts base model + suffix effort
+            await llm.ChatCompletion(makeParams('claude-opus-5-5-high', 'e'));
+            expect(Specs[4].Args[Specs[4].Args.indexOf('--model') + 1]).toBe('claude-opus-5-5');
+            expect(Specs[4].Args[Specs[4].Args.indexOf('--effort') + 1]).toBe('high');
+
+            // 4. Pre-suffixed slug with explicit effortLevel lets explicit effortLevel win
+            await llm.ChatCompletion(makeParams('gemini-4-neon-high', 'f', { effortLevel: 'low' }));
+            expect(Specs[5].Args[Specs[5].Args.indexOf('--model') + 1]).toBe('gemini-4-neon');
+            expect(Specs[5].Args[Specs[5].Args.indexOf('--effort') + 1]).toBe('low');
         });
     });
 
@@ -546,13 +585,13 @@ describe('CLI Harness LLM Subclasses', () => {
     describe('Audit regression tests (noise-resilient JSON, 2x streaming dedupe, error classification, env stripping)', () => {
         it('P1-2: extracts single-line and multi-line JSON surrounded by banner noise on Claude, Antigravity, and Grok', async () => {
             const claudeNoisy = 'Warning: CLI update available\n{\n  "type": "result",\n  "result": "Clean Claude",\n  "is_error": false\n}\nGoodbye';
-            const agyNoisy = '[info] loading workspace {default}\n{"response":"Clean Agy","model":"gemini-4-neon-high"}\nDone.';
+            const agyNoisy = '[info] loading workspace {default}\n{"response":"Clean Agy","model":"gemini-4-neon"}\nDone.';
             const grokNoisy = 'Notice: leader.sock connected\n{\n  "response": "Clean Grok",\n  "model": "grok-4.7"\n}';
 
             const claudeRes = await new ClaudeCodeHarnessLLM('', createMockRunner({ OneShotResult: { Stdout: claudeNoisy } }).Runner, CliProcessPool.CreateIsolated())
                 .ChatCompletion(makeParams('claude-opus-5-5', 'hi'));
             const agyRes = await new AntigravityHarnessLLM(JSON.stringify({ WarmPoolEnabled: false }), createMockRunner({ OneShotResult: { Stdout: agyNoisy } }).Runner, CliProcessPool.CreateIsolated())
-                .ChatCompletion(makeParams('gemini-4-neon-high', 'hi'));
+                .ChatCompletion(makeParams('gemini-4-neon', 'hi'));
             const grokRes = await new GrokHarnessLLM('', createMockRunner({ OneShotResult: { Stdout: grokNoisy } }).Runner, CliProcessPool.CreateIsolated())
                 .ChatCompletion(makeParams('grok-4.7', 'hi'));
 
@@ -612,13 +651,13 @@ describe('CLI Harness LLM Subclasses', () => {
                     StreamLines: [
                         JSON.stringify({ type: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Hello ' } }),
                         JSON.stringify({ type: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'world' } }),
-                        JSON.stringify({ type: 'assistant', model: 'gemini-4-neon-high', text: 'Hello world' }),
+                        JSON.stringify({ type: 'assistant', model: 'gemini-4-neon', text: 'Hello world' }),
                         JSON.stringify({ type: 'result', result: { response: 'Hello world' } }),
                     ],
                 }).Runner,
                 CliProcessPool.CreateIsolated()
             );
-            const agyResult = await agyLlm.ChatCompletion(makeParams('gemini-4-neon-high', 'greet', {
+            const agyResult = await agyLlm.ChatCompletion(makeParams('gemini-4-neon', 'greet', {
                 streaming: true,
                 streamingCallbacks: { OnContent: (c, done) => { if (!done && c) agyChunks.push(c); } },
             }));

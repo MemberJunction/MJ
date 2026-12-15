@@ -13,7 +13,17 @@
             "ConfigurationID": "@parent:ID",
             "Name": "VendorPreferenceOrder",
             "Type": "object",
-            "Value": "[\"Antigravity CLI\",\"Claude Code CLI\",\"Codex CLI\",\"Grok Build CLI\",\"Google\",\"Vertex AI\",\"Anthropic\",\"OpenAI\",\"x.ai\"]",
+            "Value": [
+              "Antigravity CLI",
+              "Claude Code CLI",
+              "Codex CLI",
+              "Grok Build CLI",
+              "Google",
+              "Vertex AI",
+              "Anthropic",
+              "OpenAI",
+              "x.ai"
+            ],
             "Description": "Ranked vendor preference order favoring local CLI subscription harnesses before direct cloud API vendors."
           },
           "primaryKey": {

@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (627 classes)
+// @memberjunction/core-entities (631 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -807,6 +807,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -1235,7 +1239,7 @@ import {
     HereGeocodingProvider,
 } from '@memberjunction/geo-core';
 
-// @memberjunction/health (15 classes)
+// @memberjunction/health (17 classes)
 import {
     AiProviderReadinessProbe,
     DbConnectivityProbe,
@@ -1252,10 +1256,13 @@ import {
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
 } from '@memberjunction/health';
 
-// @memberjunction/integration-engine (1 classes)
+// @memberjunction/integration-engine (2 classes)
 import {
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1689,7 +1696,7 @@ import {
     TeamsMessagingExtension,
 } from '@memberjunction/messaging-adapters';
 
-// @memberjunction/scheduling-engine (14 classes)
+// @memberjunction/scheduling-engine (16 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1702,12 +1709,14 @@ import {
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (158 classes)
+// @memberjunction/core-entities-server (162 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1847,6 +1856,10 @@ import {
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -2947,6 +2960,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -3113,14 +3130,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetCertificatesAction,
     GetCourseAnalyticsAction,
     GetLearnWorldsBulkDataAction,
-    GetLearnWorldsCourseDetailsAction,
-    GetLearnWorldsCoursesAction,
-    GetLearnWorldsUserDetailsAction,
-    GetLearnWorldsUserProgressAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetLearnWorldsCourseDetailsAction,
+    GetLearnWorldsCoursesAction,
+    GetLearnWorldsUserDetailsAction,
+    GetLearnWorldsUserProgressAction,
     GetLearnWorldsUsersAction,
     GetQuizResultsAction,
     GetUserEnrollmentsAction,
@@ -3240,6 +3257,9 @@ const CLASS_REGISTRATIONS_4: any[] = [
     OpenAppFleetStatusProbe,
     QueueWorkerHeartbeatProbe,
     SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -3314,6 +3334,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     StructuralTextSegmenter,
     TranscriptSegmenter,
     DecisionReasoningProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     DecisionThenPromptReasoningProvider,
     PromptReasoningProvider,
     ConsentEvidenceRuleDriver,
@@ -3321,10 +3345,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ConsentModelRuleDriver,
     DefaultCommunicationPrincipal,
     QuietHoursRuleDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     RequireDoubleOptInRuleDriver,
     SenderIdentificationRuleDriver,
     SoftBounceThresholdPolicy,
@@ -3518,6 +3538,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphRetryTaskServerOperation,
     TaskGraphSetBreakpointsServerOperation,
     TaskGraphSkipTaskServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     TaskGraphStepServerOperation,
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
@@ -3525,10 +3549,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
     EmailUtilityMailboxExtension,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     SlackMessagingExtension,
     TeamsMessagingExtension,
     ActionLogRetentionScheduledJobDriver,
@@ -3542,6 +3562,8 @@ const CLASS_REGISTRATIONS_6: any[] = [
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3683,6 +3705,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3716,6 +3742,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     PromptEvalDriver,
     RubricCalibrationTestDriver,
     ComputerUseAction,
@@ -3729,10 +3759,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MLModelInferenceProcessor,
     MLModelScoreEnricher,
     PredictiveStudioAgentEvalDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioAgentNoteSweepJobDriver,
     PredictiveStudioControlExperimentSessionServerOperation,
     PredictiveStudioCreateScoringProcessServerOperation,
@@ -3920,6 +3946,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     LoopAction,
     MCPToolAction,
     ManageAgentSuggestionsAction,
@@ -3933,10 +3963,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MoveListMembersAction,
     MoveObjectAction,
     MutateGovernedArtifactAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     OAuthFlowAction,
     ObjectExistsAction,
     OpenAgentChannelAction,
@@ -4093,7 +4119,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1737;
+export const CLASS_REGISTRATIONS_COUNT = 1750;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

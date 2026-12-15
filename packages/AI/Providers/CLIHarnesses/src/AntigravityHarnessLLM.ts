@@ -7,7 +7,6 @@ import { ClassifyCliFailure } from './errors.js';
 import {
     ExtractSingleJsonRecord,
     ExtractUsageTokens,
-    MapStandardEffortLevel,
     ParseJsonRecord,
     ReadRecord,
     ReadString,
@@ -22,6 +21,74 @@ import type {
     WarmWorkerHandle,
     WarmWorkerKey,
 } from './types.js';
+
+/** Effort levels supported by the `agy --effort` CLI flag (`agy --help`). */
+export type AntigravityEffortLevel = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** Resolved effort-agnostic base model name and optional CLI `--effort` flag value. */
+export interface ResolvedAntigravityModelEffort {
+    /** Base model identifier passed to `agy --model` (e.g. `gemini-4-neon`, `claude-opus-5-5`). */
+    Model: string;
+    /** Optional reasoning effort passed to `agy --effort`. */
+    Effort?: AntigravityEffortLevel;
+}
+
+const ANTIGRAVITY_EFFORT_LOW_MAX = 33; // Lower third of MJ 1-100 effort scale maps to agy `low`
+const ANTIGRAVITY_EFFORT_MEDIUM_MAX = 66; // Middle third of MJ 1-100 effort scale maps to agy `medium`
+const ANTIGRAVITY_EFFORT_HIGH_MAX = 90; // Upper band (67-90) of MJ 1-100 effort scale maps to agy `high`; 91-100 maps to `xhigh`
+const PRE_SUFFIXED_EFFORT_PATTERN = /^(.*)-(none|low|medium|high|xhigh|max)$/i;
+
+/** Maps MJ effort levels (named strings or 1-100 numeric scale) to `agy --effort` values. */
+export function MapAntigravityEffortLevel(effortLevel?: string): AntigravityEffortLevel | undefined {
+    if (!effortLevel) {
+        return undefined;
+    }
+    const normalized = effortLevel.trim().toLowerCase();
+    if (!normalized) {
+        return undefined;
+    }
+    if (normalized === 'none') return 'none';
+    if (normalized === 'low' || normalized === 'minimal') return 'low';
+    if (normalized === 'medium' || normalized === 'med') return 'medium';
+    if (normalized === 'high') return 'high';
+    if (normalized === 'xhigh') return 'xhigh';
+    if (normalized === 'max') return 'max';
+
+    const numeric = Number(normalized);
+    if (Number.isFinite(numeric) && numeric >= 1) {
+        if (numeric <= ANTIGRAVITY_EFFORT_LOW_MAX) return 'low';
+        if (numeric <= ANTIGRAVITY_EFFORT_MEDIUM_MAX) return 'medium';
+        if (numeric <= ANTIGRAVITY_EFFORT_HIGH_MAX) return 'high';
+        return 'xhigh';
+    }
+    return undefined;
+}
+
+/**
+ * Resolves an effort-agnostic `APIName` (e.g. `gemini-4-neon`, `claude-opus-5-5`) plus MJ `effortLevel`
+ * into the `agy --model` and `--effort` values. If a caller passes a pre-suffixed slug such as
+ * `gemini-4-neon-high`, strips the trailing effort suffix so `--model` receives the base model and
+ * `--effort` receives the explicit `effortLevel` (or the stripped suffix when `effortLevel` is unset).
+ */
+export function ResolveAntigravityModelAndEffort(
+    requestedModel: string,
+    effortLevel?: string
+): ResolvedAntigravityModelEffort {
+    const trimmedModel = requestedModel.trim();
+    const explicitEffort = MapAntigravityEffortLevel(effortLevel);
+    const suffixMatch = PRE_SUFFIXED_EFFORT_PATTERN.exec(trimmedModel);
+    if (suffixMatch && suffixMatch[1]) {
+        const suffixEffort = suffixMatch[2].toLowerCase() as AntigravityEffortLevel;
+        return {
+            Model: suffixMatch[1],
+            Effort: explicitEffort ?? suffixEffort,
+        };
+    }
+    return {
+        Model: trimmedModel,
+        Effort: explicitEffort,
+    };
+}
 
 /** Factory signature for creating an Antigravity ACP warm worker (injectable for tests). */
 export type AntigravityAcpWorkerFactory = (
@@ -84,11 +151,11 @@ export class AntigravityHarnessLLM extends BaseHarnessLLM {
         params: ChatParams
     ): Promise<WarmWorkerHandle> {
         const cfg = this.ResolveConfig();
-        const mappedEffort = MapStandardEffortLevel(params.effortLevel);
+        const resolved = ResolveAntigravityModelAndEffort(key.Model, params.effortLevel);
         return this.acpWorkerFactory({
             BinaryPath: this.ResolveBinaryPath(),
-            Model: key.Model,
-            Effort: mappedEffort,
+            Model: resolved.Model,
+            Effort: resolved.Effort,
             Env: this.BuildProcessEnvironment(),
             Cwd: cfg.WorkingDirectory || process.cwd(),
             TurnTimeoutMs: this.ResolveTimeoutMs(),
@@ -113,11 +180,11 @@ export class AntigravityHarnessLLM extends BaseHarnessLLM {
         if (useStdinStream) {
             args.push('--input-format', 'stream-json');
         }
-        args.push('--output-format', outputFormat, '--model', params.model);
+        const resolved = ResolveAntigravityModelAndEffort(params.model, params.effortLevel);
+        args.push('--output-format', outputFormat, '--model', resolved.Model);
 
-        const mappedEffort = MapStandardEffortLevel(params.effortLevel);
-        if (mappedEffort) {
-            args.push('--effort', mappedEffort);
+        if (resolved.Effort) {
+            args.push('--effort', resolved.Effort);
         }
         if (cfg.ExtraArgs?.length) {
             args.push(...cfg.ExtraArgs);

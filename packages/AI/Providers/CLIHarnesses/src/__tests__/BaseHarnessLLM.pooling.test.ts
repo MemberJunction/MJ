@@ -154,7 +154,7 @@ class TestPooledHarnessLLM extends BaseHarnessLLM {
 
 function buildChatParams(prompt: string, overrides?: Partial<ChatParams>): ChatParams {
     const params = new ChatParams();
-    params.model = overrides?.model ?? 'gemini-4-neon-high';
+    params.model = overrides?.model ?? 'gemini-4-neon';
     params.effortLevel = overrides?.effortLevel;
     params.streaming = overrides?.streaming ?? false;
     params.streamingCallbacks = overrides?.streamingCallbacks;
@@ -229,7 +229,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                             }
                             return {
                                 Content: `${w.Id}:${promptText}`,
-                                Model: 'gemini-4-neon-high',
+                                Model: 'gemini-4-neon',
                                 PromptTokens: 10,
                                 CompletionTokens: 5,
                                 TotalTokens: 15,
@@ -279,7 +279,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                         turns.push({ WorkerId: w.Id, PromptText: promptText, SystemPrompt: systemPrompt });
                         return {
                             Content: `reply-${turns.length}`,
-                            Model: 'gemini-4-neon-high',
+                            Model: 'gemini-4-neon',
                             PromptTokens: 20,
                             CompletionTokens: 10,
                             TotalTokens: 30,
@@ -353,11 +353,11 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                 WorkerFactory: makeFactory(),
             });
 
-            const rAccountA = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon-high', effortLevel: 'high' }));
-            const rAccountB = await accountB.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon-high', effortLevel: 'high' }));
-            const rDiffModel = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-carbon-high', effortLevel: 'high' }));
-            const rDiffEffort = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon-high', effortLevel: 'low' }));
-            const rDiffVendor = await vendorB.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon-high', effortLevel: 'high' }));
+            const rAccountA = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon', effortLevel: 'high' }));
+            const rAccountB = await accountB.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon', effortLevel: 'high' }));
+            const rDiffModel = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-carbon', effortLevel: 'high' }));
+            const rDiffEffort = await accountA.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon', effortLevel: 'low' }));
+            const rDiffVendor = await vendorB.ChatCompletion(buildChatParams('hi', { model: 'gemini-4-neon', effortLevel: 'high' }));
 
             const workerIds = new Set([
                 rAccountA.data.choices[0].message.content,
@@ -382,7 +382,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                 WorkerFactory: async () => {
                     const worker = new FakeWarmWorker(`worker-${created.length + 1}`, async (w) => ({
                         Content: w.Id,
-                        Model: 'gemini-4-neon-high',
+                        Model: 'gemini-4-neon',
                         PromptTokens: 5,
                         CompletionTokens: 5,
                         TotalTokens: 10,
@@ -416,7 +416,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                 WorkerFactory: async () => {
                     const worker = new FakeWarmWorker(`worker-${created.length + 1}`, async (w) => ({
                         Content: w.Id,
-                        Model: 'gemini-4-neon-high',
+                        Model: 'gemini-4-neon',
                         PromptTokens: 1,
                         CompletionTokens: 1,
                         TotalTokens: 2,
@@ -454,7 +454,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                         }
                         return {
                             Content: `healthy:${w.Id}`,
-                            Model: 'gemini-4-neon-high',
+                            Model: 'gemini-4-neon',
                             PromptTokens: 1,
                             CompletionTokens: 1,
                             TotalTokens: 2,
@@ -506,7 +506,7 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                 WorkerFactory: async () => {
                     const worker = new FakeWarmWorker(`worker-${created.length + 1}`, async (w) => ({
                         Content: w.Id,
-                        Model: 'gemini-4-neon-high',
+                        Model: 'gemini-4-neon',
                         PromptTokens: 1,
                         CompletionTokens: 1,
                         TotalTokens: 2,
@@ -516,8 +516,8 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
                 },
             });
 
-            await llm.ChatCompletion(buildChatParams('a', { model: 'gemini-4-neon-high' }));
-            await llm.ChatCompletion(buildChatParams('b', { model: 'gemini-4-carbon-high' }));
+            await llm.ChatCompletion(buildChatParams('a', { model: 'gemini-4-neon' }));
+            await llm.ChatCompletion(buildChatParams('b', { model: 'gemini-4-carbon' }));
             expect(pool.GetWorkerCount()).toBe(2);
 
             await pool.DisposeAll();
@@ -665,13 +665,13 @@ describe('BaseHarnessLLM warm pooling & process lifecycle', () => {
             const key: WarmWorkerKey = {
                 VendorKey: 'Test CLI',
                 AccountSlotKey: 'slot-1',
-                Model: 'gemini-4-neon-high',
+                Model: 'gemini-4-neon',
                 Effort: 'default',
             };
             const factory = async (): Promise<WarmWorkerHandle> => {
                 const worker = new FakeWarmWorker(`worker-${created.length + 1}`, async () => ({
                     Content: 'ok',
-                    Model: 'gemini-4-neon-high',
+                    Model: 'gemini-4-neon',
                     PromptTokens: 1,
                     CompletionTokens: 1,
                     TotalTokens: 2,

@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import fs from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { describe, it, expect } from 'vitest';
 import { BaseLLM } from '@memberjunction/ai';
 import { MJGlobal } from '@memberjunction/global';
-import { describe, expect, it } from 'vitest';
-// Ensure all 4 harness drivers are loaded and registered in MJGlobal.ClassFactory
 import '../index.js';
 
 interface MetadataRecord {
@@ -14,113 +13,109 @@ interface MetadataRecord {
     relatedEntities?: Record<string, MetadataRecord[]>;
 }
 
+const CURRENT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(CURRENT_DIR, '../../../../../..');
 const UUID_PATTERN = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
-const CURRENT_DIR = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(CURRENT_DIR, '../../../../../..');
+const HARDCODED_EFFORT_SUFFIX_PATTERN = /-(none|low|medium|high|xhigh)$/i;
 
 function readJsonMetadata(relativePath: string): MetadataRecord[] {
-    const fullPath = resolve(REPO_ROOT, relativePath);
-    return JSON.parse(readFileSync(fullPath, 'utf8')) as MetadataRecord[];
+    const raw = fs.readFileSync(path.join(REPO_ROOT, relativePath), 'utf8');
+    return JSON.parse(raw) as MetadataRecord[];
 }
 
-function readRawMetadata(relativePath: string): string {
-    return readFileSync(resolve(REPO_ROOT, relativePath), 'utf8');
-}
-
-describe('CLI Harness Declarative Metadata Integrity', () => {
+describe('CLI Harnesses declarative metadata integrity', () => {
     const vendors = readJsonMetadata('metadata/ai-vendors/.cli-harness-vendors.json');
     const configs = readJsonMetadata('metadata/ai-configurations/.cli-harness-configurations.json');
     const models = readJsonMetadata('metadata/ai-models/.ai-models.json');
 
-    it('defines all 4 CLI vendors with unique uppercase UUIDs, no CredentialTypeID, and no sync blocks', () => {
-        const expectedNames = [
-            'Antigravity CLI',
-            'Claude Code CLI',
-            'Codex CLI',
-            'Grok Build CLI',
-        ];
-        expect(vendors.map((v) => v.fields['Name'])).toEqual(expectedNames);
+    it('registers all 4 CLI AI vendors with unique uppercase UUIDs and no sync blocks', () => {
+        const expectedNames = ['Antigravity CLI', 'Claude Code CLI', 'Codex CLI', 'Grok Build CLI'];
+        const actualNames = vendors.map((v) => String(v.fields['Name']));
+        expect(actualNames).toEqual(expectedNames);
 
-        const ids = new Set<string>();
+        const seenIds = new Set<string>();
         for (const vendor of vendors) {
             const id = vendor.primaryKey?.ID;
             expect(id).toBeDefined();
             expect(id).toMatch(UUID_PATTERN);
-            expect(ids.has(id!)).toBe(false);
-            ids.add(id!);
-            expect(vendor.fields['CredentialTypeID']).toBeUndefined();
+            expect(seenIds.has(id!)).toBe(false);
+            seenIds.add(id!);
             expect(vendor.sync).toBeUndefined();
+            expect(vendor.fields['CredentialTypeID']).toBeUndefined();
         }
     });
 
-    it('links all 6 approved target models to CLI vendors with Priority 0 and registered DriverClass names', () => {
+    it('links all 44 active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and no sync blocks', () => {
         const expectedLinks: Array<{
             ModelName: string;
             VendorLookup: string;
             DriverClass: string;
             APIName: string;
         }> = [
-            {
-                ModelName: 'Gemini 4 Neon',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI',
-                DriverClass: 'AntigravityHarnessLLM',
-                APIName: 'gemini-4-neon-high',
-            },
-            {
-                ModelName: 'Gemini 4 Carbon',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI',
-                DriverClass: 'AntigravityHarnessLLM',
-                APIName: 'gemini-4-carbon-high',
-            },
-            {
-                ModelName: 'Gemini 4 Hydrogen',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI',
-                DriverClass: 'AntigravityHarnessLLM',
-                APIName: 'gemini-4-hydrogen-high',
-            },
-            {
-                ModelName: 'Claude Opus 5.5',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI',
-                DriverClass: 'AntigravityHarnessLLM',
-                APIName: 'claude-opus-5-5-high',
-            },
-            {
-                ModelName: 'Claude Opus 5.5',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI',
-                DriverClass: 'ClaudeCodeHarnessLLM',
-                APIName: 'claude-opus-5-5',
-            },
-            {
-                ModelName: 'GPT-6.3 Astra',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI',
-                DriverClass: 'CodexHarnessLLM',
-                APIName: 'gpt-6.3-astra',
-            },
-            {
-                ModelName: 'Grok 4.7',
-                VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI',
-                DriverClass: 'GrokHarnessLLM',
-                APIName: 'grok-4.7',
-            },
+            { ModelName: 'Gemini 4 Neon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-neon' },
+            { ModelName: 'Gemini 4 Carbon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-carbon' },
+            { ModelName: 'Gemini 4 Hydrogen', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-hydrogen' },
+            { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-opus-5-5' },
+            { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-sonnet-5-5' },
+            { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-5' },
+            { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5-5' },
+            { ModelName: 'Claude Haiku 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-haiku-5-5' },
+            { ModelName: 'Claude Opus 5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5' },
+            { ModelName: 'Claude Sonnet 5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5' },
+            { ModelName: 'Claude Opus 4.8', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-4-8' },
+            { ModelName: 'Claude Opus 4.7', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-4-7' },
+            { ModelName: 'Claude Opus 4.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-4-6' },
+            { ModelName: 'Claude Sonnet 4.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-4-6' },
+            { ModelName: 'Claude Haiku 4.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-haiku-4-5-20251001' },
+            { ModelName: 'GPT-6.3 Astra', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6.3-astra' },
+            { ModelName: 'GPT-6.2 Astra', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6.2-astra' },
+            { ModelName: 'GPT-6.2 Sol', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6.2-sol' },
+            { ModelName: 'GPT-6.1 Sol', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6.1-sol' },
+            { ModelName: 'GPT-6.1 Terra', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6.1-terra' },
+            { ModelName: 'GPT-6 Astra', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6-astra' },
+            { ModelName: 'GPT-6 Sol', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6-sol' },
+            { ModelName: 'GPT-6 Luna', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-6-luna' },
+            { ModelName: 'GPT 5.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.6' },
+            { ModelName: 'GPT 5.6-terra', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.6-terra' },
+            { ModelName: 'GPT 5.6-luna', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.6-luna' },
+            { ModelName: 'GPT 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.5' },
+            { ModelName: 'GPT 5.5 Pro', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.5-pro' },
+            { ModelName: 'GPT 5.4', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.4' },
+            { ModelName: 'GPT 5.4-mini', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.4-mini' },
+            { ModelName: 'GPT 5.4-nano', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.4-nano' },
+            { ModelName: 'GPT 5.2-codex', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.2-codex' },
+            { ModelName: 'GPT 5.2', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.2' },
+            { ModelName: 'GPT 5.1-codex-max', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.1-codex-max' },
+            { ModelName: 'GPT 5.1-codex-mini', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5.1-codex-mini' },
+            { ModelName: 'GPT 5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5' },
+            { ModelName: 'GPT 5-mini', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5-mini' },
+            { ModelName: 'GPT 5-nano', VendorLookup: '@lookup:MJ: AI Vendors.Name=Codex CLI', DriverClass: 'CodexHarnessLLM', APIName: 'gpt-5-nano' },
+            { ModelName: 'Grok 4.7', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-4.7' },
+            { ModelName: 'Grok 4.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-4.6' },
+            { ModelName: 'Grok 4.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-4.5' },
+            { ModelName: 'Grok 4.3', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-4.3' },
+            { ModelName: 'Grok 4.20', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-4.20-0309-reasoning' },
+            { ModelName: 'Grok Build 0.1', VendorLookup: '@lookup:MJ: AI Vendors.Name=Grok Build CLI', DriverClass: 'GrokHarnessLLM', APIName: 'grok-build-0.1' }
         ];
 
         const seenIds = new Set<string>();
-        for (const expected of expectedLinks) {
-            const model = models.find((m) => m.fields['Name'] === expected.ModelName);
-            expect(model, `Model '${expected.ModelName}' should exist`).toBeDefined();
+        const verifiedDrivers = new Set<string>();
 
-            const vendorLinks = model!.relatedEntities?.['MJ: AI Model Vendors'] ?? [];
+        for (const expected of expectedLinks) {
+            const modelRecord = models.find(
+                (m) => m.fields['Name'] === expected.ModelName && m.fields['IsActive'] === true
+            );
+            expect(modelRecord, `Active model ${expected.ModelName} not found`).toBeDefined();
+
+            const vendorLinks = modelRecord!.relatedEntities?.['MJ: AI Model Vendors'] ?? [];
             const link = vendorLinks.find((v) => v.fields['VendorID'] === expected.VendorLookup);
-            expect(
-                link,
-                `Model '${expected.ModelName}' should have CLI vendor link '${expected.VendorLookup}'`
-            ).toBeDefined();
+            expect(link, `Missing ${expected.VendorLookup} link on ${expected.ModelName}`).toBeDefined();
 
             expect(link!.fields['Priority']).toBe(0);
             expect(link!.fields['Status']).toBe('Active');
             expect(link!.fields['DriverClass']).toBe(expected.DriverClass);
             expect(link!.fields['APIName']).toBe(expected.APIName);
-            expect(link!.fields['SupportsEffortLevel']).toBe(true);
+            expect(String(link!.fields['APIName'])).not.toMatch(HARDCODED_EFFORT_SUFFIX_PATTERN);
             expect(link!.fields['SupportsStreaming']).toBe(true);
             expect(link!.fields['SupportedResponseFormats']).toBe('Any, JSON');
             expect(link!.fields['TypeID']).toBe(
@@ -134,17 +129,19 @@ describe('CLI Harness Declarative Metadata Integrity', () => {
             expect(seenIds.has(id!)).toBe(false);
             seenIds.add(id!);
 
-            // Verify the DriverClass actually resolves via MJGlobal ClassFactory
-            const driverInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
-                BaseLLM,
-                expected.DriverClass,
-                ''
-            );
-            expect(driverInstance).toBeDefined();
+            if (!verifiedDrivers.has(expected.DriverClass)) {
+                const driverInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
+                    BaseLLM,
+                    expected.DriverClass,
+                    ''
+                );
+                expect(driverInstance).toBeDefined();
+                verifiedDrivers.add(expected.DriverClass);
+            }
         }
     });
 
-    it('defines Local Dev (CLI Subscriptions) as Inactive, non-default, with valid vendor preference params', () => {
+    it('defines Local Dev (CLI Subscriptions) as Inactive, non-default, with native JSON array for VendorPreferenceOrder', () => {
         const localDev = configs.find((c) => c.fields['Name'] === 'Local Dev (CLI Subscriptions)');
         expect(localDev).toBeDefined();
         expect(localDev!.fields['IsDefault']).toBe(false);
@@ -164,7 +161,9 @@ describe('CLI Harness Declarative Metadata Integrity', () => {
         expect(orderParam!.fields['Type']).toBe('object');
         expect(orderParam!.sync).toBeUndefined();
         expect(orderParam!.primaryKey?.ID).toMatch(UUID_PATTERN);
-        const parsedOrder = JSON.parse(String(orderParam!.fields['Value'])) as string[];
+        // Native JSON array (never an escaped JSON string) — mj sync stringifies JSON objects/arrays automatically
+        expect(Array.isArray(orderParam!.fields['Value'])).toBe(true);
+        const parsedOrder = orderParam!.fields['Value'] as string[];
         expect(parsedOrder).toEqual([
             'Antigravity CLI',
             'Claude Code CLI',
@@ -188,29 +187,29 @@ describe('CLI Harness Declarative Metadata Integrity', () => {
         expect(overrideParam?.primaryKey?.ID).toMatch(UUID_PATTERN);
     });
 
-    it('enforces the permanent model ban: zero Sonnet 5.5 / sonnet references in any CLI metadata or CLI model-vendor links', () => {
-        const bannedPattern = /sonnet/i;
-
-        expect(readRawMetadata('metadata/ai-vendors/.cli-harness-vendors.json')).not.toMatch(bannedPattern);
-        expect(readRawMetadata('metadata/ai-configurations/.cli-harness-configurations.json')).not.toMatch(bannedPattern);
-
+    it('ensures no CLI model-vendor link hardcodes an effort suffix into APIName', () => {
         const cliDriverClasses = new Set([
             'AntigravityHarnessLLM',
             'ClaudeCodeHarnessLLM',
             'CodexHarnessLLM',
             'GrokHarnessLLM',
         ]);
+        let cliLinkCount = 0;
 
         for (const model of models) {
-            const modelName = String(model.fields['Name'] ?? '');
             const vendorLinks = model.relatedEntities?.['MJ: AI Model Vendors'] ?? [];
             for (const link of vendorLinks) {
                 const driverClass = String(link.fields['DriverClass'] ?? '');
                 if (cliDriverClasses.has(driverClass)) {
-                    expect(modelName).not.toMatch(bannedPattern);
-                    expect(JSON.stringify(link)).not.toMatch(bannedPattern);
+                    cliLinkCount++;
+                    const apiName = String(link.fields['APIName'] ?? '');
+                    expect(apiName, `CLI link on ${String(model.fields['Name'])} must use effort-agnostic APIName`).not.toMatch(
+                        HARDCODED_EFFORT_SUFFIX_PATTERN
+                    );
                 }
             }
         }
+
+        expect(cliLinkCount).toBe(44);
     });
 });

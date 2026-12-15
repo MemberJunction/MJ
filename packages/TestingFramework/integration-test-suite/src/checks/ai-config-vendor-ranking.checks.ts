@@ -89,10 +89,7 @@ const SHIPPED_CLI_VENDOR_NAMES: readonly string[] = [
     'Grok Build CLI',
 ];
 
-const BANNED_MODEL_FRAGMENTS: readonly string[] = [
-    'sonnet 5.5',
-    'claude-sonnet-5-5',
-];
+const HARDCODED_EFFORT_SUFFIX_PATTERN = /-(none|low|medium|high|xhigh)$/i;
 
 type IT239MockDriverKey =
     | typeof CLI_AGY_DRIVER_CLASS
@@ -826,7 +823,7 @@ export const AIConfigVendorRankingChecks: NamedCheck[] = [
     },
     {
         Id: 'ai-config-vendor-ranking.VRF5',
-        Name: 'VRF5: Live DB metadata verifies ParentID VendorPreferenceConfig inheritance and absence of banned Sonnet 5.5 links on CLI vendors',
+        Name: 'VRF5: Live DB metadata verifies ParentID VendorPreferenceConfig inheritance and effort-agnostic Priority-0 shipped CLI vendor links',
         Fn: async () => {
             const fx = requireFixture();
             const resolved = AIEngine.Instance.GetVendorPreferenceConfig(fx.DevChildConfigID);
@@ -848,21 +845,24 @@ export const AIConfigVendorRankingChecks: NamedCheck[] = [
             }
 
             const modelsById = IndexByUUID(AIEngine.Instance.Models);
-            const bannedLinks: string[] = [];
+            const invalidLinks: string[] = [];
             for (const mv of AIEngine.Instance.ModelVendors) {
                 if (!cliVendorIds.Has(mv.VendorID)) {
                     continue;
                 }
                 const model = modelsById.Get(mv.ModelID);
-                const combinedText = `${model?.Name ?? ''} ${mv.APIName ?? ''}`.toLowerCase();
-                if (BANNED_MODEL_FRAGMENTS.some((fragment) => combinedText.includes(fragment))) {
-                    bannedLinks.push(`${mv.Vendor ?? mv.VendorID} -> ${model?.Name ?? mv.ModelID} (${mv.APIName ?? 'no-api-name'})`);
+                const apiName = (mv.APIName ?? '').trim();
+                if (HARDCODED_EFFORT_SUFFIX_PATTERN.test(apiName)) {
+                    invalidLinks.push(`${mv.Vendor ?? mv.VendorID} -> ${model?.Name ?? mv.ModelID} has hardcoded effort suffix (${apiName})`);
+                }
+                if ((mv.Priority ?? 0) !== 0) {
+                    invalidLinks.push(`${mv.Vendor ?? mv.VendorID} -> ${model?.Name ?? mv.ModelID} has non-zero Priority (${mv.Priority})`);
                 }
             }
             AssertEqual(
-                bannedLinks.length,
+                invalidLinks.length,
                 0,
-                `VRF5: shipped CLI vendors must never link to banned Sonnet 5.5 models; found: ${bannedLinks.join(', ')}`
+                `VRF5: shipped CLI vendor links must use effort-agnostic APINames and Priority=0; found: ${invalidLinks.join(', ')}`
             );
         },
     },

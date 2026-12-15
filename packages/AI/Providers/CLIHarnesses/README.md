@@ -15,7 +15,7 @@ Local CLI subscription LLM providers for MemberJunction, enabling developers to 
 - **Concrete Drivers (`@RegisterClass(BaseLLM, ...)`):**
   1. **`AntigravityHarnessLLM`** (`Antigravity CLI`, binary `agy`, `SupportsWarmPooling = true`):
      - Warm pool runs `agy acp` (JSON-RPC 2.0) and opens a fresh `session/new` per turn for zero cross-call bleed, falling back automatically to one-shot `agy --mode plan --disable-slash-commands ... -p <prompt>`.
-     - Supported models: `Gemini 4 Neon` (`gemini-4-neon-high`), `Gemini 4 Carbon` (`gemini-4-carbon-high`), `Gemini 4 Hydrogen` (`gemini-4-hydrogen-high`), `Claude Opus 5.5` (`claude-opus-5-5-high`).
+     - Supported models (effort-agnostic `APIName`, effort passed dynamically via `--effort`): `Gemini 4 Neon` (`gemini-4-neon`), `Gemini 4 Carbon` (`gemini-4-carbon`), `Gemini 4 Hydrogen` (`gemini-4-hydrogen`), `Claude Opus 5.5` (`claude-opus-5-5`), `Claude Sonnet 5.5` (`claude-sonnet-5-5`).
   2. **`ClaudeCodeHarnessLLM`** (`Claude Code CLI`, binary `claude`, `SupportsWarmPooling = false`):
      - Stateless one-shot `claude -p --tools "" --no-session-persistence --model ...` with prompt piped via stdin.
      - Supported model: `Claude Opus 5.5` (`claude-opus-5-5`).
