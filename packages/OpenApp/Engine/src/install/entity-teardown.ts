@@ -56,29 +56,37 @@ export interface TeardownPlan {
 
 /**
  * Nullable FK edges (`parentTable.childTable.childCol`) whose referencing rows must be deleted
- * rather than unlinked via `SET NULL` on teardown:
- * - `SourceEntityID` provenance/grant/policy FKs: unlinking would leave orphaned grants or policies.
- * - `EntityField.EntityIndexField.EntityFieldID`: `EntityIndexField` enforces
- *   `CK_EntityIndexField_ColumnOrExpression` (`EntityFieldID IS NOT NULL OR Expression IS NOT NULL`),
- *   so setting `EntityFieldID = NULL` on plain column indexes violates the check constraint.
+ * rather than unlinked via `SET NULL` on teardown to preserve table-level CHECK constraints and
+ * avoid orphaned provenance/scope records.
  */
 const DELETE_ON_NULLABLE_FK: ReadonlySet<string> = new Set([
   'Entity.PrincipalGroupMember.SourceEntityID',
   'Entity.RecordAccessGrant.SourceEntityID',
   'Entity.EntityAccessPolicy.SourceEntityID',
   'EntityField.EntityIndexField.EntityFieldID',
+  'Entity.AIAgentContextItem.ItemEntityID',
+  'Entity.AIAgentLearningCycleProposalSource.SourceEntityID',
+  'Entity.AIAgentLearningCycleProposal.PrimaryScopeEntityID',
+  'Entity.ScopedNotificationConfig.PrimaryScopeEntityID',
+  'Entity.EntityAction.ScopeEntityID',
+  'Entity.EntityFormContribution.RelatedEntityID',
+  'Entity.FormChromeRule.RelatedEntityID',
+  'CommunicationPrincipalPreference.CommunicationConsentAuditLog.CommunicationPrincipalPreferenceID',
+  'CommunicationSuppression.CommunicationConsentAuditLog.CommunicationSuppressionID',
+  'GraphEdge.AIAgentLearningCycleProposalSource.SourceGraphEdgeID',
 ]);
 
 /**
  * Companion columns that must be cleared alongside a nullable FK column on unlink to satisfy
  * table-level CHECK constraints (e.g. `CK_Conversation_LinkBinding`, `CK_AIAgentSession_LinkBinding`,
- * `CK_RubricEvaluation_ContextPair`). Mirrors `spDeleteEntityWithCoreDependencies`.
+ * `CK_RubricEvaluation_ContextPair`).
  */
 const PAIRED_NULL_COLUMNS_ON_UNLINK: Readonly<Record<string, readonly string[]>> = {
   'Entity.AIAgentLearningCycleProposal.AppliedEntityID': ['AppliedRecordID'],
   'Entity.AIAgentSession.LinkedEntityID': ['LinkedRecordID'],
   'Entity.Artifact.DelegateEntityID': ['DelegateRecordID'],
   'Entity.CommunicationLog.EntityID': ['RecordID'],
+  'Entity.CommunicationSuppression.EntityID': ['RecordID'],
   'Entity.Conversation.LinkedEntityID': ['LinkedRecordID', 'AnchorType', 'AnchorKey', 'AnchorMetadata'],
   'Entity.ConversationDetail.SourceEntityID': ['SourceRecordID'],
   'Entity.FieldSuggestion.EvidenceEntityID': ['EvidenceRecordID', 'EvidencePassageRef'],
@@ -90,21 +98,70 @@ const PAIRED_NULL_COLUMNS_ON_UNLINK: Readonly<Record<string, readonly string[]>>
   'Entity.WorkActivity.SourceEntityID': ['SourceRecordID'],
 };
 
-function resolveColumnsToNull(
+interface UnlinkAssignment {
+  column: string;
+  valueSql: (dialect: SQLDialect) => string;
+}
+
+/**
+ * Additional column assignments applied when unlinking a nullable FK (for example, marking
+ * `MetadataOverride` rows as `Orphaned` when their target entity is removed).
+ */
+const EXTRA_UNLINK_ASSIGNMENTS: Readonly<Record<string, readonly UnlinkAssignment[]>> = {
+  'Entity.MetadataOverride.EntityID': [
+    { column: 'Status', valueSql: (d) => d.QuoteStringLiteral('Orphaned') },
+    { column: 'ValidationErrorMessage', valueSql: (d) => d.QuoteStringLiteral('Target entity was retired.') },
+    { column: 'LastCoreChangeDetectedAt', valueSql: (d) => (d.PlatformKey === 'postgresql' ? 'NOW()' : d.CurrentTimestampUTC()) },
+  ],
+};
+
+function hasTableColumn(
+  existingTableColumns: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+  table: string,
+  column: string,
+): boolean {
+  if (!existingTableColumns) {
+    return true;
+  }
+  const tableCols = existingTableColumns.get(table) ?? existingTableColumns.get(table.toLowerCase());
+  if (!tableCols) {
+    return true;
+  }
+  return tableCols.has(column) || tableCols.has(column.toLowerCase());
+}
+
+function buildUnlinkSetClause(
   parentTable: string,
   edge: FkEdge,
+  dialect: SQLDialect,
   existingTableColumns?: ReadonlyMap<string, ReadonlySet<string>>,
-): string[] {
-  const companions = PAIRED_NULL_COLUMNS_ON_UNLINK[`${parentTable}.${edge.childTable}.${edge.childCol}`] ?? [];
-  if (companions.length === 0) {
-    return [edge.childCol];
+): string {
+  const key = `${parentTable}.${edge.childTable}.${edge.childCol}`;
+  const col = (c: string): string => dialect.QuoteIdentifier(c);
+  const companions = PAIRED_NULL_COLUMNS_ON_UNLINK[key] ?? [];
+  const validCompanions = companions.filter((c) => hasTableColumn(existingTableColumns, edge.childTable, c));
+  const assignments = [edge.childCol, ...validCompanions].map((name) => `${col(name)} = NULL`);
+
+  const extras = EXTRA_UNLINK_ASSIGNMENTS[key] ?? [];
+  for (const extra of extras) {
+    if (hasTableColumn(existingTableColumns, edge.childTable, extra.column)) {
+      assignments.push(`${col(extra.column)} = ${extra.valueSql(dialect)}`);
+    }
   }
-  const tableCols = existingTableColumns?.get(edge.childTable)
-    ?? existingTableColumns?.get(edge.childTable.toLowerCase());
-  const validCompanions = tableCols
-    ? companions.filter((c) => tableCols.has(c) || tableCols.has(c.toLowerCase()))
-    : companions;
-  return [edge.childCol, ...validCompanions];
+  return assignments.join(', ');
+}
+
+function commsAuditEraseStatements(dialect: SQLDialect): { enable: string; clear: string } {
+  if (dialect.PlatformKey === 'postgresql') {
+    return {
+      enable: `SELECT set_config('mj.comms_audit_erase', '1', true)`,
+      clear: `SELECT set_config('mj.comms_audit_erase', '', true)`,
+    };
+  }
+  return {
+    enable: `EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = 1`,
+    clear: `EXEC sp_set_session_context @key = N'MJ.CommsAuditErase', @value = NULL`,
+  };
 }
 
 function shouldDeleteChildEdge(parentTable: string, edge: FkEdge): boolean {
@@ -152,7 +209,12 @@ export function BuildEntityTeardownPlan(
   const push = (sql: string, op: 'delete' | 'setnull', table: string, colName: string | null, where: string): void => {
     if (emitted.has(sql)) return;
     emitted.add(sql);
-    statements.push(sql);
+    if (op === 'delete' && table === 'CommunicationConsentAuditLog') {
+      const { enable, clear } = commsAuditEraseStatements(dialect);
+      statements.push(enable, sql, clear);
+    } else {
+      statements.push(sql);
+    }
     plan.push({ op, table, col: colName, where });
   };
   const walk = (parentTable: string, parentDoomed: string, path: Set<string>): void => {
@@ -164,11 +226,29 @@ export function BuildEntityTeardownPlan(
     );
     for (const c of children) {
       const where = `${col(c.childCol)} IN (SELECT ${col(c.parentRefCol)} FROM ${q(parentTable)} WHERE ${parentDoomed})`;
-      const setNullCols = resolveColumnsToNull(parentTable, c, existingTableColumns)
-        .map((name) => `${col(name)} = NULL`)
-        .join(', ');
-      const setNull = `UPDATE ${q(c.childTable)} SET ${setNullCols} WHERE ${where}`;
+      const setNullClause = buildUnlinkSetClause(parentTable, c, dialect, existingTableColumns);
+      const setNull = `UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${where}`;
       const del = `DELETE FROM ${q(c.childTable)} WHERE ${where}`;
+
+      // CommunicationSuppression rows that also target an endpoint survive with their principal
+      // link cleared; principal-only rows are deleted along with their consent audit entries.
+      if (
+        parentTable === 'Entity' &&
+        c.childTable === 'CommunicationSuppression' &&
+        c.childCol === 'EntityID' &&
+        hasTableColumn(existingTableColumns, 'CommunicationSuppression', 'CommunicationEndpointID')
+      ) {
+        const endpointCol = col('CommunicationEndpointID');
+        const unlinkWhere = `${where} AND ${endpointCol} IS NOT NULL`;
+        const deleteWhere = `${where} AND ${endpointCol} IS NULL`;
+        push(`UPDATE ${q(c.childTable)} SET ${setNullClause} WHERE ${unlinkWhere}`, 'setnull', c.childTable, c.childCol, unlinkWhere);
+        const next = new Set(path);
+        next.add(c.childTable);
+        walk(c.childTable, deleteWhere, next);
+        push(`DELETE FROM ${q(c.childTable)} WHERE ${deleteWhere}`, 'delete', c.childTable, c.childCol, deleteWhere);
+        continue;
+      }
+
       const deleteEdge = shouldDeleteChildEdge(parentTable, c);
       if (c.childTable === parentTable) {
         if (!deleteEdge) push(setNull, 'setnull', c.childTable, c.childCol, where);

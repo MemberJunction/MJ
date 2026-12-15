@@ -574,7 +574,7 @@ BEGIN
     (
          COALESCE(TRIM(ef."Description"), '') <>
            COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '')
-      OR (sq."IsVirtual" = 0 AND (
+      OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (
               (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))
            OR ef."Length" <> sq."Length"
            OR ef."Precision" <> sq."Precision"
@@ -603,11 +603,11 @@ BEGIN
     ) AS is_material_change,
     concat_ws(',',
       CASE WHEN COALESCE(TRIM(ef."Description"), '') <> COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '') THEN 'Description' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Length" <> sq."Length") THEN 'Length' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Length" <> sq."Length") THEN 'Length' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
       CASE WHEN __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue") THEN 'DefaultValue' END,
       CASE WHEN ef."AutoIncrement" <> (sq."AutoIncrement" <> 0) THEN 'AutoIncrement' END,
       CASE WHEN ef."IsVirtual" <> (sq."IsVirtual" <> 0) THEN 'IsVirtual' END,
@@ -662,12 +662,12 @@ BEGIN
 
   UPDATE __mj."EntityField" tgt SET
     "Description"   = CASE WHEN fr.auto_update_description THEN fr.sql_description ELSE tgt."Description" END,
-    -- physical attributes frozen for virtual fields (see WHERE clause comment)
-    "Type"          = CASE WHEN fr.new_is_virtual THEN tgt."Type"       ELSE fr.new_type       END,
-    "Length"        = CASE WHEN fr.new_is_virtual THEN tgt."Length"     ELSE fr.new_length     END,
-    "Precision"     = CASE WHEN fr.new_is_virtual THEN tgt."Precision"  ELSE fr.new_precision  END,
-    "Scale"         = CASE WHEN fr.new_is_virtual THEN tgt."Scale"      ELSE fr.new_scale      END,
-    "AllowsNull"    = CASE WHEN fr.new_is_virtual THEN tgt."AllowsNull" ELSE fr.new_allows_null END,
+    -- physical attributes frozen for view-only virtual fields; generated columns still sync
+    "Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END,
+    "Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END,
+    "Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END,
+    "Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END,
+    "AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END,
     "DefaultValue"  = fr.new_default_value,
     "AutoIncrement" = fr.new_auto_increment,
     "IsVirtual"     = fr.new_is_virtual,
