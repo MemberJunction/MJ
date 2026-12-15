@@ -14261,6 +14261,9 @@ importers:
       '@memberjunction/ai-core-plus':
         specifier: 6.2.6
         version: link:../AI/CorePlus
+      '@memberjunction/ai-engine-base':
+        specifier: 6.2.6
+        version: link:../AI/BaseAIEngine
       '@memberjunction/core':
         specifier: 6.2.6
         version: link:../MJCore
