@@ -3130,7 +3130,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT240 - Document Structure: Pages, Outlines and Sections",
-            "Sequence": 89,
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {
