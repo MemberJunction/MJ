@@ -1,20 +1,13 @@
 /**
  * Test-shard planner for the Unit Tests workflow.
  *
- * The unit tier runs ~307 package `test` tasks. On a 4-vCPU `ubuntu-latest` runner a single
- * job executes ~76 minutes of aggregate vitest work in ~25 minutes of wall time — the machine
- * is saturated, so the only remaining lever is more machines. This script partitions the
- * in-scope packages into N balanced groups so the workflow can fan them out across a matrix.
- *
- * Balance matters more than it looks. The suites are wildly uneven (ng-dashboards is 305s,
- * the median package is 4s), so a naive round-robin split routinely lands three of the four
- * heaviest suites in one shard and that shard becomes the critical path — undoing most of the
- * win. Packages are therefore bin-packed longest-first (LPT) against measured per-package
- * durations in test-shard-weights.json.
+ * Balance the in-scope test tasks longest-first (LPT) against measured per-package durations
+ * in test-shard-weights.json. A broad, cold run can opt into more runners, reserving some
+ * exclusively for the longest Vitest suites so their halves never queue behind other tests.
  *
  * The weights are a HINT, never a gate. An unlisted package (new, or renamed since the table
  * was recorded) gets `_defaultSeconds`; a stale entry just makes one shard slightly heavy.
- * Correctness never depends on them: every in-scope package lands in exactly one shard, which
+ * Correctness never depends on them: every package runs once, whole or in disjoint parts, which
  * is the property the round-trip test in __tests__/plan-test-shards.test.mjs pins.
  */
 
@@ -119,9 +112,36 @@ export function extractTestPackages(dryRunJson) {
 }
 
 /**
+ * On a cold full run the mean aggregate weight hides the wall time of a single slow task:
+ * two whole packages can run concurrently, but a split part runs serially after that block.
+ * Reserve at most a quarter of the runners (two pairs out of 16) for isolated halves.
+ * Keeping the rest in the concurrent pool protects throughput on hundreds of smaller suites.
+ */
+function planBroadShards(names, count, options, weightOf) {
+    const { commands, splitThresholdSeconds } = options;
+    const maxPairs = Math.floor(count / 8);
+    const longest = names
+        .filter((name) => splitThresholdSeconds > 0 && weightOf(name) > splitThresholdSeconds && commands?.get(name) === 'vitest run')
+        .sort((a, b) => weightOf(b) - weightOf(a))
+        .slice(0, maxPairs);
+
+    const halves = longest.flatMap((name) => [1, 2].map((part) => ({
+        packages: '',
+        splitPackages: `${name}:${part}/2`,
+        weight: Math.round(weightOf(name) / 2 * SPLIT_SERIAL_COST_FACTOR),
+    })));
+    const whole = planShards(names.filter((name) => !longest.includes(name)), count - halves.length, {
+        packages: options.packages,
+        defaultSeconds: options.defaultSeconds,
+    });
+    return [...halves, ...whole].map((shard, i, all) => ({ ...shard, index: i + 1, total: all.length }));
+}
+
+/**
  * Bin-pack `packages` into at most `shardCount` groups, heaviest-first onto the lightest bin.
  *
- * When `splitThresholdSeconds > 0` and `shardCount >= 2`, a package whose weight exceeds BOTH
+ * With `broadShards` set, use that runner budget for the cold full suite (see planBroadShards).
+ * Otherwise, when `splitThresholdSeconds > 0` and `shardCount >= 2`, a package whose weight exceeds BOTH
  * `splitThresholdSeconds` AND the mean shard weight (`totalWeight / shardCount`) — and whose test
  * command is pure `vitest run`, when `commands` is supplied — is split into
  * `ceil(weight / splitThresholdSeconds)` Vitest `--shard=j/k` work items so no single
@@ -138,8 +158,9 @@ export function extractTestPackages(dryRunJson) {
 export function planShards(
     packages,
     shardCount,
-    { packages: weights = {}, defaultSeconds = PER_TASK_OVERHEAD_SECONDS, splitThresholdSeconds = 0, commands = null } = {},
+    options = {},
 ) {
+    const { packages: weights = {}, defaultSeconds = PER_TASK_OVERHEAD_SECONDS, splitThresholdSeconds = 0, commands = null, broadShards } = options;
     if (!Number.isInteger(shardCount) || shardCount < 1) {
         throw new Error(`plan-test-shards: shard count must be a positive integer, got ${shardCount}`);
     }
@@ -149,6 +170,13 @@ export function planShards(
     const canSplit = (name) => !commands || commands.get(name) === 'vitest run';
 
     const sortedPackages = [...packages].sort();
+    if (broadShards !== undefined) {
+        if (!Number.isInteger(broadShards) || broadShards < shardCount) {
+            throw new Error(`plan-test-shards: --broad-shards must be an integer >= ${shardCount}, got ${broadShards}`);
+        }
+        return planBroadShards(sortedPackages, broadShards, options, weightOf);
+    }
+
     const totalWeight = sortedPackages.reduce((sum, name) => sum + weightOf(name), 0);
     const meanShardWeight = totalWeight / shardCount;
 
@@ -425,7 +453,8 @@ async function main() {
     const commands = readTurboTestPackageCommands(filterArgs, { cwd: resolve(args.cwd ?? process.cwd()) });
     const packages = [...commands.keys()].sort();
     const weights = loadWeights(args.weights ? resolve(args.weights) : DEFAULT_WEIGHTS_PATH);
-    const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands });
+    const broadShards = args['broad-shards'] === undefined ? undefined : Number(args['broad-shards']);
+    const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands, broadShards });
 
     const unweighted = packages.filter((p) => typeof weights.packages[p] !== 'number');
     console.log(`plan-test-shards: ${packages.length} package(s) with a test task → ${shards.length} shard(s)`);

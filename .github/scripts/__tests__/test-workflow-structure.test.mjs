@@ -230,10 +230,20 @@ describe('test.yml — checkout cost', () => {
         const checkouts = WORKFLOW_TEXT.split(/uses: actions\/checkout@\S+/).slice(1).map((block) => block.split(/\n {6}- /)[0]);
         expect(checkouts.length).toBeGreaterThanOrEqual(5);
         const fullHistory = checkouts.filter((c) => /fetch-depth: 0/.test(c));
-        expect(fullHistory.length).toBeGreaterThanOrEqual(4);
+        expect(fullHistory.length).toBeGreaterThanOrEqual(3);
         for (const [i, withBlock] of fullHistory.entries()) {
             expect(withBlock, `full-history checkout #${i + 1} must set filter: blob:none`).toMatch(/filter: blob:none/);
         }
+    });
+
+    it('the build fetches the merge parents only for PRs and checks the event base', () => {
+        const [checkout] = checkoutsOf('build');
+        expect(checkout).toContain("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}");
+        expect(checkout).not.toMatch(/filter:/);
+        const scope = readJobSteps('build').find((s) => s.name === 'Determine test scope').body.join('\n');
+        expect(scope).toContain('PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}');
+        expect(scope).toContain('git rev-parse --verify HEAD^1');
+        expect(scope).not.toContain('git fetch');
     });
 
     // A one-commit checkout needs every file of that commit. With a blobless filter the files
@@ -388,6 +398,25 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         expect(body).toMatch(/npx turbo run test --continue --only --filter="\$pkg" -- --shard="\$shard_arg"/);
     });
 
+    it('uses extra runners only for PRs that bypass the test seed and preserves Turbo filter arguments', () => {
+        const plan = readJobSteps('build').find((s) => s.name === 'Plan test shards');
+        expect(plan.body.join('\n')).toContain("COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}");
+        const start = plan.body.indexOf('        run: |');
+        expect(start).toBeGreaterThan(-1);
+        const shell = plan.body.slice(start + 1).filter((line) => line.startsWith('          ')).join('\n');
+        for (const [cold, filter] of [['true', ''], ['false', ''], ['false', '--filter=...[abc123]']]) {
+            const result = spawnSync('bash', ['-e', '-c', `node() { printf '%s\\n' "$@"; }\n${shell}`], {
+                encoding: 'utf8',
+                env: { ...process.env, COLD_PR: cold, COLD_PR_SHARDS: '16', SHARD_COUNT: '8', TURBO_FILTER: filter },
+            });
+            expect(result.status, result.stderr).toBe(0);
+            const args = result.stdout.trim().split('\n');
+            expect(args).toContain('--shards=8');
+            expect(args).toContain(`--turbo-args=${filter}`);
+            expect(args.filter((arg) => arg.startsWith('--broad-shards='))).toEqual(cold === 'true' ? ['--broad-shards=16'] : []);
+        }
+    });
+
     it('a split package builds its graph without pass-through args before running only its own test task', () => {
         // turbo hashes `-- --shard=j/k` into every task of the run, so without the separate build
         // and `--only` every dependency build of a split package misses the cache and recompiles.
@@ -411,7 +440,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
 
     describe('Determine test scope computes is_full_suite / turbo_filter', () => {
         /** Run the step's real script with a stub `git` that reports `changed` as the PR diff. */
-        const runScope = (eventName, changed) => {
+        const runScope = (eventName, changed, baseSha = '0123456789abcdef') => {
             const step = readJobSteps('build').find((s) => s.name === 'Determine test scope');
             const runAt = step.body.findIndex((l) => /^ {8}run: \|\s*$/.test(l));
             const script = step.body
@@ -433,7 +462,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
                 writeFileSync(output, '');
                 const res = spawnSync('bash', ['-e', '-c', script], {
                     encoding: 'utf8',
-                    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, PR_BASE_REF: 'next' },
+                    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output, PR_BASE_SHA: baseSha },
                 });
                 expect(res.status, res.stderr).toBe(0);
                 return Object.fromEntries(
@@ -450,7 +479,13 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         it('a PR touching only package files is scoped (is_full_suite=false)', () => {
             const out = runScope('pull_request', ['packages/MJCore/src/index.ts']);
             expect(out.is_full_suite).toBe('false');
-            expect(out.turbo_filter).toBe('--filter=...[origin/next]');
+            expect(out.turbo_filter).toBe('--filter=...[0123456789abcdef]');
+        });
+
+        it.each(['', 'different-parent'])('runs everything when the base cannot be confirmed (%s)', (base) => {
+            const out = runScope('pull_request', ['packages/MJCore/src/index.ts'], base);
+            expect(out.is_full_suite).toBe('true');
+            expect(out.turbo_filter).toBe('');
         });
 
         it.each(['vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
