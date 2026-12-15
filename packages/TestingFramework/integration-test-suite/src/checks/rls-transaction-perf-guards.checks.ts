@@ -45,6 +45,7 @@ import {
     SetupProductionSensitiveRLSForTest,
     type ProductionRLSReconcileSession,
 } from './rls-test-reconcile-helper.js';
+import { AssertFixtureLoginCapability } from './rls-fixture-login.js';
 
 const UI_ROLE_ID = 'E0AFCCEC-6A37-EF11-86D4-000D3A4E707E';
 const SYSTEM_ROLE_ID = 'D372EE5D-E56D-472C-B2E7-3D26B81548C1';
@@ -377,6 +378,9 @@ async function seedSQLServerFixtureData(
 
 async function createTxPerfFixture(ctx: IntegrationCheckContext): Promise<TxPerfFixture> {
     const adminProvider = ctx.Provider as GenericDatabaseProvider;
+    if (isSQLServer(adminProvider)) {
+        await AssertFixtureLoginCapability(adminProvider.ConfigData.ConnectionPool, 'IT233');
+    }
     const isPG = isPostgreSQL(adminProvider);
     Assert(isPG || isSQLServer(adminProvider), 'IT233 requires SQLServerDataProvider or PostgreSQLDataProvider');
 
