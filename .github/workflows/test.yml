@@ -51,8 +51,8 @@ env:
   # The default (node_modules/.cache/turbo) lives inside a directory the pnpm setup owns and
   # would be awkward to cache independently of the store.
   TURBO_CACHE_DIR: .turbo/cache
-  # A cold PR runs every test from scratch. Allow extra runners only on that path.
-  # Scoped PRs and backstops share whole-package cache keys and the smaller pool.
+  # Allow extra runners for full PRs and affected PRs with broad build misses.
+  # Backstops retain the smaller pool and whole-package test cache keys.
   SHARD_COUNT: '8'
   COLD_PR_SHARDS: '18'
 
@@ -722,9 +722,9 @@ jobs:
       # `test:types` = the spec type-check gate (tsc --noEmit -p tsconfig.spec.json in each
       # DOM-testing package). Vitest/esbuild is transpile-only — it strips types and silently
       # erases broken `import type` statements — so without this gate a spec can be
-      # vitest-green while carrying real type errors. It runs here, once, rather than per
-      # shard: it is cheap against a warm build and a type error is a property of the code,
-      # not of which shard happened to draw the package.
+      # vitest-green while carrying real type errors. Run it once per build. Full
+      # runs populate next's type-check cache here. The ESM worker checks filtered
+      # builds in parallel with the unit shards.
       - name: Build
         id: build
         env:
@@ -737,7 +737,6 @@ jobs:
           find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > "$RUNNER_TEMP/restored-builds.txt"
           if [ -n "$TURBO_FILTER" ]; then
             npx turbo run build --log-order=stream "$TURBO_FILTER"
-            npx turbo run test:types "$TURBO_FILTER"
           else
             pnpm run build
             npx turbo run test:types
@@ -862,7 +861,12 @@ jobs:
           COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}
         run: |
           EXTRA=()
-          if [[ "$COLD_PR" == true ]]; then EXTRA+=("--broad-shards=$COLD_PR_SHARDS"); fi
+          if [[ "$COLD_PR" == true ]]; then
+            EXTRA+=("--broad-shards=$COLD_PR_SHARDS")
+          elif [[ -n "$TURBO_FILTER" ]]; then
+            # Only affected PRs have a filter. Keep it intact and retain the test seed.
+            EXTRA+=("--broad-if-cold=$COLD_PR_SHARDS")
+          fi
           # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
           node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
@@ -1220,7 +1224,7 @@ jobs:
   # ---------------------------------------------------------------------------------------
   esm-guard:
     name: Native-ESM import guard
-    needs: build
+    needs: [changes, build]
     timeout-minutes: 45
     runs-on: ubuntu-latest
     permissions:
@@ -1235,8 +1239,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
+          # Same tested merge and its parents as the build job. Backstops never diff.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: ./.github/actions/mj-setup
 
@@ -1262,6 +1266,7 @@ jobs:
       # drop a package from the sweep as NOT_BUILT.
       - name: Materialize dist/ from the build cache
         env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
         run: |
           if [ -n "$TURBO_FILTER" ]; then
@@ -1269,6 +1274,16 @@ jobs:
           else
             pnpm run build
           fi
+
+      # On large affected PRs this used to block the start of all unit shards for
+      # another 185–213s after compilation (runs 49649539012 and 49651903997).
+      # The ESM job always runs after a successful build, even with no unit shards,
+      # and the required unit-tests gate consumes its result.
+      - name: Type-check affected tests
+        if: needs.build.outputs.turbo_filter != ''
+        env:
+          TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
+        run: npx turbo run test:types "$TURBO_FILTER"
 
       # Every guard-script unit suite under .github/scripts/__tests__ — they gate the gates,
       # including the shard planner whose failure mode is a silently empty test tier. Kept
@@ -1281,10 +1296,7 @@ jobs:
 
       - name: Native-ESM import guard
         env:
-          # TURBO_FILTER is deliberately NOT passed here any more: this step no longer decides
-          # its scope from the build job's filter, and leaving it would imply a dependency the
-          # logic below does not have. The `Materialize dist/` step above still uses it.
-          PR_BASE_REF: ${{ github.base_ref }}
+          TESTED_BASE: ${{ needs.changes.outputs.tested_base }}
         run: |
           # Every PR scans only what it changed; the unscoped sweep is the backstop's job.
           #
@@ -1309,16 +1321,12 @@ jobs:
           # EXCEPTION: a PR that edits the guard itself gets the full sweep. That is the one
           # change that most needs the real thing rather than a narrowed subset — the same
           # reasoning the `changes` job applies when it lists gate scripts in its paths filter.
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            if git diff --name-only "origin/$PR_BASE_REF...HEAD" \
-                 | grep -qx '.github/scripts/check-esm-imports.mjs'; then
-              echo "The guard script itself changed — running the full sweep to exercise it."
-              node .github/scripts/check-esm-imports.mjs packages
-            else
-              node .github/scripts/check-esm-imports.mjs packages --changed-since "origin/$PR_BASE_REF"
-            fi
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "$TESTED_BASE" ]] &&
+             [[ "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" == "$TESTED_BASE" ]] &&
+             git diff --quiet --no-renames "$TESTED_BASE" HEAD -- .github/scripts/check-esm-imports.mjs; then
+            node .github/scripts/check-esm-imports.mjs packages --changed-since "$TESTED_BASE"
           else
+            # Backstop, changed guard or any uncertainty about the diff.
             node .github/scripts/check-esm-imports.mjs packages
           fi
 
