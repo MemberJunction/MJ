@@ -51,12 +51,10 @@ env:
   # The default (node_modules/.cache/turbo) lives inside a directory the pnpm setup owns and
   # would be awkward to cache independently of the store.
   TURBO_CACHE_DIR: .turbo/cache
-  # How many parallel test shards. Recalibrated 2026-11-24: the aggregate suite grew from 8,537s
-  # (2026-10-28) to 15,984s (~266 min), with ng-conversations (777s) and ai-agents (766s) as the
-  # heaviest single packages. 8 shards puts each shard's aggregate work around ~33 min (~12-13 min
-  # wall time on a 4-vCPU runner), right at that single-package floor. Lower it if this repo starts
-  # queueing against concurrent-job limits; the planner handles any value ≥ 1.
+  # A cold PR runs every test from scratch. Allow extra runners only on that path.
+  # Scoped PRs and backstops share whole-package cache keys and the smaller pool.
   SHARD_COUNT: '8'
+  COLD_PR_SHARDS: '16'
 
 jobs:
   # ---------------------------------------------------------------------------------------
@@ -625,12 +623,13 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       has_tests: ${{ steps.plan.outputs.has_tests }}
     steps:
+      # A PR checkout is a merge commit. Its first parent is the exact base for
+      # Turbo's affected filter. Backstops always build everything and only need HEAD.
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: ./.github/actions/mj-setup
 
@@ -678,17 +677,21 @@ jobs:
       - name: Determine test scope
         id: scope
         env:
-          PR_BASE_REF: ${{ github.base_ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           FILTER=""
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            CHANGED="$(git diff --name-only "origin/$PR_BASE_REF...HEAD")"
-            if echo "$CHANGED" | grep -qE '^(package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$'; then
-              echo "Root/global change detected — running the FULL suite."
+            # Never narrow the run if a synthetic merge ref or its base is unavailable.
+            if [[ -z "$PR_BASE_SHA" || "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" != "$PR_BASE_SHA" ]]; then
+              echo "::warning::Cannot confirm the PR base. Running the full suite."
             else
-              FILTER="--filter=...[origin/$PR_BASE_REF]"
-              echo "PR scope — affected packages + dependents: $FILTER"
+              CHANGED="$(git diff --name-only --no-renames "$PR_BASE_SHA" HEAD)"
+              if grep -qE '^(package\.json|pnpm-lock\.yaml|turbo\.json|vitest\.[^/]+|tsconfig[^/]*\.json|\.github/workflows/test\.yml)$' <<< "$CHANGED"; then
+                echo "Root/global change detected — running the FULL suite."
+              else
+                FILTER="--filter=...[$PR_BASE_SHA]"
+                echo "PR scope — affected packages + dependents: $FILTER"
+              fi
             fi
           else
             echo "Event '${{ github.event_name }}' — running the FULL suite (backstop)."
@@ -825,20 +828,19 @@ jobs:
           # the manifests' presence.
           if-no-files-found: error
 
-      # Partition the in-scope packages into balanced shards for the matrix below. Runs after
-      # the build so the turbo dry-run reads a warm graph. On scoped PRs a single
-      # package like MJServer can occupy a runner for nearly ten minutes. Split pure
-      # `vitest run` suites above nine minutes only when they also exceed the mean
-      # shard weight. Full runs keep these packages in the concurrent Turbo block.
+      # Cold PRs bypass the test seed, so give the largest suites dedicated runners.
+      # Backstops keep whole test tasks cacheable for subsequent PRs. Smaller PRs
+      # still split a long Vitest suite only when it exceeds the mean shard load.
       - name: Plan test shards
         id: plan
         env:
           TURBO_FILTER: ${{ steps.scope.outputs.turbo_filter }}
-        # The "=" form is required, not stylistic: TURBO_FILTER's value is itself a flag
-        # (`--filter=...[base]`), and in the space form the parser cannot tell that apart from
-        # a valueless flag followed by the next option — it silently drops the `--filter=`
-        # prefix and turbo then reports the remainder as an unknown TASK name.
-        run: node .github/scripts/plan-test-shards.mjs --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER"
+          COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}
+        run: |
+          EXTRA=()
+          if [[ "$COLD_PR" == true ]]; then EXTRA+=("--broad-shards=$COLD_PR_SHARDS"); fi
+          # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
+          node .github/scripts/plan-test-shards.mjs --shards="$SHARD_COUNT" --split-above=540 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
       # The handoff to the shards. Keyed to this RUN (not this ref or sha) so it can never be
       # read by another run, and always deleted by the cleanup job at the end — the repo shares one
@@ -1045,6 +1047,7 @@ jobs:
         env:
           SHARD_PACKAGES: ${{ matrix.shard.packages }}
           SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
+          SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}
         run: |
           # Via env, never interpolated into the script: package names must not reach the shell.
           FILTER_ARGS=()
@@ -1085,11 +1088,18 @@ jobs:
           # only its own test task. turbo hashes `-- --shard=j/k` into EVERY task of the run, so
           # `turbo run test --filter=pkg -- --shard=…` missed the cache on all ~80 dependency
           # builds and recompiled them (run 45512966433: 81/81 misses, 8m40s for a 219s suite).
+          # --only bypasses test.dependsOn, including any builds outside the package's
+          # normal graph. Restore these on the same worker before running either half.
+          EXTRA_BUILDS=()
+          IFS=',' read -ra BUILD_PKGS <<< "$SHARD_SPLIT_BUILDS"
+          for p in "${BUILD_PKGS[@]}"; do
+            [ -n "$p" ] && EXTRA_BUILDS+=("--filter=$p")
+          done
           for spec in "${SPLIT_SPECS[@]}"; do
             pkg="${spec%:*}"
             shard_arg="${spec##*:}"
             echo "Running split package ${pkg} (--shard=${shard_arg})..."
-            if npx turbo run build --filter="$pkg" 2>&1 | tee -a /tmp/shard-test.log; then
+            if npx turbo run build --filter="$pkg" "${EXTRA_BUILDS[@]}" 2>&1 | tee -a /tmp/shard-test.log; then
               npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
             else
               STATUS=1
