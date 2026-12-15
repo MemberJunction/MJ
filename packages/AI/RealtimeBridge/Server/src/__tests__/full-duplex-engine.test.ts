@@ -155,11 +155,16 @@ describe('AIBridgeEngine — full-duplex wiring', () => {
         expect(a.ModelSideMatcher).toBeUndefined();
         expect(a.TurnTakingToolHandler).toBeUndefined();
 
-        // Second agent joins: no framing note sent to full-duplex agent
+        // Second agent joins: no turn-taking framing — only the model-native room roster note
         const sb = new FakeSession(true);
         const b = await seat('fd-nomod-b', 'Demo', sb, { TurnAddressing: 'Auto' });
-        expect(sa.ContextNotes).toHaveLength(0);
-        expect(sb.ContextNotes).toHaveLength(0);
+        expect(b.TurnTakingToolHandler).toBeUndefined();
+        for (const note of [...sa.ContextNotes, ...sb.ContextNotes]) {
+            expect(note).not.toContain('i_am_addressed');
+            expect(note).not.toContain('yield_turn');
+        }
+        expect(sa.ContextNotes).toHaveLength(1);
+        expect(sa.ContextNotes[0]).toContain('Demo');
         await stopAll(a, b);
     });
 
@@ -221,6 +226,100 @@ describe('AIBridgeEngine — full-duplex wiring', () => {
             if (prev !== undefined) process.env.MJ_REALTIME_MODERATOR_MODE = prev;
             else delete process.env.MJ_REALTIME_MODERATOR_MODE;
         }
+    });
+});
+
+describe('AIBridgeEngine — model-native room awareness (default, moderator mode off)', () => {
+    let prevEnv: string | undefined;
+    beforeEach(() => {
+        prevEnv = process.env.MJ_REALTIME_MODERATOR_MODE;
+        delete process.env.MJ_REALTIME_MODERATOR_MODE;
+    });
+    afterEach(() => {
+        if (prevEnv !== undefined) process.env.MJ_REALTIME_MODERATOR_MODE = prevEnv;
+        else delete process.env.MJ_REALTIME_MODERATOR_MODE;
+    });
+
+    function noTurnToolMentions(...sessions: FakeSession[]): void {
+        for (const note of sessions.flatMap((s) => s.ContextNotes)) {
+            expect(note).not.toContain('i_am_addressed');
+            expect(note).not.toContain('yield_turn');
+        }
+    }
+
+    it('binds no turn-taking tools to full-duplex or turn-based agents by default', async () => {
+        const a = await seat('mn-tools-a', 'Sage', new FakeSession(true), { TurnAddressing: 'Auto' });
+        const b = await seat('mn-tools-b', 'Demo', new FakeSession(false), { TurnAddressing: 'Auto' });
+        expect(a.TurnTakingToolHandler).toBeUndefined();
+        expect(b.TurnTakingToolHandler).toBeUndefined();
+        await stopAll(a, b);
+    });
+
+    it('still honours an explicit ModelSide opt-in on a turn-based model', async () => {
+        const a = await seat('mn-ms-a', 'Sage', new FakeSession(false), { TurnAddressing: 'ModelSide' });
+        expect(a.TurnTakingToolHandler?.Handles('i_am_addressed')).toBe(true);
+        await stopAll(a);
+    });
+
+    it('sends a solo agent no roster note, then tells everyone who is in the room when a second agent joins', async () => {
+        const sa = new FakeSession(true);
+        const a = await seat('mn-join-a', 'Sage', sa, { AgentRole: 'Research specialist' });
+        expect(sa.ContextNotes).toHaveLength(0);
+
+        const sb = new FakeSession(true);
+        const b = await seat('mn-join-b', 'Demo', sb, { AgentRole: 'Product demos' });
+        expect(sa.ContextNotes).toHaveLength(1);
+        expect(sa.ContextNotes[0]).toContain('You are Sage. Your role / specialty: Research specialist.');
+        expect(sa.ContextNotes[0]).toContain('Demo (Product demos)');
+        expect(sa.ContextNotes[0]).toContain('Never talk over another speaker');
+        expect(sb.ContextNotes).toHaveLength(1);
+        expect(sb.ContextNotes[0]).toContain('You are Demo.');
+        expect(sb.ContextNotes[0]).toContain('Sage (Research specialist)');
+        noTurnToolMentions(sa, sb);
+        await stopAll(a, b);
+    });
+
+    it('tells the remaining agents when one leaves', async () => {
+        const sa = new FakeSession(true);
+        const sb = new FakeSession(false);
+        const sc = new FakeSession(true);
+        const a = await seat('mn-leave-a', 'Sage', sa);
+        const b = await seat('mn-leave-b', 'Demo', sb);
+        const c = await seat('mn-leave-c', 'Scout', sc);
+        const before = sa.ContextNotes.length;
+        await engine().StopBridgeSession(c.SessionBridgeID, 'Explicit');
+        expect(sa.ContextNotes.length).toBe(before + 1);
+        const latest = sa.ContextNotes[sa.ContextNotes.length - 1];
+        expect(latest).toContain('Demo');
+        expect(latest).not.toContain('Scout');
+
+        await engine().StopBridgeSession(b.SessionBridgeID, 'Explicit');
+        expect(sa.ContextNotes[sa.ContextNotes.length - 1]).toContain('Everyone else has left');
+        noTurnToolMentions(sa, sb, sc);
+        await stopAll(a);
+    });
+
+    it('re-broadcasts on a human roster change and deduplicates unchanged rosters', async () => {
+        const sa = new FakeSession(true);
+        const a = await seat('mn-human-a', 'Sage', sa);
+        const bridge = a.Bridge as LoopbackBridge;
+        bridge.EmitParticipants([{ ExternalId: 'alice', DisplayName: 'Alice', Role: 'Participant', IsAgent: false }]);
+        expect(sa.ContextNotes).toHaveLength(1);
+        expect(sa.ContextNotes[0]).toContain('People: Alice.');
+
+        // Same humans again → nothing new.
+        bridge.EmitParticipants([{ ExternalId: 'alice', DisplayName: 'Alice', Role: 'Participant', IsAgent: false }]);
+        expect(sa.ContextNotes).toHaveLength(1);
+
+        bridge.EmitParticipants([
+            { ExternalId: 'alice', DisplayName: 'Alice', Role: 'Participant', IsAgent: false },
+            { ExternalId: 'bob', DisplayName: 'Bob', Role: 'Participant', IsAgent: false },
+        ]);
+        expect(sa.ContextNotes).toHaveLength(2);
+        expect(sa.ContextNotes[1]).toContain('People: Alice, Bob.');
+        expect(sa.ContextNotes[1]).toContain('Listen naturally to the whole room');
+        noTurnToolMentions(sa);
+        await stopAll(a);
     });
 });
 
