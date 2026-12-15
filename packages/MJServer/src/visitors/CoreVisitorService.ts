@@ -1351,8 +1351,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      *   `PrincipalRecordID`) across the visitor and any source visitors merged into it.
      * - Sets `IsErased = true`, `IdentityConfidence = 'Anonymous'`, and `TrackingConsentState = 'Denied'`.
      * - Anonymizes PII columns on linked `MJ: Engagement Events` rows.
-     * - When `RawVisitorKey` + `ApplicationID` are supplied, also archives auto-generated widget
-     *   `MJ: AI Agent Notes` and clears `VisitorKey` on `MJ: Conversations`.
+     * - When `ApplicationID` is supplied, also archives auto-generated widget `MJ: AI Agent Notes`
+     *   and clears `VisitorKey` on `MJ: Conversations` across the entire erased cluster (matching
+     *   every cluster member's `VisitorKeyHash` plus any supplied `RawVisitorKey`).
      * - Executes cluster saves, event anonymization, and widget cleanup inside `RunInEntityTransaction`
      *   when supported by `provider`, returning `Success: false` with `Errors` if any step fails.
      */
@@ -1385,15 +1386,18 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
                 let batchNotesArchived = 0;
                 let batchConversationsCleared = 0;
-                if (input.RawVisitorKey && input.ApplicationID) {
-                    const widgetResult = await this.forgetWidgetConversationsAndNotes(
-                        input.RawVisitorKey,
-                        input.ApplicationID,
-                        contextUser,
-                        provider,
-                    );
-                    batchNotesArchived = widgetResult.NotesArchived;
-                    batchConversationsCleared = widgetResult.ConversationsCleared;
+                if (input.ApplicationID) {
+                    const clusterWidgetKeys = this.collectWidgetKeysForCluster(visitorsToErase, input);
+                    if (clusterWidgetKeys.length > 0) {
+                        const widgetResult = await this.forgetWidgetConversationsAndNotes(
+                            clusterWidgetKeys,
+                            input.ApplicationID,
+                            contextUser,
+                            provider,
+                        );
+                        batchNotesArchived = widgetResult.NotesArchived;
+                        batchConversationsCleared = widgetResult.ConversationsCleared;
+                    }
                 }
 
                 return {
@@ -2163,6 +2167,29 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return stamped;
     }
 
+    private collectWidgetKeysForCluster(
+        visitorsToErase: ReadonlyArray<MJVisitorEntity>,
+        input: ForgetVisitorInput,
+    ): string[] {
+        const keys = new Set<string>();
+        for (const visitor of visitorsToErase) {
+            const hash = visitor.VisitorKeyHash?.trim().toLowerCase();
+            if (hash) {
+                keys.add(hash);
+            }
+        }
+        const trimmedRaw = input.RawVisitorKey?.trim();
+        if (trimmedRaw) {
+            keys.add(trimmedRaw);
+            keys.add(HashVisitorKey(trimmedRaw));
+        }
+        const trimmedHash = input.VisitorKeyHash?.trim().toLowerCase();
+        if (trimmedHash && IsValidVisitorKeyHash(trimmedHash)) {
+            keys.add(trimmedHash);
+        }
+        return Array.from(keys);
+    }
+
     private async loadWidgetConversations(
         rawVisitorKey: string,
         applicationID: string,
@@ -2170,25 +2197,56 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         provider: IMetadataProvider,
         throwOnError: boolean = false,
     ): Promise<MJConversationEntity[]> {
-        const rv = createRunViewForProvider(provider);
-        const hash = HashVisitorKey(rawVisitorKey);
-        const result = await rv.RunView<MJConversationEntity>(
-            {
-                EntityName: CONVERSATIONS_ENTITY,
-                ExtraFilter: `(VisitorKey = '${EscapeSQLString(rawVisitorKey)}' OR VisitorKey = '${EscapeSQLString(hash)}') AND ApplicationID = '${EscapeSQLString(applicationID)}'`,
-                ResultType: 'entity_object',
-            },
+        return this.loadWidgetConversationsForKeys(
+            [rawVisitorKey, HashVisitorKey(rawVisitorKey)],
+            applicationID,
             contextUser,
+            provider,
+            throwOnError,
         );
-        if (!result.Success) {
-            const msg = `Failed to load widget conversations: ${result.ErrorMessage || 'RunView unsuccessful'}`;
-            LogError(`[CoreVisitorService] ${msg}`);
-            if (throwOnError) {
-                throw new Error(msg);
-            }
+    }
+
+    private async loadWidgetConversationsForKeys(
+        visitorKeys: ReadonlyArray<string>,
+        applicationID: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        throwOnError: boolean = false,
+    ): Promise<MJConversationEntity[]> {
+        const uniqueKeys = Array.from(
+            new Set(visitorKeys.map((k) => k.trim()).filter((k) => k.length > 0)),
+        );
+        if (uniqueKeys.length === 0) {
             return [];
         }
-        return result.Results ?? [];
+        const rv = createRunViewForProvider(provider);
+        const collected = new UUIDMap<MJConversationEntity>();
+        for (let offset = 0; offset < uniqueKeys.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
+            const batch = uniqueKeys.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
+            const inList = batch.map((k) => `'${EscapeSQLString(k)}'`).join(', ');
+            const result = await rv.RunView<MJConversationEntity>(
+                {
+                    EntityName: CONVERSATIONS_ENTITY,
+                    ExtraFilter: `VisitorKey IN (${inList}) AND ApplicationID = '${EscapeSQLString(applicationID)}'`,
+                    ResultType: 'entity_object',
+                },
+                contextUser,
+            );
+            if (!result.Success) {
+                const msg = `Failed to load widget conversations: ${result.ErrorMessage || 'RunView unsuccessful'}`;
+                LogError(`[CoreVisitorService] ${msg}`);
+                if (throwOnError) {
+                    throw new Error(msg);
+                }
+                return Array.from(collected.Values());
+            }
+            for (const convo of result.Results ?? []) {
+                if (!collected.Has(convo.ID)) {
+                    collected.Set(convo.ID, convo);
+                }
+            }
+        }
+        return Array.from(collected.Values());
     }
 
     private async rekeyAnonymousWidgetNotes(
@@ -2229,15 +2287,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     }
 
     private async forgetWidgetConversationsAndNotes(
-        rawVisitorKey: string,
+        visitorKeys: ReadonlyArray<string>,
         applicationID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<{ NotesArchived: number; ConversationsCleared: number }> {
         let notesArchived = 0;
         let conversationsCleared = 0;
-        const conversations = await this.loadWidgetConversations(
-            rawVisitorKey,
+        const conversations = await this.loadWidgetConversationsForKeys(
+            visitorKeys,
             applicationID,
             contextUser,
             provider,
