@@ -4068,6 +4068,13 @@ function applyAgentEndpointDualFormat(
     complianceEnvelope.senderPostalAddress = compliance.Obligations.SenderPostalAddress;
   }
 
+  const footerText = compliance?.FooterText;
+  const rawTextBody = payload.Body ?? '';
+  const humanTextWithoutFooter =
+    footerText && rawTextBody.endsWith(footerText)
+      ? rawTextBody.slice(0, rawTextBody.length - footerText.length)
+      : rawTextBody;
+
   const structuredEnvelope: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'Message',
@@ -4075,7 +4082,7 @@ function applyAgentEndpointDualFormat(
     schema,
     action: agentPayload?.Action ?? 'notify',
     subject: payload.Subject ?? '',
-    text: payload.Body ?? '',
+    text: humanTextWithoutFooter,
     data: agentPayload?.Data ?? {},
     ...(Object.keys(complianceEnvelope).length > 0 ? { compliance: complianceEnvelope } : {}),
     ...(agentPayload?.CorrelationData ? { correlationData: agentPayload.CorrelationData } : {}),
@@ -4091,19 +4098,31 @@ function applyAgentEndpointDualFormat(
 
   let htmlBody = payload.HTMLBody;
   let textBody = payload.Body;
+  const hasHtml = Boolean(htmlBody && htmlBody.trim().length > 0);
   const preferDualFormat = metadata?.PreferDualFormat !== false;
 
-  if (htmlBody && preferDualFormat) {
+  if (!preferDualFormat) {
+    // Standalone mode: clear HTML so agent receivers get the structured JSON envelope
+    // followed by any required compliance footer text without duplicating the footer inside `text`.
+    const serializedEnvelope = JSON.stringify(structuredEnvelope);
+    htmlBody = undefined;
+    textBody = footerText ? `${serializedEnvelope}${footerText}` : serializedEnvelope;
+  } else if (hasHtml && htmlBody) {
+    // HTML dual-format mode: embed JSON-LD structured payload alongside the human HTML body.
     const safeJsonLd = JSON.stringify(structuredEnvelope).replace(/</g, '\\u003c');
     const scriptTag = `<script type="application/ld+json" data-mj-agent-payload="true">${safeJsonLd}</script>`;
     htmlBody = /<\/body>/i.test(htmlBody)
       ? htmlBody.replace(/<\/body>/i, () => `${scriptTag}</body>`)
       : `${htmlBody}${scriptTag}`;
-  } else if (!htmlBody && (!textBody || !preferDualFormat)) {
+  } else {
+    // Plain-text dual-format mode: preserve non-empty human text and required compliance footer
+    // while appending the serialized structured agent envelope.
     const serializedEnvelope = JSON.stringify(structuredEnvelope);
-    textBody = compliance?.FooterText
-      ? `${serializedEnvelope}${compliance.FooterText}`
-      : serializedEnvelope;
+    const bodyWithEnvelope =
+      humanTextWithoutFooter.trim().length > 0
+        ? `${humanTextWithoutFooter}\n\n${serializedEnvelope}`
+        : serializedEnvelope;
+    textBody = footerText ? `${bodyWithEnvelope}${footerText}` : bodyWithEnvelope;
   }
 
   return {

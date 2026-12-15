@@ -615,5 +615,109 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
         senderPostalAddress: '42 Agent Way, Austin TX 78701',
       });
     });
+
+    it('emits standalone structured JSON when PreferDualFormat is false even if Payload has HTMLBody, and embeds structured JSON on plain-text PreferDualFormat=true sends', async () => {
+      const matrixDb = new FakeCommsDb();
+      const matrixUsers = InstallCommsEngine(matrixDb, { Compliance: MarketingCompliance() });
+      const matrixProvider = new FakeSendProvider();
+      const matrixSendService = new CommunicationSendService();
+      matrixSendService.Configure({
+        BaseTrackingURL: 'https://app.example.test',
+        TrackingHMACSecret: 'agent-format-matrix-secret',
+      });
+      SeedSender(matrixDb, { PostalAddress: '42 Agent Way, Austin TX 78701' });
+      matrixDb.Seed(ENTITY.Preferences, {
+        ID: IDS.Preference,
+        Name: 'Newsletter',
+        Status: 'Active',
+        MessageClass: 'Marketing',
+        DefaultState: 'Opted Out',
+        CommunicationSenderID: null,
+      });
+      await RecordPublicConsent(
+        {
+          Principal: { EntityID: IDS.ContactsEntity, RecordID: 'owner-matrix-1' },
+          PreferenceID: IDS.Preference,
+          SenderID: IDS.Sender,
+          State: 'Opted In',
+          Provider: matrixUsers.Provider,
+        },
+        matrixUsers.CallerUser,
+      );
+
+      const standaloneEp = SeedEndpoint(matrixDb, 'standalone-html@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'A2A',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-matrix-1',
+        AgentMetadataJSON: JSON.stringify({ PreferDualFormat: false }),
+      });
+      const textDualEp = SeedEndpoint(matrixDb, 'text-dual@agent.example.test', {
+        EndpointKind: 'Agent',
+        AgentProtocol: 'Email',
+        OwnerPrincipalEntityID: IDS.ContactsEntity,
+        OwnerPrincipalRecordID: 'owner-matrix-1',
+        AgentMetadataJSON: JSON.stringify({ PreferDualFormat: true }),
+      });
+
+      const standaloneRes = await matrixSendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Payload: {
+            Subject: 'Shared Campaign Payload',
+            Body: 'Human fallback text',
+            HTMLBody: '<html><body><p>Human HTML campaign</p></body></html>',
+            AgentPayload: { Action: 'sync-offer', Data: { OfferCode: 'STANDALONE-WITH-HTML' } },
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(standaloneEp.ID) } }],
+        },
+        matrixUsers.CallerUser,
+        () => matrixProvider.AsProvider(),
+      );
+      expect(standaloneRes.QueuedCount).toBe(1);
+      expect(matrixProvider.Delivered[0].ProcessedHTMLBody).toBe('');
+      expect(matrixProvider.Delivered[0].ProcessedBody).toContain('"OfferCode":"STANDALONE-WITH-HTML"');
+      expect(matrixProvider.Delivered[0].ProcessedBody).toContain('42 Agent Way, Austin TX 78701');
+      // Footer text must not be duplicated inside structuredEnvelope.text
+      const standaloneCtx = matrixProvider.Delivered[0].ContextData as {
+        AgentPayload?: { text?: string };
+      };
+      expect(standaloneCtx?.AgentPayload?.text).toBe('Human fallback text');
+
+      const textDualRes = await matrixSendService.Send(
+        {
+          Envelope: {
+            SenderID: IDS.Sender,
+            ProviderID: IDS.Provider,
+            ChannelID: IDS.ChannelEmail,
+            PreferenceID: IDS.Preference,
+            MessageClass: 'Marketing',
+          },
+          Payload: {
+            Subject: 'Plain Text Campaign',
+            Body: 'Human plain text summary',
+            AgentPayload: { Action: 'notify-text', Data: { OfferCode: 'PLAIN-TEXT-DUAL' } },
+          },
+          Recipients: [{ Endpoint: { CommunicationEndpointID: String(textDualEp.ID) } }],
+        },
+        matrixUsers.CallerUser,
+        () => matrixProvider.AsProvider(),
+      );
+      expect(textDualRes.QueuedCount).toBe(1);
+      expect(matrixProvider.Delivered[1].ProcessedHTMLBody).toBe('');
+      expect(matrixProvider.Delivered[1].ProcessedBody).toContain('Human plain text summary');
+      expect(matrixProvider.Delivered[1].ProcessedBody).toContain('"OfferCode":"PLAIN-TEXT-DUAL"');
+      expect(matrixProvider.Delivered[1].ProcessedBody).toContain('42 Agent Way, Austin TX 78701');
+      const textDualCtx = matrixProvider.Delivered[1].ContextData as {
+        AgentPayload?: { text?: string };
+      };
+      expect(textDualCtx?.AgentPayload?.text).toBe('Human plain text summary');
+    });
   });
 });
