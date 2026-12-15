@@ -332,6 +332,19 @@ export async function runSplitTestsSlice4Check(provider) {
     assert.equal(skippedBot.SkippedAsMachineEvent, true);
     assert.equal(skippedBot.ExposureCount, 0);
 
+    // Direct RecordExposure on a holdout assignment during a Running test MUST skip with SkipReason: 'Holdout'
+    const holdoutAssignments = emailAssignments.filter(
+      (a) => String(a.SplitTestVariantID).toLowerCase() === emailPartition.VariantIDsByKey['holdout'].toLowerCase(),
+    );
+    assert.ok(holdoutAssignments.length > 0);
+    const skippedHoldout = await SplitTestEngine.Instance.RecordExposure(
+      { AssignmentID: String(holdoutAssignments[0].ID), Channel: 'Email' },
+      { ContextUser: contextUser, Provider: provider, Now: baseTime },
+    );
+    assert.equal(skippedHoldout.Recorded, false);
+    assert.equal(skippedHoldout.SkipReason, 'Holdout');
+    assert.equal(skippedHoldout.ExposureCount, 0);
+
     // 1 human conversion on control + 4 BOT conversions (IsMachineEvent = true) on control
     provider.InsertRow('MJ: Engagement Events', {
       SplitTestID: emailPartition.SplitTestID,
