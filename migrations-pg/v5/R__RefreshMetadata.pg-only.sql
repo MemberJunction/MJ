@@ -278,7 +278,7 @@ SELECT
   CASE WHEN bt_a.attnum IS NOT NULL THEN NOT bt_a.attnotnull ELSE NOT a.attnotnull END AS "AllowsNull",
   CASE WHEN COALESCE(bt_a.attidentity, '') IN ('a', 'd') THEN 1 ELSE 0 END AS "AutoIncrement",
   a.attnum AS column_id,
-  CASE WHEN bt_a.attnum IS NULL THEN 1 ELSE 0 END AS "IsVirtual",
+  CASE WHEN bt_a.attnum IS NULL OR COALESCE(bt_a.attgenerated, '') <> '' THEN 1 ELSE 0 END AS "IsVirtual",
   CASE WHEN COALESCE(bt_a.attgenerated, '') <> '' THEN 1 ELSE 0 END AS "IsComputed",
   src_cls.oid AS object_id,
   NULL::text AS "DefaultConstraintName",
@@ -574,7 +574,7 @@ BEGIN
     (
          COALESCE(TRIM(ef."Description"), '') <>
            COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '')
-      OR (sq."IsVirtual" = 0 AND (
+      OR ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (
               (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))
            OR ef."Length" <> sq."Length"
            OR ef."Precision" <> sq."Precision"
@@ -584,6 +584,7 @@ BEGIN
       OR __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue")
       OR ef."AutoIncrement" <> (sq."AutoIncrement" <> 0)
       OR ef."IsVirtual" <> (sq."IsVirtual" <> 0)
+      OR ef."IsComputed" <> (sq."IsComputed" <> 0)
       -- Soft-FK guard: preserve soft FKs and respect AutoUpdateRelatedEntityInfo; IS-A inherited
       -- rows keep the relationship copied from the parent field
       OR (ef."AutoUpdateRelatedEntityInfo" AND NOT ef."IsSoftForeignKey"
@@ -598,15 +599,15 @@ BEGIN
       -- the PK/unique material-change predicate and their flags are frozen in the UPDATE.
       OR (NOT ef."IsSoftPrimaryKey" AND ef."IsPrimaryKey" <> (pk."ColumnName" IS NOT NULL))
       OR (NOT ef."IsSoftPrimaryKey" AND ef."IsUnique" <> ((pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1) OR uk."ColumnName" IS NOT NULL))
-      OR (ef."AllowUpdateAPI" = TRUE AND sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE)
+      OR (ef."AllowUpdateAPI" = TRUE AND ((sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) OR sq."IsComputed" <> 0))
     ) AS is_material_change,
     concat_ws(',',
       CASE WHEN COALESCE(TRIM(ef."Description"), '') <> COALESCE(TRIM(CASE WHEN ef."AutoUpdateDescription" THEN sq."Description" ELSE ef."Description" END), '') THEN 'Description' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Length" <> sq."Length") THEN 'Length' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
-      CASE WHEN (sq."IsVirtual" = 0 AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND (ef."Type" <> sq."Type" AND NOT (ef."Type" = 'numeric' AND sq."Type" = 'decimal'))) THEN 'Type' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Length" <> sq."Length") THEN 'Length' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Precision" <> sq."Precision") THEN 'Precision' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."Scale" <> sq."Scale") THEN 'Scale' END,
+      CASE WHEN ((sq."IsVirtual" = 0 OR sq."IsComputed" <> 0) AND ef."AllowsNull" <> sq."AllowsNull") THEN 'AllowsNull' END,
       CASE WHEN __mj."fnNormalizeDefaultValue"(ef."DefaultValue") IS DISTINCT FROM __mj."fnNormalizeDefaultValue"(sq."DefaultValue") THEN 'DefaultValue' END,
       CASE WHEN ef."AutoIncrement" <> (sq."AutoIncrement" <> 0) THEN 'AutoIncrement' END,
       CASE WHEN ef."IsVirtual" <> (sq."IsVirtual" <> 0) THEN 'IsVirtual' END,
@@ -617,7 +618,7 @@ BEGIN
                 AND COALESCE(TRIM(ef."RelatedEntityFieldName"), '') <> COALESCE(TRIM(fk."referenced_column"::text), '') THEN 'RelatedEntityFieldName' END,
       CASE WHEN (NOT ef."IsSoftPrimaryKey" AND ef."IsPrimaryKey" <> (pk."ColumnName" IS NOT NULL)) THEN 'IsPrimaryKey' END,
       CASE WHEN (NOT ef."IsSoftPrimaryKey" AND ef."IsUnique" <> ((pk."ColumnName" IS NOT NULL AND pk."KeyColumnCount" = 1) OR uk."ColumnName" IS NOT NULL)) THEN 'IsUnique' END,
-      CASE WHEN (ef."AllowUpdateAPI" = TRUE AND sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) THEN 'AllowUpdateAPI' END,
+      CASE WHEN (ef."AllowUpdateAPI" = TRUE AND ((sq."IsVirtual" <> 0 AND ef."IsVirtual" = FALSE) OR sq."IsComputed" <> 0)) THEN 'AllowUpdateAPI' END,
       CASE WHEN (ef."Sequence" <> sq."Sequence") THEN 'Sequence' END
     ) AS change_reasons,
     -- A pure Sequence renumber: persisted by the UPDATE below (renumbering is real) but NOT
@@ -661,12 +662,12 @@ BEGIN
 
   UPDATE __mj."EntityField" tgt SET
     "Description"   = CASE WHEN fr.auto_update_description THEN fr.sql_description ELSE tgt."Description" END,
-    -- physical attributes frozen for virtual fields (see WHERE clause comment)
-    "Type"          = CASE WHEN fr.new_is_virtual THEN tgt."Type"       ELSE fr.new_type       END,
-    "Length"        = CASE WHEN fr.new_is_virtual THEN tgt."Length"     ELSE fr.new_length     END,
-    "Precision"     = CASE WHEN fr.new_is_virtual THEN tgt."Precision"  ELSE fr.new_precision  END,
-    "Scale"         = CASE WHEN fr.new_is_virtual THEN tgt."Scale"      ELSE fr.new_scale      END,
-    "AllowsNull"    = CASE WHEN fr.new_is_virtual THEN tgt."AllowsNull" ELSE fr.new_allows_null END,
+    -- physical attributes frozen for view-only virtual fields; generated columns still sync
+    "Type"          = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Type"       ELSE fr.new_type       END,
+    "Length"        = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Length"     ELSE fr.new_length     END,
+    "Precision"     = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Precision"  ELSE fr.new_precision  END,
+    "Scale"         = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."Scale"      ELSE fr.new_scale      END,
+    "AllowsNull"    = CASE WHEN fr.new_is_virtual AND NOT fr.new_is_computed THEN tgt."AllowsNull" ELSE fr.new_allows_null END,
     "DefaultValue"  = fr.new_default_value,
     "AutoIncrement" = fr.new_auto_increment,
     "IsVirtual"     = fr.new_is_virtual,
@@ -677,8 +678,8 @@ BEGIN
     -- U2 — soft-PK guard: never let the physical-schema sync wipe a soft PK's flags
     "IsPrimaryKey"  = CASE WHEN tgt."IsSoftPrimaryKey" THEN tgt."IsPrimaryKey" ELSE fr.new_is_primary_key END,
     "IsUnique"      = CASE WHEN tgt."IsSoftPrimaryKey" THEN tgt."IsUnique"     ELSE fr.new_is_unique     END,
-    -- when a field transitions to virtual it can no longer be written to
-    "AllowUpdateAPI" = CASE WHEN fr.new_is_virtual AND NOT tgt."IsVirtual" THEN FALSE ELSE tgt."AllowUpdateAPI" END,
+    -- when a field transitions to virtual or is computed it can no longer be written to
+    "AllowUpdateAPI" = CASE WHEN (fr.new_is_virtual AND NOT tgt."IsVirtual") OR fr.new_is_computed THEN FALSE ELSE tgt."AllowUpdateAPI" END,
     "__mj_UpdatedAt" = now()
   FROM _uef_filtered fr
   WHERE tgt."ID" = fr.entity_field_id;

@@ -4137,6 +4137,9 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public get HasUnsavedChanges(): boolean {
+    if (this.IsHistoricalVersion) {
+      return false;
+    }
     if (this.hasUncommittedDomInput || this.isRawJsonDirty) {
       return true;
     }
@@ -4287,7 +4290,7 @@ export class SlideDeckArtifactViewerComponent
   private isComponentDestroyed = false;
 
   private get hasPermissionToEdit(): boolean {
-    if (this.readonly) {
+    if (this.IsHistoricalVersion || this.readonly) {
       return false;
     }
     if (this.ConnectionStatus === 'revoked') {
@@ -9504,6 +9507,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public RetryLiveCollaboration(): void {
+    if (this.IsHistoricalVersion) return;
     const artifactId = this.session?.ArtifactID || this.artifactVersion?.ArtifactID;
     if (!artifactId) {
       return;
@@ -10064,6 +10068,7 @@ export class SlideDeckArtifactViewerComponent
     this.ResolvedPermissions = null;
     this.artifactOwnerUserId = null;
     this.ConnectionStatus = 'local';
+    this.hasUncommittedDomInput = false;
     this.isRawJsonDirty = false;
     this.RawJsonErrorMessage = '';
     this.RawJsonRemoteConflictPending = false;
@@ -10112,6 +10117,13 @@ export class SlideDeckArtifactViewerComponent
       this.subs.length = 0;
       this.session.Destroy();
       this.session = null;
+    }
+
+    // A room is keyed by artifact, so even a read-only session would replace a saved revision.
+    if (this.IsHistoricalVersion) {
+      this.Collaborators = [];
+      this.ConnectionStatus = this.AccessRevoked ? 'revoked' : 'readonly';
+      return;
     }
 
     const provider = this.getSafeProvider();

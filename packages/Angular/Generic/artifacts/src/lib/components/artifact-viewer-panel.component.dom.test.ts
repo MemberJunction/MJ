@@ -28,6 +28,7 @@ class PluginViewerStub {
   @Input() artifactTypeName = '';
   @Input() DriverClass: string | null = null;
   @Input() artifactVersion: MJArtifactVersionEntity | null = null;
+  @Input() IsHistoricalVersion = false;
   @Input() contentType = '';
   @Input() readonly = false;
   @Input() VisibleVersionNumbers: ReadonlyArray<number> | null = null;
@@ -167,6 +168,7 @@ type LoadSeam = { loadArtifact: (targetVersionNumber?: number) => Promise<void> 
 type ReloadSeam = { loadCollectionAssociations: () => Promise<void>; loadLinksData: () => Promise<void> };
 
 interface ProviderOptions {
+  BeforeVersionLoad?: (id: string) => Promise<void>;
   /** Every version of the artifact, when the scoped list holds fewer. Defaults to the listed rows. */
   EveryVersion?: VersionRow[];
   /** Fails a whole batch, as the API's clause screen does, when one filter in it reads the Artifact Versions base view. */
@@ -238,6 +240,7 @@ function versionsProvider(
       }
       const version: Partial<VersionRow> & { Load: (id: string) => Promise<boolean> } = {
         Load: async (id: string) => {
+          await options.BeforeVersionLoad?.(id);
           const row = rows.find((r) => r.ID === id);
           if (row) Object.assign(version, row);
           return !!row;
@@ -388,6 +391,52 @@ describe('ArtifactViewerPanelComponent — versions in a conversation scope', ()
     const { f } = await renderLoaded([3], { Scope: SCOPE, viewContext: 'conversation' }, 3, [offBranchLink]);
     expect(f.componentInstance.error).toBe('No version of this artifact is on the current path.');
     expect(queryAll(f, 'mj-empty-state').map((el) => el.getAttribute('title'))).toContain("Couldn't load artifact");
+  });
+
+  it('keeps the latest visible revision out of a newer sibling branch’s live room', async () => {
+    const links: LinkRow[] = [
+      { ID: 'off-path', ConversationDetailID: 'sibling', ArtifactVersionID: 'ver-3', Direction: 'Output' },
+      { ID: 'on-path', ConversationDetailID: 'detail-1', ArtifactVersionID: 'ver-2', Direction: 'Output' },
+    ];
+    const { f } = await renderLoaded([1, 2], {
+      Scope: SCOPE, viewContext: 'conversation', DriverClass: 'MarkdownArtifactViewerPlugin',
+    }, 2, links, { EveryVersion: versionRows([1, 2, 3]) });
+    expect(f.componentInstance.SelectedVersionNumber).toBe(2);
+    expect(f.componentInstance.IsHistoricalVersion).toBe(true);
+    const viewer = f.debugElement.query(el => el.componentInstance instanceof PluginViewerStub);
+    expect(viewer.injector.get(PluginViewerStub).IsHistoricalVersion).toBe(true);
+  });
+
+  it('shows a saved revision and rejoins the latest version on the return trip', async () => {
+    const { f } = await renderLoaded([1, 2], { viewContext: 'conversation', canEdit: true });
+    const panel = f.componentInstance;
+    const [latest, previous] = panel.AllVersions;
+    expect(panel.IsHistoricalVersion).toBe(false);
+    await panel.SelectVersion(previous);
+    expect(text(f, '.version-label')).toBe('v1');
+    expect(panel.artifactVersion?.ID).toBe(previous.ID);
+    expect(panel.IsHistoricalVersion).toBe(true);
+    await panel.SelectVersion(latest);
+    expect(text(f, '.version-label')).toBe('v2');
+    expect(panel.IsHistoricalVersion).toBe(false);
+  });
+
+  it('ignores an older response after selecting the cached live version again', async () => {
+    let finishLoad!: () => void;
+    const delayed = new Promise<void>(resolve => { finishLoad = resolve; });
+    const { f } = await renderLoaded([1, 2], { viewContext: 'conversation' }, 2, [], {
+      BeforeVersionLoad: id => id === 'ver-1' ? delayed : Promise.resolve(),
+    });
+    const panel = f.componentInstance;
+    const [latest, previous] = panel.AllVersions;
+    const pending = panel.SelectVersion(previous);
+    expect(panel.SelectedVersionNumber).toBe(2);
+    await panel.SelectVersion(latest);
+    finishLoad();
+    await pending;
+    expect(panel.artifactVersion?.ID).toBe(latest.ID);
+    expect(panel.SelectedVersionNumber).toBe(2);
+    expect(panel.IsHistoricalVersion).toBe(false);
   });
 
   it('hands the visible version numbers to the viewer plugin with a scope', async () => {

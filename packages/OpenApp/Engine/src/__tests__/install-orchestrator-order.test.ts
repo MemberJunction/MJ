@@ -886,6 +886,17 @@ describe('InstallApp — npm-install failure disables the app AND its dynamicPac
         // server and client) so `mj codegen manifest --open-app-client-bootstrap` emits commented
         // imports — a static import of a not-yet-installed package would break the MJExplorer build.
         expect(vi.mocked(ToggleServerDynamicPackages)).toHaveBeenCalledWith(expect.anything(), 'app-x', false, undefined);
+        // Surface machine-readable final status and package install failure on AppOperationResult (#7577).
+        expect(result.Status).toBe('Disabled');
+        expect(result.PackageInstallFailed).toBe(true);
+    });
+
+    it('reports Status Active and omits PackageInstallFailed when package install succeeds (#7577)', async () => {
+        vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true, Added: [], Removed: [] });
+        const result = await InstallApp({ Source: 'https://github.com/test/app-x' }, context);
+        expect(result.Success).toBe(true);
+        expect(result.Status).toBe('Active');
+        expect(result.PackageInstallFailed).toBeUndefined();
     });
 });
 
