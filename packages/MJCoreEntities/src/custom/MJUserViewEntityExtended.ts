@@ -454,7 +454,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     override async Delete(): Promise<boolean> {
         if (this.UserCanDelete) {
             // if we get here, the user can delete the view, so we delete it
-            if (super.Delete()) {
+            if (await super.Delete()) {
                 this.ResetCachedCanUserSettings();
                 return true;
             }

@@ -109,6 +109,7 @@ vi.mock('../generated/entity_subclasses', () => ({
         Set(_name: string, _value: unknown) { /* no-op */ }
         CheckPermissions() { return true; }
         Save(_options?: unknown) { return Promise.resolve(true); }
+        Delete(): Promise<boolean> { return Promise.resolve(true); }
         Properties: string | null = null;
         Validate() { return { Success: true, Errors: [] as { Message: string }[] }; }
 
@@ -1946,5 +1947,45 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
                 MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(JSON.stringify(state), entityInfo as never),
             ).toBe('1 = 0');
         }
+    });
+});
+
+// ============================================================================
+// MJUserViewEntityExtended.Delete awaits the base delete
+// ============================================================================
+
+describe('MJUserViewEntityExtended.Delete', () => {
+    /** The mocked generated base class whose Delete() the override calls through `super`. */
+    const baseProto = Object.getPrototypeOf(MJUserViewEntityExtended.prototype) as { Delete: () => Promise<boolean> };
+
+    beforeEach(() => {
+        vi.spyOn(MJUserViewEntityExtended.prototype, 'UserCanDelete', 'get').mockReturnValue(true);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('returns false when the base delete fails', async () => {
+        vi.spyOn(baseProto, 'Delete').mockResolvedValue(false);
+        const view = createView({ ID: 'view-1' });
+
+        await expect(view.Delete()).resolves.toBe(false);
+    });
+
+    it('does not resolve until the base delete has finished', async () => {
+        let finishBaseDelete: (ok: boolean) => void = () => undefined;
+        vi.spyOn(baseProto, 'Delete').mockReturnValue(new Promise<boolean>(resolve => { finishBaseDelete = resolve; }));
+        const view = createView({ ID: 'view-1' });
+
+        let settled = false;
+        const pending = view.Delete().then(result => { settled = true; return result; });
+        // Let every already-queued continuation run: a Delete() that does not wait for the base
+        // delete has resolved by now.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        expect(settled).toBe(false);
+
+        finishBaseDelete(true);
+        await expect(pending).resolves.toBe(true);
     });
 });
