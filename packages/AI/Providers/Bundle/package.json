@@ -27,6 +27,7 @@
     "@memberjunction/ai-betty-bot": "6.3.0-edge.5",
     "@memberjunction/ai-blackforestlabs": "6.3.0-edge.5",
     "@memberjunction/ai-cerebras": "6.3.0-edge.5",
+    "@memberjunction/ai-cli-harnesses": "6.3.0-edge.5",
     "@memberjunction/ai-cloudflare": "6.3.0-edge.5",
     "@memberjunction/ai-cohere": "6.3.0-edge.5",
     "@memberjunction/ai-deepinfra": "6.3.0-edge.5",

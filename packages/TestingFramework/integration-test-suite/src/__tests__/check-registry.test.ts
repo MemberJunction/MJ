@@ -177,6 +177,7 @@ import { RLSTransactionPerfGuardChecks } from '../checks/rls-transaction-perf-gu
 import { MessagingAdaptersChecks } from '../checks/messaging-adapters.checks';
 import { UserViewsPlatformChecks } from '../checks/user-views-platform.checks';
 import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.checks';
+import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -419,6 +420,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['messaging-adapters', MessagingAdaptersChecks, 6], // MA1-MA6 UserCache singleton integrity, fail-closed sender resolution, IsDirectlyDiscoverable, AllowedAgentIDs, and live RBAC on @mention & thread affinity (IT236)
         ['user-views-platform', UserViewsPlatformChecks, 6], // UVP1-UVP6 PR #7533 ViewTypes & ViewTypeRegistryCore, consolidated apps & UserInfoEngine prefs, FLS pill suppression & SQL gate, Create/List/Update User View CoreActions, ViewerQueryPlanner + GridEditSessionCore, and viewing ComponentSpecs (IT237)
         ['lists-and-views-graphql', ListsAndViewsGraphQLChecks, 6], // LVG1-LVG6 Full-stack GraphQL Lists & User Views: multi-entity view CRUD + RunView + UserViewEngine, Lists/Categories CRUD, List Details management, ComposeLists set ops, MaterializeFromView/ApproveSource rehydration, and cross-user sharing + RLS (IT238)
+        ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and banned Sonnet 5.5 link audit (IT239)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -501,6 +503,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'agent-skills-live': 5,
         'agent-wire-callback': 2,
         'aggregates-cache': 3,
+        'ai-config-vendor-ranking': 5,
         'ai-cost': 10,
         'ai-embeddings': 5,
         'ai-permissions': 6,
@@ -847,7 +850,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(350);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(351);
     });
 });
 

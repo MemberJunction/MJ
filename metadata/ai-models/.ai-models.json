@@ -26854,6 +26854,44 @@
             "lastModified": "2026-09-29T19:19:10.320Z",
             "checksum": "6de344f9152089b73b82a3703780ec3afec920efa9e7e6df207829ffa723bd8e"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "claude-opus-5-5-high",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "2F9155F2-D15E-4A14-B5A1-9AA9AEAA05EB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-5-5",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "AB12549D-03F1-4FCF-A659-AD2007A7E51B"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -27064,6 +27102,25 @@
           "sync": {
             "lastModified": "2026-09-29T19:19:10.216Z",
             "checksum": "6dd3de6b1382053a198d286f2694c061f0c770be3eace1c4b017b12d9f55d18f"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Grok Build CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "GrokHarnessLLM",
+            "APIName": "grok-4.7",
+            "MaxInputTokens": 500000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "745F0981-9EC7-48AA-B704-D4DEE8FD25AB"
           }
         }
       ],
@@ -32035,6 +32092,25 @@
             "lastModified": "2026-11-24T20:26:49.083Z",
             "checksum": "be95c59b84985c80990d1b43abfa8781832a01313b959382c4fc6268be27f4f0"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-carbon-high",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B9B98AD0-EC98-4E54-A81A-75F4DBAD5703"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32273,6 +32349,25 @@
             "lastModified": "2026-11-22T16:47:40.427Z",
             "checksum": "1d144422916edeb14c68d74745db25af2ee1ef9d1980f970d4b4c83076b3c768"
           }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-neon-high",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6B97E6B7-7FED-4264-99CA-913BE58A95A4"
+          }
         }
       ],
       "MJ: AI Model Costs": [
@@ -32460,6 +32555,25 @@
           "sync": {
             "lastModified": "2026-11-22T16:47:40.564Z",
             "checksum": "217e6269b76c3bcda8d980376d63ddf2849040c98d8dae00e10eaa453117212c"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-4-hydrogen-high",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "F999EF95-6234-479F-A534-2678377A7454"
           }
         }
       ],
@@ -34181,6 +34295,25 @@
           "sync": {
             "lastModified": "2026-12-14T19:03:57.446Z",
             "checksum": "d680337b599b8c635f878966d3602dedc009ee40a888aa0f443bdb0213bec5a4"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Codex CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "CodexHarnessLLM",
+            "APIName": "gpt-6.3-astra",
+            "MaxInputTokens": 922000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "48E432AD-2D17-4161-922D-778AF6B87588"
           }
         }
       ],
