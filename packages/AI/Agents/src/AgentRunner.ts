@@ -303,13 +303,22 @@ export class AgentRunner {
 
                 // Load the entity object for progress updates and final status Save at step 5.
                 // This is needed regardless of whether conversationId was pre-resolved.
-                agentResponseDetail = await md.GetEntityObject<MJConversationDetailEntity>(
+                const existingDetail = await md.GetEntityObject<MJConversationDetailEntity>(
                     'MJ: Conversation Details',
                     conversationWriter
                 );
-                if (!await agentResponseDetail.Load(agentResponseDetailId)) {
+                if (!await existingDetail.Load(agentResponseDetailId)) {
                     throw new Error(`Failed to load conversation detail entity for status updates: ${agentResponseDetailId}`);
                 }
+                if (!UUIDsEqual(existingDetail.ConversationID, conversationId)) {
+                    throw new Error(`Conversation detail ${agentResponseDetailId} is not in conversation ${conversationId}`);
+                }
+                // Save before the run, as the new-message branch does: the run starts only once this save succeeds.
+                existingDetail.Status = 'In-Progress';
+                if (!(await existingDetail.Save())) {
+                    throw new Error(`Failed to update agent response conversation detail: ${AgentRunner.saveFailureReason(existingDetail)}`);
+                }
+                agentResponseDetail = existingDetail;
 
                 userMessageDetailId = agentResponseDetailId; // For backward compatibility
             } else {
