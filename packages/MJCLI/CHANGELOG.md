@@ -1,5 +1,108 @@
 # Change Log - @memberjunction/cli
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- d445f8c: Native RLS follow-ups (#7528):
+  - MJAPI no longer starts with only a warning when RLS is off (`mode: 'off'`) and its login cannot read the policy catalog. In that state it cannot confirm that no policies remain, and if any do, ordinary queries silently return 0 rows. It now refuses unless `rlsEnforcement.strictStartupCheck: false` is set explicitly. With stamping off the check inspects every schema that holds entities, not only the enforced ones, so a leftover policy in a custom schema is not missed.
+  - `mj sync push` refuses, instead of warning and continuing, when it cannot run the RLS login check because the MetadataSync configuration fails to load or lacks `dbHost`, `dbDatabase` or `dbUsername`.
+  - The SQL Server provider registers the RLS-aware `pool.query()` executor for `ExtendConnectionPoolWithQuery()` when its module loads, not only in `Config()`, so `pool.query()` no longer throws when it is called before any provider has been configured.
+  - On PostgreSQL, a login is reported as an elevated (table-owner) login only when it owns a table that row security protects (RLS enabled or an MJ `pol_rls_*` policy) or an MJ view-layer RLS wrapper view. Owning an unrelated table or view no longer makes MJAPI refuse to start.
+  - The Magic Link Baseline role's permissions on `MJ: Workspaces`, `MJ: User Favorites` and `MJ: Workspace Items` are now limited to the visitor's own rows. Before, an anonymous visitor could list every workspace. Anonymous visitors all share one Anonymous user, so Workspace Items (new filter `Magic Link: Own Workspace Items`) and User Favorites (new filter `Magic Link: Own Non-Anonymous Rows by UserID`) give them no rows; named magic-link users keep their own. `AllowCaching` is off for Workspace Items and User Favorites, as it already was for Workspaces.
+  - The startup-check unit tests moved from MJServer, where they ran against the built provider, into GenericDatabaseProvider and SQLServerDataProvider.
+  - IT02 (`runquery-cache`): the ambient-user permission check moves out of Q22 into its own check, Q23. Q23 reports a skip, instead of passing silently, when the role-less fixture user is missing, and it asserts the actual permission-refusal message rather than treating any thrown error as a denial.
+
+### Patch Changes
+
+- 395128e: `mj app install` and `mj app upgrade` now rebuild the security MJ derives from entity permissions after a successful run: field-permission rows on field-level-security entities, and the compiled native Row-Level Security policies. An Open App grants its roles in SQL migrations, and neither artifact is built from a SQL grant; only the entity layer or CodeGen builds them, and the app commands run no CodeGen. So on a fresh host a role the app had just granted was refused every field of a field-security entity, or blocked by the RLS predicate. The pass is idempotent, uses the configured `rlsEnforcement` mode (it compiles nothing when the mode is `off`), never drops a live policy (an entity the config no longer enables keeps its policy and gets a warning; `mj rls reconcile` drops it), and does not fail the command: a problem is reported as a warning that names `mj rls reconcile` and `mj codegen` as the recovery commands. `mj rls reconcile` now shares the same policy-compile step.
+- 1b0697f: Pin `parse5-sax-parser` to `8.0.0` in `mj dev workspace` overrides whenever `parse5` is pinned to `8.0.x` (such as `'parse5@^8': '8.0.0'`), preventing `parse5-sax-parser@8.0.1` from floating ahead of `parse5@8.0.0` and crashing Angular 21 `ng serve` with `this.tokenizer.flushCurrentCharacterToken is not a function`.
+- 1157106: `mj app install` can run its package step and its database step separately, for Docker images. `--packages-only` changes only `package.json`, the lockfile, `mj.config.cjs` and `angular.json` for the app and its dependencies, and opens no database connection, so it can run in a Docker build. `--database-only` creates the schema, runs the migrations, records the app and runs its post-install steps, and changes no files, so it can run at container start. The flags cannot be used together. The engine adds `InstallAppPackages` with a `PackageStepContext` (no database members) and the `PackagesOnly` / `DatabaseOnly` install options.
+- 7ba0ca6: Harden Native Row-Level Security (RLS) runtime isolation, startup checks, installer roles, and SQL Server pool hygiene (#7528, #7509):
+
+  > **Breaking Upgrade Note for Existing Installations:** MJAPI now **refuses startup** under strict RLS startup checks (`strictStartupCheck`, enabled by default whenever RLS session stamping is active) when its runtime database login holds SQL Server `db_owner` / `sysadmin` or PostgreSQL `SUPERUSER` / non-system table ownership (`HasElevatedDDLPrivilege`), or when SQL Server `VIEW DEFINITION` is missing on `__mj` or custom schemas hosting RLS-enforced entities (`CatalogWarning`). MJAPI **always refuses startup** (even with `strictStartupCheck: false`) when visible `sp_rls_*` / `pol_rls_*` policies exist while session identity stamping is disabled. Existing installations configured under legacy `DEPLOYMENT.md` instructions that granted `db_owner` to `MJ_Connect` MUST transition `MJ_Connect` to least-privilege grants (`db_datareader` + `db_datawriter` + `cdp_UI` + `GRANT EXECUTE` + `GRANT VIEW DEFINITION ON SCHEMA::[__mj]` plus any custom RLS schema, never `db_owner` or `mj_rls_bypass`) or explicitly run `mj rls reconcile --mode off` with a bypass login before booting with `rlsEnforcement.mode: 'off'`.
+  - **Caller-scoped `RunQuery` caching & ambient permissions (`@memberjunction/core`, `@memberjunction/generic-database-provider`, `@memberjunction/integration-test-suite`):** Unify caller identity resolution (`RLSSessionContext.ResolveExecutionUser`, never falling back to privileged `CurrentUser`) across SQL stamping, cache keying, permission checks (`ValidateQueryForExecution`, `ValidateRenderedQueryForExecution`), and `{{User*}}` templates; always isolate MJ-database `CacheLocal` slots per caller when session stamping is active (preserving shared slots only for external data sources); and close the unstamped TTL cache bypass so no slot is served without permission verification.
+  - **`ArtifactMetadataEngine` server cache isolation (`@memberjunction/core-entities`):** Bypass process-global `_artifactCache`, `_versionCache`, and `_versionsByArtifact` memoization on server `Database` providers while preserving client `Network` caching (including explicit `Network` provider overrides).
+  - **Startup fail-closed RLS guards (`@memberjunction/generic-database-provider`, `@memberjunction/sqlserver-dataprovider`, `@memberjunction/postgresql-dataprovider`, `@memberjunction/codegen-lib`, `@memberjunction/server`):** Gate the unconditional `"stamping off with active policies"` startup check on `!EnableRLSSessionStamping` (supporting `mode: 'off'` with per-entity `entityOverrides`), flag PostgreSQL non-superuser table owners alongside `rolsuper`, inspect `VIEW DEFINITION` per target schema (`UnreadableSchemas` / `CatalogWarning`) so unreadable custom schemas are never misreported as missing policies, and refuse startup on `CatalogWarning` under strict checks.
+  - **SQL Server pool cleanliness & raw pool guard (`@memberjunction/sqlserver-dataprovider`, `@memberjunction/core-entities-server`, `@memberjunction/server`, `@memberjunction/cli`, `@memberjunction/global`):** Pin physical connections on non-transactional batches when hygiene pinning applies, evict any timed-out/cancelled held connection (`wasStamped` or not), clear all 11 `mj.*` `SESSION_CONTEXT` keys on stamped batch failure before returning to the pool, inherit RLS stamping in `ExecuteSQLBatchStatic`, consolidate `RegisterPoolQueryExecutor` with a typed fallback to `SQLServerDataProvider.ExecuteSQLWithPool` for non-`serve()` hosts, annotate `MetadataOverrideAdvisoryLock`'s dedicated lock pool, and run `RawSqlPoolCompliance.test.ts` across files without requiring an explicit `mssql` import.
+  - **`RunView` / Native RLS parity & fail-closed token hygiene (`@memberjunction/core`, `@memberjunction/generic-database-provider`):** Align anonymous magic-link/widget-guest resolution (`ResolveRLSScopeResourceID`) without breaking unfiltered lookup entities, collapse unresolved inline/unquoted `{{User*}}` tokens for fail-closed users to `(1=0)`, and verify parity across standard, `Deny`+`Exempt`, lookup, and anonymous callers.
+  - **CLI & installer hardening (`@memberjunction/cli`, `@memberjunction/metadata-sync`, `@memberjunction/installer`):** Fail closed on `CatalogWarning` in `mj sync push` and `mj migrate`, warn when `MetadataSync` config omits `dbUsername`, direct `mj sync push` operators to override `DB_USERNAME`/`DB_PASSWORD` with the CodeGen bypass login (never adding the runtime login to `mj_rls_bypass`), reuse `IsAzureSqlHostName` cleanly, reset PostgreSQL `row_security` session state between migrations on pooled managed-host connections, grant `mj_rls_bypass` to `MJ_CodeGen` and least-privilege grants including `VIEW DEFINITION ON SCHEMA::[__mj]` (never `db_owner`) to `MJ_Connect` in `DatabaseProvisionPhase`, and align SQL Server `SESSION_CONTEXT`/RLS documentation.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [fda9063]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [08957e1]
+- Updated dependencies [e72222d]
+- Updated dependencies [182a0a0]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [1157106]
+- Updated dependencies [6c90f9c]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [77b63fc]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [8088c95]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/work-queue-engine@6.3.0-edge.5
+  - @memberjunction/core-entities-server@6.3.0-edge.5
+  - @memberjunction/server-bootstrap-lite@6.3.0-edge.5
+  - @memberjunction/sqlglot-ts@6.3.0-edge.5
+  - @memberjunction/sql-converter@6.3.0-edge.5
+  - @memberjunction/ai-agent-harness@6.3.0-edge.5
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.5
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.5
+  - @memberjunction/open-app-engine@6.3.0-edge.5
+  - @memberjunction/codegen-lib@6.3.0-edge.5
+  - @memberjunction/ai-cli@6.3.0-edge.5
+  - @memberjunction/redis-provider@6.3.0-edge.5
+  - @memberjunction/metadata-sync@6.3.0-edge.5
+  - @memberjunction/installer@6.3.0-edge.5
+  - @memberjunction/record-cloning@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/db-auto-doc@6.3.0-edge.5
+  - @memberjunction/query-gen@6.3.0-edge.5
+  - @memberjunction/testing-cli@6.3.0-edge.5
+  - @memberjunction/cli-core@6.3.0-edge.5
+  - @memberjunction/diagnostics@6.3.0-edge.5
+  - @memberjunction/config@6.3.0-edge.5
+  - @memberjunction/dynamic-packages@6.3.0-edge.5
+  - @memberjunction/standards@6.3.0-edge.5
+  - @memberjunction/work-queue-core@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes
