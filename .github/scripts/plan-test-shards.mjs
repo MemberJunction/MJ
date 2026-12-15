@@ -11,7 +11,8 @@
  * is the property the round-trip test in __tests__/plan-test-shards.test.mjs pins.
  */
 
-import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
+import { applyTimings } from './shard-timings.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -136,12 +137,12 @@ export function extractTestPackages(dryRunJson) {
 /**
  * On a cold full run the mean aggregate weight hides the wall time of a single slow task:
  * two whole packages can run concurrently, but a split part runs serially after that block.
- * Reserve at most a quarter of the runners (two pairs out of 16) for isolated halves.
+ * Reserve at most a third of the runners (three pairs out of 18) for isolated halves.
  * Keeping the rest in the concurrent pool protects throughput on hundreds of smaller suites.
  */
 function planBroadShards(names, count, options, weightOf, canSplit) {
     const { commands, splitThresholdSeconds } = options;
-    const maxPairs = Math.floor(count / 8);
+    const maxPairs = Math.floor(count / 6);
     const longest = names
         .filter((name) => splitThresholdSeconds > 0 && weightOf(name) > splitThresholdSeconds && commands && canSplit(name))
         .sort((a, b) => weightOf(b) - weightOf(a))
@@ -280,6 +281,26 @@ function assertTurboFlags(args) {
     }
 }
 
+export function compactBuildCache(tasks, cacheDir, restored) {
+    // Turbo stores independent content-addressed entries. Never delete an archive
+    // unless the dry run identifies the current build and type-check hashes.
+    const builds = tasks.filter((task) => task.task === 'build' || task.task === 'test:types');
+    if (!builds.length || !builds.every((task) => /^[a-f0-9]{16}$/.test(task.hash))) return;
+    const current = new Set(builds.map((task) => task.hash));
+    const files = readdirSync(cacheDir);
+    const archives = files.filter((file) => /^[a-f0-9]{16}\.tar\.zst$/.test(file));
+    if (!archives.some((file) => current.has(file.slice(0, 16)))) return;
+    let removed = 0;
+    for (const file of archives) {
+        const hash = file.slice(0, 16);
+        if (!restored.has(file) || current.has(hash)) continue;
+        rmSync(join(cacheDir, file), { force: true });
+        rmSync(join(cacheDir, hash + '-meta.json'), { force: true });
+        removed++;
+    }
+    console.log(`Turbo handoff: dropped ${removed} of ${archives.length} archives outside this build graph.`);
+}
+
 /**
  * Ask turbo which packages have a `test` task in scope. `filterArgs` is the already-split
  * turbo argument list (e.g. ['--filter=...[origin/next]']) or [] for the full suite.
@@ -288,16 +309,28 @@ function assertTurboFlags(args) {
  * the default would truncate it into a parse error — a silent "no packages" plan, which would
  * skip the entire test tier while reporting success.
  */
-export function readTurboTestGraph(filterArgs = [], { cwd = process.cwd() } = {}) {
+export function readTurboTestGraph(filterArgs = [], { cwd = process.cwd(), restoredBuilds } = {}) {
     assertTurboFlags(filterArgs);
-    const args = ['turbo', 'run', 'test', '--dry=json', ...filterArgs];
+    // Include the ESM guard's builds and next's type-check seed in the same dry run.
+    const extraTasks = restoredBuilds ? ['build', 'test:types'] : [];
+    const args = ['turbo', 'run', 'test', ...extraTasks, '--dry=json', ...filterArgs];
     const stdout = execFileSync('npx', args, {
         cwd,
         encoding: 'utf8',
         maxBuffer: 256 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'inherit'],
     });
-    return extractTestGraph(JSON.parse(stdout));
+    const dryRun = JSON.parse(stdout);
+    const graph = extractTestGraph(dryRun);
+    if (restoredBuilds) {
+        try {
+            const restored = new Set(readFileSync(restoredBuilds, 'utf8').split('\n'));
+            compactBuildCache(dryRun.tasks, join(cwd, '.turbo/cache'), restored);
+        } catch (error) {
+            console.warn(`Could not compact Turbo handoff: ${error.message}`);
+        }
+    }
+    return graph;
 }
 
 export function readTurboTestPackageCommands(filterArgs = [], options = {}) {
@@ -477,9 +510,13 @@ async function main() {
         process.exit(2);
     }
 
-    const { commands, splitBuilds } = readTurboTestGraph(filterArgs, { cwd: resolve(args.cwd ?? process.cwd()) });
+    const { commands, splitBuilds } = readTurboTestGraph(filterArgs, {
+        cwd: resolve(args.cwd ?? process.cwd()),
+        restoredBuilds: args['restored-builds'],
+    });
     const packages = [...commands.keys()].sort();
-    const weights = loadWeights(args.weights ? resolve(args.weights) : DEFAULT_WEIGHTS_PATH);
+    const staticWeights = loadWeights(args.weights ? resolve(args.weights) : DEFAULT_WEIGHTS_PATH);
+    const weights = args.timings ? applyTimings(staticWeights, args.timings) : staticWeights;
     const broadShards = args['broad-shards'] === undefined ? undefined : Number(args['broad-shards']);
     const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands, splitBuilds, broadShards });
 
