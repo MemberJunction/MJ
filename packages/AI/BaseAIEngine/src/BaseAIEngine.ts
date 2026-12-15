@@ -48,6 +48,7 @@ import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentNoteEntity, MJAIAgent
 import { BasePriceUnitType, NormalizedUsage } from "./PriceUnitTypes";
 import { AIAgentPermissionHelper, EffectiveAgentPermissions } from "./AIAgentPermissionHelper";
 import { AISkillPermissionHelper, EffectiveSkillPermissions } from "./AISkillPermissionHelper";
+import { ResolveVendorPreferenceFromChain, type ResolvedVendorPreferenceConfig } from "./VendorPreferenceResolver";
 import { TemplateEngineBase } from "@memberjunction/templates-base-types";
 import {
     MJAIPromptEntityExtended,
@@ -5205,6 +5206,25 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         }
 
         return Array.from(paramMap.values());
+    }
+
+    /**
+     * Resolves the effective ranked vendor preference configuration for `configurationId` by
+     * walking {@link GetConfigurationChain} (child -> parent -> grandparent). Each of the three
+     * parameters (`VendorPreferenceOrder`, `VendorPreferenceMode`, `OverridePinnedVendors`) is
+     * resolved independently from the nearest configuration in the chain that defines it.
+     *
+     * Returns `null` when `configurationId` is omitted or no configuration in the chain defines a
+     * non-empty `VendorPreferenceOrder` (preserving backward-compatible default vendor selection).
+     */
+    public GetVendorPreferenceConfig(configurationId?: string): ResolvedVendorPreferenceConfig | null {
+        if (!configurationId) {
+            return null;
+        }
+        const chain = this.GetConfigurationChain(configurationId);
+        return ResolveVendorPreferenceFromChain(chain, (configId, paramName) =>
+            this.GetConfigurationParam(configId, paramName)
+        );
     }
 
     public get AgentDataSources(): MJAIAgentDataSourceEntity[] {

@@ -1,0 +1,14 @@
+[
+  {
+    "fields": {
+      "Name": "Telemetry Share",
+      "Description": "Hourly send of the shared telemetry package. Saving a consent tier other than Off in Admin > Monitoring turns it on; Off turns it off. Shipped Disabled.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=TelemetryShareScheduledJobDriver",
+      "CronExpression": "0 5 * * * *",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {}
+    },
+    "primaryKey": { "ID": "AD2B8341-0F32-422D-BF48-F137FAE85FC1" }
+  }
+]

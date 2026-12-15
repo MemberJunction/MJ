@@ -13,8 +13,8 @@ import ora from 'ora-classic';
 import { IsInteractiveRun } from '../lib/interactive-guard.js';
 import { input, confirm, select, password } from '@inquirer/prompts';
 import { createRequire } from 'node:module';
-import { UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
-import { GetServerPrincipal } from '@memberjunction/generic-database-provider';
+import { BaseEngineSweeper, UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
+import { GetServerPrincipal, UserCache } from '@memberjunction/generic-database-provider';
 import { initializeProvider, cleanupProvider } from '@memberjunction/metadata-sync';
 import type { GitHubClientOptions, GitHubTokenSource } from '@memberjunction/open-app-engine';
 import { GetOptionalConfig, GetValidatedConfig, ResolvePostgresMigrationSecurity } from '../config.js';
@@ -67,12 +67,20 @@ function toMJConfig(config: ResolvedConfig) {
   };
 }
 
+/** Active verbose spinner created by {@link BuildOrchestratorContext}, stopped on teardown. */
+let activeVerboseSpinner: ReturnType<typeof ora> | undefined;
+
 /**
- * Closes the shared connection(s). Call on CLI exit for cleanup. Delegates to
- * MetadataSync's `cleanupProvider`, which tears down whichever pool (mssql or pg)
- * was opened and resets the shared provider singleton.
+ * Closes shared database connections, stops active CLI spinners, and cancels background
+ * refresh/sweeper timers so Node's event loop can exit cleanly.
  */
 export async function CloseConnectionPool(): Promise<void> {
+  if (activeVerboseSpinner) {
+    activeVerboseSpinner.stop();
+    activeVerboseSpinner = undefined;
+  }
+  UserCache.Instance.StopStalenessChecks();
+  BaseEngineSweeper.Instance.Stop();
   await cleanupProvider();
 }
 
@@ -200,6 +208,10 @@ function buildPackageStepFields(
  */
 function buildCallbacks(command: ContextLogger, verbose: boolean | undefined, interactive: boolean): PackageStepContextShape['Callbacks'] {
   const spinner = verbose ? ora() : undefined;
+  if (spinner) {
+    activeVerboseSpinner?.stop();
+    activeVerboseSpinner = spinner;
+  }
   const wantPrompts = interactive && IsInteractiveRun();
   return {
     OnProgress: (phase: string, message: string) => spinner?.start(`[${phase}] ${message}`),

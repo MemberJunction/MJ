@@ -2,7 +2,7 @@ import { Args, Command, Flags, Interfaces } from '@oclif/core';
 import { InstallApp, InstallAppPackages, NormalizeAppSource, type AppOperationResult, type InstallOptions } from '@memberjunction/open-app-engine';
 import ora from 'ora-classic';
 import chalk from 'chalk';
-import { BuildOrchestratorContext, BuildPackageStepContext } from '../../utils/open-app-context.js';
+import { BuildOrchestratorContext, BuildPackageStepContext, CloseConnectionPool } from '../../utils/open-app-context.js';
 import { ParseDependenciesFromHead } from '../../utils/dependencies-from-head.js';
 import { ClearSharedCacheAfterWrite } from '../../lib/shared-cache.js';
 import { ReconcileDerivedSecurityAfterAppChange } from '../../lib/derived-security.js';
@@ -84,6 +84,10 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       description: 'Skip interactive setup prompts; post-install hooks use environment variables / defaults (for CI/headless installs)',
       default: false,
     }),
+    'allow-disabled': Flags.boolean({
+      description: 'Exit 0 even when package installation fails and leaves the app Disabled',
+      default: false,
+    }),
     'dependencies-from-head': Flags.string({
       description:
         "For development: read the dependencies of this installed app from its repository's default branch, instead of those recorded for its installed version. Repeat for more apps, or give 'all'",
@@ -117,7 +121,18 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
     try {
       const result = await this.runInstall(args.source, flags);
       if (result.Success) {
-        spinner.succeed(chalk.green(`Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version}`));
+        const leftDisabled = result.Status === 'Disabled';
+        if (leftDisabled) {
+          const label = `Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version} (status: Disabled — package install failed)`;
+          if (flags['allow-disabled']) {
+            spinner.warn(chalk.yellow(label));
+          } else {
+            spinner.fail(chalk.red(label));
+            failed = true;
+          }
+        } else {
+          spinner.succeed(chalk.green(`Installed ${DescribeInstallStep(flags)}${result.AppName} v${result.Version}`));
+        }
         if (!flags['packages-only']) {
           // The app's migrations granted its roles in SQL, which neither builds field-security rows nor
           // compiles native RLS predicates. Do it before the cache clear so the clear covers these writes.
@@ -145,6 +160,9 @@ Private repositories need a GitHub credential. GitHub returns 404 (not 403) for 
       spinner.fail('Install failed');
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      spinner.stop();
+      await CloseConnectionPool?.().catch(() => undefined);
     }
     // Outside the try on purpose: oclif's exit() works by throwing, and the catch above would
     // swallow it — printing a second failure line and exiting 2 with "EEXIT: 1".

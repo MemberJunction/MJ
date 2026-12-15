@@ -92,7 +92,9 @@ MJNotificationService.Instance.CreateRichNotification({
 });
 ```
 
-Toasts sharing a `dedupeKey` collapse into one: a toast already on screen is kept (a repeat only extends it), and one still held back by `deferMs` is superseded by the later call. The server's Agent Completion notification arrives deferred; the client that ran the agent announces the same completion a moment later, and that wording is the one shown.
+Rich notifications use `dedupeKey` to combine repeated announcements. A new announcement can replace a deferred toast before it appears. Once visible, its wording stays fixed.
+
+For `agent-completion:${conversationId}`, supply the persisted **reply** ID as `context.messageId` on both the server push and the chat event. The service keeps separate replies clickable and remembers a displayed reply for the 10-second push window, even after dismissal. Legacy events without a reply ID use the conversation as a fallback. This affects only the toast. Server pushes still refresh the bell and unread count.
 
 Hosts that brand the assistant themselves set `CompletionImageUrlResolver` so the toast wears the same face as the chat bubbles:
 

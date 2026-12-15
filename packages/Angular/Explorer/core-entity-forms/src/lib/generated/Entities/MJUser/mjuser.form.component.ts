@@ -188,7 +188,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJBrandKitVersions', sectionName: 'Brand Kit Versions', isExpanded: false },
             { sectionKey: 'mJPublicEndpoints', sectionName: 'Public Endpoints', isExpanded: false },
             { sectionKey: 'mJSplitTestGroups', sectionName: 'Split Test Groups', isExpanded: false },
-            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false }
+            { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
+            { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false }
         ]);
     }
 }

@@ -214,6 +214,7 @@ const NO_PENDING_ARTIFACTS: readonly MessagePendingArtifactRef[] = Object.freeze
   selector: 'mj-conversation-message-item',
   templateUrl: './message-item.component.html',
   styleUrls: [
+    './message-row.css',
     './message-item.component.css',
     '../../styles/custom-agent-icons.css'
   ]

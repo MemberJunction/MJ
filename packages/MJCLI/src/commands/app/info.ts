@@ -1,7 +1,7 @@
 import { Args, Command } from '@oclif/core';
 import { FindInstalledApp } from '@memberjunction/open-app-engine';
 import chalk from 'chalk';
-import { BuildContextUser } from '../../utils/open-app-context.js';
+import { BuildContextUser, CloseConnectionPool } from '../../utils/open-app-context.js';
 
 /**
  * CLI command: `mj app info <name>`.
@@ -50,6 +50,8 @@ export default class AppInfo extends Command {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.error(message);
+    } finally {
+      await CloseConnectionPool?.().catch(() => undefined);
     }
   }
 

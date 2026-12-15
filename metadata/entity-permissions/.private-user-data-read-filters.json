@@ -16,6 +16,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Session Chunks&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:04:28.789Z",
+      "checksum": "5114fee7227ad5454adb724f78782b915ad3b893590e14f4dc0d8f744ba28de4"
     }
   },
   {
@@ -33,6 +37,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: Diagnostic Sender Registrations&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:04:28.808Z",
+      "checksum": "1da5d603b22d1365d8b2e30f62bd53c3450c092946ddac621d69cff7db6d1cf6"
     }
   },
   {
@@ -54,6 +62,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Run Medias&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:04:28.830Z",
+      "checksum": "4de1651643ae543fe543b8240d834a66622eea6a561bfd9f4b2839dff2180f90"
     }
   },
   {
@@ -69,6 +81,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Prompt Run Medias&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:04:28.842Z",
+      "checksum": "8b09cbac38c054386a7c440dc4b6877cb28a907c128b131b462b19f1f88a4ce5"
     }
   },
   {
@@ -84,6 +100,10 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entity Permissions.EntityID=@lookup:MJ: Entities.Name=MJ: AI Agent Examples&RoleID=@lookup:MJ: Roles.Name=UI&Type=Allow?create"
+    },
+    "sync": {
+      "lastModified": "2026-12-14T19:04:28.855Z",
+      "checksum": "2482c3031b8e396a0d4cad7c9d100f2780d30b7a45bd8b54ab78af761aea01e4"
     }
   }
 ]
