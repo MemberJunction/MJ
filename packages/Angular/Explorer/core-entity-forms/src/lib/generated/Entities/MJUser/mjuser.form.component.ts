@@ -187,7 +187,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJUserWorkSurfacePreferencesAdminOptedInByUserID', sectionName: 'User Work Surface Preferences (Admin Opted In By User ID)', isExpanded: false },
             { sectionKey: 'mJLiveKitRoomRegistries', sectionName: 'Live Kit Room Registries', isExpanded: false },
             { sectionKey: 'mJMeetingChatMessagesSenderUserID', sectionName: 'Meeting Chat Messages (Sender User ID)', isExpanded: false },
-            { sectionKey: 'mJMeetingChatMessagesRecipientUserID', sectionName: 'Meeting Chat Messages (Recipient User ID)', isExpanded: false }
+            { sectionKey: 'mJMeetingChatMessagesRecipientUserID', sectionName: 'Meeting Chat Messages (Recipient User ID)', isExpanded: false },
+            { sectionKey: 'mJMeetingWaitingRoomEntries', sectionName: 'Meeting Waiting Room Entries', isExpanded: false }
         ]);
     }
 }

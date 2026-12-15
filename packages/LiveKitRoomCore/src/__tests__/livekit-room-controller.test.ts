@@ -210,6 +210,8 @@ class FakeRoom {
   public setE2EEEnabled = vi.fn(async (): Promise<void> => undefined);
   /** When set, connecting rejects with it, as when the server can't be reached. */
   public ConnectError: Error | null = null;
+  /** When true, emit Disconnected during a failed connect(), matching real livekit-client Room.connect cleanup. */
+  public EmitDisconnectedOnConnectError = false;
   private readonly handlers = new Map<RoomEvent, ((...args: unknown[]) => void)[]>();
 
   public on(event: RoomEvent, cb: (...args: unknown[]) => void): this {
@@ -223,6 +225,11 @@ class FakeRoom {
   }
   public async connect(_url: string, _token: string): Promise<void> {
     if (this.ConnectError) {
+      if (this.EmitDisconnectedOnConnectError) {
+        this.state = ConnectionState.Disconnected;
+        this.emit(RoomEvent.ConnectionStateChanged, ConnectionState.Disconnected);
+        this.emit(RoomEvent.Disconnected, DisconnectReason.UNKNOWN_REASON);
+      }
       throw this.ConnectError;
     }
     this.state = ConnectionState.Connected;
@@ -394,6 +401,19 @@ describe('LiveKitRoomController', () => {
         expect(errors).toEqual([{ Kind: 'connect', Message: 'Failed to connect to the room.', Cause: unreachable }]);
         expect(connected).not.toHaveBeenCalled();
         expect(room.localParticipant).toMatchObject({ isMicrophoneEnabled: false, isCameraEnabled: false });
+      });
+
+      it('does not emit spurious disconnected when livekit-client emits Disconnected during failed initial Connect()', async () => {
+        const disconnected = vi.fn();
+        controller.Events.On('disconnected', disconnected);
+        const unreachable = new Error('ConnectionError: could not establish signal connection');
+        room.ConnectError = unreachable;
+        room.EmitDisconnectedOnConnectError = true;
+
+        await expect(controller.Connect('wss://livekit.invalid', 'token')).rejects.toBe(unreachable);
+        expect(controller.Status).toBe('error');
+        expect(disconnected).not.toHaveBeenCalled();
+        expect(errors).toEqual([{ Kind: 'connect', Message: 'Failed to connect to the room.', Cause: unreachable }]);
       });
 
       it('goes no further when the user leaves while the browser asks for the microphone', async () => {

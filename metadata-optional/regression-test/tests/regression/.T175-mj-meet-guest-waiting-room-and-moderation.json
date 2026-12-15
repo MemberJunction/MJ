@@ -1,0 +1,61 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T175 - MJ Meet Instant Meet Now, External Guest /meet/:code, Waiting Room and Moderation",
+    "Description": "Navigate to MJ Meet (http://localhost:4200/app/meet). Launch an Instant Meeting via Meet Now, verify ungated Copy Link generates a standalone /meet/:code URL, open /meet/:code in an unauthenticated guest context without OAuth login redirect, verify Waiting Room holds the guest with zero LiveKit JWT until Host admits them, verify blocking Recording Consent Modal + audio notice prompt, and verify Host/Co-Host moderation (Mute All, Request Unmute, Lock Meeting, Remove & Ban). Pages can take 10-30s to load — wait, don't navigate away.",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to MJ Meet (http://localhost:4200/app/meet). Click Meet Now to start an Instant Meeting, verify Copy Link is visible in join mode and produces a /meet/:code link, test an unauthenticated guest opening /meet/:code -> entering passcode -> waiting in the Waiting Room until admitted by Host -> accepting the blocking Recording Consent Modal -> verifying Host moderation controls (Mute All, Lock Meeting, Remove & Ban) with zero uncaught errors. Pages can take 10-30s to load — wait, don't navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/meet\",\n  \"allowedDomains\": [\n    \"localhost\",\n    \"*.auth0.com\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\",\n          \"*.auth0.com\"\n        ],\n        \"method\": {\n          \"Type\": \"Basic\",\n          \"Username\": \"{{authUsername}}\",\n          \"Password\": \"{{authPassword}}\",\n          \"Strategy\": \"FormLogin\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/(app/meet|meet/)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"Meet Now starts an instant Live room without requiring an AI agent and renders the Copy link pill in join mode\",\n    \"Opening /meet/:code unauthenticated renders the standalone guest join and Waiting Room view without triggering OAuth redirect\",\n    \"Blocking Recording Consent Modal appears when recording is active/automatic and Host moderation controls render cleanly with zero console or page errors\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 30,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.5,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.3,
+          "config": {
+            "maxSteps": 30
+          }
+        },
+        {
+          "type": "url-match",
+          "weight": 0.2,
+          "config": {
+            "pattern": "^http://localhost:4200/(app/meet|meet/)"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.5,
+        "step-count": 0.3,
+        "url-match": 0.2
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,mj-meet,guest-access,waiting-room,moderation,rls",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "B1ACD87E-93E8-4AD0-8472-4BB959E3D167"
+  }
+}

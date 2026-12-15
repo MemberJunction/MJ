@@ -14,6 +14,7 @@ import { runS1LibsComponentResolutionCheck } from '../packages/IntegrationTests/
 import { runDataExplorerUserViewsCheck } from '../packages/IntegrationTests/checks/data-explorer-user-views.check.mjs';
 import { runLiveKitRoomRegistryCheck } from '../packages/IntegrationTests/checks/livekit-room-registry.check.mjs';
 import { runMeetingChatRlsAndCaptionsCheck } from '../packages/IntegrationTests/checks/meeting-chat-rls-and-captions.check.mjs';
+import { runGuestWaitingRoomAndRlsCheck } from '../packages/IntegrationTests/checks/guest-waiting-room-and-rls.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -23,6 +24,7 @@ const CHECKS = {
     'data-explorer-user-views': runDataExplorerUserViewsCheck,
     'livekit-room-registry': runLiveKitRoomRegistryCheck,
     'meeting-chat-rls-and-captions': runMeetingChatRlsAndCaptionsCheck,
+    'guest-waiting-room-and-rls': runGuestWaitingRoomAndRlsCheck,
 };
 
 function parseArgs(argv) {

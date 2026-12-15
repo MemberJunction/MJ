@@ -747,6 +747,13 @@ const magicLinkSchema = z.object({
     /** Explicit MJ Resource Type name bound onto resource-share invites. Fails closed if not found. */
     resourceTypeName: z.string().optional().default('Artifacts'),
   }).optional().default({}),
+  /**
+   * Configuration for external anonymous `resource-share` Magic Links scoped to `MJ: Meetings`.
+   */
+  meetingGuestSharing: z.object({
+    /** Enables Host/CoHost external meeting Magic Link invitations. Defaults to true. */
+    enabled: zodBooleanWithTransforms().optional().default(true),
+  }).optional().default({}),
 }).passthrough();
 
 /**

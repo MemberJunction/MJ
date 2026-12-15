@@ -50,7 +50,8 @@ const human = await tokens.MintClientToken('support-42', 'user-abc', 'Amith');
 
 - **Role-scoped metadata permissions**: `MintBotToken` grants `canUpdateOwnMetadata: true` selectively to agent bot tokens so bots can publish `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`) and `mj.agentAvatar` attributes. Human participant, host, and guest client tokens omit `canUpdateOwnMetadata` (`false`) so browser clients cannot spoof participant attributes.
 - **E2EE agent refusal**: Server-side AI bots do not hold client E2EE passphrases. `MintBotToken` (via `MintBotTokenOptions` with `E2EEEnabled: true` or room metadata inspection), `LiveKitParticipantService.IsRoomE2EE`, and `LiveKitAgentRoomCoordinator.StartAgentRoomSession` refuse agent joins into end-to-end encrypted rooms before opening a realtime model session.
-- **Server-enforced participant mute**: `LiveKitParticipantService.MuteParticipantAudio` mutes published participant audio tracks authoritatively through LiveKit's `RoomServiceClient.mutePublishedTrack` API (and returns structured results when a room has no target participant or unmuted audio track).
+- **Server-enforced participant moderation**: `LiveKitParticipantService` exposes authoritative LiveKit Server SDK moderation controls (`MuteParticipantAudio`, `MuteAllParticipantsAudio`, `StopParticipantVideo`, targeted `mj.moderation` `RequestParticipantUnmute` packets, `SetParticipantScreenSharePermission`, `UpdateRoomLockState`, and `RemoveParticipant`).
+- **Guest identity & ban/lock room guards**: `GuestParticipantIdentity()` (`guest-<entryId>`) and `DirectGuestParticipantIdentity()` (`guest-direct-<participantId>`) stamp external guest LiveKit identities, while `RoomAuthorizationService.Instance.AuthorizeRoomAccess()` validates `BannedAt`, `InviteStatus`, and `LockState` (exempting active `Host` / `CoHost` participants) before permitting room entry.
 
 ## Agent-room session-start harness
 

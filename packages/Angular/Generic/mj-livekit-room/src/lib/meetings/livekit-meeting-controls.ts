@@ -97,7 +97,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
           <option value="motion">Video (motion)</option>
         </select>
 
-        @if (IsHost) {
+        @if (CanModerate) {
           <select
             class="mj-lk-controls__select"
             aria-label="Screen share policy"
@@ -107,6 +107,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
           >
             <option value="Everyone">Everyone can share</option>
             <option value="HostOnly">Host only can share</option>
+            <option value="Disabled">Disabled (Nobody can share)</option>
           </select>
 
           <button
@@ -120,6 +121,65 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
           >
             <i class="fa-solid" [class.fa-lock-open]="AllowAnnotations" [class.fa-lock]="!AllowAnnotations" aria-hidden="true"></i>
             <span>{{ AllowAnnotations ? 'Annotations open' : 'Annotations locked' }}</span>
+          </button>
+
+          @if (MuteAllHandler) {
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="outline"
+              [disabled]="MutingAll"
+              data-testid="host-mute-all-btn"
+              (click)="MuteAllParticipants()"
+            >
+              <i class="fa-solid fa-microphone-slash" aria-hidden="true"></i>
+              <span>{{ MutingAll ? 'Muting all...' : 'Mute All' }}</span>
+            </button>
+          }
+
+          @if (LockMeetingHandler) {
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              [Variant]="LockState === 'Locked' ? 'warning' : 'outline'"
+              [disabled]="TogglingLock"
+              [attr.aria-pressed]="LockState === 'Locked'"
+              data-testid="host-lock-meeting-btn"
+              (click)="ToggleMeetingLock()"
+            >
+              <i class="fa-solid" [class.fa-lock]="LockState === 'Locked'" [class.fa-lock-open]="LockState !== 'Locked'" aria-hidden="true"></i>
+              <span>{{ LockState === 'Locked' ? 'Unlock Meeting' : 'Lock Meeting' }}</span>
+            </button>
+          }
+
+          @if (WaitingRoomCount > 0) {
+            <button
+              mjButton
+              type="button"
+              Size="sm"
+              Variant="primary"
+              data-testid="host-waiting-room-btn"
+              (click)="WaitingRoomPanelRequested.emit()"
+            >
+              <i class="fa-solid fa-user-clock" aria-hidden="true"></i>
+              <span>Waiting ({{ WaitingRoomCount }})</span>
+            </button>
+          }
+        }
+        @if (CanReclaimHost && !IsHost && ReclaimHostHandler) {
+          <button
+            mjButton
+            type="button"
+            Size="sm"
+            Variant="primary"
+            [disabled]="ReclaimingHost"
+            data-testid="reclaim-host-btn"
+            (click)="ReclaimHost()"
+          >
+            <i class="fa-solid fa-crown" aria-hidden="true"></i>
+            <span>{{ ReclaimingHost ? 'Reclaiming...' : 'Reclaim Host' }}</span>
           </button>
         }
       </div>
@@ -164,19 +224,81 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
                   </span>
                 }
               </span>
-              @if (IsHost && participant.HasAudio) {
-                <button
-                  mjButton
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  [disabled]="MutingIdentity === participant.Identity"
-                  [attr.data-testid]="'mute-participant-' + participant.Identity"
-                  (click)="MuteParticipant(participant.Identity)">
-                  <i class="fa-solid fa-microphone-slash" aria-hidden="true"></i>
-                  <span>{{ MutingIdentity === participant.Identity ? 'Muting...' : 'Mute' }}</span>
-                </button>
-              }
+              <div class="mj-lk-controls__participant-actions">
+                @if (CanModerate && participant.HasAudio) {
+                  <button
+                    mjButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    [disabled]="MutingIdentity === participant.Identity"
+                    [attr.data-testid]="'mute-participant-' + participant.Identity"
+                    (click)="MuteParticipant(participant.Identity)">
+                    <i class="fa-solid fa-microphone-slash" aria-hidden="true"></i>
+                    <span>{{ MutingIdentity === participant.Identity ? 'Muting...' : 'Mute' }}</span>
+                  </button>
+                }
+                @if (CanModerate && !participant.HasAudio && RequestUnmuteHandler) {
+                  <button
+                    mjButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    [attr.data-testid]="'request-unmute-' + participant.Identity"
+                    (click)="RequestUnmute(participant.Identity)">
+                    <i class="fa-solid fa-microphone" aria-hidden="true"></i>
+                    <span>Ask Unmute</span>
+                  </button>
+                }
+                @if (CanModerate && participant.HasVideo && StopVideoHandler) {
+                  <button
+                    mjButton
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    [attr.data-testid]="'stop-video-' + participant.Identity"
+                    (click)="StopParticipantVideo(participant.Identity)">
+                    <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
+                    <span>Stop Video</span>
+                  </button>
+                }
+                @if (CanModerate && ParticipantSharePermissionHandler && participant.Role !== 'host') {
+                  <button
+                    mjButton
+                    type="button"
+                    Size="sm"
+                    Variant="outline"
+                    [attr.data-testid]="'toggle-share-' + participant.Identity"
+                    (click)="SetParticipantScreenShare(participant.Identity, !IsParticipantScreenShareAllowed(participant.Identity))">
+                    <i class="fa-solid fa-display" aria-hidden="true"></i>
+                    <span>{{ IsParticipantScreenShareAllowed(participant.Identity) ? 'Revoke Share' : 'Allow Share' }}</span>
+                  </button>
+                }
+                @if (IsHost && PromoteCoHostHandler && participant.Role === 'participant' && !IsGuestIdentity(participant.Identity)) {
+                  <button
+                    mjButton
+                    type="button"
+                    Size="sm"
+                    Variant="outline"
+                    [attr.data-testid]="'promote-cohost-' + participant.Identity"
+                    (click)="PromoteCoHost(participant.Identity, !IsParticipantCoHost(participant.Identity))">
+                    <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
+                    <span>{{ IsParticipantCoHost(participant.Identity) ? 'Demote' : 'Co-Host' }}</span>
+                  </button>
+                }
+                @if (CanModerate && RemoveAndBanHandler && CanRemoveParticipant(participant)) {
+                  <button
+                    mjButton
+                    type="button"
+                    Size="sm"
+                    Variant="danger"
+                    [attr.data-testid]="'ban-participant-' + participant.Identity"
+                    (click)="RemoveAndBan(participant.Identity)">
+                    <i class="fa-solid fa-ban" aria-hidden="true"></i>
+                    <span>Remove &amp; Ban</span>
+                  </button>
+                }
+              </div>
             </li>
           }
         </ul>
@@ -292,6 +414,12 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
         gap: 8px;
         font-size: 0.9rem;
       }
+      .mj-lk-controls__participant-actions {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
       .mj-lk-controls__hand-badge {
         display: inline-flex;
         align-items: center;
@@ -324,15 +452,47 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   public get Controller(): ILiveKitRoomController | null {
     return this._controller;
   }
-  /** Whether the local participant acts as host and may trigger server-side mute. */
+  /** Whether the local participant acts as host and may trigger host-only moderation (CoHost promotion, reclaim). */
   @Input() public IsHost = false;
+  /** Whether the local participant acts as co-host and may trigger meeting moderation controls. */
+  @Input() public IsCoHost = false;
+  /** Identities currently promoted to Co-Host for this meeting. */
+  @Input() public CoHostIdentities: readonly string[] = [];
+  /** Current room lock state (`Unlocked` | `Locked`). */
+  @Input() public LockState: 'Unlocked' | 'Locked' = 'Unlocked';
+  /** Number of external guests waiting for admission in the host Waiting Room queue. */
+  @Input() public WaitingRoomCount = 0;
   /** Server-backed mute actuator (`RoomServiceClient.mutePublishedTrack`). */
   @Input() public MuteParticipantHandler?: LiveKitServerMuteHandler;
+  /** Server-backed Mute All actuator. */
+  @Input() public MuteAllHandler?: () => Promise<void>;
+  /** Server-backed Request Unmute prompt actuator (`mj.moderation`). */
+  @Input() public RequestUnmuteHandler?: LiveKitServerMuteHandler;
+  /** Server-backed Stop Video camera track mute actuator. */
+  @Input() public StopVideoHandler?: LiveKitServerMuteHandler;
+  /** Server-backed Co-Host promotion/demotion actuator (Host-only). */
+  @Input() public PromoteCoHostHandler?: (participantIdentity: string, promote: boolean) => Promise<void>;
+  /** Server-backed Remove & Ban actuator. */
+  @Input() public RemoveAndBanHandler?: LiveKitServerMuteHandler;
+  /** Server-backed Lock / Unlock meeting toggle actuator. */
+  @Input() public LockMeetingHandler?: (nextState: 'Unlocked' | 'Locked') => Promise<void>;
+  /** Server-backed ScreenSharePolicy updater (`Everyone` | `HostOnly` | `Disabled`). */
+  @Input() public SharePolicyHandler?: (policy: LiveKitSharePolicy) => Promise<void>;
+  /** Server-backed per-participant screen-share permission updater (`SetParticipantScreenSharePermission`). */
+  @Input() public ParticipantSharePermissionHandler?: (targetIdentity: string, canShare: boolean) => Promise<void>;
+  /** Per-participant screen-share permission overrides keyed by lowercase LiveKit identity. */
+  @Input() public ParticipantCanShareMap: Readonly<Record<string, boolean>> = {};
+  /** Whether the local authenticated meeting creator can reclaim Host privileges. */
+  @Input() public CanReclaimHost = false;
+  /** Server-backed Reclaim Host actuator (`MeetingResolver.ReclaimHost`). */
+  @Input() public ReclaimHostHandler?: () => Promise<void>;
 
   /** Fires whenever local or remote participant hand-raise state changes. */
   @Output() public HandRaiseChanged = new EventEmitter<LiveKitHandRaiseChangeEvent>();
   /** Fires after a successful server mute request completes. */
   @Output() public MuteParticipantRequested = new EventEmitter<string>();
+  /** Fires when the host toggles or requests opening the Waiting Room queue panel. */
+  @Output() public WaitingRoomPanelRequested = new EventEmitter<void>();
   /** Fires when a control action fails (e.g. missing server mute handler). */
   @Output() public ErrorOccurred = new EventEmitter<string>();
   /** Fires when the host changes the room's screen-share policy (`Everyone` | `HostOnly`). */
@@ -353,7 +513,46 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   public TakeoverPromptVisible = false;
   public TakeoverSharerName = 'Another participant';
   public MutingIdentity: string | null = null;
+  public MutingAll = false;
+  public TogglingLock = false;
+  public ReclaimingHost = false;
   public ErrorMessage: string | null = null;
+
+  /** True when caller holds Host or Co-Host moderation privileges. */
+  public get CanModerate(): boolean {
+    return this.IsHost || this.IsCoHost;
+  }
+
+  /** True when the remote participant identity represents an external guest (`guest-*`). */
+  public IsGuestIdentity(identity: string): boolean {
+    return identity.trim().toLowerCase().startsWith('guest-');
+  }
+
+  /** True when the remote participant identity is currently a Co-Host. */
+  public IsParticipantCoHost(identity: string): boolean {
+    const target = identity.trim().toLowerCase();
+    return this.CoHostIdentities.some((id) => id.trim().toLowerCase() === target);
+  }
+
+  /** True when the current moderator is authorized to remove/ban `participant`. */
+  public CanRemoveParticipant(participant: LiveKitParticipantView): boolean {
+    if (participant.Role === 'host') {
+      return false;
+    }
+    if (!this.IsHost && this.IsParticipantCoHost(participant.Identity)) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Effective screen-share permission state for a remote participant identity. */
+  public IsParticipantScreenShareAllowed(identity: string): boolean {
+    const key = identity.trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(this.ParticipantCanShareMap, key)) {
+      return Boolean(this.ParticipantCanShareMap[key]);
+    }
+    return this.SharePolicy === 'Everyone';
+  }
 
   private readonly raisedHands = new Set<string>();
   private stateSub: Subscription | null = null;
@@ -417,22 +616,43 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
     this.cdr.markForCheck();
   }
 
-  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly`). */
+  /** Host action updating `mj.roomState.sharePolicy` (`Everyone` | `HostOnly` | `Disabled`) and syncing server policy. */
   public async OnHostSharePolicyChange(event: Event): Promise<void> {
-    if (!this.IsHost || !this.Controller) {
+    if (!this.CanModerate) {
       return;
     }
     const raw = (event.target as HTMLSelectElement).value;
-    const policy: LiveKitSharePolicy = raw === 'HostOnly' ? 'HostOnly' : 'Everyone';
+    const policy: LiveKitSharePolicy = raw === 'Disabled' ? 'Disabled' : raw === 'HostOnly' ? 'HostOnly' : 'Everyone';
     this.SharePolicy = policy;
-    await this.Controller.SetSharePolicy?.(policy);
+    if (this.SharePolicyHandler) {
+      try {
+        await this.SharePolicyHandler(policy);
+      } catch (err) {
+        this.reportError(err instanceof Error ? err.message : 'Unable to update screen-share policy.');
+      }
+    }
+    await this.Controller?.SetSharePolicy?.(policy);
     this.SharePolicyChanged.emit(policy);
+    this.cdr.markForCheck();
+  }
+
+  /** Host action updating an individual participant's LiveKit & database screen-share permission. */
+  public async SetParticipantScreenShare(identity: string, canShare: boolean): Promise<void> {
+    if (!this.CanModerate || !this.ParticipantSharePermissionHandler) {
+      return;
+    }
+    try {
+      await this.ParticipantSharePermissionHandler(identity, canShare);
+      this.ErrorMessage = null;
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : 'Unable to update participant screen-share permission.');
+    }
     this.cdr.markForCheck();
   }
 
   /** Host action toggling `AllowAnnotations` over `mj.roomState` / `mj.annotate`. */
   public async ToggleAllowAnnotations(): Promise<void> {
-    if (!this.IsHost || !this.Controller) {
+    if (!this.CanModerate || !this.Controller) {
       return;
     }
     const next = !this.AllowAnnotations;
@@ -489,8 +709,8 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
 
   /** Actuates host mute via {@link MuteParticipantHandler} (backed by server `RoomServiceClient.mutePublishedTrack`). */
   public async MuteParticipant(identity: string): Promise<void> {
-    if (!this.IsHost) {
-      this.reportError('Only a meeting host may mute participants.');
+    if (!this.CanModerate) {
+      this.reportError('Only a meeting host or co-host may mute participants.');
       return;
     }
     if (!this.MuteParticipantHandler) {
@@ -507,6 +727,110 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
       this.reportError(err instanceof Error ? err.message : String(err));
     } finally {
       this.MutingIdentity = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Server-side Mute All audio across active participants. */
+  public async MuteAllParticipants(): Promise<void> {
+    if (!this.CanModerate || !this.MuteAllHandler) {
+      return;
+    }
+    this.ErrorMessage = null;
+    this.MutingAll = true;
+    this.cdr.markForCheck();
+    try {
+      await this.MuteAllHandler();
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.MutingAll = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Toggles server-side meeting LockState (`Locked` <-> `Unlocked`). */
+  public async ToggleMeetingLock(): Promise<void> {
+    if (!this.CanModerate || !this.LockMeetingHandler) {
+      return;
+    }
+    const nextState: 'Unlocked' | 'Locked' = this.LockState === 'Locked' ? 'Unlocked' : 'Locked';
+    this.ErrorMessage = null;
+    this.TogglingLock = true;
+    this.cdr.markForCheck();
+    try {
+      await this.LockMeetingHandler(nextState);
+      this.LockState = nextState;
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.TogglingLock = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Dispatches a targeted `mj.moderation` RequestUnmute prompt to a muted participant. */
+  public async RequestUnmute(identity: string): Promise<void> {
+    if (!this.CanModerate || !this.RequestUnmuteHandler) {
+      return;
+    }
+    try {
+      await this.RequestUnmuteHandler(identity);
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Server-side disables a participant's active camera track. */
+  public async StopParticipantVideo(identity: string): Promise<void> {
+    if (!this.CanModerate || !this.StopVideoHandler) {
+      return;
+    }
+    try {
+      await this.StopVideoHandler(identity);
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Promotes or demotes a participant to/from Co-Host (primary Host only). */
+  public async PromoteCoHost(identity: string, promote: boolean): Promise<void> {
+    if (!this.IsHost || !this.PromoteCoHostHandler) {
+      return;
+    }
+    try {
+      await this.PromoteCoHostHandler(identity, promote);
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Evicts and bans a participant from the meeting. */
+  public async RemoveAndBan(identity: string): Promise<void> {
+    if (!this.CanModerate || !this.RemoveAndBanHandler) {
+      return;
+    }
+    try {
+      await this.RemoveAndBanHandler(identity);
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  /** Reclaims primary Host privileges for the authenticated meeting creator. */
+  public async ReclaimHost(): Promise<void> {
+    if (!this.CanReclaimHost || this.IsHost || !this.ReclaimHostHandler || this.ReclaimingHost) {
+      return;
+    }
+    this.ErrorMessage = null;
+    this.ReclaimingHost = true;
+    this.cdr.markForCheck();
+    try {
+      await this.ReclaimHostHandler();
+    } catch (err) {
+      this.reportError(err instanceof Error ? err.message : String(err));
+    } finally {
+      this.ReclaimingHost = false;
       this.cdr.markForCheck();
     }
   }

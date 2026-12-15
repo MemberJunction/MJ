@@ -186,6 +186,7 @@ export type {
 
 export { GraphQLMeetingClient } from './graphQLMeetingClient';
 export type {
+  GraphQLMeetingExecutor,
   MeetingInfo,
   MeetingParticipantInfo,
   DialInPhoneNumberInfo,
@@ -202,6 +203,28 @@ export type {
   ToggleMeetingChatReactionInput,
   UpdateMeetingChatPolicyInput,
   MeetingCaptionsResult,
+  CreateInstantMeetingInput,
+  ModerationActionResult,
+  MuteAllFailedIdentityInfo,
+  MuteAllResult,
+  PromoteToCoHostInput,
+  HostMuteParticipantInput,
+  RemoveAndBanParticipantInput,
+  LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
+  WaitingRoomLobbyMessageInfo,
+  WaitingRoomEntryInfo,
+  GuestMeetingPreviewInfo,
+  GuestMeetingSessionResult,
+  WaitingRoomAdmissionResult,
+  CreateMeetingGuestInviteInput,
+  CreateMeetingGuestInviteResult,
+  StartGuestMeetingSessionInput,
+  RequestWaitingRoomAdmissionInput,
+  PollGuestAdmissionInput,
+  PostWaitingRoomLobbyMessageInput,
+  DecideWaitingRoomEntryInput,
 } from './graphQLMeetingClient';
 
 export { ClientTabInvalidationMultiplexer } from './ClientTabInvalidationMultiplexer';

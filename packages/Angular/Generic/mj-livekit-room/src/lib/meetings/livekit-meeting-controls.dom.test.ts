@@ -237,4 +237,55 @@ describe('LiveKitMeetingControlsComponent (DOM)', () => {
       { ParticipantId: 'alice', Raised: false },
     ]);
   });
+
+  it('B-P1-4: hides Co-Host for guest-* identities, hides Remove & Ban for host and fellow Co-Hosts, wires Reclaim Host & per-participant share toggle', async () => {
+    const hostP = { ...makeParticipant('user-host', true), Role: 'host' as const };
+    const coHostP = makeParticipant('user-cohost-2', true);
+    const guestP = makeParticipant('guest-wr-99', true);
+    const { controller } = makeFakeController([hostP, coHostP, guestP]);
+    const shareSpy = vi.fn(async () => undefined);
+    const reclaimSpy = vi.fn(async () => undefined);
+
+    // As Host: Co-Host button is hidden for guest-*, shown for user-cohost-2; per-participant share toggle works
+    const hostFixture = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: {
+        Controller: controller,
+        IsHost: true,
+        CoHostIdentities: ['user-cohost-2'],
+        PromoteCoHostHandler: vi.fn(async () => undefined),
+        RemoveAndBanHandler: vi.fn(async () => undefined),
+        ParticipantSharePermissionHandler: shareSpy,
+        ParticipantCanShareMap: { 'guest-wr-99': true },
+      },
+    });
+    expect(hostFixture.nativeElement.querySelector('[data-testid="promote-cohost-guest-wr-99"]')).toBeNull();
+    expect(hostFixture.nativeElement.querySelector('[data-testid="promote-cohost-user-cohost-2"]')).not.toBeNull();
+    expect(hostFixture.nativeElement.querySelector('[data-testid="ban-participant-user-host"]')).toBeNull();
+    const shareBtn = hostFixture.nativeElement.querySelector('[data-testid="toggle-share-guest-wr-99"]') as HTMLButtonElement;
+    expect(shareBtn).not.toBeNull();
+    shareBtn.click();
+    await Promise.resolve();
+    expect(shareSpy).toHaveBeenCalledWith('guest-wr-99', false);
+
+    // As Co-Host with CanReclaimHost: cannot Remove & Ban Host OR fellow Co-Host; Reclaim Host button fires handler
+    const coHostFixture = renderComponentFixture(LiveKitMeetingControlsComponent, {
+      inputs: {
+        Controller: controller,
+        IsHost: false,
+        IsCoHost: true,
+        CanReclaimHost: true,
+        CoHostIdentities: ['user-cohost-2'],
+        RemoveAndBanHandler: vi.fn(async () => undefined),
+        ReclaimHostHandler: reclaimSpy,
+      },
+    });
+    expect(coHostFixture.nativeElement.querySelector('[data-testid="ban-participant-user-host"]')).toBeNull();
+    expect(coHostFixture.nativeElement.querySelector('[data-testid="ban-participant-user-cohost-2"]')).toBeNull();
+    expect(coHostFixture.nativeElement.querySelector('[data-testid="ban-participant-guest-wr-99"]')).not.toBeNull();
+    const reclaimBtn = coHostFixture.nativeElement.querySelector('[data-testid="reclaim-host-btn"]') as HTMLButtonElement;
+    expect(reclaimBtn).not.toBeNull();
+    reclaimBtn.click();
+    await Promise.resolve();
+    expect(reclaimSpy).toHaveBeenCalledTimes(1);
+  });
 });

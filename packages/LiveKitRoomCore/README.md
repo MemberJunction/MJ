@@ -64,7 +64,7 @@ await room.SendData('hello', 'mj.chat');
 | Data channel & text/byte streams | `SendData(text, topic?)`, `SendText(text, topic?)`, `StreamText(topic?)`, `SendFile(file, topic?)`, `TextStreams$`, `ByteStreams$` |
 | Room RPC | `RegisterRpcMethod(name, handler)`, `UnregisterRpcMethod(name)`, `PerformRpc(destinationIdentity, method, payload, responseTimeoutMs?)` |
 | Telemetry | `GetTelemetrySnapshot()`, `LiveKitRoomTelemetryTracker` (per-topic & per-RPC counters) |
-| Canonical topics & attributes | `LIVEKIT_CANONICAL_TOPICS` (`mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`), `NormalizeLiveKitTopic`, `ReadAgentStateAttribute` |
+| Canonical topics & attributes | `LIVEKIT_CANONICAL_TOPICS` (`mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`), `LIVEKIT_MODERATION_TOPIC` (`mj.moderation`), `NormalizeLiveKitTopic`, `ReadAgentStateAttribute` |
 | Audio autoplay unblock | `StartAudio()` + `State.AudioPlaybackBlocked` |
 | Krisp / RNNoise noise filter | `SetNoiseFilterEnabled(bool)` / `ApplyNoiseFilterWithFallback` |
 | Background blur / virtual bg | `SetBackgroundEffect({ Kind: 'blur' \| 'image' \| 'none' })` |
@@ -79,7 +79,7 @@ await room.SendData('hello', 'mj.chat');
 
 `topic-registry.ts` defines the canonical wire identifiers shared across client and bridge runtimes:
 
-- **Topics (`LIVEKIT_CANONICAL_TOPICS` & state/annotation topics)**: `mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`, `LIVEKIT_ROOM_STATE_TOPIC` (`mj.roomState`), and `LIVEKIT_ANNOTATE_TOPIC` (`mj.annotate`).
+- **Topics (`LIVEKIT_CANONICAL_TOPICS` & control/annotation topics)**: `mj.chat`, `mj.whiteboard`, `mj.handRaised`, `lk.agent.state`, `LIVEKIT_ROOM_STATE_TOPIC` (`mj.roomState`), `LIVEKIT_ANNOTATE_TOPIC` (`mj.annotate`), `LIVEKIT_REACTION_TOPIC` (`mj.reaction`), `LIVEKIT_MODERATION_TOPIC` (`mj.moderation` — targeted host/co-host moderation notices such as `RequestUnmute`), `LIVEKIT_WHITEBOARD_SYNC_REQ_TOPIC` (`mj.whiteboard.syncReq`), `LIVEKIT_VISION_ATTACHMENT_TOPIC` (`mj.vision.attachment`), and `LIVEKIT_TRANSCRIPTION_TOPIC` (`lk.transcription`).
 - **Attributes (`LIVEKIT_CANONICAL_ATTRIBUTES`)**: `lk.agent.state`, `mj.agentAvatar`, `mj.agentCanSee`.
 - **Backward-compatible reads**: `NormalizeLiveKitTopic`, `IsChatTopic`, `IsWhiteboardTopic`, and `IsAgentStateTopic` normalize legacy `lk-chat`, `lk-whiteboard`, and `lk-agent-state` names on inbound reads while outbound emissions use the canonical `mj.*` / `lk.*` identifiers.
 - **Telemetry**: `LiveKitRoomTelemetryTracker` (`GetTelemetrySnapshot()`) tracks inbound/outbound message and byte counts per normalized topic and invocation/error/timeout counts per RPC method.

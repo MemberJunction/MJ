@@ -64,3 +64,91 @@ describe('LiveKitParticipantService.SetAgentAvatarAudioOnly', () => {
     expect(updateParticipant).toHaveBeenCalledWith('room-1', 'agent-s1', { attributes: { 'mj.agentAvatar': 'audio-only:publish-failed' } });
   });
 });
+
+describe('LiveKitParticipantService Host Moderation', () => {
+  it('mutes all supplied participant audio tracks and aggregates results without aborting others', async () => {
+    const mutePublishedTrack = vi.fn(async () => undefined);
+    const getParticipant = vi.fn(async (_room: string, identity: string) =>
+      identity === 'user-a'
+        ? new ParticipantInfo({ identity, tracks: [{ sid: 'TR_A', type: 0 }] })
+        : new ParticipantInfo({ identity, tracks: [] }),
+    );
+    const client: ParticipantUpdateClientLike = {
+      updateParticipant: vi.fn(async () => undefined),
+      mutePublishedTrack,
+      getParticipant,
+    };
+    const res = await new LiveKitParticipantService(CONFIG, client).MuteAllParticipantsAudio('room-1', ['user-a', 'user-b']);
+    expect(res.Success).toBe(false);
+    expect(res.ErrorMessage).toContain('user-b');
+    expect(res.MutedIdentities).toEqual(['user-a']);
+    expect(res.FailedIdentities).toHaveLength(1);
+    expect(mutePublishedTrack).toHaveBeenCalledWith('room-1', 'user-a', 'TR_A', true);
+  });
+
+  it('returns Success=true when every participant audio track mutes cleanly', async () => {
+    const mutePublishedTrack = vi.fn(async () => undefined);
+    const getParticipant = vi.fn(async (_room: string, identity: string) =>
+      new ParticipantInfo({ identity, tracks: [{ sid: `TR_${identity}`, type: 0 }] }),
+    );
+    const client: ParticipantUpdateClientLike = {
+      updateParticipant: vi.fn(async () => undefined),
+      mutePublishedTrack,
+      getParticipant,
+    };
+    const res = await new LiveKitParticipantService(CONFIG, client).MuteAllParticipantsAudio('room-1', ['user-a', 'guest-direct-1']);
+    expect(res.Success).toBe(true);
+    expect(res.MutedIdentities).toEqual(['user-a', 'guest-direct-1']);
+    expect(res.FailedIdentities).toHaveLength(0);
+  });
+
+  it('sends a targeted mj.moderation RequestUnmute data packet', async () => {
+    let capturedTopic: string | undefined;
+    let capturedBytes: Uint8Array | undefined;
+    const sendData: NonNullable<ParticipantUpdateClientLike['sendData']> = async (_room, data, _kind, opts) => {
+      capturedTopic = opts.topic;
+      capturedBytes = data;
+    };
+    const client: ParticipantUpdateClientLike = {
+      updateParticipant: vi.fn(async () => undefined),
+      sendData,
+    };
+    const res = await new LiveKitParticipantService(CONFIG, client).RequestParticipantUnmute('room-1', 'user-a', 'user-host');
+    expect(res).toEqual({ Success: true });
+    expect(capturedTopic).toBe('mj.moderation');
+    const parsed = JSON.parse(new TextDecoder().decode(capturedBytes)) as { Action: string; TargetIdentity: string };
+    expect(parsed.Action).toBe('RequestUnmute');
+    expect(parsed.TargetIdentity).toBe('user-a');
+  });
+
+  it('enforces screen share permission and room lock metadata updates', async () => {
+    const updateParticipant = vi.fn(async () => undefined);
+    let capturedMeta = '';
+    const updateRoomMetadata = vi.fn(async (_room: string, metadata: string) => {
+      capturedMeta = metadata;
+    });
+    const client: ParticipantUpdateClientLike = {
+      updateParticipant,
+      listRooms: vi.fn(async () => []),
+      updateRoomMetadata,
+    };
+    const svc = new LiveKitParticipantService(CONFIG, client);
+    const shareRes = await svc.SetParticipantScreenSharePermission('room-1', 'user-a', false);
+    expect(shareRes).toEqual({ Success: true });
+    expect(updateParticipant).toHaveBeenCalledWith(
+      'room-1',
+      'user-a',
+      expect.objectContaining({
+        attributes: { 'mj.canShareScreen': 'false' },
+        permission: expect.objectContaining({ canPublish: true }),
+      }),
+    );
+
+    const lockRes = await svc.UpdateRoomLockState('room-1', 'Locked', 'Passcode');
+    expect(lockRes).toEqual({ Success: true });
+    expect(updateRoomMetadata).toHaveBeenCalledTimes(1);
+    const metaPayload = JSON.parse(capturedMeta) as { lockState: string; accessPolicy: string };
+    expect(metaPayload.lockState).toBe('Locked');
+    expect(metaPayload.accessPolicy).toBe('Passcode');
+  });
+});

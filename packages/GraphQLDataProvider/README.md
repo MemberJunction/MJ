@@ -875,7 +875,7 @@ When the client detects a sequence gap on the same server process (e.g., after a
 
 ## Meeting Collaboration Client (`GraphQLMeetingClient`)
 
-`GraphQLMeetingClient` exposes typed queries and mutations for meeting lifecycle, chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), and server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`).
+`GraphQLMeetingClient` (accepting either a full `GraphQLDataProvider` or a lightweight `GraphQLMeetingExecutor` for standalone unauthenticated guest flows) exposes typed queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting`), chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`), and external guest / Waiting Room workflows (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`, `ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`).
 
 ## License
 

@@ -364,6 +364,7 @@ Key exports include:
 | `BaseAppShellRegion` | Class | Base class for application-supplied shell regions (`AppShellContext`, `ResolveAppShellLayout`) |
 | `RecordsHubPillComponent` | Component | Standalone pill (`<mj-records-hub-pill>`) for resuming open records from custom shell regions |
 | `MeetFloatingPipComponent` | Component | Global Floating Picture-in-Picture mini-controller (`<mj-meet-floating-pip>`) with Document PiP popout |
+| `PublicMeetingGuestComponent` | Component | Standalone unauthenticated guest meeting entry component for `/meet/:code` and `/guest/meet` routes (preview, passcode/MagicLink admission, pre-JWT Waiting Room lobby, and post-admission room mount) |
 | `UserMenuItem`, `UserMenuContext` | Interfaces | User menu type definitions |
 | `DashboardPreferencesDialogComponent` | Component | Dashboard preferences editor |
 | `SingleRecordComponent` | Component | Single record viewer/editor |

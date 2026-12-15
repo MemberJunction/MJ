@@ -1,18 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GraphQLMeetingClient } from '../graphQLMeetingClient';
-import type { GraphQLDataProvider } from '../graphQLDataProvider';
+import { GraphQLMeetingClient, type GraphQLMeetingExecutor } from '../graphQLMeetingClient';
 
 function makeProvider(reply: Record<string, unknown> | (() => never)) {
   const calls: { query: string; variables: Record<string, unknown> }[] = [];
-  const provider = {
-    ExecuteGQL: vi.fn(async (query: string, variables: Record<string, unknown>) => {
+  const provider: GraphQLMeetingExecutor = {
+    ExecuteGQL: vi.fn(async (query: string, variables: Record<string, unknown> = {}) => {
       calls.push({ query, variables });
       if (typeof reply === 'function') {
         reply();
       }
       return reply;
     }),
-  } as unknown as GraphQLDataProvider;
+  };
   return { provider, calls };
 }
 
@@ -119,5 +118,44 @@ describe('GraphQLMeetingClient', () => {
     const cap = await capClient.StopMeetingCaptions('m1');
     expect(cap.Success).toBe(true);
     expect(cap.CaptionsFileID).toBe('file-vtt-1');
+  });
+
+  it('supports CreateInstantMeeting, Host Moderation, and Guest Waiting Room GraphQL operations', async () => {
+    const { provider: instantProv, calls: instantCalls } = makeProvider({
+      CreateInstantMeeting: {
+        Success: true,
+        RoomName: 'mj-mtg-instant-1',
+        ClientToken: 'host-jwt',
+        Meeting: { ID: 'm-inst', JoinCode: 'ABCD234567', AccessPolicy: 'MagicLink', WaitingRoomEnabled: false },
+      },
+    });
+    const instantClient = new GraphQLMeetingClient(instantProv);
+    const instant = await instantClient.CreateInstantMeeting({ Title: 'Quick Sync', WaitingRoomEnabled: false });
+    expect(instant.Success).toBe(true);
+    expect(instant.Meeting?.JoinCode).toBe('ABCD234567');
+    expect(instantCalls[0].variables).toEqual({ input: { Title: 'Quick Sync', WaitingRoomEnabled: false } });
+
+    const { provider: banProv } = makeProvider({
+      RemoveAndBanParticipant: {
+        Success: true,
+        Meeting: { ID: 'm-inst', LockState: 'Locked' },
+      },
+    });
+    const banClient = new GraphQLMeetingClient(banProv);
+    const banRes = await banClient.RemoveAndBanParticipant({ MeetingID: 'm-inst', TargetParticipantID: 'p-9' });
+    expect(banRes.Success).toBe(true);
+
+    const { provider: guestProv } = makeProvider({
+      PollGuestAdmissionStatus: {
+        Success: true,
+        EntryID: 'wr-1',
+        Status: 'Waiting',
+      },
+    });
+    const guestClient = new GraphQLMeetingClient(guestProv);
+    const pollRes = await guestClient.PollGuestAdmissionStatus({ EntryID: 'wr-1', SessionNonce: 'nonce-1' });
+    expect(pollRes.Success).toBe(true);
+    expect(pollRes.Status).toBe('Waiting');
+    expect(pollRes.LiveKitToken).toBeUndefined();
   });
 });

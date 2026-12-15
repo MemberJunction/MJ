@@ -99,9 +99,26 @@ function isRawToken(strippedSql: string, paramName: string): boolean {
     return new RegExp(`\\{\\{\\s*${escapeRegExp(paramName)}\\s*\\}\\}`).test(strippedSql);
 }
 
-/** True for queries created by OTHER integration bundles (runquery-cache fixtures, etc.). */
-function isIntegrationFixtureQuery(q: MJQueryEntityExtended): boolean {
-    return /integration test/i.test(q.CategoryPath) || /^CacheTest /.test(q.Name);
+/**
+ * True for queries created by OTHER integration bundles (runquery-cache, runquery-rendering,
+ * `IT Render *`, `zzz-it*`, `zzz-integrationtest-*`, `it<N>-*`, or `(safe to delete)` fixtures).
+ */
+export function IsIntegrationFixtureQuery(q: Pick<MJQueryEntityExtended, 'CategoryPath' | 'Name'>): boolean {
+    const categoryPath = q.CategoryPath ?? '';
+    const name = q.Name ?? '';
+    return /integration test/i.test(categoryPath)
+        || /mj-integration-test/i.test(categoryPath)
+        || /mj-integration-test/i.test(name)
+        || /\(safe to delete\)/i.test(categoryPath)
+        || /\(safe to delete\)/i.test(name)
+        || /(?:^|\/)IT Render\b/i.test(categoryPath)
+        || /(?:^|\/)it\d+-/i.test(categoryPath)
+        || /^IT\d+\b/i.test(name)
+        || /(?:^|\/)zzz-/i.test(categoryPath)
+        || /^zzz-/i.test(name)
+        || /^CacheTest /.test(name)
+        || /^QF\d+\b/.test(name)
+        || /^RunQuery Features\b/.test(name);
 }
 
 /**
@@ -113,7 +130,7 @@ export async function LoadCatalog(ctx: IntegrationCheckContext): Promise<Catalog
     await QueryEngine.Instance.Config(false, ctx.User, ctx.Provider);
     const catalog: CatalogQueryClass[] = [];
     for (const q of QueryEngine.Instance.Queries) {
-        if (q.Status !== 'Approved' || isIntegrationFixtureQuery(q)) {
+        if (q.Status !== 'Approved' || IsIntegrationFixtureQuery(q)) {
             continue;
         }
         const strippedSql = StripSqlComments(q.SQL);

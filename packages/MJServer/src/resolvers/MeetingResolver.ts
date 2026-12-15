@@ -22,6 +22,7 @@ import {
   StartMeetingResult,
   DialInPhoneNumberType,
   CreateMeetingInput,
+  CreateInstantMeetingInput,
   UpdateMeetingInput,
   RSVPMeetingInput,
   MeetingChatMessageType,
@@ -30,6 +31,14 @@ import {
   ToggleMeetingChatReactionInput,
   UpdateMeetingChatPolicyInput,
   MeetingCaptionsResult,
+  ModerationActionResult,
+  MuteAllResult,
+  PromoteToCoHostInput,
+  HostMuteParticipantInput,
+  RemoveAndBanParticipantInput,
+  LockMeetingInput,
+  SetParticipantScreenShareInput,
+  UpdateMeetingScreenSharePolicyInput,
 } from './meetings/meetingTypes.js';
 import {
   LoadMeetingEntity,
@@ -54,6 +63,7 @@ import {
 } from './meetings/meetingQueries.js';
 import {
   ExecuteCreateMeeting,
+  ExecuteCreateInstantMeeting,
   ExecuteUpdateMeeting,
   ExecuteStartMeeting,
   ExecuteEndMeeting,
@@ -61,6 +71,18 @@ import {
   ExecuteRSVPMeeting,
   type MeetingHelpers,
 } from './meetings/meetingMutations.js';
+import {
+  ExecutePromoteToCoHost,
+  ExecuteHostMuteParticipant,
+  ExecuteHostMuteAll,
+  ExecuteRequestParticipantUnmute,
+  ExecuteStopParticipantVideo,
+  ExecuteRemoveAndBanParticipant,
+  ExecuteLockMeeting,
+  ExecuteReclaimHost,
+  ExecuteSetParticipantScreenSharePermission,
+  ExecuteUpdateMeetingScreenSharePolicy,
+} from './meetings/meetingModeration.js';
 import {
   ExecuteMeetingChatMessages,
   ExecuteSendMeetingChatMessage,
@@ -71,8 +93,15 @@ import {
 } from './meetings/meetingChatAndCaptions.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 
-// Re-export all meeting types and helpers for external consumers
-export * from './meetings/index.js';
+// Re-export core meeting types and helpers for external consumers (keep guest operations on GuestMeetingResolver
+// so importing MeetingResolver does not trigger top-level config/MagicLink bootstrapping).
+export * from './meetings/meetingTypes.js';
+export * from './meetings/meetingHelpers.js';
+export * from './meetings/meetingQueries.js';
+export * from './meetings/meetingMutations.js';
+export * from './meetings/meetingChatAndCaptions.js';
+export * from './meetings/meetingSecurityHelpers.js';
+export * from './meetings/meetingModeration.js';
 
 @RefuseScopeLimitedPrincipals()
 @Resolver()
@@ -482,6 +511,260 @@ export class MeetingResolver extends ResolverBase {
     }
   }
 
+  /** Creates an immediate meeting room without requiring an AI agent and assigns a unique 10-character JoinCode. */
+  @Mutation(() => StartMeetingResult)
+  async CreateInstantMeeting(
+    @Ctx() context: AppContext,
+    @Arg('input', () => CreateInstantMeetingInput, { nullable: true }) input?: CreateInstantMeetingInput,
+  ): Promise<StartMeetingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteCreateInstantMeeting(provider, user, input, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] CreateInstantMeeting exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Promotes or demotes a meeting participant's CoHost moderation role. */
+  @Mutation(() => ModerationActionResult)
+  async PromoteToCoHost(
+    @Arg('input', () => PromoteToCoHostInput) input: PromoteToCoHostInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecutePromoteToCoHost(provider, user, input, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] PromoteToCoHost exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Server-enforced audio mute for a single participant by a Host or CoHost. */
+  @Mutation(() => ModerationActionResult)
+  async HostMuteParticipant(
+    @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteHostMuteParticipant(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] HostMuteParticipant exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Mutes audio across all active non-host participants in the meeting room. */
+  @Mutation(() => MuteAllResult)
+  async HostMuteAll(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Ctx() context: AppContext,
+  ): Promise<MuteAllResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.', MutedIdentities: [] };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.', MutedIdentities: [] };
+      }
+      return await ExecuteHostMuteAll(provider, user, meetingID, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] HostMuteAll exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg, MutedIdentities: [] };
+    }
+  }
+
+  /** Sends a consent-preserving request asking a muted participant to unmute their microphone. */
+  @Mutation(() => ModerationActionResult)
+  async RequestParticipantUnmute(
+    @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteRequestParticipantUnmute(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] RequestParticipantUnmute exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Terminates a participant's camera video track from the LiveKit room and notifies them. */
+  @Mutation(() => ModerationActionResult)
+  async StopParticipantVideo(
+    @Arg('input', () => HostMuteParticipantInput) input: HostMuteParticipantInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteStopParticipantVideo(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] StopParticipantVideo exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Disconnects a participant, stamps `BannedAt` on their record, and blocks reentry. */
+  @Mutation(() => ModerationActionResult)
+  async RemoveAndBanParticipant(
+    @Arg('input', () => RemoveAndBanParticipantInput) input: RemoveAndBanParticipantInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteRemoveAndBanParticipant(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] RemoveAndBanParticipant exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Locks or unlocks a meeting room so unauthorized newcomers cannot admit. */
+  @Mutation(() => ModerationActionResult)
+  async LockMeeting(
+    @Arg('input', () => LockMeetingInput) input: LockMeetingInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteLockMeeting(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] LockMeeting exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Reclaims original host authority for the meeting owner and optionally demotes active CoHosts. */
+  @Mutation(() => StartMeetingResult)
+  async ReclaimHost(
+    @Arg('meetingID', () => String) meetingID: string,
+    @Ctx() context: AppContext,
+    @Arg('demoteCoHosts', () => Boolean, { nullable: true }) demoteCoHosts?: boolean,
+  ): Promise<StartMeetingResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteReclaimHost(provider, user, meetingID, demoteCoHosts ?? false, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] ReclaimHost exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Grants or revokes screen-sharing permission for an individual meeting participant. */
+  @Mutation(() => ModerationActionResult)
+  async SetParticipantScreenSharePermission(
+    @Arg('input', () => SetParticipantScreenShareInput) input: SetParticipantScreenShareInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteSetParticipantScreenSharePermission(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] SetParticipantScreenSharePermission exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
+  /** Updates the meeting-wide screen-sharing policy (`Everyone`, `HostOnly`, or `Disabled`). */
+  @Mutation(() => ModerationActionResult)
+  async UpdateMeetingScreenSharePolicy(
+    @Arg('input', () => UpdateMeetingScreenSharePolicyInput) input: UpdateMeetingScreenSharePolicyInput,
+    @Ctx() context: AppContext,
+  ): Promise<ModerationActionResult> {
+    try {
+      const user = this.GetUserFromPayload(context.userPayload);
+      if (!user) {
+        return { Success: false, ErrorMessage: 'User is not authenticated.' };
+      }
+      const provider: IMetadataProvider | null = GetReadWriteProvider(context.providers);
+      if (!provider) {
+        return { Success: false, ErrorMessage: 'Database provider is not available.' };
+      }
+      return await ExecuteUpdateMeetingScreenSharePolicy(provider, user, input, undefined, this.getHelperOverrides());
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      LogError(`[MeetingResolver] UpdateMeetingScreenSharePolicy exception: ${msg}`);
+      return { Success: false, ErrorMessage: msg };
+    }
+  }
+
   // ── Helper Overrides & Delegations ───────────────────────────────────────────
 
   protected getHelperOverrides(): Partial<MeetingHelpers> {
@@ -499,7 +782,7 @@ export class MeetingResolver extends ResolverBase {
         this.sendMeetingInviteNotification(meeting, targetUserID, contextUser, provider),
       NormalizeParticipantRole: (roleInput, defaultRole) => this.normalizeParticipantRole(roleInput, defaultRole),
       NormalizeRecordingPolicy: (policyInput) => this.normalizeRecordingPolicy(policyInput),
-      MapMeetingToType: (m, participants) => this.mapMeetingToType(m, participants),
+      MapMeetingToType: (m, participants, options) => this.mapMeetingToType(m, participants, options),
       MapParticipantToType: (p, userName, userEmail) => this.mapParticipantToType(p, userName, userEmail),
     };
   }
@@ -591,8 +874,12 @@ export class MeetingResolver extends ResolverBase {
     return NormalizeRecordingPolicy(policyInput);
   }
 
-  protected mapMeetingToType(m: MJMeetingEntity, participants?: MeetingParticipantType[]): MeetingType {
-    return MapMeetingToType(m, participants);
+  protected mapMeetingToType(
+    m: MJMeetingEntity,
+    participants?: MeetingParticipantType[],
+    options?: { hasPasscode?: boolean; isRecording?: boolean },
+  ): MeetingType {
+    return MapMeetingToType(m, participants, options);
   }
 
   protected mapParticipantToType(

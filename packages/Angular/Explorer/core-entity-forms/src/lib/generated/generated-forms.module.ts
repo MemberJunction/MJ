@@ -386,6 +386,7 @@ import { MJMeetingFormComponent } from "./Entities/MJMeeting/mjmeeting.form.comp
 import { MJMeetingParticipantFormComponent } from "./Entities/MJMeetingParticipant/mjmeetingparticipant.form.component";
 import { MJMeetingProviderAccountFormComponent } from "./Entities/MJMeetingProviderAccount/mjmeetingprovideraccount.form.component";
 import { MJMeetingProviderFormComponent } from "./Entities/MJMeetingProvider/mjmeetingprovider.form.component";
+import { MJMeetingWaitingRoomEntryFormComponent } from "./Entities/MJMeetingWaitingRoomEntry/mjmeetingwaitingroomentry.form.component";
 import { MJMetadataOverrideFormComponent } from "./Entities/MJMetadataOverride/mjmetadataoverride.form.component";
 import { MJNotetakerNoteFormComponent } from "./Entities/MJNotetakerNote/mjnotetakernote.form.component";
 import { MJNotetakerRecordingShardFormComponent } from "./Entities/MJNotetakerRecordingShard/mjnotetakerrecordingshard.form.component";
@@ -705,6 +706,7 @@ declarations: [
     MJExperimentSessionFormComponent,
     MJMCPServerConnectionToolFormComponent,
     MJMLSearchStrategyComparisonFormComponent,
+    MJMeetingWaitingRoomEntryFormComponent,
     MJMetadataOverrideFormComponent
 ],
 imports: [

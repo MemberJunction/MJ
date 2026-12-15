@@ -7,6 +7,7 @@ import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
+  type StartMeetingResult,
 } from '@memberjunction/graphql-dataprovider';
 import type { MeetActiveSessionService } from '@memberjunction/ng-base-application';
 import type { MJLiveKitRoomComponent, MJMeetingLobbyJoinEvent, MJMeetingLobbyJoinPrefs } from '@memberjunction/ng-mj-livekit-room';
@@ -17,6 +18,8 @@ type LiveRoomError = NonNullable<Parameters<MJLiveKitRoomComponent['ErrorOccurre
 type LiveRoomStateSnapshot = NonNullable<MJLiveKitRoomComponent['CurrentState']>;
 /** Background effect payload forwarded from `MJMeetingLobbyJoinPrefs`. */
 type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
+/** Screen-share policy union accepted by `MJLiveKitRoomComponent.InitialSharePolicy`. */
+type LiveRoomSharePolicy = MJLiveKitRoomComponent['InitialSharePolicy'];
 
 /**
  * Meetings Resource — multi-party scheduled and ad-hoc meeting hub in Explorer (the Meet app's "Meetings").
@@ -41,6 +44,12 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
     @switch (Phase) {
       @case ('live') {
         <div class="mj-mtg-live-container">
+          @if (InviteNotice) {
+            <mj-alert Variant="success" Title="Invitation link ready" [Message]="InviteNotice" [Dismissible]="true" (Dismissed)="InviteNotice = null"></mj-alert>
+          }
+          @if (InviteError) {
+            <mj-alert Variant="error" Title="Unable to create invitation link" [Message]="InviteError" [Dismissible]="true" (Dismissed)="InviteError = null"></mj-alert>
+          }
           <mj-livekit-agent-room
             #liveMeetingRoom
             class="mj-mtg-room"
@@ -55,14 +64,26 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
             [InitialBackgroundEffect]="InitialBackgroundEffect"
             [EnableNoiseFilter]="StartWithNoiseFilter"
             [EnableGalleryToolbar]="true"
-            [IsHost]="IsHostOrCoHost"
+            [IsHost]="IsPrimaryHost"
+            [IsCoHost]="IsCoHost"
+            [CanReclaimHost]="IsPrimaryHost"
+            [InitialLockState]="ActiveMeeting?.LockState === 'Locked' ? 'Locked' : 'Unlocked'"
+            [InitialSharePolicy]="EffectiveInitialSharePolicy"
+            [ExplorerBaseUrl]="ConfiguredExplorerBaseUrl"
+            [ExternalInviteUrl]="GeneratedInviteUrl"
+            [InitialParticipants]="ActiveMeeting?.Participants ?? []"
             [ShowAgentState]="true"
             [EnableLayoutSwitcher]="true"
             [EnableLeaveControl]="true"
             [EnableEndForAll]="IsHostOrCoHost"
-            [MeetingID]="IsHostOrCoHost ? ActiveMeeting?.ID ?? null : null"
+            [MeetingID]="ActiveMeeting?.ID ?? null"
+            [JoinCode]="ActiveMeeting?.JoinCode ?? null"
+            [RecordingPolicy]="ActiveMeeting?.RecordingPolicy ?? 'Allowed'"
+            [IsRecording]="ActiveMeeting?.IsRecording ?? false"
             (Connected)="OnLiveRoomStateSync($event, liveMeetingRoom)"
             (StateChanged)="OnLiveRoomStateSync($event, liveMeetingRoom)"
+            (SharePolicyChanged)="OnRoomSharePolicyChanged($event)"
+            (InvitePeopleRequested)="OnInvitePeopleRequested($event)"
             (ErrorOccurred)="OnLiveRoomError($event)"
             (Disconnected)="OnLiveRoomLeft()"
           ></mj-livekit-agent-room>
@@ -71,8 +92,8 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
       @case ('lobby') {
         @if (ActiveMeeting) {
           <div class="mj-mtg-resource-wrapper">
-            <button type="button" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
-              <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+            <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnLobbyCancelled()">
+              <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
             </button>
             @if (StartError) {
               <mj-alert Variant="error" Title="The meeting could not start" [Message]="StartError" [Dismissible]="true"></mj-alert>
@@ -88,8 +109,8 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
       }
       @case ('schedule') {
         <div class="mj-mtg-resource-wrapper">
-          <button type="button" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
-            <i class="fa-solid fa-arrow-left"></i> Back to Meetings
+          <button type="button" mjButton Variant="flat" Size="sm" class="mj-mtg-back-btn" (click)="OnScheduleCancelled()">
+            <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Meetings
           </button>
           <mj-meeting-schedule-form
             [Provider]="ProviderToUse"
@@ -107,6 +128,7 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
           <mj-meeting-list
             [Provider]="ProviderToUse"
             (JoinMeeting)="OnJoinMeetingFromList($event)"
+            (InstantMeetingStarted)="OnInstantMeetingStarted($event)"
             (ScheduleRequested)="OnScheduleRequested()"
             (EditMeetingRequested)="OnEditMeetingRequested($event)"
           ></mj-meeting-list>
@@ -135,21 +157,10 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
         height: 100%;
       }
       .mj-mtg-back-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 8px;
-        border: none;
-        background: none;
-        color: var(--mj-brand-primary, #0076b6);
-        font-size: 0.875rem;
-        font-weight: 500;
-        cursor: pointer;
-        padding: 8px 12px;
-        margin-bottom: 12px;
-        border-radius: 6px;
+        margin-bottom: var(--mj-space-3, 12px);
       }
       .mj-mtg-back-btn:hover {
-        background: rgba(0, 118, 182, 0.08);
+        background: color-mix(in srgb, var(--mj-brand-primary) 8%, transparent);
       }
     `,
   ],
@@ -157,6 +168,8 @@ type LiveRoomBackgroundEffect = MJMeetingLobbyJoinPrefs['backgroundEffect'];
 export class MeetingsResource extends BaseResourceComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
   private activeSessionId: string | null = null;
+  /** Optional Explorer subpath base URL forwarded to `<mj-livekit-agent-room>` for `/meet/:code` invite generation. */
+  public ExplorerBaseUrl: string | null = null;
   public Phase: 'list' | 'schedule' | 'lobby' | 'live' = 'list';
   public ActiveMeeting: MeetingInfo | null = null;
   public EditingMeeting: MeetingInfo | null = null;
@@ -168,6 +181,12 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   public PreferredSpeakerId: string | null = null;
   public InitialBackgroundEffect: LiveRoomBackgroundEffect | null = null;
   public StartWithNoiseFilter: boolean = true;
+  /** Optional scoped guest Magic Link redemption URL generated via `Invite people`. */
+  public GeneratedInviteUrl: string | null = null;
+  /** Informational banner shown after copying or generating an external guest invite link. */
+  public InviteNotice: string | null = null;
+  /** Error banner shown when creating a guest invitation link fails. */
+  public InviteError: string | null = null;
   /** Why the last attempt to start the meeting on join failed, shown in the lobby. */
   public StartError: string | null = null;
   /** Why the last "End meeting for everyone" failed, shown on the list the user returns to. */
@@ -175,21 +194,53 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   /** True while the host's join is starting the meeting. A second Join is ignored until it settles. */
   public Starting = false;
 
+  /** Effective screen-share policy mapped cleanly from `ActiveMeeting.ScreenSharePolicy`. */
+  public get EffectiveInitialSharePolicy(): LiveRoomSharePolicy {
+    const raw = (this.ActiveMeeting?.ScreenSharePolicy || '').trim().toLowerCase();
+    if (raw === 'hostonly') {
+      return 'HostOnly';
+    }
+    if (raw === 'disabled') {
+      return 'Disabled';
+    }
+    return 'Everyone';
+  }
+
+  /** Configured Explorer base URL/path forwarded for subpath-aware `/meet/:code` invite generation. */
+  public get ConfiguredExplorerBaseUrl(): string | null {
+    const base =
+      this.ExplorerBaseUrl?.trim() ||
+      (typeof document !== 'undefined' ? document.querySelector('base')?.getAttribute('href')?.trim() : null) ||
+      '';
+    return base && base !== '/' ? base : null;
+  }
+
+  /** True when the signed-in user is the primary meeting creator (`Meeting.HostUserID`). */
+  public get IsPrimaryHost(): boolean {
+    const meeting = this.ActiveMeeting;
+    const userID = this.ProviderToUse?.CurrentUser?.ID;
+    return Boolean(meeting && userID && UUIDsEqual(meeting.HostUserID, userID));
+  }
+
+  /** True when the signed-in user holds an unbanned `CoHost` participant role for the active meeting. */
+  public get IsCoHost(): boolean {
+    const meeting = this.ActiveMeeting;
+    const userID = this.ProviderToUse?.CurrentUser?.ID;
+    if (!meeting || !userID || this.IsPrimaryHost) {
+      return false;
+    }
+    return (meeting.Participants ?? []).some(
+      (p) => (p.Role === 'Host' || p.Role === 'CoHost') && !p.BannedAt && UUIDsEqual(p.UserID, userID),
+    );
+  }
+
   /**
    * Whether the signed-in user is the active meeting's host or a co-host. Decides whether joining starts the meeting
    * and whether "End meeting for everyone" is offered. The server checks the same rule again on `StartMeeting` and
    * `EndMeeting`; this copy only shapes the UI.
    */
   public get IsHostOrCoHost(): boolean {
-    const meeting = this.ActiveMeeting;
-    const userID = this.ProviderToUse?.CurrentUser?.ID;
-    if (!meeting || !userID) {
-      return false;
-    }
-    if (UUIDsEqual(meeting.HostUserID, userID)) {
-      return true;
-    }
-    return (meeting.Participants ?? []).some((p) => (p.Role === 'Host' || p.Role === 'CoHost') && UUIDsEqual(p.UserID, userID));
+    return this.IsPrimaryHost || this.IsCoHost;
   }
 
   override ngOnInit(): void {
@@ -289,6 +340,16 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
       const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
       const meeting = await client.GetMeeting(meetingId);
       if (meeting) {
+        if (meeting.Status === 'Ended' || meeting.Status === 'Cancelled') {
+          this.ActiveMeeting = null;
+          this.Phase = 'list';
+          this.UpdateQueryParams?.({ meetingId: null, phase: null });
+          this.cdr.markForCheck();
+          return;
+        }
+        this.GeneratedInviteUrl = null;
+        this.InviteNotice = null;
+        this.InviteError = null;
         this.ActiveMeeting = meeting;
         this.Phase = 'lobby';
         this.cdr.markForCheck();
@@ -311,6 +372,9 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
   }
 
   public OnMeetingSaved(meeting: MeetingInfo): void {
+    this.GeneratedInviteUrl = null;
+    this.InviteNotice = null;
+    this.InviteError = null;
     this.ActiveMeeting = meeting;
     this.EditingMeeting = null;
     this.Phase = 'lobby';
@@ -325,10 +389,30 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
 
   public OnJoinMeetingFromList(meeting: MeetingInfo): void {
     this.EndError = null;
+    this.GeneratedInviteUrl = null;
+    this.InviteNotice = null;
+    this.InviteError = null;
     this.ActiveMeeting = meeting;
     this.Phase = 'lobby';
     this.UpdateQueryParams?.({ meetingId: meeting.ID, phase: null });
     this.publishAgentContext();
+  }
+
+  public OnInstantMeetingStarted(result: StartMeetingResult): void {
+    if (!result.Success || !result.Meeting) {
+      return;
+    }
+    this.EndError = null;
+    this.StartError = null;
+    this.GeneratedInviteUrl = null;
+    this.InviteNotice = null;
+    this.InviteError = null;
+    this.ActiveMeeting = result.Meeting;
+    this.LiveRoomName = result.RoomName || result.Meeting.RoomName;
+    this.Phase = 'live';
+    this.UpdateQueryParams?.({ meetingId: result.Meeting.ID, phase: null });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
   }
 
   public async OnJoinConfirmed(prefs: MJMeetingLobbyJoinEvent & Partial<MJMeetingLobbyJoinPrefs>): Promise<void> {
@@ -444,11 +528,54 @@ export class MeetingsResource extends BaseResourceComponent implements OnInit {
     });
   }
 
+  /** Creates a resource-scoped Magic Link invitation URL for external guests and copies it to clipboard. */
+  public async OnInvitePeopleRequested(_roomName: string): Promise<void> {
+    if (!this.ActiveMeeting?.ID) {
+      return;
+    }
+    this.InviteError = null;
+    this.InviteNotice = null;
+    try {
+      const client = new GraphQLMeetingClient(this.ProviderToUse || GraphQLDataProvider.Instance);
+      const result = await client.CreateMeetingGuestInvite({
+        MeetingID: this.ActiveMeeting.ID,
+      });
+      if (!result.Success || !result.RedemptionUrl) {
+        this.InviteError = result.ErrorMessage || 'Could not generate a meeting invitation link.';
+        this.cdr.markForCheck();
+        return;
+      }
+      this.GeneratedInviteUrl = result.RedemptionUrl;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(result.RedemptionUrl);
+        } catch {
+          // Clipboard permissions may block silent writes in non-focused frames
+        }
+      }
+      this.InviteNotice = `External invitation link created: ${result.RedemptionUrl}`;
+    } catch (err) {
+      this.InviteError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Mirrors updated room screen-share policy back onto `ActiveMeeting`. */
+  public OnRoomSharePolicyChanged(policy: LiveRoomSharePolicy): void {
+    if (this.ActiveMeeting) {
+      this.ActiveMeeting = { ...this.ActiveMeeting, ScreenSharePolicy: policy };
+    }
+  }
+
   public OnLiveRoomLeft(): void {
     if (this.activeSessionId) {
       this.resolveMeetSession()?.ClearSession(this.activeSessionId);
       this.activeSessionId = null;
     }
+    this.GeneratedInviteUrl = null;
+    this.InviteNotice = null;
+    this.InviteError = null;
     this.LiveRoomName = '';
     this.ActiveMeeting = null;
     this.Phase = 'list';

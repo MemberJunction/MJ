@@ -373,6 +373,7 @@ import type {
   MJMeetingParticipantEntityType,
   MJMeetingProviderAccountEntityType,
   MJMeetingProviderEntityType,
+  MJMeetingWaitingRoomEntryEntityType,
   MJMeetingEntityType,
   MJMetadataOverrideEntityType,
   MJNotetakerNoteEntityType,
@@ -107634,13 +107635,14 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
     *   * Agent
     *   * Attendee
     *   * CoHost
+    *   * Guest
     *   * Host
     * * Description: Host, CoHost (same controls as the host), Attendee, or Agent (an AI agent participant).
     */
-    get Role(): 'Agent' | 'Attendee' | 'CoHost' | 'Host' {
+    get Role(): 'Agent' | 'Attendee' | 'CoHost' | 'Guest' | 'Host' {
         return this.Get('Role');
     }
-    set Role(value: 'Agent' | 'Attendee' | 'CoHost' | 'Host') {
+    set Role(value: 'Agent' | 'Attendee' | 'CoHost' | 'Guest' | 'Host') {
         this.Set('Role', value);
     }
 
@@ -107708,6 +107710,46 @@ export class MJMeetingParticipantEntity extends BaseEntity<MJMeetingParticipantE
     */
     get __mj_UpdatedAt(): Date {
         return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CanShareScreen
+    * * Display Name: Can Share Screen
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this participant is permitted to publish screen-share tracks.
+    */
+    get CanShareScreen(): boolean {
+        return this.Get('CanShareScreen');
+    }
+    set CanShareScreen(value: boolean) {
+        this.Set('CanShareScreen', value);
+    }
+
+    /**
+    * * Field Name: PromotedToCoHostAt
+    * * Display Name: Promoted To Co Host At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the participant was promoted to CoHost by the meeting Host.
+    */
+    get PromotedToCoHostAt(): Date | null {
+        return this.Get('PromotedToCoHostAt');
+    }
+    set PromotedToCoHostAt(value: Date | null) {
+        this.Set('PromotedToCoHostAt', value);
+    }
+
+    /**
+    * * Field Name: BannedAt
+    * * Display Name: Banned At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the participant was removed and banned from rejoining this meeting.
+    */
+    get BannedAt(): Date | null {
+        return this.Get('BannedAt');
+    }
+    set BannedAt(value: Date | null) {
+        this.Set('BannedAt', value);
     }
 
     /**
@@ -108271,6 +108313,252 @@ export class MJMeetingProviderEntity extends BaseEntity<MJMeetingProviderEntityT
 
 
 /**
+ * MJ: Meeting Waiting Room Entries - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MeetingWaitingRoomEntry
+ * * Base View: vwMeetingWaitingRoomEntries
+ * * @description Pre-admission Waiting Room queue entries holding guest metadata, lobby chat, and admission status prior to LiveKit JWT issuance.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Meeting Waiting Room Entries')
+export class MJMeetingWaitingRoomEntryEntity extends BaseEntity<MJMeetingWaitingRoomEntryEntityType> {
+    /**
+    * Loads the MJ: Meeting Waiting Room Entries record from the database
+    * @param ID: string - primary key value to load the MJ: Meeting Waiting Room Entries record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMeetingWaitingRoomEntryEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MeetingID
+    * * Display Name: Meeting ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meetings (vwMeetings.ID)
+    * * Description: FK to the Meeting this guest is requesting admission to.
+    */
+    get MeetingID(): string {
+        return this.Get('MeetingID');
+    }
+    set MeetingID(value: string) {
+        this.Set('MeetingID', value);
+    }
+
+    /**
+    * * Field Name: MeetingParticipantID
+    * * Display Name: Meeting Participant ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Meeting Participants (vwMeetingParticipants.ID)
+    * * Description: Optional FK to the MeetingParticipant row linked upon admission or denial.
+    */
+    get MeetingParticipantID(): string | null {
+        return this.Get('MeetingParticipantID');
+    }
+    set MeetingParticipantID(value: string | null) {
+        this.Set('MeetingParticipantID', value);
+    }
+
+    /**
+    * * Field Name: GuestDisplayName
+    * * Display Name: Guest Display Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Self-entered or invited display name shown to the Host in the Waiting Room.
+    */
+    get GuestDisplayName(): string {
+        return this.Get('GuestDisplayName');
+    }
+    set GuestDisplayName(value: string) {
+        this.Set('GuestDisplayName', value);
+    }
+
+    /**
+    * * Field Name: GuestEmail
+    * * Display Name: Guest Email
+    * * SQL Data Type: nvarchar(320)
+    * * Description: Optional email address provided by the guest during waiting room entry.
+    */
+    get GuestEmail(): string | null {
+        return this.Get('GuestEmail');
+    }
+    set GuestEmail(value: string | null) {
+        this.Set('GuestEmail', value);
+    }
+
+    /**
+    * * Field Name: SessionNonceHash
+    * * Display Name: Session Nonce Hash
+    * * SQL Data Type: nvarchar(128)
+    * * Description: SHA-256 hash of the guest session nonce used to bind polling and lobby chat to the requesting browser session.
+    */
+    get SessionNonceHash(): string {
+        return this.Get('SessionNonceHash');
+    }
+    set SessionNonceHash(value: string) {
+        this.Set('SessionNonceHash', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Waiting
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Admitted
+    *   * Denied
+    *   * Left
+    *   * Waiting
+    * * Description: Admission state: Waiting, Admitted, Denied, or Left.
+    */
+    get Status(): 'Admitted' | 'Denied' | 'Left' | 'Waiting' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Admitted' | 'Denied' | 'Left' | 'Waiting') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: LobbyMessagesJSON
+    * * Display Name: Lobby Messages JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON array of pre-admission lobby messages exchanged between Host and Waiting guest.
+    */
+    get LobbyMessagesJSON(): string | null {
+        return this.Get('LobbyMessagesJSON');
+    }
+    set LobbyMessagesJSON(value: string | null) {
+        this.Set('LobbyMessagesJSON', value);
+    }
+
+    /**
+    * * Field Name: RequestedAt
+    * * Display Name: Requested At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when the guest requested waiting room admission.
+    */
+    get RequestedAt(): Date {
+        return this.Get('RequestedAt');
+    }
+    set RequestedAt(value: Date) {
+        this.Set('RequestedAt', value);
+    }
+
+    /**
+    * * Field Name: DecidedAt
+    * * Display Name: Decided At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp when the Host/CoHost admitted or denied this waiting room entry.
+    */
+    get DecidedAt(): Date | null {
+        return this.Get('DecidedAt');
+    }
+    set DecidedAt(value: Date | null) {
+        this.Set('DecidedAt', value);
+    }
+
+    /**
+    * * Field Name: DecidedByUserID
+    * * Display Name: Decided By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: FK to User who admitted or denied this waiting room entry.
+    */
+    get DecidedByUserID(): string | null {
+        return this.Get('DecidedByUserID');
+    }
+    set DecidedByUserID(value: string | null) {
+        this.Set('DecidedByUserID', value);
+    }
+
+    /**
+    * * Field Name: DecisionNote
+    * * Display Name: Decision Note
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional host message attached when denying or admitting the waiting room guest.
+    */
+    get DecisionNote(): string | null {
+        return this.Get('DecisionNote');
+    }
+    set DecisionNote(value: string | null) {
+        this.Set('DecisionNote', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: Meeting
+    * * Display Name: Meeting
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Meeting(): string | null {
+        return this.Get('Meeting');
+    }
+
+    /**
+    * * Field Name: MeetingParticipant
+    * * Display Name: Meeting Participant
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MeetingParticipant(): string | null {
+        return this.Get('MeetingParticipant');
+    }
+
+    /**
+    * * Field Name: DecidedByUser
+    * * Display Name: Decided By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get DecidedByUser(): string | null {
+        return this.Get('DecidedByUser');
+    }
+}
+
+
+/**
  * MJ: Meetings - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: Meeting
@@ -108639,6 +108927,131 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     }
 
     /**
+    * * Field Name: JoinCode
+    * * Display Name: Join Code
+    * * SQL Data Type: nvarchar(16)
+    * * Description: Short collision-safe alphanumeric join code used in /meet/:code URLs and passcode-protected guest entry.
+    */
+    get JoinCode(): string | null {
+        return this.Get('JoinCode');
+    }
+    set JoinCode(value: string | null) {
+        this.Set('JoinCode', value);
+    }
+
+    /**
+    * * Field Name: AccessPolicy
+    * * Display Name: Access Policy
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: AuthenticatedOnly
+    * * Value List Type: List
+    * * Possible Values 
+    *   * AuthenticatedOnly
+    *   * InvitedOnly
+    *   * MagicLink
+    *   * Open
+    *   * Passcode
+    * * Description: Access policy governing who can join: AuthenticatedOnly, InvitedOnly, Passcode, MagicLink, or Open.
+    */
+    get AccessPolicy(): 'AuthenticatedOnly' | 'InvitedOnly' | 'MagicLink' | 'Open' | 'Passcode' {
+        return this.Get('AccessPolicy');
+    }
+    set AccessPolicy(value: 'AuthenticatedOnly' | 'InvitedOnly' | 'MagicLink' | 'Open' | 'Passcode') {
+        this.Set('AccessPolicy', value);
+    }
+
+    /**
+    * * Field Name: WaitingRoomEnabled
+    * * Display Name: Waiting Room Enabled
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: When 1, guests and non-host entrants must wait in MeetingWaitingRoomEntry until explicitly admitted.
+    */
+    get WaitingRoomEnabled(): boolean {
+        return this.Get('WaitingRoomEnabled');
+    }
+    set WaitingRoomEnabled(value: boolean) {
+        this.Set('WaitingRoomEnabled', value);
+    }
+
+    /**
+    * * Field Name: PasscodeHash
+    * * Display Name: Passcode Hash
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Salted scrypt hash of optional meeting passcode. Never returned to GraphQL or client callers.
+    */
+    get PasscodeHash(): string | null {
+        return this.Get('PasscodeHash');
+    }
+    set PasscodeHash(value: string | null) {
+        this.Set('PasscodeHash', value);
+    }
+
+    /**
+    * * Field Name: ScreenSharePolicy
+    * * Display Name: Screen Share Policy
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Everyone
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Disabled
+    *   * Everyone
+    *   * HostOnly
+    * * Description: Policy governing participant screen sharing: Everyone, HostOnly, or Disabled.
+    */
+    get ScreenSharePolicy(): 'Disabled' | 'Everyone' | 'HostOnly' {
+        return this.Get('ScreenSharePolicy');
+    }
+    set ScreenSharePolicy(value: 'Disabled' | 'Everyone' | 'HostOnly') {
+        this.Set('ScreenSharePolicy', value);
+    }
+
+    /**
+    * * Field Name: LockState
+    * * Display Name: Lock State
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Unlocked
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Locked
+    *   * Unlocked
+    * * Description: Live room lock state controlled by Host/CoHost: Unlocked or Locked.
+    */
+    get LockState(): 'Locked' | 'Unlocked' {
+        return this.Get('LockState');
+    }
+    set LockState(value: 'Locked' | 'Unlocked') {
+        this.Set('LockState', value);
+    }
+
+    /**
+    * * Field Name: SourceEntityID
+    * * Display Name: Source Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Optional FK to Entity identifying the origin domain entity for polymorphic provenance links.
+    */
+    get SourceEntityID(): string | null {
+        return this.Get('SourceEntityID');
+    }
+    set SourceEntityID(value: string | null) {
+        this.Set('SourceEntityID', value);
+    }
+
+    /**
+    * * Field Name: SourceRecordID
+    * * Display Name: Source Record ID
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional record primary key within SourceEntityID for polymorphic provenance links.
+    */
+    get SourceRecordID(): string | null {
+        return this.Get('SourceRecordID');
+    }
+    set SourceRecordID(value: string | null) {
+        this.Set('SourceRecordID', value);
+    }
+
+    /**
     * * Field Name: HostUser
     * * Display Name: Host User
     * * SQL Data Type: nvarchar(100)
@@ -108681,6 +109094,15 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
     */
     get CaptionsFile(): string | null {
         return this.Get('CaptionsFile');
+    }
+
+    /**
+    * * Field Name: SourceEntity
+    * * Display Name: Source Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get SourceEntity(): string | null {
+        return this.Get('SourceEntity');
     }
 }
 

@@ -359,6 +359,7 @@ export const DEFAULT_SPEECH_ROOM_OPTIONS: RoomOptions = {
  */
 export class LiveKitRoomController implements ILiveKitRoomController {
   private room: ILiveKitRoomSdk | null = null;
+  private connectingRoom: ILiveKitRoomSdk | null = null;
   private readonly roomFactory: LiveKitRoomFactory;
   private readonly roleResolver: LiveKitRoleResolver;
   private noiseFilterEnabled = false;
@@ -544,6 +545,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     }
     const room = this.roomFactory(this.buildRoomOptions(before.Options));
     this.room = room;
+    this.connectingRoom = room;
     this.connectedServerUrl = before.ServerUrl;
     this.hasKrispLicenseOverride = before.Options.HasKrispLicense;
     this.lastStatsCursor = undefined;
@@ -554,10 +556,19 @@ export class LiveKitRoomController implements ILiveKitRoomController {
     try {
       await this.enableE2EEIfRequested(room, before.Options);
       await room.connect(serverUrl, token, { autoSubscribe: true });
+      if (this.connectingRoom === room) {
+        this.connectingRoom = null;
+      }
       if (before.Options.DisplayName) {
         await room.localParticipant.setName(before.Options.DisplayName);
       }
     } catch (err) {
+      if (this.connectingRoom === room) {
+        this.connectingRoom = null;
+      }
+      if (this.room === room) {
+        this.room = null;
+      }
       this.emitError('connect', 'Failed to connect to the room.', toErrorCause(err));
       this.patchState({ Status: 'error' });
       throw err;
@@ -592,6 +603,7 @@ export class LiveKitRoomController implements ILiveKitRoomController {
       }
     }
     const room = this.room;
+    this.connectingRoom = null;
     this.room = null;
     this.stopDeviceHotSwapMonitor();
     this.mutedSpeechDetector.Dispose();
@@ -1455,6 +1467,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /** Handles connection-state transitions, mapping to the normalized status. */
   private handleConnectionState(state: ConnectionState): void {
+    if (this.connectingRoom && this.connectingRoom === this.room && state === ConnectionState.Disconnected) {
+      return;
+    }
     this.patchState({ Status: this.mapConnectionStatus(state) });
   }
 
@@ -1515,6 +1530,9 @@ export class LiveKitRoomController implements ILiveKitRoomController {
 
   /** Handles a room disconnect — records the reason and resets to disconnected state. */
   private handleDisconnected(reason: DisconnectReason | undefined): void {
+    if (this.connectingRoom && (this.room === this.connectingRoom || this.room === null)) {
+      return;
+    }
     this.Telemetry.RecordDisconnected();
     this.room = null;
     this.stopDeviceHotSwapMonitor();

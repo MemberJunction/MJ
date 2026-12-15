@@ -9,7 +9,7 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
+import { DataPacket_Kind, ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
@@ -79,13 +79,41 @@ export interface ParticipantUpdateClientLike {
   updateParticipant: (
     room: string,
     identity: string,
-    options: { attributes?: Record<string, string>; metadata?: string; name?: string },
+    options: {
+      attributes?: Record<string, string>;
+      metadata?: string;
+      name?: string;
+      permission?: {
+        canPublish?: boolean;
+        canSubscribe?: boolean;
+        canPublishData?: boolean;
+        canPublishSources?: TrackSource[];
+      };
+    },
   ) => Promise<Partial<ParticipantInfo> | ParticipantInfo | void>;
   mutePublishedTrack?: RoomServiceClient['mutePublishedTrack'];
   getParticipant?: RoomServiceClient['getParticipant'];
   listRooms?: RoomServiceClient['listRooms'];
   removeParticipant?: RoomServiceClient['removeParticipant'];
   updateRoomMetadata?: RoomServiceClient['updateRoomMetadata'];
+  sendData?: (
+    room: string,
+    data: Uint8Array,
+    kind: DataPacket_Kind,
+    options: { destinationIdentities?: string[]; topic?: string },
+  ) => Promise<void>;
+}
+
+/** Batch result for server-side Mute All operations across room participants. */
+export interface MuteAllParticipantsResult {
+  /** `true` when LiveKit processed the batch without fatal room errors. */
+  Success: boolean;
+  /** Participant identities whose audio tracks were muted. */
+  MutedIdentities: string[];
+  /** Participant identities that could not be muted with per-participant errors. */
+  FailedIdentities: Array<{ Identity: string; ErrorMessage: string }>;
+  /** Top-level error when the batch could not run. */
+  ErrorMessage?: string;
 }
 
 /** The outcome of changing a participant. */
@@ -245,6 +273,271 @@ export class LiveKitParticipantService {
     } catch (error) {
       if (error instanceof TwirpError && error.code === 'not_found') {
         return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Mutes or unmutes a participant's camera video track server-side via `RoomServiceClient.mutePublishedTrack`.
+   */
+  public async MuteParticipantVideo(
+    roomName: string,
+    identity: string,
+    muted = true,
+    trackSid?: string,
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.mutePublishedTrack) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.mutePublishedTrack is unavailable.' };
+    }
+    try {
+      let resolvedTrackSid = trackSid;
+      if (!resolvedTrackSid) {
+        if (!this.client.getParticipant) {
+          return { Success: false, ErrorMessage: 'RoomServiceClient.getParticipant is required to resolve video track SID.' };
+        }
+        const participant = await this.client.getParticipant(roomName, identity);
+        const videoTrack = participant.tracks?.find(
+          (t) => t.source === TrackSource.CAMERA || t.type === TrackType.VIDEO,
+        );
+        if (!videoTrack?.sid) {
+          return { Success: false, ErrorMessage: `Participant ${identity} has no published video track in room ${roomName}.` };
+        }
+        resolvedTrackSid = videoTrack.sid;
+      }
+      await this.client.mutePublishedTrack(roomName, identity, resolvedTrackSid, muted);
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Stops a participant's camera video server-side (mutes any active camera track and marks
+   * `mj.videoStopped` so the UI displays host-stopped camera state cleanly).
+   */
+  public async StopParticipantVideo(roomName: string, identity: string): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    const muteRes = await this.MuteParticipantVideo(roomName, identity, true);
+    if (!muteRes.Success && muteRes.NotInRoom) {
+      return muteRes;
+    }
+    await this.updateAttributes(roomName, identity, { 'mj.videoStopped': 'true' });
+    return muteRes.Success ? muteRes : { Success: true };
+  }
+
+  /**
+   * Server-side mutes audio across all supplied participant identities.
+   * Individual participants without an active microphone track are reported in `FailedIdentities` without aborting others.
+   */
+  public async MuteAllParticipantsAudio(
+    roomName: string,
+    identities: readonly string[],
+  ): Promise<MuteAllParticipantsResult> {
+    if (!this.configured) {
+      return {
+        Success: false,
+        MutedIdentities: [],
+        FailedIdentities: [],
+        ErrorMessage: 'LiveKit is not configured on this server.',
+      };
+    }
+    const mutedIdentities: string[] = [];
+    const failedIdentities: Array<{ Identity: string; ErrorMessage: string }> = [];
+    for (const identity of identities) {
+      const res = await this.MuteParticipantAudio(roomName, identity, true);
+      if (res.Success) {
+        mutedIdentities.push(identity);
+      } else {
+        failedIdentities.push({
+          Identity: identity,
+          ErrorMessage: res.ErrorMessage ?? 'Unable to mute participant audio.',
+        });
+      }
+    }
+    return {
+      Success: failedIdentities.length === 0,
+      MutedIdentities: mutedIdentities,
+      FailedIdentities: failedIdentities,
+      ...(failedIdentities.length > 0
+        ? {
+            ErrorMessage: `Failed to mute ${failedIdentities.length} participant(s): ${failedIdentities.map((f) => f.Identity).join(', ')}`,
+          }
+        : {}),
+    };
+  }
+
+  /**
+   * Checks whether the LiveKit room currently has active composite egress recording (`room.activeRecording`).
+   * Returns `false` when LiveKit is unconfigured or the room is not currently live.
+   */
+  public async IsRoomRecordingActive(roomName: string): Promise<boolean> {
+    if (!this.configured || !this.client.listRooms) {
+      return false;
+    }
+    try {
+      const rooms = await this.client.listRooms([roomName]);
+      const room = rooms.find((r) => r.name === roomName) ?? rooms[0];
+      return Boolean(room?.activeRecording);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Dispatches a server-originated `mj.moderation` data packet (empty `FromIdentity` on clients,
+   * proving server authority) to all participants or a targeted subset of identities.
+   */
+  public async BroadcastModerationEvent(
+    roomName: string,
+    payload: Record<string, unknown>,
+    destinationIdentities?: string[],
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.sendData) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.sendData is unavailable.' };
+    }
+    try {
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          Version: 1,
+          ...payload,
+        }),
+      );
+      await this.client.sendData(roomName, encoded, DataPacket_Kind.RELIABLE, {
+        ...(destinationIdentities && destinationIdentities.length > 0 ? { destinationIdentities } : {}),
+        topic: 'mj.moderation',
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Dispatches a targeted `mj.moderation` data packet asking a muted participant to unmute their microphone.
+   * Clients present a consent prompt rather than silently unmuting on behalf of another person.
+   */
+  public async RequestParticipantUnmute(
+    roomName: string,
+    targetIdentity: string,
+    requestedByIdentity: string,
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.sendData) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.sendData is unavailable.' };
+    }
+    try {
+      const payload = new TextEncoder().encode(
+        JSON.stringify({
+          Version: 1,
+          Action: 'RequestUnmute',
+          TargetIdentity: targetIdentity,
+          RequestedByIdentity: requestedByIdentity,
+          RequestedAt: new Date().toISOString(),
+        }),
+      );
+      await this.client.sendData(roomName, payload, DataPacket_Kind.RELIABLE, {
+        destinationIdentities: [targetIdentity],
+        topic: 'mj.moderation',
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `${targetIdentity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Enforces screen-share capability server-side on a live participant by updating LiveKit
+   * `permission.canPublishSources` and publishing the `mj.canShareScreen` participant attribute.
+   */
+  public async SetParticipantScreenSharePermission(
+    roomName: string,
+    identity: string,
+    canShareScreen: boolean,
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    try {
+      const allowedSources: TrackSource[] = canShareScreen
+        ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
+        : [TrackSource.MICROPHONE, TrackSource.CAMERA];
+      await this.client.updateParticipant(roomName, identity, {
+        attributes: { 'mj.canShareScreen': canShareScreen ? 'true' : 'false' },
+        permission: {
+          canPublish: true,
+          canSubscribe: true,
+          canPublishData: true,
+          canPublishSources: allowedSources,
+        },
+      });
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
+      }
+      return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Updates LiveKit room metadata with the current LockState and AccessPolicy so in-room clients
+   * observe lock transitions immediately without polling.
+   */
+  public async UpdateRoomLockState(
+    roomName: string,
+    lockState: 'Unlocked' | 'Locked',
+    accessPolicy?: string,
+  ): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    if (!this.client.updateRoomMetadata) {
+      return { Success: false, ErrorMessage: 'RoomServiceClient.updateRoomMetadata is unavailable.' };
+    }
+    try {
+      let existingMeta: Record<string, string | number | boolean | null> = {};
+      if (this.client.listRooms) {
+        const rooms = await this.client.listRooms([roomName]);
+        const room = rooms.find((r) => r.name === roomName) ?? rooms[0];
+        if (room?.metadata) {
+          try {
+            existingMeta = JSON.parse(room.metadata) as Record<string, string | number | boolean | null>;
+          } catch {
+            existingMeta = {};
+          }
+        }
+      }
+      const nextMeta = {
+        ...existingMeta,
+        lockState,
+        ...(accessPolicy ? { accessPolicy } : {}),
+        lockUpdatedAt: new Date().toISOString(),
+      };
+      await this.client.updateRoomMetadata(roomName, JSON.stringify(nextMeta));
+      return { Success: true };
+    } catch (error) {
+      if (error instanceof TwirpError && error.code === 'not_found') {
+        return { Success: false, NotInRoom: true, ErrorMessage: `Room ${roomName} not found.` };
       }
       return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
     }

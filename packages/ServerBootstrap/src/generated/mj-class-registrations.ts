@@ -250,7 +250,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (613 classes)
+// @memberjunction/core-entities (614 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -677,6 +677,7 @@ import {
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2787,6 +2788,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2882,11 +2884,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureAccountEntity,
     MJSignatureProviderEntity,
     MJSignatureRequestDocumentEntity,
-    MJSignatureRequestEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSignatureRequestEntity,
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
@@ -3086,11 +3088,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     BufferSearchPostsAction,
     CreateVideoPostAction,
     FacebookBoostPostAction,
-    FacebookCreateAlbumAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    FacebookCreateAlbumAction,
     FacebookCreatePostAction,
     FacebookGetPageInsightsAction,
     FacebookGetPagePostsAction,
@@ -3290,11 +3292,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
     DecisionThenLLMRubricEvaluator,
-    DeterministicRubricEvaluator,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    DeterministicRubricEvaluator,
     EvaluateRecordAgainstRubricAction,
     GetRubricAction,
     GetRubricConsensusAction,
@@ -3494,11 +3496,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
     GraphAcknowledgeMetricTriggerEventServerOperation,
-    GraphFindPathServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    GraphFindPathServerOperation,
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
@@ -3698,11 +3700,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
-    PredictiveStudioWithdrawScoringBindingServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
     IntegrationTestDriver,
     DockerRenderDriver,
@@ -3902,11 +3904,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
     ResolveAudienceAction,
-    RetryAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
     ReviewCanonProposalsAction,
@@ -4037,7 +4039,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1711;
+export const CLASS_REGISTRATIONS_COUNT = 1712;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -14,6 +14,12 @@ import {
   StampImpersonationSession,
 } from './auth/impersonationGuard.js';
 import { EmailsMatch, ResolveUserLookupEmail, type LoginEmailResolution } from './auth/loginEmailResolution.js';
+import {
+  InspectPublicGuestMeetingGraphQLBody,
+  IsMarkedPublicGuestMeetingRequest,
+  MarkPublicGuestMeetingRequest,
+  NormalizeGraphQLRoutePath,
+} from './auth/publicGuestMeetingGate.js';
 import { IssuerRequiresVerifiedEmail, ScreenTokenEmailClaims } from './auth/tokenEmailScreen.js';
 import { GetAPIKeyActingContextResolver } from './auth/actingContextResolver.js';
 import {
@@ -876,9 +882,50 @@ function extractAuthInputs(req: IncomingMessage): {
  *
  * Register OAuth callback routes BEFORE this middleware so they remain unauthenticated.
  */
+/**
+ * Resolves whether an unauthenticated Express request targets the public guest meeting GraphQL
+ * subset (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`,
+ * `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) without presenting any auth headers.
+ */
+async function tryAllowAnonymousGuestMeetingGraphQL(
+  req: Request,
+  res: Response,
+  normalizedGraphqlPath: string,
+): Promise<boolean> {
+  if (req.method !== 'POST') {
+    return false;
+  }
+  const expressReq = req as e.Request;
+  if (NormalizeGraphQLRoutePath(expressReq.path || expressReq.url) !== normalizedGraphqlPath) {
+    return false;
+  }
+  const contentTypeRaw = req.headers?.['content-type'];
+  const contentType = typeof contentTypeRaw === 'string' ? contentTypeRaw.toLowerCase() : '';
+  if (expressReq.body === undefined) {
+    if (!contentType.includes('application/json') || typeof (expressReq as { on?: unknown }).on !== 'function') {
+      return false;
+    }
+    try {
+      await new Promise<void>((resolve, reject) => {
+        e.json({ limit: '50mb' })(expressReq, res, (err?: unknown) => (err ? reject(err) : resolve()));
+      });
+    } catch {
+      return false;
+    }
+  }
+  const enabled = configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true;
+  if (!InspectPublicGuestMeetingGraphQLBody(expressReq.body, Boolean(enabled))) {
+    return false;
+  }
+  MarkPublicGuestMeetingRequest(expressReq);
+  return true;
+}
+
 export function CreateUnifiedAuthMiddleware(
-  dataSources: DataSourceInfo[]
+  dataSources: DataSourceInfo[],
+  options?: { graphqlRootPath?: string }
 ): RequestHandler {
+  const normalizedGraphqlPath = NormalizeGraphQLRoutePath(options?.graphqlRootPath ?? '/');
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // Skip CORS preflight requests — OPTIONS requests never carry credentials
     // and must pass through to the downstream cors() middleware to get proper headers.
@@ -890,6 +937,16 @@ export function CreateUnifiedAuthMiddleware(
     try {
       const { bearerToken, sessionId, requestDomain, systemApiKey, userApiKey, requestContext, timeZone } =
         extractAuthInputs(req);
+
+      // Allow strictly unauthenticated requests ONLY for the 5 AST-verified public guest meeting operations.
+      // Any caller supplying a bearer token, session ID, or API key is ALWAYS verified normally so invalid
+      // credentials are never downgraded to an anonymous session.
+      if (!bearerToken && !sessionId && !systemApiKey && !userApiKey) {
+        if (await tryAllowAnonymousGuestMeetingGraphQL(req, res, normalizedGraphqlPath)) {
+          next();
+          return;
+        }
+      }
 
       const userPayload = await GetUserPayload(
         bearerToken,
@@ -1007,9 +1064,22 @@ export const ContextFunction =
 
       // Auth already happened in the unified auth middleware — just read the result
       const expressReq = req as e.Request;
-      const userPayload = expressReq.userPayload;
+      let userPayload = expressReq.userPayload;
       if (!userPayload) {
-        throw new AuthenticationError('No user payload — auth middleware may not have run');
+        const guestEnabled = Boolean(configInfo?.magicLink?.meetingGuestSharing?.enabled ?? true);
+        if (
+          IsMarkedPublicGuestMeetingRequest(expressReq) &&
+          InspectPublicGuestMeetingGraphQLBody(reqAny.body, guestEnabled)
+        ) {
+          userPayload = {
+            email: '',
+            userRecord: undefined,
+            sessionId: `public-guest-meeting-${uuidv4()}`,
+            isAnonymousGuestMeeting: true,
+          };
+        } else {
+          throw new AuthenticationError('No user payload — auth middleware may not have run');
+        }
       }
 
       if (Metadata.Provider.Entities.length === 0 ) { // global-provider-ok: diagnostic warning about global provider state

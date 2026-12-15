@@ -54,8 +54,8 @@ RealtimeBridgeResolver (MJServer) ──► @memberjunction/livekit-room-server
 `ShowParticipantsPanel`, `EnablePinning`, `EnableLayoutSwitcher`, `EnableNoiseFilter` (default `true`),
 `EnableBackgroundEffects` (default `true`), `EnableGalleryToolbar` (default `true`), `GalleryPageSize` (`9 | 16 | 25`),
 `IsHost`, `PreferredMicrophoneDeviceId`, `PreferredCameraDeviceId`, `PreferredSpeakerDeviceId`, `InitialBackgroundEffect`,
-`EnableScreenShareStage` (default `true`), `EnableAnnotations` (default `true`), `InitialSharePolicy` (`'Everyone' | 'HostOnly'`),
-`InitialAllowAnnotations` (default `true`),
+`EnableScreenShareStage` (default `true`), `EnableAnnotations` (default `true`), `InitialSharePolicy` (`'Everyone' | 'HostOnly' | 'Disabled'`),
+`ExplorerBaseUrl`, `ExternalInviteUrl`, `RecordingPolicy`, `InitialAllowAnnotations` (default `true`),
 `ShowDiagnostics` (default `true`), `EnableShortcuts` (default `true`),
 `ShowE2EEBanner` (default `true`), `ShowAgentState`, `ShowPreJoin`, `EnableRecording`, `StartWithMicrophone`,
 `StartWithCamera`, `AgentAvatarUrl`, `E2EEPassphrase`, `E2EEWorker`, and the device-control gates.
@@ -97,6 +97,14 @@ When bound to a `[MeetingID]`, `MJLiveKitRoomComponent` coordinates MemberJuncti
 - **Archive Hydration & DM Isolation**: `HydrateChatArchive()` queries `MJ: Meeting Chat Messages` via `RunView` (`ResultType: 'simple'`), delegating sender/recipient DM isolation to database row-level security filters. Outbound public/DM messages, replies, file attachments, emoji reactions, and host `ChatPolicy` changes route through `GraphQLMeetingClient`.
 - **Live Captions & WebVTT Sidecars**: `OnCaptionsToggled()` invokes `StartMeetingCaptions` / `StopMeetingCaptions`, tracking linked `TranscriptID` (`MJ: Transcripts`) and `CaptionsFileID` (`MJ: Files` WebVTT sidecar) fields on the meeting.
 - **Whiteboard Artifacts**: `OnSaveWhiteboardArtifact()` saves whiteboard JSON snapshots as versioned `MJ: Artifacts` (`Whiteboard` type) and `MJ: Artifact Versions` (`ContentMode: 'Text'`) records.
+
+## Instant Meetings, Pre-JWT Waiting Room, Moderation & Recording Consent
+
+- **Instant Meetings & Ungated Invite Links**: `MJMeetingListComponent` surfaces a **Meet Now** CTA (`CreateInstantMeeting`), while `MJLiveKitRoomComponent` renders **Copy link** / **Invite people** across both `agent` and `join` modes and prefers standalone `/meet/:code` URLs when `JoinCode` is present.
+- **Schedule Access & Policy Controls (`MJMeetingScheduleFormComponent`)**: Exposes `AccessPolicy` (`AuthenticatedOnly`, `InvitedOnly`, `Passcode`, `MagicLink`, `Open`), `ScreenSharePolicy` (`Everyone`, `HostOnly`, `Disabled`), `WaitingRoomEnabled`, and `Passcode` configuration when creating or editing meetings.
+- **Pre-JWT Waiting Room (`<mj-waiting-room-lobby>`)**: Displays the external guest pre-admission lobby with two-way lobby messaging and polling without mounting `<mj-livekit-room>` or holding a LiveKit JWT until the host admits the entry; hosts and co-hosts also access a live Waiting Room queue inside `MJLiveKitRoomComponent` (`Admit`, `Admit All`, `Deny`, `Ban`).
+- **Blocking Recording Consent (`RecordingPolicyService` & `<mj-recording-consent-modal>`)**: Plays a WebAudio notice chime and presents an accessible ARIA consent modal before starting recording or entering `Automatic`-policy recorded meetings.
+- **Host/Co-Host Moderation (`<mj-livekit-meeting-controls>`)**: Mounted directly in `MJLiveKitRoomComponent` when `IsHost` / `IsCoHost` and `MeetingID` are present, providing server-backed **Mute All**, **Lock/Unlock Meeting**, per-participant **Mute**, **Ask Unmute** (`mj.moderation`), **Stop Video**, **Co-Host** promotion, and **Remove & Ban** actions.
 
 ## In Explorer
 

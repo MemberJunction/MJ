@@ -19,6 +19,7 @@ describe('LiveKit canonical mj.*/lk.* topic-registry mirror parity & legacy lk-*
       HandRaised: 'mj.handRaised',
       AgentState: 'lk.agent.state',
     });
+    expect(coreRegistry.LIVEKIT_MODERATION_TOPIC).toBe('mj.moderation');
     expect(coreRegistry.LIVEKIT_CANONICAL_ATTRIBUTES).toMatchObject({
       AgentState: 'lk.agent.state',
       AgentInputs: 'lk.agent.inputs',

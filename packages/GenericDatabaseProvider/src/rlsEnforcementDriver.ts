@@ -194,6 +194,10 @@ export const SENSITIVE_RLS_ENTITY_NAMES: ReadonlySet<string> = new Set([
     'MJ: Record Artifacts',
     'MJ: File Entity Record Links',
     'MJ: Files',
+    // Meetings, participants, and waiting room entries (host/co-host/participant RLS)
+    'MJ: Meetings',
+    'MJ: Meeting Participants',
+    'MJ: Meeting Waiting Room Entries',
 ]);
 
 /**

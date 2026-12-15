@@ -281,12 +281,16 @@ export async function ExecuteUpdateMeetingChatPolicy(
     if (!(await IsUserHostOrCoHost(meeting, user, provider))) {
       return { Success: false, ErrorMessage: 'Unauthorized: only hosts and co-hosts may update chat policy.' };
     }
-    meeting.ChatPolicy = NormalizeChatPolicy(input.ChatPolicy);
-    if (!(await meeting.Save())) {
-      return { Success: false, ErrorMessage: meeting.LatestResult?.CompleteMessage ?? 'Failed to update chat policy.' };
+    const sysUser = UserCache.Instance?.GetSystemUser();
+    const writableMeeting = !UUIDsEqual(meeting.HostUserID, user.ID) && sysUser
+      ? ((await LoadMeetingEntity(meeting.ID, sysUser, provider)) ?? meeting)
+      : meeting;
+    writableMeeting.ChatPolicy = NormalizeChatPolicy(input.ChatPolicy);
+    if (!(await writableMeeting.Save())) {
+      return { Success: false, ErrorMessage: writableMeeting.LatestResult?.CompleteMessage ?? 'Failed to update chat policy.' };
     }
-    const participants = await LoadParticipants(meeting.ID, user, provider);
-    return { Success: true, Meeting: MapMeetingToType(meeting, participants) };
+    const participants = await LoadParticipants(writableMeeting.ID, user, provider);
+    return { Success: true, Meeting: MapMeetingToType(writableMeeting, participants) };
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : String(error);
     LogError(`[MeetingResolver] UpdateMeetingChatPolicy failed: ${errMsg}`);

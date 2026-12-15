@@ -1603,7 +1603,17 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 
 ## Meeting Collaboration Resolver (`MeetingResolver`)
 
-`MeetingResolver` exposes typed GraphQL queries and mutations for meeting scheduling, lobby admissions, dial-in codes, `MeetingChatMessages` (backed by DB RLS DM isolation), `SendMeetingChatMessage`, `ToggleMeetingChatReaction`, `UpdateMeetingChatPolicy`, and server `BaseSpeechToText` live captions (`StartMeetingCaptions`, `StopMeetingCaptions`) with WebVTT sidecar persistence (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`).
+`MeetingResolver` exposes typed GraphQL queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting` with a collision-safe 10-character `JoinCode` and zero required AI agent), lobby admissions, dial-in codes, host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`, `UpdateMeetingScreenSharePolicy`, `SetParticipantScreenSharePermission`), `MeetingChatMessages` (backed by DB RLS DM isolation), `SendMeetingChatMessage`, `ToggleMeetingChatReaction`, `UpdateMeetingChatPolicy`, and server `BaseSpeechToText` live captions (`StartMeetingCaptions`, `StopMeetingCaptions`) with WebVTT sidecar persistence (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`). The resolver retains class-level `@RefuseScopeLimitedPrincipals()` so external guest credentials cannot invoke workspace meeting endpoints.
+
+## External Guest Access & Pre-JWT Waiting Room (`GuestMeetingResolver`)
+
+`GuestMeetingResolver` provides fail-closed unauthenticated guest meeting entry (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`) and a pre-JWT Waiting Room workflow (`RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) paired with `@RefuseScopeLimitedPrincipals()` host management mutations (`ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`):
+
+- **Configuration (`magicLink.meetingGuestSharing.enabled`)**: Controlled under `mj.config.cjs` / `configInfo.magicLink.meetingGuestSharing.enabled` (boolean, defaults to `true`). Setting `enabled: false` fails closed on both `CreateMeetingGuestInvite` minting and Magic Link redemption (`MagicLinkService`) for `MJ: Meetings` resource-share invitations.
+- **Scoped Magic Link Credentials**: Guest sessions bind `MagicLinkScope` (`{ ResourceType: 'MJ: Meetings', ResourceID }`) onto RS256 session tokens so a guest token for one meeting is rejected on every other meeting.
+- **Passcode Hashing & Dual-Key Rate Limiting**: Passcodes use salted `scrypt` digests verified in constant time and are guarded by `PasscodeRateLimiter` across both `(ClientIp, MeetingID)` and aggregate `MeetingID` buckets.
+- **Zero Pre-Admission LiveKit JWTs**: While `WaitingRoomEnabled` is active or a Waiting Room entry status is `Waiting` or `Denied`, `StartGuestMeetingSession` and `PollGuestAdmissionStatus` never issue a LiveKit room JWT or expose internal `RoomName`.
+- **Native Database Row-Level Security**: `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries` enforce database RLS filters restricting reads and writes to the host, unbanned participants/co-hosts, and linked entries.
 
 ## Contributing
 

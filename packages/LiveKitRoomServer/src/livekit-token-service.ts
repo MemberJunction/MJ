@@ -79,6 +79,22 @@ export function LiveKitUserIdentity(userID: string): string {
   return `user-${userID}`.toLowerCase();
 }
 
+/**
+ * The canonical LiveKit participant identity assigned to an external guest upon Waiting Room admission.
+ * Used consistently across token minting, room presence detection, and host moderation/ban enforcement.
+ */
+export function GuestParticipantIdentity(waitingRoomEntryID: string): string {
+  return `guest-${waitingRoomEntryID}`.toLowerCase();
+}
+
+/**
+ * The canonical LiveKit participant identity assigned to an external guest joining directly (without a Waiting Room entry).
+ * Used consistently across direct guest token minting and host moderation/ban enforcement.
+ */
+export function DirectGuestParticipantIdentity(participantID: string): string {
+  return `guest-direct-${participantID}`.toLowerCase();
+}
+
 /** Mints scoped LiveKit access tokens. Stateless apart from its resolved credentials. */
 export class LiveKitTokenService {
   private readonly config: LiveKitServerConfig;
@@ -127,15 +143,23 @@ export class LiveKitTokenService {
   }
 
   /**
-   * Mints a token for a HUMAN participant (publish + subscribe + data, `participant` role).
+   * Mints a token for a HUMAN participant (publish + subscribe + data, defaulting to `participant` role
+   * or `host` when the caller is the meeting host).
    *
    * @param roomName The room to join.
    * @param identity The participant identity.
    * @param displayName The display name.
    * @param ttlSeconds Optional token lifetime.
+   * @param role Optional participant role (`'host'` or `'participant'`).
    */
-  public MintClientToken(roomName: string, identity: string, displayName?: string, ttlSeconds?: number): Promise<MintedToken> {
-    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'participant', TtlSeconds: ttlSeconds });
+  public MintClientToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    ttlSeconds?: number,
+    role: 'host' | 'participant' = 'participant',
+  ): Promise<MintedToken> {
+    return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: role, TtlSeconds: ttlSeconds });
   }
 
   /**
