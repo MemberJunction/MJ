@@ -347,7 +347,7 @@ export class MyCrmConsentBridge extends BaseCommunicationConsentBridge {
 }
 ```
 
-When an external system writes a consent update into MemberJunction through `SyncExternalConsent`, it stamps `OriginBridgeKey` with its own `BridgeKey`. The engine skips echoing the resulting `OnConsentChanged` event back to the originating bridge while still notifying peer bridges, preventing feedback loops.
+When an external system writes a consent update into MemberJunction through `SyncExternalConsent`, it stamps `OriginBridgeKey` with its own `BridgeKey`. The engine skips echoing the resulting `OnConsentChanged` event back to the originating bridge while still notifying peer bridges, preventing feedback loops. During compliance evaluation, qualifying external opt-in decisions are propagated to rule drivers via `ComplianceEvalContext.ExternalOptIn` (`ExternalOptInConsent`) without fabricating `OptInMethod` or `ConsentText` proof.
 
 A minimal rule driver:
 
