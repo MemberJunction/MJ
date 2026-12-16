@@ -287,9 +287,13 @@ export interface EngagementEventServiceConfig {
 export interface RetroactiveAttributionSQLOptions {
     /** Database schema prefix (default `__mj`). */
     SchemaName?: string;
-    /** When true (default), filters out machine/bot hits (`e.IsMachineEvent = 0`). */
+    /** Target SQL dialect (`'sqlserver'` default for backward compatibility, or `'postgresql'`). */
+    Platform?: 'sqlserver' | 'postgresql';
+    /** Optional metadata provider whose `PlatformKey` selects the SQL dialect when `Platform` is omitted. */
+    Provider?: Pick<IMetadataProvider, 'PlatformKey'>;
+    /** When true (default), filters out machine/bot hits (`e.IsMachineEvent = 0` or `e."IsMachineEvent" = FALSE`). */
     ExcludeMachineEvents?: boolean;
-    /** When true (default), excludes erased visitors (`COALESCE(v.IsErased, 0) = 0`). */
+    /** When true (default), excludes erased visitors (`COALESCE(v.IsErased, 0) = 0` or `COALESCE(v."IsErased", FALSE) = FALSE`). */
     ExcludeErasedVisitors?: boolean;
     /** Optional `PrincipalEntityID` filter literal. */
     PrincipalEntityID?: string;
@@ -761,57 +765,72 @@ function validateSchemaIdentifier(schemaName: string): string {
  * Builds the canonical retroactive attribution SQL query joining `EngagementEvent` with `Visitor`
  * using `COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)` and
  * `COALESCE(e.PrincipalEntityID, v.PrincipalEntityID)`.
+ *
+ * Emits SQL Server syntax by default; when `Platform === 'postgresql'` (or `Provider.PlatformKey === 'postgresql'`),
+ * emits double-quoted identifiers and PostgreSQL `FALSE` boolean predicates.
  */
 export function BuildRetroactiveAttributionSQL(options: RetroactiveAttributionSQLOptions = {}): string {
     const schema = validateSchemaIdentifier(options.SchemaName ?? '__mj');
-    const predicates: string[] = [];
+    const isPg =
+        options.Platform === 'postgresql' ||
+        (options.Platform === undefined && options.Provider?.PlatformKey === 'postgresql');
+    const q = (ident: string): string => (isPg ? `"${ident}"` : ident);
+    const boolFalse = isPg ? 'FALSE' : '0';
+    const predicates = buildRetroactiveAttributionPredicates(options, q, boolFalse);
+    const whereClause = predicates.length > 0 ? `\nWHERE ${predicates.join('\n  AND ')}` : '';
+    return [
+        'SELECT',
+        `  e.${q('ID')},`,
+        `  e.${q('VisitorID')},`,
+        `  COALESCE(e.${q('PrincipalEntityID')}, v.${q('PrincipalEntityID')}) AS ${q('PrincipalEntityID')},`,
+        `  COALESCE(e.${q('PrincipalRecordID')}, v.${q('PrincipalRecordID')}) AS ${q('PrincipalRecordID')},`,
+        `  e.${q('EventType')},`,
+        `  e.${q('Channel')},`,
+        `  e.${q('SourceEntityID')},`,
+        `  e.${q('SourceRecordID')},`,
+        `  e.${q('SplitTestID')},`,
+        `  e.${q('SplitTestVariantID')},`,
+        `  e.${q('CampaignCode')},`,
+        `  e.${q('UTMSource')},`,
+        `  e.${q('UTMMedium')},`,
+        `  e.${q('UTMCampaign')},`,
+        `  e.${q('PageURL')},`,
+        `  e.${q('IsMachineEvent')},`,
+        `  e.${q('OccurredAt')}`,
+        `FROM ${q(schema)}.${q('EngagementEvent')} AS e`,
+        `LEFT JOIN ${q(schema)}.${q('Visitor')} AS v ON v.${q('ID')} = e.${q('VisitorID')}`,
+    ].join('\n') + whereClause + `\nORDER BY e.${q('OccurredAt')} ASC, e.${q('ID')} ASC`;
+}
 
+function buildRetroactiveAttributionPredicates(
+    options: RetroactiveAttributionSQLOptions,
+    q: (ident: string) => string,
+    boolFalse: string,
+): string[] {
+    const predicates: string[] = [];
     if (options.ExcludeMachineEvents !== false) {
-        predicates.push('e.IsMachineEvent = 0');
+        predicates.push(`e.${q('IsMachineEvent')} = ${boolFalse}`);
     }
     if (options.ExcludeErasedVisitors !== false) {
-        predicates.push('COALESCE(v.IsErased, 0) = 0');
+        predicates.push(`COALESCE(v.${q('IsErased')}, ${boolFalse}) = ${boolFalse}`);
     }
     if (options.PrincipalEntityID) {
         predicates.push(
-            `COALESCE(e.PrincipalEntityID, v.PrincipalEntityID) = '${EscapeSQLString(options.PrincipalEntityID)}'`,
+            `COALESCE(e.${q('PrincipalEntityID')}, v.${q('PrincipalEntityID')}) = '${EscapeSQLString(options.PrincipalEntityID)}'`,
         );
     }
     if (options.PrincipalRecordID) {
         predicates.push(
-            `COALESCE(e.PrincipalRecordID, v.PrincipalRecordID) = '${EscapeSQLString(options.PrincipalRecordID)}'`,
+            `COALESCE(e.${q('PrincipalRecordID')}, v.${q('PrincipalRecordID')}) = '${EscapeSQLString(options.PrincipalRecordID)}'`,
         );
     }
     if (options.SplitTestID) {
-        predicates.push(`e.SplitTestID = '${EscapeSQLString(options.SplitTestID)}'`);
+        predicates.push(`e.${q('SplitTestID')} = '${EscapeSQLString(options.SplitTestID)}'`);
     }
     if (options.SinceISO) {
-        predicates.push(`e.OccurredAt >= '${EscapeSQLString(options.SinceISO)}'`);
+        predicates.push(`e.${q('OccurredAt')} >= '${EscapeSQLString(options.SinceISO)}'`);
     }
-
-    const whereClause = predicates.length > 0 ? `\nWHERE ${predicates.join('\n  AND ')}` : '';
-    return [
-        'SELECT',
-        '  e.ID,',
-        '  e.VisitorID,',
-        '  COALESCE(e.PrincipalEntityID, v.PrincipalEntityID) AS PrincipalEntityID,',
-        '  COALESCE(e.PrincipalRecordID, v.PrincipalRecordID) AS PrincipalRecordID,',
-        '  e.EventType,',
-        '  e.Channel,',
-        '  e.SourceEntityID,',
-        '  e.SourceRecordID,',
-        '  e.SplitTestID,',
-        '  e.SplitTestVariantID,',
-        '  e.CampaignCode,',
-        '  e.UTMSource,',
-        '  e.UTMMedium,',
-        '  e.UTMCampaign,',
-        '  e.PageURL,',
-        '  e.IsMachineEvent,',
-        '  e.OccurredAt',
-        `FROM ${schema}.EngagementEvent AS e`,
-        `LEFT JOIN ${schema}.Visitor AS v ON v.ID = e.VisitorID`,
-    ].join('\n') + whereClause + '\nORDER BY e.OccurredAt ASC, e.ID ASC';
+    return predicates;
 }
 
 /**

@@ -413,6 +413,15 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         });
         assert.ok(attributionSql.includes('LEFT JOIN __mj.Visitor AS v ON v.ID = e.VisitorID'));
         assert.ok(attributionSql.includes('COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)'));
+        const pgAttributionSql = BuildRetroactiveAttributionSQL({
+            SchemaName: '__mj',
+            Platform: 'postgresql',
+            PrincipalEntityID: resolvedPrincipal.entityId,
+            PrincipalRecordID: resolvedPrincipal.recordId,
+        });
+        assert.ok(pgAttributionSql.includes('LEFT JOIN "__mj"."Visitor" AS v ON v."ID" = e."VisitorID"'));
+        assert.ok(pgAttributionSql.includes('e."IsMachineEvent" = FALSE'));
+        assert.ok(pgAttributionSql.includes('COALESCE(v."IsErased", FALSE) = FALSE'));
 
         const attributedEvents = await EngagementEventService.Instance.QueryRetroactiveAttribution(
             {

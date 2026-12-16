@@ -29,6 +29,7 @@ import {
     type EngagementBatchProcessResult,
     type EngagementIngestWorkPayload,
     type NormalizedEngagementEventItem,
+    type RetroactiveAttributionSQLOptions,
 } from '../../visitors/EngagementEventService.js';
 import {
     CreateEngagementBeaconRouter,
@@ -1948,5 +1949,47 @@ describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
             harness.Provider,
         );
         expect(retro).toHaveLength(0);
+    });
+});
+
+describe('BuildRetroactiveAttributionSQL — PostgreSQL dialect support (TestRatchet)', () => {
+    it('emits PostgreSQL boolean literals and double-quoted identifiers when Platform is postgresql', () => {
+        const pgOptions: RetroactiveAttributionSQLOptions = {
+            SchemaName: '__mj',
+            Platform: 'postgresql',
+            PrincipalEntityID: '30000000-0000-0000-0000-000000000001',
+            PrincipalRecordID: '40000000-0000-0000-0000-000000000001',
+            SplitTestID: '50000000-0000-0000-0000-000000000001',
+            SinceISO: '2026-12-01T00:00:00.000Z',
+        };
+        const sql = BuildRetroactiveAttributionSQL(pgOptions);
+        expect(sql).toContain('FROM "__mj"."EngagementEvent" AS e');
+        expect(sql).toContain('LEFT JOIN "__mj"."Visitor" AS v ON v."ID" = e."VisitorID"');
+        expect(sql).toContain('e."IsMachineEvent" = FALSE');
+        expect(sql).toContain('COALESCE(v."IsErased", FALSE) = FALSE');
+        expect(sql).toContain(`COALESCE(e."PrincipalEntityID", v."PrincipalEntityID") = '30000000-0000-0000-0000-000000000001'`);
+        expect(sql).toContain(`COALESCE(e."PrincipalRecordID", v."PrincipalRecordID") = '40000000-0000-0000-0000-000000000001'`);
+        expect(sql).toContain('ORDER BY e."OccurredAt" ASC, e."ID" ASC');
+        expect(sql).not.toContain('= 0');
+    });
+
+    it('infers PostgreSQL dialect from Provider.PlatformKey and preserves SQL Server default output', () => {
+        const pgViaProvider = BuildRetroactiveAttributionSQL({
+            SchemaName: '__mj',
+            Provider: { PlatformKey: 'postgresql' },
+        });
+        expect(pgViaProvider).toContain('FROM "__mj"."EngagementEvent" AS e');
+        expect(pgViaProvider).toContain('e."IsMachineEvent" = FALSE');
+        expect(pgViaProvider).toContain('COALESCE(v."IsErased", FALSE) = FALSE');
+
+        const defaultSql = BuildRetroactiveAttributionSQL({
+            SchemaName: '__mj',
+            PrincipalEntityID: '30000000-0000-0000-0000-000000000001',
+            PrincipalRecordID: '40000000-0000-0000-0000-000000000001',
+        });
+        expect(defaultSql).toContain('FROM __mj.EngagementEvent AS e');
+        expect(defaultSql).toContain('LEFT JOIN __mj.Visitor AS v ON v.ID = e.VisitorID');
+        expect(defaultSql).toContain('e.IsMachineEvent = 0');
+        expect(defaultSql).toContain('COALESCE(v.IsErased, 0) = 0');
     });
 });
