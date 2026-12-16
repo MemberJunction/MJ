@@ -196,9 +196,9 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     /** How long a served copy is trusted before the dataset status (one SQL batch) is read again. */
     public static RecheckMs: number = 5000; // 5000: matches the server cache's verification interval
     /**
-     * After a forced (bypass) read finishes, further bypasses of that slot are served as ordinary
-     * requests for this long, from the copy that read stored; a bypass arriving while a forced read
-     * runs joins it. Counted from the read's end, not its start, so a client calling `BypassCache`
+     * After a forced (bypass) read finishes, further bypasses of that slot are not forced for this
+     * long: each checks the dataset status (one small query) and gets the stored copy while that is
+     * unchanged, or a normal rebuild when it changed. A bypass arriving while a forced read runs joins it. Counted from the read's end, not its start, so a client calling `BypassCache`
      * in a loop gets at most one forced read per read time plus this interval instead of keeping the
      * database reading the whole metadata set (about 60 MB) and dropping the copy for everyone.
      * 2000: short next to the 5 s recheck, so a client's single retry after a stale status still gets
@@ -263,7 +263,11 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
             this.bypassStaleWork(slot);
         }
         const memo = slot.memo;
-        if (memo && this.stillFresh(memo, md)) {
+        // A bypass, honoured or not, never takes the copy on trust: one suppressed by the interval may
+        // come from a client that saw a newer status than this copy (a change committed just after the
+        // last forced read), so it goes through the status check below, which reuses the copy only when
+        // the status is unchanged and otherwise reads the rows again.
+        if (!bypassCache && memo && this.stillFresh(memo, md)) {
             if (!memo.hasSystemOnly || WellKnownUserSource.Instance.IsSystemUser(user)) {
                 return memo.value;
             }

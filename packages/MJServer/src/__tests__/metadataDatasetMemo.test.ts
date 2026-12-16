@@ -363,6 +363,28 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
         expect([Marker(await Get()), Marker(await GetBypassing())]).toContain('after-write');
     });
 
+    it('recovers on retry when another caller forced a read on A just before the change', async () => {
+        const a = MetadataDatasetMemo.Instance;
+        const b = Replica.Make();
+        const current = vi.spyOn(MetadataDatasetMemo, 'Instance', 'get');
+        current.mockReturnValue(a);
+        await GetBypassing(); // the forced read that starts the interval
+        provider.Change('after-write');
+        current.mockReturnValue(b);
+        await Status();
+        current.mockReturnValue(a);
+        expect([Marker(await Get()), Marker(await GetBypassing())]).toContain('after-write');
+    });
+
+    it('a bypass suppressed by the interval reuses the copy, without a data read, while the status is unchanged', async () => {
+        await GetBypassing();
+        const reads = provider.DatasetReads.length;
+        const statusReads = provider.StatusReads;
+        expect(Marker(await GetBypassing())).toBe(Marker(await Get()));
+        expect(provider.DatasetReads).toHaveLength(reads);
+        expect(provider.StatusReads).toBe(statusReads + 1); // the suppressed bypass checked the status; the plain read trusted the copy
+    });
+
     it('a bypassing retry with the canonical filters gets the newer rows too', async () => {
         const canonical = CanonicalFilters();
         await resolver.GetDatasetByName(DATASET, Context(provider, ALICE), canonical);
