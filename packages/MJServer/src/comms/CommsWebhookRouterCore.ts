@@ -19,6 +19,9 @@ import type { MJCommunicationProviderEntity, MJCredentialEntity } from '@memberj
 import { UUIDsEqual } from '@memberjunction/global';
 import {
     BaseCommunicationProvider,
+    type CommunicationJsonArray,
+    type CommunicationJsonObject,
+    type CommunicationJsonValue,
     type NormalizedActivityEvent,
     type ParseNotificationResult,
     type ProviderCredentialsBase,
@@ -77,7 +80,7 @@ export interface CommsWebhookRequestContext {
 /** HTTP response returned by a {@link CommsWebhookProviderAdapter}. */
 export interface CommsWebhookDispatchResponse {
     Status: number;
-    Body: Record<string, unknown> | string;
+    Body: CommunicationJsonObject | string;
     ContentType?: string;
 }
 
@@ -357,9 +360,9 @@ async function handleSendGridEventWebhook(ctx: CommsWebhookRequestContext): Prom
     }
 
     const rawBodyText = ctx.RawBody.toString('utf8');
-    let parsedArray: unknown;
+    let parsedArray: CommunicationJsonValue;
     try {
-        parsedArray = JSON.parse(rawBodyText);
+        parsedArray = JSON.parse(rawBodyText) as CommunicationJsonValue;
     } catch {
         parsedArray = null;
     }
@@ -599,9 +602,9 @@ function normalizeQueryParams(query: express.Request['query']): Record<string, s
     return Object.fromEntries(entries);
 }
 
-function chunkWebhookArrayByBytes(events: unknown[], maxBytes: number): string[] {
+function chunkWebhookArrayByBytes(events: CommunicationJsonArray, maxBytes: number): string[] {
     const chunks: string[] = [];
-    let current: unknown[] = [];
+    let current: CommunicationJsonValue[] = [];
     let currentBytes = 2; // '[]'
 
     for (const ev of events) {

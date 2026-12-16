@@ -3,7 +3,11 @@ import type {
   MJCommunicationConsentAuditLogEntity,
   MJCommunicationPrincipalPreferenceEntity,
 } from '@memberjunction/core-entities';
-import type { MessageClass, PrincipalRecordRef } from './DispatchTypes';
+import type {
+  CommunicationJsonObject,
+  MessageClass,
+  PrincipalRecordRef,
+} from './DispatchTypes';
 
 /**
  * Consent state returned by an external consent bridge.
@@ -28,7 +32,7 @@ export interface ExternalConsentDecision {
   /** Optional external source label recorded in audit snapshots. */
   Source?: string;
   /** Optional structured metadata captured from the external system. */
-  Metadata?: Record<string, unknown>;
+  Metadata?: CommunicationJsonObject;
 }
 
 /**
@@ -106,7 +110,7 @@ export interface ConsentChangeEvent {
    */
   OriginBridgeKey?: string;
   /** Optional bridge-specific metadata carried alongside the consent event. */
-  Metadata?: Record<string, unknown>;
+  Metadata?: CommunicationJsonObject;
 }
 
 /**

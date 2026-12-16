@@ -331,8 +331,13 @@ describe('SuppressionListService.SyncList', () => {
       Save: vi.fn(async () => true),
     };
 
+    type TxMockRow =
+      | typeof listConfig
+      | { ID: string; EntityID: string }
+      | { RecordID: string; Status: string };
+
     const fakeRv = {
-      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<TxMockRow>>> => {
         switch (p.EntityName) {
           case 'MJ: Communication Suppression Lists':
             return { Success: true, Results: [listConfig], TotalRowCount: 1 };
@@ -401,12 +406,20 @@ describe('SuppressionListService.SyncList beyond default MaxRows', () => {
     const DEFAULT_MAX = 1000;
     const members = Array.from({ length: 1500 }, (_, i) => `rec-${i}`);
 
+    type MockEntityFieldValue =
+      | string
+      | number
+      | boolean
+      | null
+      | undefined
+      | { CompleteMessage?: string }
+      | ReturnType<typeof vi.fn>;
     interface MockEntityRecord {
-      [key: string]: unknown;
+      [key: string]: MockEntityFieldValue;
       LatestResult: { CompleteMessage?: string } | null;
       Save: ReturnType<typeof vi.fn>;
     }
-    const mk = (o: Record<string, unknown>): MockEntityRecord => ({
+    const mk = (o: Record<string, MockEntityFieldValue>): MockEntityRecord => ({
       ...o,
       LatestResult: null,
       Save: vi.fn(async () => true),
@@ -434,8 +447,13 @@ describe('SuppressionListService.SyncList beyond default MaxRows', () => {
     const cap = <T>(p: RunViewParams, rows: T[]): T[] =>
       p.IgnoreMaxRows ? rows : rows.slice(0, p.MaxRows ?? DEFAULT_MAX);
 
+    type LargeMockRow =
+      | MockEntityRecord
+      | { ID: string; EntityID: string }
+      | { RecordID: string; Status: string };
+
     const fakeRv = {
-      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<LargeMockRow>>> => {
         switch (p.EntityName) {
           case 'MJ: Communication Suppression Lists':
             return { Success: true, Results: [listConfig], TotalRowCount: 1 };
@@ -495,9 +513,15 @@ describe('SuppressionListService.SyncList beyond default MaxRows', () => {
       Save: saveSpy,
     }));
 
+    type TruncatedMockRow =
+      | typeof listConfig
+      | (typeof owned)[number]
+      | { ID: string; EntityID: string }
+      | { RecordID: string; Status: string };
+
     // Simulate a server/provider that truncates results despite IgnoreMaxRows: true
     const fakeRv = {
-      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<unknown>>> => {
+      RunView: vi.fn(async (p: RunViewParams): Promise<Partial<RunViewResult<TruncatedMockRow>>> => {
         switch (p.EntityName) {
           case 'MJ: Communication Suppression Lists':
             return { Success: true, Results: [listConfig], TotalRowCount: 1 };

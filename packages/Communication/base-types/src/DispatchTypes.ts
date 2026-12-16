@@ -12,6 +12,47 @@ import type {
 } from '@memberjunction/core-entities';
 
 // ---------------------------------------------------------------------------
+// Strongly-typed JSON & record payload shapes (no any / unknown)
+// ---------------------------------------------------------------------------
+
+/**
+ * JSON primitive value supported inside communication correlation, metadata, and structured agent payloads.
+ */
+export type CommunicationJsonPrimitive = string | number | boolean | null;
+
+/**
+ * Recursive JSON value supported inside communication correlation, metadata, and structured agent payloads.
+ */
+export type CommunicationJsonValue =
+  | CommunicationJsonPrimitive
+  | CommunicationJsonObject
+  | CommunicationJsonArray;
+
+/**
+ * Strongly-typed JSON object map used for correlation metadata, bridge metadata, and structured payloads.
+ */
+export type CommunicationJsonObject = {
+  [key: string]: CommunicationJsonValue | undefined;
+};
+
+/**
+ * Strongly-typed JSON array used inside correlation metadata and structured payloads.
+ */
+export type CommunicationJsonArray = CommunicationJsonValue[];
+
+/**
+ * Field value carried in a database row projection returned by `RunView` for audience dispatch.
+ */
+export type CommunicationRecordFieldValue = CommunicationJsonValue | Date | Uint8Array | undefined;
+
+/**
+ * Strongly-typed record projection map returned by `RunView` for audience dispatch.
+ */
+export type CommunicationRecordData = {
+  [key: string]: CommunicationRecordFieldValue;
+};
+
+// ---------------------------------------------------------------------------
 // Entity-derived value-list unions (never hand-copied)
 // ---------------------------------------------------------------------------
 
@@ -149,9 +190,9 @@ export interface StructuredAgentPayload {
   /** Optional semantic action/intent name for the receiving agent. */
   Action?: string;
   /** Structured machine-readable payload object. */
-  Data: Record<string, unknown>;
+  Data: CommunicationJsonObject;
   /** Optional correlation metadata attached to the structured agent envelope. */
-  CorrelationData?: Record<string, unknown>;
+  CorrelationData?: CommunicationJsonObject;
 }
 
 /**

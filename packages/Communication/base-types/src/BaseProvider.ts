@@ -3,6 +3,7 @@ import { RegisterClass } from "@memberjunction/global";
 import { MJCommunicationProviderEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationRunEntity, MJTemplateEntityExtended } from "@memberjunction/core-entities";
 import { ProviderCredentialsBase } from "./CredentialUtils";
 import type {
+    CommunicationJsonObject,
     CreateDomainAuthParams,
     CreateDomainAuthResult,
     DeleteDomainAuthParams,
@@ -45,7 +46,7 @@ export class MessageRecipient {
     /**
      * Optional per-recipient correlation metadata persisted on `MJ: Communication Logs`.`CorrelationData`.
      */
-    public CorrelationData?: Record<string, unknown>;
+    public CorrelationData?: CommunicationJsonObject;
 }
 
 
@@ -140,7 +141,7 @@ export class Message {
     /**
      * Optional caller correlation metadata persisted as JSON on `MJ: Communication Logs`.`CorrelationData`.
      */
-    public CorrelationData?: Record<string, unknown>;
+    public CorrelationData?: CommunicationJsonObject;
 
     /**
      * When true, disables provider-side open/click tracking because MJ first-party tracking is active.

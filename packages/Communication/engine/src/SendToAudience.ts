@@ -2,6 +2,8 @@ import { EntityInfo, Metadata, RunView, UserInfo, type IMetadataProvider, LogErr
 import {
   CommunicationEngineBase,
   MessageRecipient,
+  type CommunicationJsonObject,
+  type CommunicationRecordData,
   type CommunicationSendResult,
   type Message,
   type MessagePayload,
@@ -45,7 +47,7 @@ export interface SendToAudiencePreviewRecipient {
   RecordID: string;
   To: string;
   FullName?: string;
-  CorrelationData?: Record<string, unknown>;
+  CorrelationData?: CommunicationJsonObject;
 }
 
 /**
@@ -54,8 +56,8 @@ export interface SendToAudiencePreviewRecipient {
  * `MJ: Communication Logs`.`CorrelationData` row.
  */
 export type PerRecipientCorrelationProvider =
-  | ((record: Record<string, unknown>, recordId: string) => Record<string, unknown> | undefined)
-  | Record<string, Record<string, unknown>>;
+  | ((record: CommunicationRecordData, recordId: string) => CommunicationJsonObject | undefined)
+  | Record<string, CommunicationJsonObject>;
 
 /**
  * Result of a `SendToAudience` call. Mirrors the per-message
@@ -234,7 +236,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   const pk = pkFields[0];
   const idList = candidateIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
   const rv = args.Provider ? RunView.FromMetadataProvider(args.Provider) : new RunView();
-  const loadResult = await rv.RunView<Record<string, unknown>>(
+  const loadResult = await rv.RunView<CommunicationRecordData>(
     {
       EntityName: resolved.EntityName,
       ExtraFilter: `${pk} IN (${idList})`,
@@ -421,14 +423,14 @@ async function resolveExcludedRecordIds(
 
 function computeRecipientCorrelation(
   provider: PerRecipientCorrelationProvider | undefined,
-  row: Record<string, unknown>,
+  row: CommunicationRecordData,
   recordId: string,
   isUuidPk: boolean,
-): Record<string, unknown> | undefined {
+): CommunicationJsonObject | undefined {
   if (!provider) {
     return undefined;
   }
-  let raw: Record<string, unknown> | undefined;
+  let raw: CommunicationJsonObject | undefined;
   if (typeof provider === 'function') {
     raw = provider(row, recordId);
   } else if (Object.prototype.hasOwnProperty.call(provider, recordId)) {

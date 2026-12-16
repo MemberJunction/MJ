@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import type { UserInfo } from '@memberjunction/core';
@@ -81,5 +84,24 @@ describe('BaseCommunicationConsentBridge', () => {
     );
     expect((bridge as TestGenericConsentBridge).ReceivedEvents).toHaveLength(1);
     expect((bridge as TestGenericConsentBridge).ReceivedEvents[0].OriginBridgeKey).toBe('other-bridge');
+  });
+
+  it('contains zero forbidden any or unknown type keywords in BaseCommunicationConsentBridge.ts', () => {
+    const filePath = resolve(__dirname, '../BaseCommunicationConsentBridge.ts');
+    const sourceText = readFileSync(filePath, 'utf8');
+    const sourceFile = ts.createSourceFile(filePath, sourceText, ts.ScriptTarget.Latest, true);
+    const violations: string[] = [];
+
+    const visit = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.AnyKeyword || node.kind === ts.SyntaxKind.UnknownKeyword) {
+        const pos = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+        const kind = node.kind === ts.SyntaxKind.AnyKeyword ? 'any' : 'unknown';
+        violations.push(`BaseCommunicationConsentBridge.ts:${pos.line + 1}: forbidden '${kind}' type`);
+      }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(sourceFile);
+    expect(violations).toEqual([]);
   });
 });

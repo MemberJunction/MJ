@@ -557,7 +557,7 @@ describe('BulkImportConsent, RecordPublicConsent & Agent Endpoints (REQ-2.2.4)',
       // Structured agent envelope attached on ContextData for direct A2A/MCP/Webhook providers
       const ctxData = delivered.ContextData as {
         AgentEndpoint?: { EndpointKind: string; AgentProtocol: string };
-        AgentPayload?: { action: string; data: { OfferCode: string }; agentCardUrl: string; correlationData?: Record<string, unknown> };
+        AgentPayload?: { action: string; data: { OfferCode: string }; agentCardUrl: string; correlationData?: Record<string, string | number | boolean | null> };
       };
       expect(ctxData?.AgentEndpoint?.EndpointKind).toBe('Agent');
       expect(ctxData?.AgentPayload?.action).toBe('evaluate-renewal-offer');

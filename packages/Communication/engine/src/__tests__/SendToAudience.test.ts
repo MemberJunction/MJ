@@ -75,8 +75,8 @@ vi.mock('@memberjunction/communication-types', () => ({
   MessageRecipient: class {
     To = '';
     FullName?: string;
-    ContextData: unknown = undefined;
-    CorrelationData?: Record<string, unknown> = undefined;
+    ContextData: Record<string, string | number | boolean | null | undefined> | undefined = undefined;
+    CorrelationData?: Record<string, string | number | boolean | null | undefined> = undefined;
   },
   // The engine import below is mocked too; communication-types only
   // needs these named exports to satisfy the import statement.
@@ -287,8 +287,8 @@ describe('SendToAudience', () => {
     expect(sendMessagesMock).not.toHaveBeenCalled();
     const sendParams = sendMock.mock.calls[0][0] as {
       Recipients: Array<{
-        Principal?: { RecordID: string; RecordData?: Record<string, unknown> };
-        CorrelationData?: Record<string, unknown>;
+        Principal?: { RecordID: string; RecordData?: Record<string, string | number | boolean | null | undefined> };
+        CorrelationData?: Record<string, string | number | boolean | null | undefined>;
       }>;
     };
     expect(sendParams.Recipients).toHaveLength(2);

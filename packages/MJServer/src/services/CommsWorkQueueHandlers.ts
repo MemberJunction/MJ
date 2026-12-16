@@ -30,6 +30,7 @@ import type { MJCredentialEntity } from '@memberjunction/core-entities';
 import { RunView } from '@memberjunction/core';
 import { NormalizeSendGridWebhookEvents } from '@memberjunction/communication-sendgrid';
 import type {
+    CommunicationJsonValue,
     DelegatedSenderTokenRequest,
     DelegatedSenderTokenResult,
     MessagePayload,
@@ -393,7 +394,7 @@ export class CommsActivityWorkHandler extends BaseWorkHandler<CommsActivityWorkP
         payload: CommsActivityWorkPayload,
     ): Promise<NormalizedActivityEvent[]> {
         if (payload.Source === 'provider-webhook' && payload.RawBody) {
-            const parsed: unknown = JSON.parse(payload.RawBody);
+            const parsed = JSON.parse(payload.RawBody) as NormalizedActivityEvent[] | CommunicationJsonValue;
             if (!Array.isArray(parsed)) {
                 return [];
             }

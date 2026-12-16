@@ -5,6 +5,7 @@ import {
   BaseCommunicationSender,
   BlockedRecipient,
   CommunicationEngineBase,
+  CommunicationJsonObject,
   ComplianceGateResult,
   ComplianceObligations,
   DelegatedSenderTokenResolver,
@@ -1060,7 +1061,7 @@ export class CommunicationSendService {
       target: SendableRecipient;
       deferUntil: Date | undefined;
       deferredPayload: MessagePayload;
-      correlationData?: Record<string, unknown>;
+      correlationData?: RecipientSendTarget['CorrelationData'];
     }> = [];
 
     const matchedIndices = new Set<number>();
@@ -1207,7 +1208,7 @@ export class CommunicationSendService {
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     preclaimedLog?: MJCommunicationLogEntity,
     delegatedContext?: ResolvedDelegatedSendContext,
-    recipientCorrelationData?: Record<string, unknown>,
+    recipientCorrelationData?: RecipientSendTarget['CorrelationData'],
   ): Promise<SendRecipientOutcome> {
     const claim = preclaimedLog
       ? { Log: preclaimedLog }
@@ -1495,7 +1496,7 @@ export class CommunicationSendService {
     CustomHeaders: Record<string, string>;
     SubjectOverride?: string;
     PreviewTextOverride?: string;
-    CorrelationDataMutations?: Record<string, unknown>;
+    CorrelationDataMutations?: RecipientSendTarget['CorrelationData'];
   } {
     const state = {
       HeaderHTML: '',
@@ -1505,7 +1506,7 @@ export class CommunicationSendService {
       CustomHeaders: {} as Record<string, string>,
       SubjectOverride: undefined as string | undefined,
       PreviewTextOverride: undefined as string | undefined,
-      CorrelationDataMutations: undefined as Record<string, unknown> | undefined,
+      CorrelationDataMutations: undefined as RecipientSendTarget['CorrelationData'],
       Context: {} as PrincipalMessageContext,
     };
 
@@ -2863,7 +2864,7 @@ export class CommunicationSendService {
     deferredPayload?: MessagePayload,
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     delegatedContext?: ResolvedDelegatedSendContext,
-    recipientCorrelationData?: Record<string, unknown>,
+    recipientCorrelationData?: RecipientSendTarget['CorrelationData'],
   ): Promise<{
     Log?: MJCommunicationLogEntity;
     AlreadySent?: boolean;
@@ -3762,7 +3763,7 @@ export class CommunicationSendService {
     const isPostgres = provider.PlatformKey === 'postgresql';
     try {
       let claimSql: string;
-      let claimParams: unknown[];
+      let claimParams: Array<string | number>;
       if (asOfUtc) {
         const nowUtcIso = asOfUtc.toISOString();
         const staleCutoffIso = new Date(asOfUtc.getTime() - STALE_IN_PROGRESS_MINUTES * 60_000).toISOString();
@@ -4047,13 +4048,40 @@ function parseAgentEndpointMetadata(
 ): MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null {
   if (!endpoint.AgentMetadataJSON) return null;
   try {
-    const parsed: unknown = JSON.parse(endpoint.AgentMetadataJSON);
+    const parsed = JSON.parse(
+      endpoint.AgentMetadataJSON,
+    ) as MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata)
+      ? parsed
       : null;
   } catch {
     return null;
   }
+}
+
+interface StructuredAgentEnvelope {
+  '@context': 'https://schema.org';
+  '@type': 'Message';
+  protocol: string;
+  schema: string;
+  action: string;
+  subject: string;
+  text: string;
+  data: CommunicationJsonObject;
+  compliance?: Record<string, string>;
+  correlationData?: CommunicationJsonObject;
+  agentCardUrl?: string;
+}
+
+interface AgentEndpointDispatchContext {
+  AgentEndpoint: {
+    EndpointKind: MJCommunicationEndpointEntity['EndpointKind'];
+    AgentProtocol: string;
+    OwnerPrincipalEntityID: string | null;
+    OwnerPrincipalRecordID: string | null;
+    Metadata: MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null;
+  };
+  AgentPayload: StructuredAgentEnvelope;
 }
 
 /** Default agent protocol header value when omitted or rejected by header validation. */
@@ -4101,7 +4129,7 @@ function applyAgentEndpointDualFormat(
   endpoint: MJCommunicationEndpointEntity | undefined,
   agentPayload: StructuredAgentPayload | undefined,
   compliance?: { Obligations: ComplianceObligations; FooterText?: string },
-): { Payload: MessagePayload; AgentContext?: Record<string, unknown> } {
+): { Payload: MessagePayload; AgentContext?: AgentEndpointDispatchContext } {
   if (!endpoint || endpoint.EndpointKind !== 'Agent') {
     return { Payload: payload };
   }
@@ -4133,7 +4161,7 @@ function applyAgentEndpointDualFormat(
       ? rawTextBody.slice(0, rawTextBody.length - footerText.length)
       : rawTextBody;
 
-  const structuredEnvelope: Record<string, unknown> = {
+  const structuredEnvelope: StructuredAgentEnvelope = {
     '@context': 'https://schema.org',
     '@type': 'Message',
     protocol,
@@ -4249,9 +4277,9 @@ function findMatchingRecipient(
  * when both inputs are empty or absent.
  */
 function mergeCorrelationData(
-  base: Record<string, unknown> | undefined,
-  override: Record<string, unknown> | undefined,
-): Record<string, unknown> | undefined {
+  base: RecipientSendTarget['CorrelationData'],
+  override: RecipientSendTarget['CorrelationData'],
+): RecipientSendTarget['CorrelationData'] {
   const hasBase = base && Object.keys(base).length > 0;
   const hasOverride = override && Object.keys(override).length > 0;
   if (!hasBase && !hasOverride) {
@@ -4264,11 +4292,11 @@ function mergeCorrelationData(
 }
 
 /** Reads a log's caller correlation data back into the object the caller passed. */
-function parseCorrelationData(raw: string | null | undefined): Record<string, unknown> | undefined {
+function parseCorrelationData(raw: string | null | undefined): RecipientSendTarget['CorrelationData'] {
   if (!raw) return undefined;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+    const parsed = JSON.parse(raw) as RecipientSendTarget['CorrelationData'];
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }

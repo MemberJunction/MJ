@@ -10,6 +10,14 @@ import { CredentialEngine } from '@memberjunction/credentials';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
 
+interface MockWebhookServerConfig {
+    graphqlRootPath: string;
+    apiBasePath: string;
+    publicUrl: string;
+    baseUrl: string;
+    graphqlPort: number;
+}
+
 const mockConfig = vi.hoisted(() => ({
     configInfo: {
         graphqlRootPath: '/',
@@ -17,7 +25,7 @@ const mockConfig = vi.hoisted(() => ({
         publicUrl: '',
         baseUrl: 'http://localhost',
         graphqlPort: 4000,
-    } as Record<string, unknown>,
+    } as MockWebhookServerConfig,
 }));
 vi.mock('../../config.js', () => mockConfig);
 
@@ -345,7 +353,10 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
             const MISSING_CRED_ID = '44444444-4444-4444-8444-444444444444';
             const systemUser = { ID: 'sys-1', Name: 'System', Email: 'sys@example.test', UserRoles: [] };
 
-            const parseSpy = vi.fn(async (_req: unknown, creds?: { authToken?: string; disableEnvironmentFallback?: boolean }) => ({
+            const parseSpy = vi.fn(async (
+                _req: { RawBody: string; Headers: Record<string, string>; QueryParams?: Record<string, string>; RequestUrl?: string; Method?: string },
+                creds?: { authToken?: string; disableEnvironmentFallback?: boolean },
+            ) => ({
                 Success: true,
                 SignatureValid: creds?.authToken === 'twilio-secret-token' && creds?.disableEnvironmentFallback === true,
                 Notifications: [

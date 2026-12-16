@@ -178,9 +178,9 @@ describe('JurisdictionResolver & ComplianceGate', () => {
           case 'RequireDoubleOptInRuleDriver':
             return new RequireDoubleOptInRuleDriver() as unknown as BaseComplianceRule;
           case 'ConsentExpiryRuleDriver':
-            return new ConsentExpiryRuleDriver() as unknown as BaseComplianceRule;
+            return new ConsentExpiryRuleDriver() as never;
           case 'ConsentEvidenceRuleDriver':
-            return new ConsentEvidenceRuleDriver() as unknown as BaseComplianceRule;
+            return new ConsentEvidenceRuleDriver() as never;
           default:
             return null;
         }
