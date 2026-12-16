@@ -101,6 +101,11 @@ function compactInPlace<T>(items: T[], keep: (item: T, index: number) => boolean
  * 4. **A miss is not a negative fact** — {@link FindUser} falls back to an authoritative single-row
  *    read, so a user this process has not heard about is looked up rather than denied.
  *
+ * Keyed lookups ({@link UsersByEmail}, {@link UserByID}) trust misses whenever the index matches
+ * the array reference, length, and version, so code that overwrites {@link Users} slots or
+ * splices entries must call {@link NoteUserReplaced} or {@link NoteUsersChanged} (appending with
+ * `push` changes the length and needs no notice).
+ *
  * Extends `BaseSingleton` so bundler duplication cannot produce a second instance. The class NAME is
  * load-bearing: `BaseSingleton` keys its global store on the constructor name, so renaming it hands
  * every existing holder a second, empty instance.
@@ -460,6 +465,11 @@ export class UserCache extends BaseSingleton<UserCache> {
       return UserCache.getInstance<UserCache>();
     }
 
+    /**
+     * Live array of cached users. Code that overwrites `Users[i]` or splices the list must call
+     * {@link NoteUserReplaced} or {@link NoteUsersChanged} so keyed lookups do not trust a stale
+     * miss; appending with `push` needs no call because the length change is detected automatically.
+     */
     public get Users(): UserInfo[] {
       return this._users;
     }
@@ -484,8 +494,10 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * Call after replacing or removing entries of {@link Users} in place (a push needs no call: the
-     * length changes). The index is rebuilt at the next lookup — so after replacing ONE entry with
-     * the same user, call {@link NoteUserReplaced} instead.
+     * length changes). Because keyed lookups trust misses while the index matches the array's
+     * reference, length, and version, an unreported overwrite or splice leaves new entries invisible
+     * until this call or a stale-slot check triggers a rebuild. After replacing ONE entry with the
+     * same user, call {@link NoteUserReplaced} instead.
      */
     public NoteUsersChanged(): void {
       this._usersVersion++;
@@ -516,9 +528,9 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * Every cached user whose e-mail equals `email` (trimmed, case-insensitive), deterministically
-     * pre-sorted by `ID` (`a.ID.localeCompare(b.ID)`). Returns a new mutable copy. Re-checks every
-     * indexed slot against the live array and falls back to a scan if an unreported mutation made
-     * the index stale.
+     * pre-sorted by `ID` (`a.ID.localeCompare(b.ID)`). Returns a new mutable copy. Trusts a miss
+     * when the index is up to date; when slots are found, re-checks every indexed slot against the
+     * live array and falls back to a scan if an unreported mutation made the index stale.
      */
     public UsersByEmail(email: string | null | undefined): UserInfo[] {
       const key = UserEmailKey(email);
@@ -527,28 +539,27 @@ export class UserCache extends BaseSingleton<UserCache> {
       }
       const users = this._users ?? [];
       const slots = this.syncedIndex().EmailSlots(key);
-      if (slots) {
-        const hits: UserInfo[] = [];
-        for (const i of slots) {
-          const user = users[i];
-          if (user && UserEmailKey(user.Email) === key) {
-            hits.push(user);
-          }
+      if (!slots) {
+        return [];
+      }
+      const hits: UserInfo[] = [];
+      for (const i of slots) {
+        const user = users[i];
+        if (user && UserEmailKey(user.Email) === key) {
+          hits.push(user);
         }
-        if (hits.length === slots.length) {
-          if (hits.length > 1) {
-            hits.sort((a, b) => a.ID.localeCompare(b.ID));
-          }
-          return hits;
+      }
+      if (hits.length === slots.length) {
+        if (hits.length > 1) {
+          hits.sort((a, b) => a.ID.localeCompare(b.ID));
         }
+        return hits;
       }
       const scanned = users.filter((u) => u && UserEmailKey(u.Email) === key);
       if (scanned.length > 1) {
         scanned.sort((a, b) => a.ID.localeCompare(b.ID));
       }
-      if (slots || scanned.length > 0) {
-        this.NoteUsersChanged(); // the index disagreed with the array: rebuild on the next lookup
-      }
+      this.NoteUsersChanged(); // the index disagreed with the array: rebuild on the next lookup
       return scanned;
     }
 
@@ -562,7 +573,8 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * The first cached user with this ID, in array order (case-insensitive via {@link UUIDsEqual}).
-     * Re-checks the indexed slot against the live array and falls back to a scan when stale.
+     * Trusts a miss when the index is up to date; when a slot is found, re-checks it against the
+     * live array and falls back to a scan when stale.
      */
     public UserByID(id: string | null | undefined): UserInfo | undefined {
       const key = UserIDKey(id);
@@ -571,16 +583,15 @@ export class UserCache extends BaseSingleton<UserCache> {
       }
       const users = this._users ?? [];
       const slot = this.syncedIndex().IDSlot(key);
-      if (slot !== undefined) {
-        const user = users[slot];
-        if (user && UserIDKey(user.ID) === key) {
-          return user;
-        }
+      if (slot === undefined) {
+        return undefined;
+      }
+      const user = users[slot];
+      if (user && UserIDKey(user.ID) === key) {
+        return user;
       }
       const scanned = users.find((u) => u && UUIDsEqual(u.ID, id));
-      if (slot !== undefined || scanned) {
-        this.NoteUsersChanged();
-      }
+      this.NoteUsersChanged();
       return scanned;
     }
 
@@ -617,16 +628,20 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     private findIDSlot(id: string): number {
       const key = UserIDKey(id);
-      if (key) {
-        const slot = this.syncedIndex().IDSlot(key);
-        if (slot !== undefined) {
-          const candidate = this._users[slot];
-          if (candidate && UserIDKey(candidate.ID) === key) {
-            return slot;
-          }
-        }
+      if (!key) {
+        return -1;
       }
-      return this._users.findIndex((u) => UUIDsEqual(u.ID, id));
+      const slot = this.syncedIndex().IDSlot(key);
+      if (slot === undefined) {
+        return -1;
+      }
+      const candidate = this._users[slot];
+      if (candidate && UserIDKey(candidate.ID) === key) {
+        return slot;
+      }
+      const scanned = this._users.findIndex((u) => UUIDsEqual(u.ID, id));
+      this.NoteUsersChanged();
+      return scanned;
     }
 
     // ────────────────────────────────────────────────────────────────────────────────────────────
@@ -1153,17 +1168,33 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * Whether the live array holds `id` more than once. MJServer's auth path pushes a user it just
-     * created, and two requests for one new user both do. Asks the e-mail index when the e-mail did
-     * not change (a copy carries it too), and scans only when it did.
+     * created, and two requests for one new user both do. Checks {@link UsersByEmail} for the
+     * current and previous e-mail (when changed) and {@link BlankEmailUserIDs} when either is
+     * blank, so a duplicate holding the old address is found without scanning every cached user.
      */
     private heldMoreThanOnce(id: string, previous: UserInfo | undefined, user: UserInfo): boolean {
-      const email = UserEmailKey(user.Email);
-      const sameEmail = !!email && email === UserEmailKey(previous?.Email);
-      const candidates = sameEmail ? this.UsersByEmail(user.Email) : this._users;
+      const currentEmail = UserEmailKey(user.Email);
+      const previousEmail = UserEmailKey(previous?.Email);
       let count = 0;
-      for (const u of candidates) {
-        if (u && UserIDKey(u.ID) === id && ++count > 1) {
-          return true;
+      const countUsers = (candidates: readonly UserInfo[]): boolean => {
+        for (const u of candidates) {
+          if (u && UserIDKey(u.ID) === id && ++count > 1) {
+            return true;
+          }
+        }
+        return false;
+      };
+      if (currentEmail && countUsers(this.UsersByEmail(user.Email))) {
+        return true;
+      }
+      if (previousEmail && previousEmail !== currentEmail && countUsers(this.UsersByEmail(previous?.Email))) {
+        return true;
+      }
+      if (!currentEmail || !previousEmail) {
+        for (const blankID of this.BlankEmailUserIDs) {
+          if (UserIDKey(blankID) === id && ++count > 1) {
+            return true;
+          }
         }
       }
       return false;
