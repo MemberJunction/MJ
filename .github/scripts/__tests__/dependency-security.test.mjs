@@ -601,6 +601,17 @@ describe('dependency security in this repository', () => {
         expect(npm, 'constraints.npm must be an exact version such as 11.21.3').not.toBeNull();
         const [major, minor] = [Number(npm[1]), Number(npm[2])];
         expect(major > 11 || (major === 11 && minor >= 10), 'constraints.npm must be 11.10.0 or later').toBe(true);
+        // Renovate's renovate-config manager reads every tool constraint in renovate.json as a
+        // dependency and looks it up in the tool's registry. For npm that is a 26 MB document whose
+        // download timed out on the runner and ended every run, exact version or not. The lookup
+        // has to stay off.
+        const lookupOff = (config.packageRules ?? []).find(
+            (rule) => rule.enabled === false && rule.matchManagers?.includes('renovate-config'),
+        );
+        expect(lookupOff, 'renovate.json must turn off the renovate-config lookup of tool constraints').toBeDefined();
+        expect(lookupOff.matchManagers).toEqual(['renovate-config']);
+        expect(lookupOff.matchDepTypes).toEqual(['tool-constraint']);
+        expect(Object.keys(lookupOff).filter((key) => key.startsWith('match')).sort()).toEqual(['matchDepTypes', 'matchManagers']);
         // Nothing raises an exact version on its own, so a custom manager reads this line and
         // takes new versions from npm/cli's GitHub releases. Its pattern has to keep matching the
         // file as it is written, or the version silently stops being tracked.
@@ -630,6 +641,67 @@ describe('dependency security in this repository', () => {
         const version = new RegExp(tracker.extractVersionTemplate);
         expect(version.exec('v11.21.3')?.groups?.version).toBe('11.21.3');
         for (const tag of ['arborist-v9.1.6', 'libnpmexec-v10.3.5', 'v12.0.0-pre.1']) expect(version.test(tag), tag).toBe(false);
+    });
+
+    it('gives npm registry requests more than the default minute, and still stops a run on a registry error', () => {
+        // Renovate ends the whole repository run when a request to registry.npmjs.org fails, and
+        // its default request timeout is 60 seconds. On the runner the release list of a large
+        // package took longer than that in about one run in three.
+        const config = JSON.parse(readFileSync(join(REPO_ROOT, 'renovate.json'), 'utf8'));
+        const rules = (config.hostRules ?? []).filter((rule) => rule.matchHost === 'registry.npmjs.org');
+        expect(rules.map((rule) => rule.timeout)).toEqual([180000]);
+        // The run must still stop on a registry error. With abortOnError false a failed lookup
+        // reads as "no update", and Renovate closes the open pull request for that package.
+        for (const rule of config.hostRules ?? []) expect(rule.abortOnError, rule.matchHost).not.toBe(false);
+    });
+
+    it("keeps only Renovate's package cache between runs, and saves it even after a failed run", () => {
+        const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'renovate.yml'), 'utf8');
+        const steps = workflow.slice(workflow.indexOf('\n    steps:\n')).split(/\n {6}- name: /).slice(1);
+        const named = (name) => steps.findIndex((step) => step.startsWith(`${name}\n`));
+        const bucket = named("Name this week's package cache");
+        const restore = named("Restore Renovate's package cache");
+        const handOver = named('Hand the cache folder to the Renovate container');
+        const run = named('Run Renovate');
+        const takeBack = named('Take the cache folder back');
+        const save = named("Save Renovate's package cache");
+        expect([bucket, restore, handOver, run, takeBack, save].every((index) => index >= 0), 'all six steps exist').toBe(true);
+        expect([bucket, restore, handOver, run, takeBack, save]).toEqual([0, 1, 2, 3, 4, 5].map((offset) => bucket + offset));
+        // Only the package cache: the rest of /tmp/renovate holds the clone, .npmrc files and
+        // package manager stores, which must not reach a cache other workflows can read.
+        const folder = '/tmp/renovate/cache/renovate/renovate-cache-v1';
+        const paths = [...workflow.matchAll(/^ {10}path: (.+)$/gm)].map((match) => match[1]);
+        expect(paths).toEqual([folder, folder]);
+        expect(steps[restore]).toContain('uses: actions/cache/restore@');
+        expect(steps[save]).toContain('uses: actions/cache/save@');
+        // The Renovate image runs as user 12021 and gets /tmp from the runner.
+        expect(steps[handOver]).toContain('sudo chown -R 12021:0 /tmp/renovate');
+        expect(steps[takeBack]).toContain(`sudo chown -R "$(id -u):$(id -g)" ${folder}`);
+        // The folder does not exist when a step before the hand-over failed.
+        expect(steps[takeBack]).toContain(`if [ -d ${folder} ]; then`);
+        // A cache key cannot be overwritten, so every run saves under its own key and restores
+        // the newest earlier one by prefix. The save runs after a failed Renovate step too: what
+        // that run did fetch spares the next one.
+        //
+        // The prefix carries the ISO week, and the restore falls back only within it. Each run
+        // hands its whole folder to the next, so without a reset whatever a killed run left
+        // behind would be carried forward for good. A fallback to the bare
+        // "renovate-package-cache-v1-" prefix would reach last week's cache and undo the reset.
+        expect(steps[bucket]).toContain('id: package-cache');
+        expect(steps[bucket]).toContain('echo "prefix=renovate-package-cache-v1-$(date -u +%G-W%V)-" >> "$GITHUB_OUTPUT"');
+        const key = 'key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}';
+        expect(steps[restore]).toContain(key);
+        expect(steps[save]).toContain(key);
+        expect(steps[restore]).toMatch(/restore-keys: \|\n {12}\$\{\{ steps\.package-cache\.outputs\.prefix \}\}\n/);
+        expect(steps[restore].match(/renovate-package-cache/g)).toBeNull();
+        expect(steps[save]).not.toContain('restore-keys');
+        const condition = 'if: ${{ !cancelled() }}';
+        expect(steps[takeBack]).toContain(condition);
+        expect(steps[save]).toContain(condition);
+        // A cache problem must never stop Renovate from running, or turn a good run red.
+        expect(steps[restore]).toContain('continue-on-error: true');
+        expect(steps[takeBack]).toContain('continue-on-error: true');
+        expect(steps[save]).toContain('continue-on-error: true');
     });
 
     it('runs the tool from both workflows, by the path that exists', () => {

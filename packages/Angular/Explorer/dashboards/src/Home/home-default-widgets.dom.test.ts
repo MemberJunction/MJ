@@ -221,6 +221,55 @@ describe('Core Home Compiled Angular Default Widgets (DOM)', () => {
         expect(navEvents[0].request).toMatchObject({ type: 'OpenDashboard', dashboardId: 'DASH-EXEC' });
     });
 
+    it("HomePinnedShortcutsWidgetComponent opens a seeded app page pin whose appName is lowercase ('chat') in the Chat app, standalone and inside a dashboard", async () => {
+        const provider = installProvider();
+        vi.spyOn(DashboardEngine.Instance, 'IsPermissionConstrained', 'get').mockReturnValue(false);
+        vi.spyOn(DashboardEngine.Instance, 'Dashboards', 'get').mockReturnValue([]);
+        const chatApp = new BaseApplication({ ID: '7A873E1A-0000-4000-8000-000000000003', Name: 'Chat', Description: '', Icon: 'fa-solid fa-comments' });
+        vi.spyOn(chatApp, 'GetColor').mockReturnValue('');
+
+        const pins: HomeAppPinnedItem[] = [
+            {
+                Id: 'pin-chat',
+                DisplayName: 'Conversations',
+                ResourceType: 'Custom',
+                ApplicationID: chatApp.ID,
+                ApplicationName: 'Chat',
+                Configuration: { appName: 'chat', navItemName: 'Conversations' },
+                Sequence: 0,
+                PinnedAt: '2026-11-01T00:00:00.000Z',
+            },
+        ];
+        const navStub = { SwitchToApp: vi.fn(), OpenDashboard: vi.fn(), OpenQuery: vi.fn(), OpenDynamicView: vi.fn(), OpenView: vi.fn() };
+        const fixture = RenderComponentFixture(HomePinnedShortcutsWidgetComponent, {
+            imports: [CommonModule, MJAccordionModule, MJButtonDirective, ...HOME_WIDGET_PRIMITIVE_IMPORTS],
+            declarations: [HomePinnedShortcutsWidgetComponent],
+            providers: [
+                { provide: HomeAppPinService, useValue: { Pins$: new BehaviorSubject(pins).asObservable(), LoadPins: vi.fn(async () => undefined) } },
+                { provide: NavigationService, useValue: navStub },
+                { provide: ApplicationManager, useValue: { Applications: new BehaviorSubject([chatApp]).asObservable(), GetAllApps: () => [chatApp] } },
+            ],
+            setup: (instance) => {
+                instance.Provider = provider;
+                instance.Panel = { id: 'home-pinned-shortcuts', title: 'Pinned', partTypeId: '', config: { type: 'Component' } };
+            },
+        });
+        await settle();
+        fixture.detectChanges();
+
+        // Standalone (no host listening): the widget opens the app itself
+        (Query(fixture, 'mj-card.ps-card') as HTMLElement).click();
+        expect(navStub.SwitchToApp).toHaveBeenCalledExactlyOnceWith(chatApp.ID, 'Conversations');
+
+        // Inside a dashboard: the widget asks its host, under the app's real name
+        const navEvents: DashboardNavRequestEvent[] = [];
+        fixture.componentInstance.NavigationRequested.subscribe(e => navEvents.push(e));
+        (Query(fixture, 'mj-card.ps-card') as HTMLElement).click();
+        expect(navEvents).toHaveLength(1);
+        expect(navEvents[0].request).toMatchObject({ type: 'OpenNavItem', appName: 'Chat', navItemName: 'Conversations' });
+        expect(navStub.SwitchToApp).toHaveBeenCalledTimes(1);
+    });
+
     it('HomeNotificationsSummaryWidgetComponent strips Markdown, loads via RunView simple projection, and filters unread', async () => {
         const provider = CreateFakeProvider({
             entityByName: (name: string) => (name === 'MJ: User Notifications' ? new EntityInfo({ Name: name, Fields: [] }) : undefined),

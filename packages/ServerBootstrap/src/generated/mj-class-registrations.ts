@@ -258,7 +258,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (631 classes)
+// @memberjunction/core-entities (635 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -652,6 +652,7 @@ import {
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -683,10 +684,13 @@ import {
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1377,10 +1381,12 @@ import {
     RunAllActiveArchivesAction,
 } from '@memberjunction/archiving-action';
 
-// @memberjunction/meeting-providers (5 classes)
+// @memberjunction/meeting-providers (7 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -2802,6 +2808,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -2833,10 +2840,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2923,14 +2933,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScopedNotificationConfigEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
-    MJSearchExecutionLogEntity,
-    MJSearchProviderEntity,
-    MJSearchScopeEntity,
-    MJSearchScopeEntityEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSearchExecutionLogEntity,
+    MJSearchProviderEntity,
+    MJSearchScopeEntity,
+    MJSearchScopeEntityEntity,
     MJSearchScopeExternalIndexEntity,
     MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
@@ -3127,14 +3137,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CreateUserAction_actions_bizapps_lms,
     DetachTagsAction,
     EnrollUserAction,
-    GetBundlesAction,
-    GetCertificatesAction,
-    GetCourseAnalyticsAction,
-    GetLearnWorldsBulkDataAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetBundlesAction,
+    GetCertificatesAction,
+    GetCourseAnalyticsAction,
+    GetLearnWorldsBulkDataAction,
     GetLearnWorldsCourseDetailsAction,
     GetLearnWorldsCoursesAction,
     GetLearnWorldsUserDetailsAction,
@@ -3315,6 +3325,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunAllActiveArchivesAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3329,16 +3341,16 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdaptiveBoundarySegmenter,
     AutoHtmlContentCleaner,
     FixedWindowSegmenter,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     HtmlContentCleaner,
     PagedContentSegmenter,
     PlainTextContentCleaner,
     SemanticTextSegmenter,
     StructuralTextSegmenter,
     TranscriptSegmenter,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     DecisionReasoningProvider,
     DecisionThenPromptReasoningProvider,
     PromptReasoningProvider,
@@ -3533,16 +3545,16 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphCancelServerOperation,
     TaskGraphCompleteWaitingStepServerOperation,
     TaskGraphForceCompleteTaskServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     TaskGraphGetStatusServerOperation,
     TaskGraphOverrideEdgeServerOperation,
     TaskGraphPauseServerOperation,
     TaskGraphResumeServerOperation,
     TaskGraphRetryTaskServerOperation,
     TaskGraphSetBreakpointsServerOperation,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     TaskGraphSkipTaskServerOperation,
     TaskGraphStepServerOperation,
     TaskGraphSubmitServerOperation,
@@ -3737,16 +3749,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     SQLServerCodeGenProvider,
     TimelineRelatedEntityGenerator,
     CreateScheduledJobAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
     UpdateScheduledJobAction,
     AgentEvalDriver,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     DecisionEvalDriver,
     PromptEvalDriver,
     RubricCalibrationTestDriver,
@@ -3941,16 +3953,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
     ListMCPToolsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     ListMyAgentRoutinesAction,
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
     ListUserViewsAction,
     ListWorkspaceArtifactsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     LoadAgentSpecAction,
     LoopAction,
     MCPToolAction,
@@ -4121,7 +4133,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1751;
+export const CLASS_REGISTRATIONS_COUNT = 1757;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

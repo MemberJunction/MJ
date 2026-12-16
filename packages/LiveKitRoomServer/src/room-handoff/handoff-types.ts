@@ -159,6 +159,8 @@ export interface StartRoomAgentRequest {
     RealtimeModelID?: string;
     /** Optional per-session voice override. */
     RealtimeVoice?: string;
+    /** Optional avatar the caller picked for this agent (overrides the agent's configured avatar). */
+    PreferredAvatarId?: string;
 }
 
 /** Handoff lifecycle event payload. */

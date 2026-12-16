@@ -2,13 +2,14 @@
 
 This folder holds the **forward-looking** realtime plans. Everything that has shipped has been moved to [`../complete/realtime/`](../complete/realtime/) so this folder stays a clean "what to do next."
 
-_Last curated: 2026-06-21._
+_Last curated: 2026-12-10._
 
 ---
 
 ## 👉 Start here
 
-**[`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md)** is the canonical **current-state + next-steps** roadmap. It tracks what's shipped and what's left, in priority order.
+- **[`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md)** — **Single Canonical SWF Plan (PR `#7041`):** turning **MJ Meet** into a world-class daily-driver replacement for regular **Zoom Meetings** (excluding Webinars), with Core `__mj.Meeting` vs. `bizapps-tasks` two-layer schema architecture (`MJMeetProvider`), full Phase 0 LiveKit wire/defect/webhook/multi-instance spec (`F1`–`F24`), Adaptive A/V & Explorer Floating PiP (`Phase 1`), Screen Annotations/Chat/Captions (`Phase 2`), External Guests/Pre-JWT Waiting Room/Host Security (`Phase 3`), Multi-Segment Egress & Replay (`Phase 4`), and Native Live Call Agent / Notetaker Bridge + Polls/Breakout Rooms (`Phase 5`).
+- **[`realtime-session-lifecycle-and-followups.md`](realtime-session-lifecycle-and-followups.md)** — canonical co-agent lifecycle status + remaining multi-agent echo damper (`3+` agents) and Gemini live-validation follow-ups.
 
 ### Current state, in one paragraph
 The realtime co-agent stack (1:1 voice + server-bridged meetings) is shipped and live-tested on LiveKit. Multi-agent rooms run **free-for-all** (every agent hears the room and self-organizes via VAD + auto-response + barge-in); an optional LLM **turn moderator** exists but is **OFF by default** (`MJ_REALTIME_MODERATOR_MODE=on`). The Meet app has a landing (new/join/history), Zoom-style **End vs. Leave**, server-side room teardown, a diarization-aware cost-leak fix (no stranded billable sessions), and verbose-gated diagnostics.
@@ -29,6 +30,7 @@ The realtime co-agent stack (1:1 voice + server-bridged meetings) is shipped and
 | [`multi-party-and-meeting-bridge.md`](multi-party-and-meeting-bridge.md) | Proposal: meeting platforms as the shared media plane (future). |
 | [`native-marketplace-apps.md`](native-marketplace-apps.md) | Phase 9 design — per-platform marketplace shims (future, no engine code). |
 | [`livekit-worker-model-transport.md`](livekit-worker-model-transport.md) | Deferred Phase 2 design: model WebSocket transport in the media worker. Build only if Meet telemetry shows inbound gaps over 30 ms. |
+| [`mj-meet-zoom-parity-plan.md`](mj-meet-zoom-parity-plan.md) | **MJ Meet — Regular Zoom Meetings Replacement (Unified Canonical SWF Plan, PR `#7041`)** — consolidated single-source-of-truth covering reality audit (`F1`–`F24` + `next` baseline), Core `__mj` vs `bizapps-tasks` two-layer schema architecture (`MJMeetProvider`), L0–L3 UI layering & Explorer Floating PiP, pre-JWT guest/Waiting Room security, LiveKit wire registry & `rtc-node`/worker seams, dependency-ordered Phases 0–5 (`Tier 1` vs `Tier 2`), verification gates, rejected LiveKit features, and decisions `D1`–`D9`. |
 | [`livekit-recording-governance.md`](livekit-recording-governance.md) | Governed recording roadmap (basic control shipped; governance future). |
 | [`gemini-meeting-live-test-runbook.md`](gemini-meeting-live-test-runbook.md) | Runbook for the pending Gemini meeting-mode live validation (Next steps → 2). |
 | [`channels-v2/`](channels-v2/) | Build plan: the full channel (widget) contract, channel scoping, unified `ContextTool` dispatch, the Interactive Component (ComponentSpec) channel, multi-source visual perception with an "agent can see" chip, generic session events + mid-session identity verification, and the embeddable `<mj-realtime-widget>` element. |

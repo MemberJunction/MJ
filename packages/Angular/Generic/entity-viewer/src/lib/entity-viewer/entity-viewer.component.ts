@@ -2784,7 +2784,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     outputs.add(inst.recordOpened?.subscribe(r => this.onDynamicRecordOpened(r)));
     outputs.add(inst.configChanged?.subscribe(cfg =>
       this.onDynamicConfigChanged(option.viewTypeId, (cfg ?? {}) as Record<string, unknown>)));
-    outputs.add(inst.openRelatedRecordRequested?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    // PascalCase is canonical; the camelCase name is the deprecated contract member still honored for
+    // external plug-ins. A renderer aliasing one emitter under both names is subscribed exactly once.
+    const relatedRecordEmitter = inst.OpenRelatedRecordRequested;
+    const legacyRelatedRecordEmitter = inst.openRelatedRecordRequested;
+    outputs.add(relatedRecordEmitter?.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    if (legacyRelatedRecordEmitter && legacyRelatedRecordEmitter !== relatedRecordEmitter) {
+      outputs.add(legacyRelatedRecordEmitter.subscribe(nav => this.OpenRelatedRecordRequested.emit(nav)));
+    }
     outputs.add(inst.DrilldownToGridRequested?.subscribe(req => this.DrilldownToGridRequested.emit(req)));
     outputs.add(inst.createRecordRequested?.subscribe(() => this.CreateRecordRequested.emit()));
     outputs.add(inst.dataRequest?.subscribe(req => this.onDynamicDataRequest(req)));
