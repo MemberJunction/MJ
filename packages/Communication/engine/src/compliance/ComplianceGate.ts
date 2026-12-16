@@ -17,6 +17,7 @@ import {
 } from '@memberjunction/communication-types';
 import type { MJCommunicationSuppressionEntity } from '@memberjunction/core-entities';
 import { ConsentBridgeDiscoveryCache, EvaluateConsentBridges } from '../ConsentService';
+import { PrincipalRecordIdsEqual } from '../DefaultCommunicationPrincipal';
 import { JurisdictionResolver } from './JurisdictionResolver';
 import type { QuietHoursEvalContext } from './rules/QuietHoursRuleDriver';
 
@@ -412,7 +413,7 @@ export class ComplianceGate {
       ctx.Principal &&
       s.EntityID !== null &&
       UUIDsEqual(s.EntityID, ctx.Principal.EntityID) &&
-      s.RecordID === ctx.Principal.RecordID
+      PrincipalRecordIdsEqual(ctx.Principal.EntityID, s.RecordID, ctx.Principal.RecordID)
     ) {
       return true;
     }
@@ -421,7 +422,7 @@ export class ComplianceGate {
       owner &&
       s.EntityID !== null &&
       UUIDsEqual(s.EntityID, owner.EntityID) &&
-      s.RecordID === owner.RecordID
+      PrincipalRecordIdsEqual(owner.EntityID, s.RecordID, owner.RecordID)
     ) {
       return true;
     }
@@ -1034,13 +1035,13 @@ export class ComplianceGate {
       ctx.Principal &&
         s.EntityID !== null &&
         UUIDsEqual(s.EntityID, ctx.Principal.EntityID) &&
-        s.RecordID === ctx.Principal.RecordID,
+        PrincipalRecordIdsEqual(ctx.Principal.EntityID, s.RecordID, ctx.Principal.RecordID),
     );
     const targetsOwner = Boolean(
       owner &&
         s.EntityID !== null &&
         UUIDsEqual(s.EntityID, owner.EntityID) &&
-        s.RecordID === owner.RecordID,
+        PrincipalRecordIdsEqual(owner.EntityID, s.RecordID, owner.RecordID),
     );
 
     if (targetsOwner && !targetsPrincipal) {
@@ -1168,7 +1169,7 @@ function resolveAgentOwnerPrincipal(ctx: ComplianceEvalContext): PrincipalRecord
 }
 
 function principalsMatch(a: PrincipalRecordRef, b: PrincipalRecordRef): boolean {
-  return UUIDsEqual(a.EntityID, b.EntityID) && a.RecordID === b.RecordID;
+  return UUIDsEqual(a.EntityID, b.EntityID) && PrincipalRecordIdsEqual(a.EntityID, a.RecordID, b.RecordID);
 }
 
 function partitionExternalBridgeDecisions(

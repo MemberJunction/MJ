@@ -1762,6 +1762,165 @@ describe('External consent bridge Opted In recency and opt-in regime compatibili
     );
     expect(evidenceExtRes.Decision).toBe('Blocked');
   });
+
+  it('fails closed under ConsentExpiry maxDays when external opt-in or local PrincipalPreference is missing a valid ConsentAt (direct principal and Agent endpoint owner)', () => {
+    const expiryGate = makeGateWithRules([
+      {
+        ID: 'r-cm-undated',
+        RuleTypeID: 'rt-cm',
+        RuleTypeName: 'ConsentModel',
+        DriverClass: 'ConsentModelRuleDriver',
+        Parameters: JSON.stringify({ model: 'opt-in', softOptIn: false }),
+      },
+      {
+        ID: 'r-exp-undated',
+        RuleTypeID: 'rt-exp',
+        RuleTypeName: 'ConsentExpiry',
+        DriverClass: 'ConsentExpiryRuleDriver',
+        Parameters: JSON.stringify({ maxDays: 90 }),
+      },
+    ]);
+
+    // 1. Direct principal with undated external Opted In (ConsentAt omitted) -> MUST block
+    const undatedDirect = expiryGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        { BridgeKey: 'crm', Principal: baseCtx.Principal, Decision: { State: 'Opted In' } },
+      ],
+    });
+    expect(undatedDirect.Decision).toBe('Blocked');
+    expect(undatedDirect.Reason).toBe('ComplianceRegime');
+    expect(undatedDirect.Detail).toContain('ConsentAt');
+
+    // 2. Direct principal with invalid (NaN) external ConsentAt -> MUST block
+    const invalidDateDirect = expiryGate.Evaluate(baseCtx as never, {
+      Suppressions: [],
+      RecipientJurisdiction: 'CA',
+      ExternalBridgeDecisions: [
+        {
+          BridgeKey: 'crm',
+          Principal: baseCtx.Principal,
+          Decision: { State: 'Opted In', ConsentAt: new Date('not-a-date') },
+        },
+      ],
+    });
+    expect(invalidDateDirect.Decision).toBe('Blocked');
+    expect(invalidDateDirect.Reason).toBe('ComplianceRegime');
+
+    // 3. Agent endpoint owner with undated external Opted In (no local owner preference, agent has its own fresh local opt-in) -> MUST block
+    const ownerPrincipal = { EntityID: baseCtx.Principal.EntityID, RecordID: 'owner-undated-1' };
+    const agentWithFreshSelfAndUndatedOwner = expiryGate.Evaluate(
+      {
+        ...baseCtx,
+        Endpoint: {
+          ID: 'ep-agent-undated',
+          Status: 'Active',
+          EndpointKind: 'Agent',
+          OwnerPrincipalEntityID: ownerPrincipal.EntityID,
+          OwnerPrincipalRecordID: ownerPrincipal.RecordID,
+        },
+        PrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: new Date('2026-06-01T00:00:00Z'),
+          ConfirmedAt: null,
+          OptInMethod: 'Single',
+          ConsentSource: 'Signup Form',
+          ExpiresAt: null,
+          CommunicationLogID: null,
+        },
+        OwnerPrincipal: ownerPrincipal,
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        OwnerExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: ownerPrincipal, Decision: { State: 'Opted In' } },
+        ],
+      },
+    );
+    expect(agentWithFreshSelfAndUndatedOwner.Decision).toBe('Blocked');
+    expect(agentWithFreshSelfAndUndatedOwner.Reason).toBe('ComplianceRegime');
+    expect(agentWithFreshSelfAndUndatedOwner.Detail).toContain('ConsentAt');
+
+    // 4. Agent endpoint without direct principal where owner has undated external Opted In -> MUST block
+    const agentOwnerOnlyUndated = expiryGate.Evaluate(
+      {
+        ...baseCtx,
+        Principal: undefined,
+        Endpoint: {
+          ID: 'ep-agent-owner-only-undated',
+          Status: 'Active',
+          EndpointKind: 'Agent',
+          OwnerPrincipalEntityID: ownerPrincipal.EntityID,
+          OwnerPrincipalRecordID: ownerPrincipal.RecordID,
+        },
+        OwnerPrincipal: ownerPrincipal,
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+        OwnerExternalBridgeDecisions: [
+          { BridgeKey: 'crm', Principal: ownerPrincipal, Decision: { State: 'Opted In' } },
+        ],
+      },
+    );
+    expect(agentOwnerOnlyUndated.Decision).toBe('Blocked');
+    expect(agentOwnerOnlyUndated.Reason).toBe('ComplianceRegime');
+
+    // 5. Local PrincipalPreference missing valid ConsentAt under ConsentExpiry maxDays -> MUST block
+    const missingLocalConsentAt = expiryGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: null,
+          ConfirmedAt: null,
+          OptInMethod: null,
+          ConsentSource: 'Import',
+          ExpiresAt: null,
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+      },
+    );
+    expect(missingLocalConsentAt.Decision).toBe('Blocked');
+    expect(missingLocalConsentAt.Reason).toBe('ComplianceRegime');
+    expect(missingLocalConsentAt.Detail).toContain('ConsentAt');
+
+    // 6. ImpliedOnly=true with express consent still passes even if ConsentAt is missing
+    const impliedOnlyGate = makeGateWithRules([
+      {
+        ID: 'r-exp-implied',
+        RuleTypeID: 'rt-exp',
+        RuleTypeName: 'ConsentExpiry',
+        DriverClass: 'ConsentExpiryRuleDriver',
+        Parameters: JSON.stringify({ maxDays: 90, impliedOnly: true }),
+      },
+    ]);
+    const expressImpliedOnly = impliedOnlyGate.Evaluate(
+      {
+        ...baseCtx,
+        PrincipalPreference: {
+          State: 'Opted In',
+          ConsentAt: null,
+          ConfirmedAt: null,
+          OptInMethod: 'Double',
+          ConsentSource: 'Signup Form',
+          ExpiresAt: null,
+          CommunicationLogID: null,
+        },
+      } as never,
+      {
+        Suppressions: [],
+        RecipientJurisdiction: 'CA',
+      },
+    );
+    expect(expressImpliedOnly.Decision).toBe('Allowed');
+  });
 });
 
 const TX_BRIDGE_ENTITY_ID = '55555555-5555-4555-8555-555555555599';

@@ -22,7 +22,11 @@ import {
   type PrincipalRecordRef,
 } from '@memberjunction/communication-types';
 import { EscapeSQLString, MJGlobal, UUIDsEqual } from '@memberjunction/global';
-import { PrincipalRecordKey } from './DefaultCommunicationPrincipal';
+import {
+  BuildPrincipalRecordIdSqlFilter,
+  NormalizePrincipalRecordID,
+  PrincipalRecordKey,
+} from './DefaultCommunicationPrincipal';
 
 /** Default concurrency ceiling for batched external consent bridge evaluations per send. */
 const DEFAULT_BRIDGE_EVAL_CONCURRENCY = 10; // bounds concurrent external bridge I/O per send without serializing recipient-by-recipient
@@ -367,7 +371,7 @@ export async function EvaluateConsentBridgesBatch(
     while (nextIndex < contexts.length) {
       const idx = nextIndex++;
       const ctx = contexts[idx];
-      const key = PrincipalRecordKey(ctx.Principal);
+      const key = PrincipalRecordKey(ctx.Principal, ctx.Provider);
       const decisions = await EvaluateConsentBridges(ctx, contextUser, cache, options.TimeoutMs);
       results.set(key, decisions);
     }
@@ -566,10 +570,19 @@ export async function InitiateDoubleOptIn(
   }
 
   const md = resolveProvider(params.Provider);
-  const existing = await findPrincipalPreference(
-    md,
+  const canonicalRecordId = NormalizePrincipalRecordID(
     params.Principal.EntityID,
     params.Principal.RecordID,
+    md,
+  );
+  const canonicalPrincipal: PrincipalRecordRef = {
+    ...params.Principal,
+    RecordID: canonicalRecordId,
+  };
+  const existing = await findPrincipalPreference(
+    md,
+    canonicalPrincipal.EntityID,
+    canonicalRecordId,
     params.PreferenceID,
     params.SenderID ?? null,
     contextUser,
@@ -609,8 +622,8 @@ export async function InitiateDoubleOptIn(
     contextUser,
   ));
   if (!existing) {
-    pref.EntityID = params.Principal.EntityID;
-    pref.RecordID = params.Principal.RecordID;
+    pref.EntityID = canonicalPrincipal.EntityID;
+    pref.RecordID = canonicalRecordId;
     pref.CommunicationPreferenceID = params.PreferenceID;
     pref.CommunicationSenderID = params.SenderID ?? null;
   }
@@ -662,7 +675,7 @@ export async function InitiateDoubleOptIn(
 
   const bridgeResult = await NotifyConsentBridges(
     {
-      Principal: params.Principal,
+      Principal: canonicalPrincipal,
       PreferenceID: params.PreferenceID,
       SenderID: params.SenderID ?? null,
       State: 'Pending',
@@ -755,11 +768,20 @@ export async function RecordPublicConsent(
   }
 
   const md = resolveProvider(params.Provider);
+  const canonicalRecordId = NormalizePrincipalRecordID(
+    params.Principal.EntityID,
+    params.Principal.RecordID,
+    md,
+  );
+  const canonicalPrincipal: PrincipalRecordRef = {
+    ...params.Principal,
+    RecordID: canonicalRecordId,
+  };
   const source: MJCommunicationPrincipalPreferenceEntity['ConsentSource'] = params.ConsentSource ?? 'Signup Form';
   const existing = await findPrincipalPreference(
     md,
-    params.Principal.EntityID,
-    params.Principal.RecordID,
+    canonicalPrincipal.EntityID,
+    canonicalRecordId,
     params.PreferenceID,
     params.SenderID ?? null,
     contextUser,
@@ -792,8 +814,8 @@ export async function RecordPublicConsent(
     contextUser,
   ));
   if (!existing) {
-    pref.EntityID = params.Principal.EntityID;
-    pref.RecordID = params.Principal.RecordID;
+    pref.EntityID = canonicalPrincipal.EntityID;
+    pref.RecordID = canonicalRecordId;
     pref.CommunicationPreferenceID = params.PreferenceID;
     pref.CommunicationSenderID = params.SenderID ?? null;
   }
@@ -851,7 +873,7 @@ export async function RecordPublicConsent(
 
   const bridgeResult = await NotifyConsentBridges(
     {
-      Principal: params.Principal,
+      Principal: canonicalPrincipal,
       PreferenceID: params.PreferenceID,
       SenderID: params.SenderID ?? null,
       State: pref.State,
@@ -1032,10 +1054,19 @@ export async function SyncExternalConsent(
   }
 
   const md = resolveProvider(options.Provider);
-  const existing = await findPrincipalPreference(
-    md,
+  const canonicalRecordId = NormalizePrincipalRecordID(
     event.Principal.EntityID,
     event.Principal.RecordID,
+    md,
+  );
+  const canonicalPrincipal: PrincipalRecordRef = {
+    ...event.Principal,
+    RecordID: canonicalRecordId,
+  };
+  const existing = await findPrincipalPreference(
+    md,
+    canonicalPrincipal.EntityID,
+    canonicalRecordId,
     event.PreferenceID,
     event.SenderID ?? null,
     contextUser,
@@ -1077,8 +1108,8 @@ export async function SyncExternalConsent(
     contextUser,
   ));
   if (!existing) {
-    pref.EntityID = event.Principal.EntityID;
-    pref.RecordID = event.Principal.RecordID;
+    pref.EntityID = canonicalPrincipal.EntityID;
+    pref.RecordID = canonicalRecordId;
     pref.CommunicationPreferenceID = event.PreferenceID;
     pref.CommunicationSenderID = event.SenderID ?? null;
   }
@@ -1139,7 +1170,13 @@ export async function SyncExternalConsent(
   }
 
   const fanout = await NotifyConsentBridges(
-    { ...event, OptInMethod: pref.OptInMethod, ConsentAt: consentAt, OriginBridgeKey: originBridgeKey },
+    {
+      ...event,
+      Principal: canonicalPrincipal,
+      OptInMethod: pref.OptInMethod,
+      ConsentAt: consentAt,
+      OriginBridgeKey: originBridgeKey,
+    },
     contextUser,
     md,
   );
@@ -1235,8 +1272,10 @@ function preferenceCacheKey(
   recordID: string,
   preferenceID: string,
   senderID: string | null,
+  provider?: IMetadataProvider,
 ): string {
-  return `${entityID.toLowerCase()}:${recordID}:${preferenceID.toLowerCase()}:${senderID ? senderID.toLowerCase() : 'null'}`;
+  const principalKey = PrincipalRecordKey({ EntityID: entityID, RecordID: recordID }, provider);
+  return `${principalKey}:${preferenceID.toLowerCase()}:${senderID ? senderID.toLowerCase() : 'null'}`;
 }
 
 async function findPrincipalPreference(
@@ -1251,10 +1290,11 @@ async function findPrincipalPreference(
   const senderClause = senderID
     ? `CommunicationSenderID='${EscapeSQLString(senderID)}'`
     : 'CommunicationSenderID IS NULL';
+  const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', entityID, recordID, md);
   const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
     {
       EntityName: 'MJ: Communication Principal Preferences',
-      ExtraFilter: `EntityID='${EscapeSQLString(entityID)}' AND RecordID='${EscapeSQLString(recordID)}' AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
+      ExtraFilter: `EntityID='${EscapeSQLString(entityID)}' AND ${recordClause} AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
       MaxRows: 1,
       ResultType: 'entity_object',
     },
@@ -1275,13 +1315,28 @@ async function applyBulkImportEntry(
   contextUser: UserInfo,
 ): Promise<{ CacheKey: string; AppliedLive: boolean; AuditCreated: boolean; ChangeEvent: ConsentChangeEvent }> {
   const senderID = item.SenderID ?? null;
-  const key = preferenceCacheKey(item.Principal.EntityID, item.Principal.RecordID, item.PreferenceID, senderID);
+  const canonicalRecordId = NormalizePrincipalRecordID(
+    item.Principal.EntityID,
+    item.Principal.RecordID,
+    md,
+  );
+  const canonicalPrincipal: PrincipalRecordRef = {
+    ...item.Principal,
+    RecordID: canonicalRecordId,
+  };
+  const key = preferenceCacheKey(
+    canonicalPrincipal.EntityID,
+    canonicalRecordId,
+    item.PreferenceID,
+    senderID,
+    md,
+  );
   let existing = prefCache.get(key);
   if (existing === undefined) {
     existing = await findPrincipalPreference(
       md,
-      item.Principal.EntityID,
-      item.Principal.RecordID,
+      canonicalPrincipal.EntityID,
+      canonicalRecordId,
       item.PreferenceID,
       senderID,
       contextUser,
@@ -1307,7 +1362,7 @@ async function applyBulkImportEntry(
       : (item.OptInMethod ?? (item.State === 'Opted In' ? 'Single' : existing?.OptInMethod ?? null));
 
   const changeEvent: ConsentChangeEvent = {
-    Principal: item.Principal,
+    Principal: canonicalPrincipal,
     PreferenceID: item.PreferenceID,
     SenderID: senderID,
     State: item.State,
@@ -1357,8 +1412,8 @@ async function applyBulkImportEntry(
     contextUser,
   ));
   if (!existing) {
-    pref.EntityID = item.Principal.EntityID;
-    pref.RecordID = item.Principal.RecordID;
+    pref.EntityID = canonicalPrincipal.EntityID;
+    pref.RecordID = canonicalRecordId;
     pref.CommunicationPreferenceID = item.PreferenceID;
     pref.CommunicationSenderID = senderID;
   }

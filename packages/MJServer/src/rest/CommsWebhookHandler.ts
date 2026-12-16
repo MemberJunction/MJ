@@ -28,7 +28,9 @@ import BodyParser from 'body-parser';
 import { IEntityDataProvider, IMetadataProvider, LogError, RunInEntityTransaction, RunView, UserInfo } from '@memberjunction/core';
 import { CommunicationEngineBase, type ConsentChangeEvent } from '@memberjunction/communication-types';
 import {
+    BuildPrincipalRecordIdSqlFilter,
     ComputeTrackingSignature,
+    NormalizePrincipalRecordID,
     NotifyConsentBridgesBatch,
     VerifyOpenPixelSignature,
     VerifyTrackingSignature,
@@ -972,11 +974,15 @@ async function resolvePrincipalFromLog(
     systemUser: UserInfo,
     provider?: IMetadataProvider,
 ): Promise<{ EntityID: string; RecordID: string } | null> {
+    const md = getCommsProvider(provider);
     if (log.EntityID && log.RecordID) {
-        return { EntityID: log.EntityID, RecordID: log.RecordID };
+        return {
+            EntityID: log.EntityID,
+            RecordID: NormalizePrincipalRecordID(log.EntityID, log.RecordID, md),
+        };
     }
     if (!log.CommunicationEndpointID) return null;
-    const rv = RunView.FromMetadataProvider(getCommsProvider(provider));
+    const rv = RunView.FromMetadataProvider(md);
     const res = await rv.RunView<MJCommunicationEndpointPrincipalEntity>(
         {
             EntityName: 'MJ: Communication Endpoint Principals',
@@ -988,7 +994,10 @@ async function resolvePrincipalFromLog(
     );
     // Only attribute principal-level consent when the endpoint maps unambiguously to a single principal.
     if (!res.Success || res.Results.length !== 1) return null;
-    return { EntityID: res.Results[0].EntityID, RecordID: res.Results[0].RecordID };
+    return {
+        EntityID: res.Results[0].EntityID,
+        RecordID: NormalizePrincipalRecordID(res.Results[0].EntityID, res.Results[0].RecordID, md),
+    };
 }
 
 function parseTemplateContext(raw: string | null | undefined): PreferenceCenterTemplateContext {
@@ -1074,10 +1083,11 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
 
     let principalPrefs: MJCommunicationPrincipalPreferenceEntity[] = [];
     if (principal) {
+        const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', principal.EntityID, principal.RecordID, md);
         const ppRes = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
             {
                 EntityName: 'MJ: Communication Principal Preferences',
-                ExtraFilter: `EntityID='${EscapeSQLString(principal.EntityID)}' AND RecordID='${EscapeSQLString(principal.RecordID)}'`,
+                ExtraFilter: `EntityID='${EscapeSQLString(principal.EntityID)}' AND ${recordClause}`,
                 ResultType: 'entity_object',
             },
             systemUser,
@@ -1104,7 +1114,8 @@ async function defaultResolvePreferenceCenterData(token: string, provider?: IMet
         suppClauses.push(`CommunicationEndpointID='${EscapeSQLString(log.CommunicationEndpointID)}'`);
     }
     if (principal) {
-        suppClauses.push(`(EntityID='${EscapeSQLString(principal.EntityID)}' AND RecordID='${EscapeSQLString(principal.RecordID)}')`);
+        const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', principal.EntityID, principal.RecordID, md);
+        suppClauses.push(`(EntityID='${EscapeSQLString(principal.EntityID)}' AND ${recordClause})`);
     }
     let hasGlobalUnsubscribe = false;
     let latestUnsubscribeMs = 0;
@@ -1178,14 +1189,16 @@ async function upsertPrincipalPreferenceAndAudit(
     provider?: IMetadataProvider,
 ): Promise<Date> {
     const md = getCommsProvider(provider);
+    const canonicalRecordId = NormalizePrincipalRecordID(params.EntityID, params.RecordID, md);
     const rv = RunView.FromMetadataProvider(md);
     const senderClause = params.SenderID
         ? `CommunicationSenderID='${EscapeSQLString(params.SenderID)}'`
         : 'CommunicationSenderID IS NULL';
+    const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', params.EntityID, canonicalRecordId, md);
     const existingRes = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
         {
             EntityName: 'MJ: Communication Principal Preferences',
-            ExtraFilter: `EntityID='${EscapeSQLString(params.EntityID)}' AND RecordID='${EscapeSQLString(params.RecordID)}' AND CommunicationPreferenceID='${EscapeSQLString(params.PreferenceID)}' AND ${senderClause}`,
+            ExtraFilter: `EntityID='${EscapeSQLString(params.EntityID)}' AND ${recordClause} AND CommunicationPreferenceID='${EscapeSQLString(params.PreferenceID)}' AND ${senderClause}`,
             MaxRows: 1,
             ResultType: 'entity_object',
         },
@@ -1202,7 +1215,7 @@ async function upsertPrincipalPreferenceAndAudit(
 
     if (!existing) {
         pp.EntityID = params.EntityID;
-        pp.RecordID = params.RecordID;
+        pp.RecordID = canonicalRecordId;
         pp.CommunicationPreferenceID = params.PreferenceID;
         pp.CommunicationSenderID = params.SenderID;
     }
@@ -1336,7 +1349,7 @@ async function saveUnsubscribeAll(ctx: PreferenceSaveContext): Promise<void> {
         const supp = await md.GetEntityObject<MJCommunicationSuppressionEntity>('MJ: Communication Suppressions', systemUser);
         supp.CommunicationEndpointID = found.log.CommunicationEndpointID;
         supp.EntityID = principal?.EntityID ?? null;
-        supp.RecordID = principal?.RecordID ?? null;
+        supp.RecordID = principal ? NormalizePrincipalRecordID(principal.EntityID, principal.RecordID, md) : null;
         supp.CommunicationSenderID = senderId;
         supp.CommunicationPreferenceID = null;
         supp.Reason = 'User Unsubscribe';
@@ -1548,7 +1561,10 @@ async function confirmPendingPreference(
         return { Found: true, Confirmed: false, ErrorMessage: ex instanceof Error ? ex.message : String(ex) };
     }
     const confirmEvent: ConsentChangeEvent = {
-        Principal: { EntityID: pref.EntityID, RecordID: pref.RecordID },
+        Principal: {
+            EntityID: pref.EntityID,
+            RecordID: NormalizePrincipalRecordID(pref.EntityID, pref.RecordID, md),
+        },
         PreferenceID: pref.CommunicationPreferenceID,
         SenderID: pref.CommunicationSenderID ?? null,
         State: 'Opted In',

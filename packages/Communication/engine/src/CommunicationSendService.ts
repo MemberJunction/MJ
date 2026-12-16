@@ -72,8 +72,11 @@ import {
 } from './ConsentService';
 import { JurisdictionResolver } from './compliance/JurisdictionResolver';
 import {
+  BuildPrincipalRecordIdSqlFilter,
+  BuildPrincipalRecordIdSqlInList,
   ComputeEndpointHash,
   NormalizeEndpointAddress,
+  NormalizePrincipalRecordID,
   PrincipalRecordKey,
 } from './DefaultCommunicationPrincipal';
 
@@ -522,8 +525,8 @@ export class CommunicationSendService {
     }
 
     // Collect owning principals of Agent endpoints so owner opt-outs and suppressions are inherited.
-    const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities);
-    const preloadedPrincipalKeys = new Set<string>(compliancePrincipals.map((p) => PrincipalRecordKey(p)));
+    const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities, metadataProvider);
+    const preloadedPrincipalKeys = new Set<string>(compliancePrincipals.map((p) => PrincipalRecordKey(p, metadataProvider)));
     const suppressions = await this.loadSuppressions(endpointIds, compliancePrincipals, contextUser);
     const loadedSuppressionIds = new UUIDSet(suppressions.map((s) => s.ID));
     const prefMap = preference
@@ -573,7 +576,7 @@ export class CommunicationSendService {
         continue;
       }
 
-      const key = rec.Principal ? PrincipalRecordKey(rec.Principal) : undefined;
+      const key = rec.Principal ? PrincipalRecordKey(rec.Principal, metadataProvider) : undefined;
       const attrs = key ? attrMap.get(key) : undefined;
       const jur = key ? jurMap.get(key) : null;
       const pp = key ? prefMap.get(key) : undefined;
@@ -601,7 +604,7 @@ export class CommunicationSendService {
             }
           : undefined;
       if (ownerPrincipal) {
-        const ownerKey = PrincipalRecordKey(ownerPrincipal);
+        const ownerKey = PrincipalRecordKey(ownerPrincipal, metadataProvider);
         if (!preloadedPrincipalKeys.has(ownerKey)) {
           preloadedPrincipalKeys.add(ownerKey);
           const ownerSuppressions = await this.loadSuppressions([], [ownerPrincipal], contextUser);
@@ -619,7 +622,7 @@ export class CommunicationSendService {
           }
         }
       }
-      const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal)) : undefined;
+      const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal, metadataProvider)) : undefined;
 
       const bridgeDecisions = await this.evaluateBridgesForRecipient(
         rec.Principal,
@@ -2432,7 +2435,7 @@ export class CommunicationSendService {
     OwnerDecisions: ExternalConsentBridgeDecision[];
   }> {
     const evaluateRef = async (ref: PrincipalRecordRef): Promise<ExternalConsentBridgeDecision[]> => {
-      const key = PrincipalRecordKey(ref);
+      const key = PrincipalRecordKey(ref, provider);
       let res = preEvaluated.get(key);
       if (!res) {
         res = await EvaluateConsentBridges(
@@ -2457,7 +2460,7 @@ export class CommunicationSendService {
     const principalDecisions = principal ? await evaluateRef(principal) : [];
     const hasDistinctOwner = Boolean(
       ownerPrincipal &&
-        (!principal || PrincipalRecordKey(ownerPrincipal) !== PrincipalRecordKey(principal)),
+        (!principal || PrincipalRecordKey(ownerPrincipal, provider) !== PrincipalRecordKey(principal, provider)),
     );
     const ownerDecisions = hasDistinctOwner && ownerPrincipal ? await evaluateRef(ownerPrincipal) : [];
 
@@ -2628,7 +2631,7 @@ export class CommunicationSendService {
     }
 
     if (rec.Principal) {
-      return resolvedMap.get(PrincipalRecordKey(rec.Principal))?.[0];
+      return resolvedMap.get(PrincipalRecordKey(rec.Principal, this.getMetadataProvider()))?.[0];
     }
 
     return undefined;
@@ -2661,7 +2664,7 @@ export class CommunicationSendService {
       clauses.push(`CommunicationEndpointID IN (${quoted})`);
     }
     if (principals.length > 0) {
-      const quoted = principals.map((p) => `'${EscapeSQLString(p.RecordID)}'`).join(',');
+      const quoted = BuildPrincipalRecordIdSqlInList(principals, this.getMetadataProvider());
       clauses.push(`RecordID IN (${quoted})`);
     }
     if (clauses.length === 0) return [];
@@ -2695,7 +2698,8 @@ export class CommunicationSendService {
     const out = new Map<string, MJCommunicationPrincipalPreferenceEntity>();
     if (principals.length === 0) return out;
 
-    const quoted = principals.map((p) => `'${EscapeSQLString(p.RecordID)}'`).join(',');
+    const metadataProvider = this.getMetadataProvider();
+    const quoted = BuildPrincipalRecordIdSqlInList(principals, metadataProvider);
     const senderIds = senderChain.map((s) => `'${EscapeSQLString(s.ID)}'`).join(',');
     const rv = this.getRunView();
     const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
@@ -2711,7 +2715,7 @@ export class CommunicationSendService {
     }
     const byPrincipal = new Map<string, MJCommunicationPrincipalPreferenceEntity[]>();
     for (const pp of res.Results) {
-      const key = `${pp.EntityID.toLowerCase()}:${pp.RecordID}`;
+      const key = PrincipalRecordKey({ EntityID: pp.EntityID, RecordID: pp.RecordID }, metadataProvider);
       byPrincipal.set(key, [...(byPrincipal.get(key) ?? []), pp]);
     }
     const chainIds = senderChain.map((s) => s.ID);
@@ -2994,7 +2998,9 @@ export class CommunicationSendService {
     log.CommunicationEndpointID = target.Endpoint.CommunicationEndpointID;
     log.RecipientAddress = target.Endpoint.NormalizedValue;
     log.EntityID = target.Principal?.EntityID ?? null;
-    log.RecordID = target.Principal?.RecordID ?? null;
+    log.RecordID = target.Principal
+      ? NormalizePrincipalRecordID(target.Principal.EntityID, target.Principal.RecordID, md)
+      : null;
     log.MessageClass = params.Envelope.MessageClass;
     log.ScheduledAt = target.DeferUntil ?? params.Envelope.ScheduledAt ?? null;
     log.UnsubscribeToken = randomUUID();
@@ -3329,9 +3335,11 @@ export class CommunicationSendService {
     if (!linkRes.Success) {
       return { ErrorMessage: linkRes.ErrorMessage ?? 'Failed to query communication endpoint principals' };
     }
+    const metadataProvider = this.getMetadataProvider();
     const clauses = [`CommunicationEndpointID IN (${epList})`];
     for (const link of linkRes.Results) {
-      clauses.push(`(EntityID='${EscapeSQLString(link.EntityID)}' AND RecordID='${EscapeSQLString(link.RecordID)}')`);
+      const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', link.EntityID, link.RecordID, metadataProvider);
+      clauses.push(`(EntityID='${EscapeSQLString(link.EntityID)}' AND ${recordClause})`);
     }
     const supRes = await rv.RunView<MJCommunicationSuppressionEntity>(
       {
@@ -4023,10 +4031,11 @@ function parseDeferredPayload(raw: string | null | undefined): MessagePayload | 
 function collectPrincipalsWithAgentOwners(
   directPrincipals: ReadonlyArray<PrincipalRecordRef>,
   endpoints: ReadonlyArray<MJCommunicationEndpointEntity>,
+  provider?: IMetadataProvider,
 ): PrincipalRecordRef[] {
   const byKey = new Map<string, PrincipalRecordRef>();
   for (const p of directPrincipals) {
-    byKey.set(PrincipalRecordKey(p), p);
+    byKey.set(PrincipalRecordKey(p, provider), p);
   }
   for (const ep of endpoints) {
     if (ep.EndpointKind === 'Agent' && ep.OwnerPrincipalEntityID && ep.OwnerPrincipalRecordID) {
@@ -4034,7 +4043,7 @@ function collectPrincipalsWithAgentOwners(
         EntityID: ep.OwnerPrincipalEntityID,
         RecordID: ep.OwnerPrincipalRecordID,
       };
-      const key = PrincipalRecordKey(owner);
+      const key = PrincipalRecordKey(owner, provider);
       if (!byKey.has(key)) {
         byKey.set(key, owner);
       }

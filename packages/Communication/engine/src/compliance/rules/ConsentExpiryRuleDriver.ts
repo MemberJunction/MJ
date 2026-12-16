@@ -56,11 +56,19 @@ export class ConsentExpiryRuleDriver extends BaseComplianceRule<ConsentExpiryMer
         };
       }
 
-      if (merged.MaxDays !== null && ctx.PrincipalPreference.ConsentAt) {
+      if (merged.MaxDays !== null) {
         if (merged.ImpliedOnly && this.isExpressConsent(ctx.PrincipalPreference)) {
           return { Passed: true };
         }
-        const expiresAtMs = ctx.PrincipalPreference.ConsentAt.getTime() + merged.MaxDays * MS_PER_DAY;
+        const consentAt = ctx.PrincipalPreference.ConsentAt;
+        if (!(consentAt instanceof Date) || !Number.isFinite(consentAt.getTime())) {
+          return {
+            Passed: false,
+            Decision: 'Blocked',
+            FailureReason: `Principal preference is missing a valid ConsentAt timestamp required to verify ${merged.MaxDays}-day consent expiry`,
+          };
+        }
+        const expiresAtMs = consentAt.getTime() + merged.MaxDays * MS_PER_DAY;
         if (expiresAtMs <= nowMs) {
           return {
             Passed: false,
@@ -73,8 +81,16 @@ export class ConsentExpiryRuleDriver extends BaseComplianceRule<ConsentExpiryMer
       return { Passed: true };
     }
 
-    if (ctx.ExternalOptIn?.Satisfied && merged.MaxDays !== null && ctx.ExternalOptIn.ConsentAt) {
-      const expiresAtMs = ctx.ExternalOptIn.ConsentAt.getTime() + merged.MaxDays * MS_PER_DAY;
+    if (ctx.ExternalOptIn?.Satisfied && merged.MaxDays !== null) {
+      const consentAt = ctx.ExternalOptIn.ConsentAt;
+      if (!(consentAt instanceof Date) || !Number.isFinite(consentAt.getTime())) {
+        return {
+          Passed: false,
+          Decision: 'Blocked',
+          FailureReason: `External opt-in is missing a valid ConsentAt timestamp required to verify ${merged.MaxDays}-day consent expiry`,
+        };
+      }
+      const expiresAtMs = consentAt.getTime() + merged.MaxDays * MS_PER_DAY;
       if (expiresAtMs <= nowMs) {
         return {
           Passed: false,

@@ -1,4 +1,4 @@
-import { EntityInfo, Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
+import { Metadata, RunView, UserInfo, type IMetadataProvider, LogError } from '@memberjunction/core';
 import {
   CommunicationEngineBase,
   MessageRecipient,
@@ -20,7 +20,13 @@ import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunc
 import { AudienceResolver } from '@memberjunction/lists';
 import type { AudienceSource } from '@memberjunction/lists-base';
 
-import { ComputeEndpointHash, NormalizeEndpointAddress } from './DefaultCommunicationPrincipal';
+import {
+  ComputeEndpointHash,
+  IsSingleUuidPrimaryKeyEntity,
+  NormalizeEndpointAddress,
+  NormalizePrincipalRecordID,
+  PrincipalRecordKey,
+} from './DefaultCommunicationPrincipal';
 import { CommunicationEngine } from './Engine';
 
 const ENDPOINT_UPSERT_BATCH_SIZE = 200; // chunk size for batching IN-clause endpoint and endpoint-principal queries
@@ -158,7 +164,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   if (!entityInfo) {
     throw new Error(`Entity '${resolved.EntityName}' not found in metadata`);
   }
-  const isUuidPk = isSingleUuidPrimaryKey(entityInfo);
+  const isUuidPk = IsSingleUuidPrimaryKeyEntity(entityInfo);
 
   // 2. Apply ExcludeSources (e.g. Split Test holdout lists) before loading recipient rows.
   const skipped: AudienceSkipDetail[] = [];
@@ -256,7 +262,7 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
   const previewRecipients: SendToAudiencePreviewRecipient[] = [];
 
   for (const row of loadResult.Results ?? []) {
-    const recordId = String(row[pk]);
+    const recordId = normalizeAudienceRecordId(String(row[pk]), isUuidPk);
     const to = row[args.RecipientField];
     const toStr = to == null ? '' : String(to).trim();
     if (toStr.length === 0) {
@@ -377,19 +383,6 @@ export async function SendToAudience(args: SendAudienceParams): Promise<SendToAu
     Results: results,
     PreviewOnly: false,
   };
-}
-
-function isSingleUuidPrimaryKey(entityInfo: Pick<EntityInfo, 'PrimaryKeys'>): boolean {
-  if (entityInfo.PrimaryKeys.length !== 1) {
-    return false;
-  }
-  return entityInfo.PrimaryKeys.every((pkField) => {
-    if (typeof pkField.IsUniqueIdentifier === 'boolean') {
-      return pkField.IsUniqueIdentifier;
-    }
-    const typeName = typeof pkField.Type === 'string' ? pkField.Type.trim().toLowerCase() : '';
-    return typeName === 'uniqueidentifier' || typeName === 'uuid';
-  });
 }
 
 function normalizeAudienceRecordId(recordId: string, isUuidPk: boolean): string {
@@ -652,7 +645,7 @@ async function upsertAudienceEndpointPrincipals(
     if (res.Success && res.Results) {
       for (const link of res.Results) {
         existingLinks.set(
-          `${link.CommunicationEndpointID.toLowerCase()}:${link.EntityID.toLowerCase()}:${link.RecordID}`,
+          `${NormalizeUUID(link.CommunicationEndpointID)}:${PrincipalRecordKey({ EntityID: link.EntityID, RecordID: link.RecordID }, writeProvider)}`,
           link,
         );
       }
@@ -667,7 +660,8 @@ async function upsertAudienceEndpointPrincipals(
     const ep = endpointsByHash.get(hash);
     if (!ep) continue;
 
-    const linkKey = `${ep.ID.toLowerCase()}:${principal.EntityID.toLowerCase()}:${principal.RecordID}`;
+    const canonicalRecordId = NormalizePrincipalRecordID(principal.EntityID, principal.RecordID, writeProvider);
+    const linkKey = `${NormalizeUUID(ep.ID)}:${PrincipalRecordKey(principal, writeProvider)}`;
     const existing = existingLinks.get(linkKey);
     if (existing) {
       if (existing.LastSeenAt instanceof Date && now.getTime() - existing.LastSeenAt.getTime() >= LAST_SEEN_REFRESH_INTERVAL_MS) {
@@ -687,7 +681,7 @@ async function upsertAudienceEndpointPrincipals(
     );
     link.CommunicationEndpointID = ep.ID;
     link.EntityID = principal.EntityID;
-    link.RecordID = principal.RecordID;
+    link.RecordID = canonicalRecordId;
     link.FirstSeenAt = now;
     link.LastSeenAt = now;
     if (await link.Save()) {
