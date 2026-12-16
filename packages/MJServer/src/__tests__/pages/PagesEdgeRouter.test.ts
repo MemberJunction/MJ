@@ -581,6 +581,29 @@ describe('PagesEdgeRouter', () => {
             const exposeRows = harness.World.Provider.Rows('MJ: Engagement Events').filter((r) => r['EventType'] === 'Split Test Expose');
             expect(exposeRows).toHaveLength(1);
         });
+
+        it('suppresses Split Test Expose for holdout arms, non-Running tests, Recorded=false, and throwing RecordExposure', async () => {
+            harness.Assign.mockResolvedValueOnce({ ...assignResult('B'), IsHoldout: true });
+            await get('/pages/split');
+            await harness.Router.WhenIdle();
+            expect(harness.RecordExposure).not.toHaveBeenCalled();
+
+            harness.Assign.mockResolvedValueOnce({ ...assignResult('B'), SplitTestStatus: 'Paused' });
+            await get('/pages/split');
+            await harness.Router.WhenIdle();
+            expect(harness.RecordExposure).not.toHaveBeenCalled();
+
+            harness.RecordExposure.mockResolvedValueOnce({ Recorded: false, AssignmentID: 'A1', ExposureCount: 0, FirstExposedAt: null, SkipReason: 'LifecycleNotRunning' });
+            await get('/pages/split');
+            await harness.Router.WhenIdle();
+
+            harness.RecordExposure.mockRejectedValueOnce(new Error('exposure db down'));
+            await get('/pages/split');
+            await harness.Router.WhenIdle();
+
+            const exposeRows = harness.World.Provider.Rows('MJ: Engagement Events').filter((r) => r['EventType'] === 'Split Test Expose');
+            expect(exposeRows).toHaveLength(0);
+        });
     });
 
     describe('M4: cache-control for personalized responses', () => {

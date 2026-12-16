@@ -18,6 +18,7 @@
 import crypto from 'node:crypto';
 import {
     BaseEntity,
+    BaseEntityEvent,
     LogError,
     RunView,
     type IMetadataProvider,
@@ -568,8 +569,51 @@ function isPermanentEventError(message: string, code: string = ''): boolean {
     return PERMANENT_ERROR_CODES.has(code.toUpperCase()) || PERMANENT_PERSISTENCE_ERROR_PATTERN.test(message);
 }
 
+const UNHYDRATED_ENGAGEMENT_EVENT_FIELDS: readonly string[] = [
+    '__mj_CreatedAt',
+    '__mj_UpdatedAt',
+    'PrincipalEntity',
+    'SourceEntity',
+    'SplitTest',
+    'SplitTestVariant',
+];
+
+/**
+ * Emits a standard BaseEntity `save`/`create` event on `MJGlobal` after a direct-SQL
+ * `MJ: Engagement Events` insert (when `AllowCreateAPI === false`) has passed all post-insert
+ * consent/erasure checks. Marks unhydrated virtual/DB-timestamp fields as not-loaded so
+ * `LocalCacheManager` invalidates cleanly instead of upserting a partial `NewRecord()` row.
+ */
+export function EmitDirectEngagementEventCreated(
+    entity: MJEngagementEventEntity,
+    recordId: string,
+    provider: IMetadataProvider,
+): void {
+    if (!entity.ID?.trim()) {
+        entity.ID = recordId;
+    }
+    if (typeof entity.GetFieldByName === 'function') {
+        for (const fieldName of UNHYDRATED_ENGAGEMENT_EVENT_FIELDS) {
+            entity.GetFieldByName(fieldName)?.ClearAsNotLoaded();
+        }
+    }
+    const eventArgs = Object.assign(new BaseEntityEvent(), {
+        type: 'save' as const,
+        saveSubType: 'create' as const,
+        baseEntity: entity,
+        provider,
+        payload: null,
+    });
+    MJGlobal.Instance.RaiseEvent({
+        component: entity,
+        event: MJEventType.ComponentEvent,
+        eventCode: BaseEntity.BaseEventCode,
+        args: eventArgs,
+    });
+}
+
 type SingleEventPersistOutcome =
-    | { Status: 'persisted'; EventID: string }
+    | { Status: 'persisted'; EventID: string; DirectInsertedEntity?: MJEngagementEventEntity }
     | { Status: 'duplicate'; EventID: string }
     | { Status: 'permanent_error'; Message: string }
     | { Status: 'transient_error'; Message: string };
@@ -1171,7 +1215,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 }
             }
             const outcome = await this.persistSingleEvent(event, eventID, resolution.VisitorID, contextUser, provider);
-            return await this.scrubEventIfDisallowedDuringInsert(
+            const finalOutcome = await this.scrubEventIfDisallowedDuringInsert(
                 event,
                 resolution.VisitorID,
                 outcome,
@@ -1179,6 +1223,10 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 contextUser,
                 provider,
             );
+            if (finalOutcome.Status === 'persisted' && finalOutcome.DirectInsertedEntity) {
+                EmitDirectEngagementEventCreated(finalOutcome.DirectInsertedEntity, finalOutcome.EventID, provider);
+            }
+            return finalOutcome;
         } catch (err) {
             const details = extractErrorDetails(err);
             LogError(`[EngagementEventService] Failed processing engagement event '${event.EventType}': ${details.Message}`);
@@ -1725,16 +1773,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             return { Status: 'transient_error', Message: details.Message };
         }
         await InvalidateDirectSqlEntityCaches(ENGAGEMENT_EVENTS_ENTITY, provider);
-        if (!entity.ID?.trim()) {
-            entity.ID = recordId;
-        }
-        MJGlobal.Instance.RaiseEvent({
-            component: entity,
-            event: MJEventType.ComponentEvent,
-            eventCode: BaseEntity.BaseEventCode,
-            args: { type: 'save', saveSubType: 'create', baseEntity: entity },
-        });
-        return { Status: 'persisted', EventID: recordId };
+        return { Status: 'persisted', EventID: recordId, DirectInsertedEntity: entity };
     }
 
     private async loadJurisdictionCodesForVisitors(

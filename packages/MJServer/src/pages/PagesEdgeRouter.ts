@@ -429,41 +429,46 @@ export class PagesEdgeRouter {
                 },
                 execOptions,
             );
-            if (subject.Mutates && result.AssignmentID) {
+            if (subject.Mutates && result.AssignmentID && result.SplitTestStatus === 'Running' && !result.IsHoldout) {
                 // Increment assignment exposure without calling BaseEntity.Save() on MJ: Engagement Events (AllowCreateAPI=false),
-                // then persist the validated Split Test Expose event via PagesDataAccess.SaveEngagementEvent.
+                // then persist the validated Split Test Expose event ONLY when exposure actually recorded.
+                let exposureRecorded = true;
                 if (typeof this.assigner.RecordExposure === 'function') {
                     try {
-                        await this.assigner.RecordExposure(
+                        const exposure = await this.assigner.RecordExposure(
                             { AssignmentID: result.AssignmentID, Channel: 'Web', IsMachineEvent: false, EmitEngagementEvent: false },
                             execOptions,
                         );
+                        exposureRecorded = exposure.Recorded === true;
                     } catch (expError) {
+                        exposureRecorded = false;
                         LogError(`[Pages] Split test exposure update failed for page ${page.ID}: ${expError instanceof Error ? expError.message : String(expError)}`);
                     }
                 }
-                await data.SaveEngagementEvent({
-                    EventType: 'Split Test Expose',
-                    Channel: 'Web',
-                    VisitorID: consent.AnalyticsAllowed ? visitorID : null,
-                    SourceEntityID: data.EntityID('MJ: Pages'),
-                    SourceRecordID: page.ID,
-                    SplitTestID: page.SplitTestID,
-                    SplitTestVariantID: result.VariantID,
-                    CampaignCode: null,
-                    UTMSource: null,
-                    UTMMedium: null,
-                    UTMCampaign: null,
-                    UTMTerm: null,
-                    UTMContent: null,
-                    ClickID: null,
-                    ReferrerHost: null,
-                    PageURL: null,
-                    SessionID: null,
-                    IsMachineEvent: false,
-                    Properties: null,
-                    OccurredAt: now,
-                });
+                if (exposureRecorded) {
+                    await data.SaveEngagementEvent({
+                        EventType: 'Split Test Expose',
+                        Channel: 'Web',
+                        VisitorID: consent.AnalyticsAllowed ? visitorID : null,
+                        SourceEntityID: data.EntityID('MJ: Pages'),
+                        SourceRecordID: page.ID,
+                        SplitTestID: page.SplitTestID,
+                        SplitTestVariantID: result.VariantID,
+                        CampaignCode: null,
+                        UTMSource: null,
+                        UTMMedium: null,
+                        UTMCampaign: null,
+                        UTMTerm: null,
+                        UTMContent: null,
+                        ClickID: null,
+                        ReferrerHost: null,
+                        PageURL: null,
+                        SessionID: null,
+                        IsMachineEvent: false,
+                        Properties: null,
+                        OccurredAt: now,
+                    });
+                }
             }
             if (consent.FunctionalCookiesAllowed) {
                 setCookies.push(BuildPageCookie(PAGES_ASSIGNMENT_COOKIE, `${page.SplitTestID}:${result.VariantKey}`, { Secure: req.secure, MaxAgeSeconds: DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS }));
