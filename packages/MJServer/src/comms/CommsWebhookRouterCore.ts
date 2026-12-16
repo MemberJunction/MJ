@@ -440,6 +440,13 @@ async function defaultResolveDynamicProvider(
                 Rejected: { Status: 404, Error: 'Unknown webhook credential' },
             };
         }
+        if (cred.IsActive === false) {
+            return {
+                CommunicationProviderID: matchedEntity.ID,
+                ProviderInstance: providerInstance,
+                Rejected: { Status: 401, Error: 'Webhook credential is inactive' },
+            };
+        }
         if (!credentialMatchesCommunicationProvider(cred, matchedEntity)) {
             return {
                 CommunicationProviderID: matchedEntity.ID,

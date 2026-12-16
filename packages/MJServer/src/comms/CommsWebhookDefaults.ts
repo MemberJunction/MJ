@@ -192,7 +192,7 @@ async function defaultResolveWebhookKey(credentialId?: string): Promise<string |
         }
         await CredentialEngine.Instance.Config(false, systemUser);
         const cred = lookupCredentialById(credentialId);
-        if (!cred) {
+        if (!cred || cred.IsActive === false) {
             return undefined;
         }
         const typeOrName = `${cred.CredentialType ?? ''} ${cred.Name ?? ''}`.toLowerCase();
@@ -203,7 +203,7 @@ async function defaultResolveWebhookKey(credentialId?: string): Promise<string |
             webhookVerificationKey?: string;
             verificationKey?: string;
             publicKey?: string;
-        }>(cred.Name, { contextUser: systemUser, subsystem: 'CommsWebhook' });
+        }>(cred.Name, { credentialId: cred.ID, contextUser: systemUser, subsystem: 'CommsWebhook' });
         return resolved.values.webhookVerificationKey ?? resolved.values.verificationKey ?? resolved.values.publicKey;
     }
     return process.env.COMMUNICATION_VENDOR_WEBHOOK_KEY__SENDGRID;

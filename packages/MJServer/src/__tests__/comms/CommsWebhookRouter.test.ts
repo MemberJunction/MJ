@@ -37,8 +37,9 @@ import {
 } from '../../comms/CommsWebhookRouter.js';
 import {
     ClearSendGridWebhookKeyCache,
+    ResolveSendGridWebhookVerificationKey,
     type CommsActivityWorkPayload,
-} from '../../rest/CommsWebhookHandler.js';
+} from '../../comms/CommsWebhookDefaults.js';
 
 async function withMountedApp(
     mountFn: (app: express.Application) => void,
@@ -1021,6 +1022,65 @@ describe('CommsWebhookRouter (/comms/webhooks/:provider via ApiRoute)', () => {
                     expect(publishedItems[0].requests[0].Payload.ProviderKey).toBe('postmark');
                 },
             );
+        });
+    });
+
+    describe('Webhook credential IsActive enforcement & exact credentialId resolution', () => {
+        afterEach(() => {
+            vi.restoreAllMocks();
+            ClearSendGridWebhookKeyCache();
+        });
+
+        it('rejects deactivated (IsActive === false) dynamic webhook credentials with 401 and resolves SendGrid keys strictly by credentialId', async () => {
+            ClearSendGridWebhookKeyCache();
+            const TWILIO_PROV_ID = '11111111-1111-4111-8111-111111111111';
+            const INACTIVE_TWILIO_CRED = '33333333-3333-4333-8333-333333333333';
+            const SG_CRED_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+            const SG_CRED_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+            const systemUser = { ID: 'sys-1', Name: 'System', Email: 'sys@example.test', UserRoles: [] };
+
+            vi.spyOn(CommunicationEngine.Instance, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(CommunicationEngine.Instance, 'Providers', 'get').mockReturnValue([
+                { ID: TWILIO_PROV_ID, Name: 'Twilio', DefaultCredentialID: null },
+            ] as never);
+            const parseSpy = vi.fn().mockResolvedValue({ Success: true, SignatureValid: true, Notifications: [] });
+            vi.spyOn(CommunicationEngine.Instance, 'GetProvider').mockReturnValue({ ParseNotification: parseSpy } as never);
+            vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(systemUser as never);
+            vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(CredentialEngine.Instance, 'GetCredentialById').mockImplementation((id: string) => {
+                if (id === INACTIVE_TWILIO_CRED) {
+                    return { ID: id, Name: 'Twilio Prod', CredentialType: 'Twilio API', IsActive: false } as never;
+                }
+                if (id === SG_CRED_A) {
+                    return { ID: id, Name: 'SendGrid Shared Name', CredentialType: 'SendGrid', IsActive: false } as never;
+                }
+                if (id === SG_CRED_B) {
+                    return { ID: id, Name: 'SendGrid Shared Name', CredentialType: 'SendGrid', IsActive: true } as never;
+                }
+                return undefined;
+            });
+            const getCredSpy = vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockImplementation(async (_name, opts) => ({
+                values: { webhookVerificationKey: opts?.credentialId === SG_CRED_B ? 'key-B' : 'wrong-key-by-name' },
+            }) as never);
+
+            await withMountedApp(
+                (app) => {
+                    app.use('/comms/webhooks', CreateCommsWebhookRouter({ PublishActivity: async () => undefined }));
+                },
+                async (baseUrl) => {
+                    const res = await fetch(`${baseUrl}/comms/webhooks/twilio/${INACTIVE_TWILIO_CRED}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ event: 'delivered' }),
+                    });
+                    expect(res.status).toBe(401);
+                    expect(parseSpy).not.toHaveBeenCalled();
+                },
+            );
+
+            expect(await ResolveSendGridWebhookVerificationKey(SG_CRED_A)).toBeUndefined();
+            expect(await ResolveSendGridWebhookVerificationKey(SG_CRED_B)).toBe('key-B');
+            expect(getCredSpy).toHaveBeenCalledWith('SendGrid Shared Name', expect.objectContaining({ credentialId: SG_CRED_B }));
         });
     });
 });
