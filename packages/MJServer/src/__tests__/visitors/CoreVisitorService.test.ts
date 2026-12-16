@@ -1,10 +1,15 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
+    InMemoryLocalStorageProvider,
+    LocalCacheManager,
     UserInfo,
+    type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitToken,
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
@@ -3318,5 +3323,437 @@ describe('CoreVisitorService — GDPR erasure isolation across identity promotio
             zeroRowSqlProvider,
         );
         expect(selfSql).toBeNull();
+    });
+});
+
+describe('Shared provider transaction isolation in CoreVisitorService / realtimeWidget', () => {
+    interface IsolatedReproProvider extends IMetadataProvider, IRunViewProvider {
+        SupportsEntityTransactions: boolean;
+        CapturePostCommitToken(): PostCommitToken;
+        BeginEntityTransaction(): Promise<EntityTransactionScope>;
+        CreateIndependentInstance(): Promise<IsolatedReproProvider>;
+        ReleaseIndependentInstance(): Promise<void>;
+        DetachInvalidationListeners(): void;
+    }
+
+    it('does not roll back a committed ForgetVisitor erasure when an overlapping transaction on a shared provider rolls back', async () => {
+        const rows = new Map<string, Record<string, unknown>>();
+        const vEraseId = crypto.randomUUID();
+        const vSourceId = crypto.randomUUID();
+        const vTargetId = crypto.randomUUID();
+        const eraseRawKey = 'mj_vid_shared_tx_erase_victim';
+        rows.set(vEraseId, {
+            ID: vEraseId,
+            VisitorKeyHash: HashVisitorKey(eraseRawKey),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            EnrichmentProfile: JSON.stringify({ Provider: 'Test', Email: 'pii@example.com' }),
+            IsErased: false,
+        });
+        rows.set(vSourceId, {
+            ID: vSourceId,
+            VisitorKeyHash: HashVisitorKey('mj_vid_shared_tx_src'),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            IsErased: false,
+        });
+        rows.set(vTargetId, {
+            ID: vTargetId,
+            VisitorKeyHash: HashVisitorKey('mj_vid_shared_tx_tgt'),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            IsErased: false,
+        });
+
+        let pauseSourceSave!: () => void;
+        const sourceSaveEntered = new Promise<void>((r) => {
+            pauseSourceSave = r;
+        });
+        let releaseSourceSave!: () => void;
+        const sourceSaveGate = new Promise<void>((r) => {
+            releaseSourceSave = r;
+        });
+
+        const makeProvider = (): IsolatedReproProvider => {
+            const affinity = new AsyncLocalStorage<{ epoch: number }>();
+            let epochCounter = 0;
+            let activeEpoch: number | null = null;
+            const undoFrames: Array<Array<() => void>> = [];
+
+            function buildProxy(state: Record<string, unknown>): Record<string, unknown> {
+                const host: Record<string, unknown> = {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        if (!state.ID) state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => {
+                        if (state.ID === vSourceId) {
+                            pauseSourceSave();
+                            await sourceSaveGate;
+                            return false;
+                        }
+                        const id = String(state.ID);
+                        const prior = rows.has(id) ? { ...rows.get(id)! } : undefined;
+                        rows.set(id, { ...state });
+                        if (undoFrames.length > 0) {
+                            undoFrames[undoFrames.length - 1].push(() => {
+                                if (prior) rows.set(id, prior);
+                                else rows.delete(id);
+                            });
+                        }
+                        return true;
+                    },
+                };
+                return new Proxy(host, {
+                    get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) t[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                });
+            }
+
+            const partial: Partial<IsolatedReproProvider> = {
+                SupportsEntityTransactions: true,
+                EntityByName: (name: string) =>
+                    new EntityInfo({ ID: crypto.randomUUID(), Name: name, Status: 'Active', EntityFields: [] }),
+                CapturePostCommitToken: (): PostCommitToken => {
+                    const store = affinity.getStore();
+                    return store && store.epoch === activeEpoch
+                        ? { Epoch: activeEpoch, FrameIds: [undoFrames.length] }
+                        : { Epoch: null, FrameIds: [] };
+                },
+                BeginEntityTransaction: async () => {
+                    if (undoFrames.length === 0) {
+                        activeEpoch = ++epochCounter;
+                        affinity.enterWith({ epoch: activeEpoch });
+                    }
+                    undoFrames.push([]);
+                    let settled = false;
+                    return {
+                        IsNested: undoFrames.length > 1,
+                        Commit: async (): Promise<void> => {
+                            if (settled) return;
+                            settled = true;
+                            const frame = undoFrames.pop() ?? [];
+                            if (undoFrames.length > 0) {
+                                undoFrames[undoFrames.length - 1].push(...frame);
+                            } else {
+                                activeEpoch = null;
+                            }
+                        },
+                        Rollback: async (): Promise<void> => {
+                            if (settled) return;
+                            settled = true;
+                            const frame = undoFrames.pop() ?? [];
+                            for (let i = frame.length - 1; i >= 0; i--) frame[i]();
+                            if (undoFrames.length === 0) activeEpoch = null;
+                        },
+                    };
+                },
+                CreateIndependentInstance: async () => makeProvider(),
+                ReleaseIndependentInstance: async () => undefined,
+                DetachInvalidationListeners: () => undefined,
+                GetEntityObject: async <T,>(_entityName: string) => {
+                    const state: Record<string, unknown> = {};
+                    return buildProxy(state) as T;
+                },
+                RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                    if (params.EntityName !== 'MJ: Visitors') {
+                        return {
+                            Success: true,
+                            Results: [],
+                            TotalRowCount: 0,
+                            RowCount: 0,
+                            UserViewObject: null,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                        };
+                    }
+                    const filter = params.ExtraFilter ?? '';
+                    const matched = Array.from(rows.values()).filter((r) => {
+                        const idMatch = filter.match(/^ID\s*=\s*'([^']+)'$/i);
+                        if (idMatch) return UUIDsEqual(String(r.ID), idMatch[1]);
+                        const hashMatch = filter.match(/^VisitorKeyHash\s*=\s*'([^']+)'$/i);
+                        if (hashMatch) return String(r.VisitorKeyHash).toLowerCase() === hashMatch[1].toLowerCase();
+                        if (/^MergedIntoVisitorID\s+IN/i.test(filter)) return false;
+                        return false;
+                    });
+                    return {
+                        Success: true,
+                        Results: matched.map((r) => buildProxy({ ...r }) as T),
+                        TotalRowCount: matched.length,
+                        RowCount: matched.length,
+                        UserViewObject: null,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                    };
+                },
+            };
+
+            return partial as IsolatedReproProvider;
+        };
+
+        const sharedProvider = makeProvider();
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+        const appId = crypto.randomUUID();
+
+        const mergePromise = CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: vSourceId, TargetVisitorID: vTargetId },
+            user,
+            sharedProvider,
+        );
+        await sourceSaveEntered;
+
+        await WidgetForgetVisitor({
+            visitorKey: eraseRawKey,
+            applicationId: appId,
+            contextUser: user,
+            provider: sharedProvider,
+        });
+
+        releaseSourceSave();
+        const mergeRes = await mergePromise;
+        expect(mergeRes.Success).toBe(false);
+
+        const afterErase = await CoreVisitorService.Instance.FindVisitorByID(vEraseId, user, sharedProvider, {
+            BypassCache: true,
+        });
+        expect(afterErase?.IsErased).toBe(true);
+        expect(afterErase?.EnrichmentProfile).toBeNull();
+    });
+
+    it('enlists directly via savepoints when caller is already inside an ambient transaction and releases isolated clones in finally', async () => {
+        const rows = new Map<string, Record<string, unknown>>();
+        const visitorId = crypto.randomUUID();
+        const rawKey = 'mj_vid_caller_owned_tx_enlist';
+        rows.set(visitorId, {
+            ID: visitorId,
+            VisitorKeyHash: HashVisitorKey(rawKey),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            EnrichmentProfile: JSON.stringify({ Provider: 'Test', Email: 'outer@example.com' }),
+            IsErased: false,
+        });
+
+        const affinity = new AsyncLocalStorage<{ epoch: number }>();
+        let activeEpoch: number | null = null;
+        let epochSeq = 0;
+        const undoFrames: Array<Array<() => void>> = [];
+        const createIndependentSpy = vi.fn<() => Promise<IsolatedReproProvider>>();
+        const releaseSpy = vi.fn<() => Promise<void>>(async () => undefined);
+        const detachSpy = vi.fn<() => void>(() => undefined);
+
+        const buildProxy = (state: Record<string, unknown>, targetFrames: Array<Array<() => void>>): Record<string, unknown> => {
+            const host: Record<string, unknown> = {
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => {
+                    if (!state.ID) state.ID = crypto.randomUUID();
+                },
+                Save: async () => {
+                    const id = String(state.ID);
+                    const prior = rows.has(id) ? { ...rows.get(id)! } : undefined;
+                    rows.set(id, { ...state });
+                    if (targetFrames.length > 0) {
+                        targetFrames[targetFrames.length - 1].push(() => {
+                            if (prior) rows.set(id, prior);
+                            else rows.delete(id);
+                        });
+                    }
+                    return true;
+                },
+            };
+            return new Proxy(host, {
+                get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                set: (t, p: string, v: unknown) => {
+                    if (p in t) t[p] = v;
+                    else state[p] = v;
+                    return true;
+                },
+            });
+        };
+
+        const makeTxProvider = (
+            frames: Array<Array<() => void>>,
+            als: AsyncLocalStorage<{ epoch: number }>,
+            getEpoch: () => number | null,
+            setEpoch: (e: number | null) => void,
+            isClone: boolean,
+        ): IsolatedReproProvider => {
+            const partial: Partial<IsolatedReproProvider> = {
+                SupportsEntityTransactions: true,
+                EntityByName: (name: string) =>
+                    new EntityInfo({ ID: crypto.randomUUID(), Name: name, Status: 'Active', EntityFields: [] }),
+                CapturePostCommitToken: (): PostCommitToken => {
+                    const store = als.getStore();
+                    const ep = getEpoch();
+                    return store && store.epoch === ep
+                        ? { Epoch: ep, FrameIds: [frames.length] }
+                        : { Epoch: null, FrameIds: [] };
+                },
+                BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                    if (frames.length === 0) {
+                        const next = ++epochSeq;
+                        setEpoch(next);
+                        als.enterWith({ epoch: next });
+                    }
+                    frames.push([]);
+                    let settled = false;
+                    return {
+                        IsNested: frames.length > 1,
+                        Commit: async (): Promise<void> => {
+                            if (settled) return;
+                            settled = true;
+                            const frame = frames.pop() ?? [];
+                            if (frames.length > 0) {
+                                frames[frames.length - 1].push(...frame);
+                            } else {
+                                setEpoch(null);
+                            }
+                        },
+                        Rollback: async (): Promise<void> => {
+                            if (settled) return;
+                            settled = true;
+                            const frame = frames.pop() ?? [];
+                            for (let i = frame.length - 1; i >= 0; i--) frame[i]();
+                            if (frames.length === 0) setEpoch(null);
+                        },
+                    };
+                },
+                CreateIndependentInstance: createIndependentSpy,
+                ReleaseIndependentInstance: isClone ? releaseSpy : async () => undefined,
+                DetachInvalidationListeners: isClone ? detachSpy : () => undefined,
+                GetEntityObject: async <T,>() => buildProxy({}, frames) as T,
+                RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                    if (params.EntityName !== 'MJ: Visitors') {
+                        return {
+                            Success: true,
+                            Results: [],
+                            TotalRowCount: 0,
+                            RowCount: 0,
+                            UserViewObject: null,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                        };
+                    }
+                    const filter = params.ExtraFilter ?? '';
+                    const matched = Array.from(rows.values()).filter((r) => {
+                        const idMatch = filter.match(/^ID\s*=\s*'([^']+)'$/i);
+                        if (idMatch) return UUIDsEqual(String(r.ID), idMatch[1]);
+                        const hashMatch = filter.match(/^VisitorKeyHash\s*=\s*'([^']+)'$/i);
+                        if (hashMatch) return String(r.VisitorKeyHash).toLowerCase() === hashMatch[1].toLowerCase();
+                        return false;
+                    });
+                    return {
+                        Success: true,
+                        Results: matched.map((r) => buildProxy({ ...r }, frames) as T),
+                        TotalRowCount: matched.length,
+                        RowCount: matched.length,
+                        UserViewObject: null,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                    };
+                },
+            };
+            return partial as IsolatedReproProvider;
+        };
+
+        createIndependentSpy.mockImplementation(async () => {
+            const cloneFrames: Array<Array<() => void>> = [];
+            const cloneAls = new AsyncLocalStorage<{ epoch: number }>();
+            let cloneEpoch: number | null = null;
+            return makeTxProvider(cloneFrames, cloneAls, () => cloneEpoch, (e) => { cloneEpoch = e; }, true);
+        });
+
+        const sharedProvider = makeTxProvider(
+            undoFrames,
+            affinity,
+            () => activeEpoch,
+            (e) => { activeEpoch = e; },
+            false,
+        );
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        // 1. Inside a caller-owned outer transaction: MUST NOT clone, MUST enlist via savepoint, and rollback rolls back erasure.
+        const outerScope = await sharedProvider.BeginEntityTransaction();
+        const txForget = await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: visitorId }, user, sharedProvider);
+        expect(txForget.Success).toBe(true);
+        expect(createIndependentSpy).not.toHaveBeenCalled();
+        expect(rows.get(visitorId)?.IsErased).toBe(true);
+        await outerScope.Rollback();
+        expect(rows.get(visitorId)?.IsErased).toBe(false);
+
+        // 2. Outside an outer transaction: clones once and always calls ReleaseIndependentInstance + DetachInvalidationListeners in finally.
+        const standaloneForget = await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: visitorId }, user, sharedProvider);
+        expect(standaloneForget.Success).toBe(true);
+        expect(createIndependentSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(detachSpy).toHaveBeenCalledTimes(1);
+        expect(rows.get(visitorId)?.IsErased).toBe(true);
+    });
+
+    it('isolates MergeWidgetVisitorIdentity once (without double-cloning nested merges) and releases the clone in finally', async () => {
+        const harness = createVisitorTestHarness();
+        const { Provider: baseProvider, User: user, Tables: tables } = harness;
+        const appId = crypto.randomUUID();
+        const usersEntityId = crypto.randomUUID();
+        const existingPrincipalVisitor = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'widget-existing-principal-key' },
+            user,
+            baseProvider,
+        );
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: existingPrincipalVisitor.Visitor.ID,
+                Principal: { EntityID: usersEntityId, RecordID: 'widget-isolated-user-1' },
+                ResolutionSource: 'Login',
+            },
+            user,
+            baseProvider,
+        );
+        tables.set('MJ: Conversations', [
+            {
+                ID: crypto.randomUUID(),
+                ApplicationID: appId,
+                VisitorKey: 'widget-new-anon-key',
+                LinkedEntityID: null,
+                LinkedRecordID: null,
+            },
+        ]);
+
+        const releaseSpy = vi.fn<() => Promise<void>>(async () => undefined);
+        const detachSpy = vi.fn<() => void>(() => undefined);
+        const createIndependentSpy = vi.fn<() => Promise<IMetadataProvider>>();
+        const makeClonableProvider = (): IMetadataProvider => {
+            const p = {
+                ...baseProvider,
+                CapturePostCommitToken: (): PostCommitToken => ({ Epoch: null, FrameIds: [] }),
+                CreateIndependentInstance: createIndependentSpy,
+                ReleaseIndependentInstance: releaseSpy,
+                DetachInvalidationListeners: detachSpy,
+            };
+            return p as IMetadataProvider;
+        };
+        createIndependentSpy.mockImplementation(async () => makeClonableProvider());
+
+        const sharedProvider = makeClonableProvider();
+        const merged = await CoreVisitorService.Instance.MergeWidgetVisitorIdentity(
+            {
+                RawVisitorKey: 'widget-new-anon-key',
+                ApplicationID: appId,
+                Principal: { EntityID: usersEntityId, RecordID: 'widget-isolated-user-1' },
+                ResolutionSource: 'Widget Upgrade',
+            },
+            user,
+            sharedProvider,
+        );
+
+        expect(merged.StampedConversations).toBe(1);
+        expect(merged.MergedIntoExistingVisitor).toBe(true);
+        // Cloned ONCE at MergeWidgetVisitorIdentity entry — nested MergeVisitorIdentity reuses the owned isolated instance.
+        expect(createIndependentSpy).toHaveBeenCalledTimes(1);
+        expect(releaseSpy).toHaveBeenCalledTimes(1);
+        expect(detachSpy).toHaveBeenCalledTimes(1);
     });
 });

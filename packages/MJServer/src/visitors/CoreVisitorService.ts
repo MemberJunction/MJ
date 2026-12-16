@@ -18,6 +18,7 @@
 import crypto from 'node:crypto';
 import {
     CompositeKey,
+    DatabaseProviderBase,
     LogError,
     LogStatus,
     RunInEntityTransaction,
@@ -25,6 +26,7 @@ import {
     type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitToken,
     type UserInfo,
 } from '@memberjunction/core';
 import type {
@@ -604,6 +606,71 @@ function buildAnonymizeEngagementEventsSQL(
 interface EntityTransactionCapableProvider {
     SupportsEntityTransactions?: boolean;
     BeginEntityTransaction(): Promise<EntityTransactionScope>;
+}
+
+interface AmbientTransactionCapableProvider {
+    CapturePostCommitToken?: () => PostCommitToken | undefined;
+}
+
+interface IndependentInstanceCapableProvider {
+    CreateIndependentInstance?: () => Promise<IMetadataProvider>;
+    ReleaseIndependentInstance?: () => Promise<void>;
+    DetachInvalidationListeners?: () => void;
+}
+
+const ownedIsolatedProviders = new WeakSet<IMetadataProvider>();
+const isolatedParentProviders = new WeakMap<IMetadataProvider, IMetadataProvider>();
+
+function captureActivePostCommitToken(provider: IMetadataProvider): PostCommitToken | undefined {
+    if (typeof provider !== 'object' || provider === null || !('CapturePostCommitToken' in provider)) {
+        return undefined;
+    }
+    const candidate = provider as IMetadataProvider & AmbientTransactionCapableProvider;
+    if (typeof candidate.CapturePostCommitToken !== 'function') {
+        return undefined;
+    }
+    const token = candidate.CapturePostCommitToken();
+    return token?.Epoch != null ? token : undefined;
+}
+
+function hasIndependentInstanceFactory(
+    provider: IMetadataProvider,
+): provider is IMetadataProvider & { CreateIndependentInstance(): Promise<IMetadataProvider> } {
+    if (typeof provider !== 'object' || provider === null || !('CreateIndependentInstance' in provider)) {
+        return false;
+    }
+    const candidate = provider as IMetadataProvider & IndependentInstanceCapableProvider;
+    return (
+        typeof candidate.CreateIndependentInstance === 'function' &&
+        candidate.CreateIndependentInstance !== DatabaseProviderBase.prototype.CreateIndependentInstance
+    );
+}
+
+async function releaseIsolatedProvider(isolated: IMetadataProvider): Promise<void> {
+    const candidate = isolated as IMetadataProvider & IndependentInstanceCapableProvider;
+    try {
+        if (typeof candidate.ReleaseIndependentInstance === 'function') {
+            await candidate.ReleaseIndependentInstance();
+        }
+    } catch (err) {
+        LogError(
+            `[CoreVisitorService] Failed releasing isolated provider instance: ${
+                err instanceof Error ? err.message : String(err)
+            }`,
+        );
+    } finally {
+        if (typeof candidate.DetachInvalidationListeners === 'function') {
+            try {
+                candidate.DetachInvalidationListeners();
+            } catch (err) {
+                LogError(
+                    `[CoreVisitorService] Failed detaching invalidation listeners on isolated provider: ${
+                        err instanceof Error ? err.message : String(err)
+                    }`,
+                );
+            }
+        }
+    }
 }
 
 function isEntityTransactionCapable(provider: IMetadataProvider): provider is IMetadataProvider & EntityTransactionCapableProvider {
@@ -2000,26 +2067,35 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MergeVisitorRecordsResult> {
-        const source = await this.FindVisitorByID(input.SourceVisitorID, contextUser, provider, { BypassCache: true });
-        const rawTarget = await this.FindVisitorByID(input.TargetVisitorID, contextUser, provider, { BypassCache: true });
-        if (!source || !rawTarget) {
-            return {
-                Success: false,
-                CanonicalVisitor: null,
-                SourceVisitorID: input.SourceVisitorID,
-                TargetVisitorID: input.TargetVisitorID,
-                Reason: !source ? 'source_visitor_not_found' : 'target_visitor_not_found',
-            };
-        }
+        return this.withIsolatedTransactionalProvider(provider, async (effectiveProvider) => {
+            const source = await this.FindVisitorByID(input.SourceVisitorID, contextUser, effectiveProvider, { BypassCache: true });
+            const rawTarget = await this.FindVisitorByID(input.TargetVisitorID, contextUser, effectiveProvider, { BypassCache: true });
+            if (!source || !rawTarget) {
+                return {
+                    Success: false,
+                    CanonicalVisitor: null,
+                    SourceVisitorID: input.SourceVisitorID,
+                    TargetVisitorID: input.TargetVisitorID,
+                    Reason: !source ? 'source_visitor_not_found' : 'target_visitor_not_found',
+                };
+            }
 
-        const tracker = this.createClusterMutationTracker();
-        tracker.Track(source.ID);
-        tracker.Track(rawTarget.ID);
-        try {
-            return await this.executeMergeVisitorIdentity(source, rawTarget, input, tracker, contextUser, provider);
-        } finally {
-            tracker.ReleaseAll();
-        }
+            const tracker = this.createClusterMutationTracker();
+            tracker.Track(source.ID);
+            tracker.Track(rawTarget.ID);
+            try {
+                return await this.executeMergeVisitorIdentity(
+                    source,
+                    rawTarget,
+                    input,
+                    tracker,
+                    contextUser,
+                    effectiveProvider,
+                );
+            } finally {
+                tracker.ReleaseAll();
+            }
+        });
     }
 
     private async executeMergeVisitorIdentity(
@@ -2333,6 +2409,16 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MergeWidgetVisitorIdentityResult> {
+        return this.withIsolatedTransactionalProvider(provider, (effectiveProvider) =>
+            this.executeMergeWidgetVisitorIdentity(input, contextUser, effectiveProvider),
+        );
+    }
+
+    private async executeMergeWidgetVisitorIdentity(
+        input: MergeWidgetVisitorIdentityInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MergeWidgetVisitorIdentityResult> {
         let canonicalVisitorID: string | null = null;
         let mergedIntoExistingVisitor = false;
         let resolvedVisitorID: string | null = null;
@@ -2438,37 +2524,47 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const effectiveInput: ForgetVisitorInput =
             normalizedAppID === input.ApplicationID ? input : { ...input, ApplicationID: normalizedAppID };
         try {
-            const visitorsToErase = await this.collectVisitorClusterForErasure(effectiveInput, contextUser, provider);
-            const tombstoneHash =
-                visitorsToErase.length === 0 ? this.resolveErasureTombstoneHash(effectiveInput, provider) : null;
-            if (visitorsToErase.length === 0 && !tombstoneHash && !effectiveInput.ApplicationID) {
-                // Nothing to erase, no tombstone possible, no widget cleanup: never open a transaction for a no-op.
-                return buildEmptyForgetVisitorResult(true, []);
-            }
-            const txResult = await this.executeForgetVisitorTransaction(
-                visitorsToErase,
-                tombstoneHash,
-                effectiveInput,
-                contextUser,
-                provider,
+            return await this.withIsolatedTransactionalProvider(provider, (effectiveProvider) =>
+                this.executeForgetVisitor(effectiveInput, contextUser, effectiveProvider),
             );
-            for (const erasedID of txResult.ErasedVisitorIDs) {
-                this.notifyVisitorPrivacyInFlight(erasedID, { Erased: true });
-            }
-            return {
-                Success: true,
-                Errors: [],
-                VisitorsErased: txResult.ErasedVisitorIDs.length,
-                ErasedVisitorIDs: txResult.ErasedVisitorIDs,
-                EventsAnonymized: txResult.EventsAnonymized,
-                NotesArchived: txResult.NotesArchived,
-                ConversationsCleared: txResult.ConversationsCleared,
-            };
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             LogError(`[CoreVisitorService] ForgetVisitor failed: ${message}`);
             return buildEmptyForgetVisitorResult(false, [message]);
         }
+    }
+
+    private async executeForgetVisitor(
+        effectiveInput: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<ForgetVisitorResult> {
+        const visitorsToErase = await this.collectVisitorClusterForErasure(effectiveInput, contextUser, provider);
+        const tombstoneHash =
+            visitorsToErase.length === 0 ? this.resolveErasureTombstoneHash(effectiveInput, provider) : null;
+        if (visitorsToErase.length === 0 && !tombstoneHash && !effectiveInput.ApplicationID) {
+            // Nothing to erase, no tombstone possible, no widget cleanup: never open a transaction for a no-op.
+            return buildEmptyForgetVisitorResult(true, []);
+        }
+        const txResult = await this.executeForgetVisitorTransaction(
+            visitorsToErase,
+            tombstoneHash,
+            effectiveInput,
+            contextUser,
+            provider,
+        );
+        for (const erasedID of txResult.ErasedVisitorIDs) {
+            this.notifyVisitorPrivacyInFlight(erasedID, { Erased: true });
+        }
+        return {
+            Success: true,
+            Errors: [],
+            VisitorsErased: txResult.ErasedVisitorIDs.length,
+            ErasedVisitorIDs: txResult.ErasedVisitorIDs,
+            EventsAnonymized: txResult.EventsAnonymized,
+            NotesArchived: txResult.NotesArchived,
+            ConversationsCleared: txResult.ConversationsCleared,
+        };
     }
 
     /**
@@ -4104,6 +4200,38 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             }
         }
         return { NotesArchived: notesArchived, ConversationsCleared: conversationsCleared };
+    }
+
+    /**
+     * Isolates transactional visitor operations (`ForgetVisitor`, `MergeVisitorIdentity`,
+     * `MergeWidgetVisitorIdentity`) onto a dedicated `CreateIndependentInstance()` clone when the
+     * caller is NOT already inside an ambient transaction (`CapturePostCommitToken()?.Epoch != null`).
+     *
+     * Invoked synchronously before the first `await` so `AsyncLocalStorage` transaction affinity on
+     * `provider` is captured accurately:
+     * - When the caller owns an active outer transaction (`callerInTx === true`), executes directly on
+     *   `provider` so `RunInEntityTransaction` enlists via savepoints.
+     * - Otherwise clones `provider` once for all reads, entity saves, `ExecuteSQL`, and transactions
+     *   and always cleans up in `finally` (`ReleaseIndependentInstance` + `DetachInvalidationListeners`).
+     */
+    private async withIsolatedTransactionalProvider<T>(
+        provider: IMetadataProvider,
+        work: (effectiveProvider: IMetadataProvider) => Promise<T>,
+    ): Promise<T> {
+        const callerInTx = captureActivePostCommitToken(provider) !== undefined;
+        if (callerInTx || ownedIsolatedProviders.has(provider) || !hasIndependentInstanceFactory(provider)) {
+            return work(provider);
+        }
+        const isolated = await provider.CreateIndependentInstance();
+        ownedIsolatedProviders.add(isolated);
+        isolatedParentProviders.set(isolated, provider);
+        try {
+            return await work(isolated);
+        } finally {
+            ownedIsolatedProviders.delete(isolated);
+            isolatedParentProviders.delete(isolated);
+            await releaseIsolatedProvider(isolated);
+        }
     }
 
     private async runOptionalTransaction<T>(
