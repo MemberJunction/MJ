@@ -46,10 +46,8 @@ import {
     type PublicRateLimitPolicy,
 } from '@memberjunction/global';
 import {
-    DEFAULT_HONEYPOT_FIELD_NAME,
     DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS,
     InMemoryPublicRateLimiter,
-    IsHoneypotTrapPopulated,
     PublicClientIdentityResolver,
     PublicEdgeGuard,
     PublicEndpointResolver,
@@ -60,6 +58,7 @@ import {
     type PublicEdgeGuardedRequest,
     type PublicEndpointRowProjection,
     type PublicHttpRequestLike,
+    type TurnstileVerifier,
 } from '../publicEdge/index.js';
 import { ReadRequestOrigin } from '../requestOrigin.js';
 import {
@@ -172,6 +171,10 @@ export interface EngagementBeaconGuardOptions {
     CacheTtlMs?: number;
     /** Optional HMAC secret forwarded to {@link PublicEdgeGuard} for signed honeypot tokens. */
     HoneypotSecret?: string;
+    /** Optional Cloudflare Turnstile verifier forwarded to {@link PublicEdgeGuard}. */
+    TurnstileVerifier?: TurnstileVerifier;
+    /** Optional expected Turnstile hostnames for post-body verification. */
+    ExpectedTurnstileHostnames?: readonly string[];
     /**
      * When the edge cannot determine the caller's country (`CountryCode` null — no trusted geo header),
      * treat the request as an opt-in jurisdiction: no `mj_vid` is minted on `/events` / `/beacon`, the
@@ -561,15 +564,6 @@ function readFallbackCountryCode(req: Request): string | null {
     return /^[A-Z]{2}(-[A-Z0-9]{1,3})?$/.test(code) && code !== 'XX' && code !== 'T1' ? code : null;
 }
 
-function isBeaconHoneypotTripped(req: Request, result: PublicEdgeGuardResult): boolean {
-    const honeypot = result.Endpoint?.Configuration.Honeypot;
-    if (!honeypot?.Enabled || !req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
-        return false;
-    }
-    const fieldName = honeypot.FieldName?.trim() || DEFAULT_HONEYPOT_FIELD_NAME;
-    return IsHoneypotTrapPopulated((req.body as Record<string, unknown>)[fieldName]);
-}
-
 function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): PublicEdgeGuard {
     if (options.Guard) {
         return options.Guard;
@@ -584,6 +578,7 @@ function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): Publ
                 TrustedProxyCount: trustProxy ? 1 : 0,
                 TrustCloudflareHeaders: trustProxy,
             }),
+        TurnstileVerifier: options.TurnstileVerifier,
         HoneypotSecret: options.HoneypotSecret,
         DefaultRateLimitPolicy: {
             WindowMs: DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
@@ -616,7 +611,7 @@ export function CreatePublicEdgeGuardMiddleware(
                 Provider: (await resolveRequestProvider(req)) ?? undefined,
             });
             applyGuardResultHeaders(res, result);
-            if (!(await admitGuardedRequest(req, res, result))) {
+            if (!(await admitGuardedRequest(req, res, guard, result, options))) {
                 return;
             }
             (req as PublicEdgeGuardedRequest).publicEdgeContext = result;
@@ -641,10 +636,16 @@ function applyGuardResultHeaders(res: Response, result: PublicEdgeGuardResult): 
 }
 
 /**
- * Answers preflight / rejected / oversized / malformed / honeypot requests itself and returns `false` for them;
- * returns `true` only when the request may proceed to the route handler (body already parsed).
+ * Answers preflight / rejected / oversized / malformed / Turnstile / honeypot requests itself and returns
+ * `false` for them; returns `true` only when the request may proceed to the route handler (body already parsed).
  */
-async function admitGuardedRequest(req: Request, res: Response, result: PublicEdgeGuardResult): Promise<boolean> {
+async function admitGuardedRequest(
+    req: Request,
+    res: Response,
+    guard: PublicEdgeGuard,
+    result: PublicEdgeGuardResult,
+    options: EngagementBeaconGuardOptions,
+): Promise<boolean> {
     if (result.PreflightHandled) {
         res.status(204).end();
         return false;
@@ -657,8 +658,17 @@ async function admitGuardedRequest(req: Request, res: Response, result: PublicEd
     if (!(await runBeaconBodyParser(req, res, maxBodyBytes))) {
         return false;
     }
-    if (isBeaconHoneypotTripped(req, result)) {
-        res.status(403).json({ success: false, errorCode: 'honeypot_failed', error: 'Request rejected by edge protection.' });
+    const writeBotCheck = await guard.EvaluatePostBodyWriteBotChecks(req as PublicHttpRequestLike, result, {
+        HoneypotSecret: options.HoneypotSecret,
+        ExpectedTurnstileHostnames: options.ExpectedTurnstileHostnames,
+        AllowUnsignedTrapOnlyWhenSecretUnset: true,
+    });
+    if (!writeBotCheck.Allowed) {
+        res.status(writeBotCheck.StatusCode).json({
+            success: false,
+            errorCode: writeBotCheck.ErrorCode,
+            error: writeBotCheck.ErrorMessage,
+        });
         return false;
     }
     return true;

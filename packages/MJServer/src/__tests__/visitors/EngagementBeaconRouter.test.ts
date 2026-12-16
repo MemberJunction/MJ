@@ -32,9 +32,11 @@ import {
     type EngagementIngestWorkPayload,
 } from '../../visitors/EngagementEventService.js';
 import {
+    CreateHoneypotChallenge,
     InMemoryPublicRateLimiter,
     PublicEdgeGuard,
     PublicEndpointResolver,
+    TurnstileVerifier,
 } from '../../publicEdge/index.js';
 import {
     CreateEngagementBeaconRouter,
@@ -1980,6 +1982,235 @@ describe('/engagement/consent RequireOptInWhenJurisdictionUnknown', () => {
             expect(body.trackingAllowed).toBe(false);
             expect(body.enrichmentAllowed).toBe(false);
             expect(updateSpy).not.toHaveBeenCalled();
+        });
+    });
+});
+
+describe('EngagementBeaconRouter — Turnstile and signed Honeypot enforcement (TestRatchet)', () => {
+    it('fails closed with 403 turnstile_failed and 403 honeypot_failed after deferred body parsing', async () => {
+        const endpoints = new Map<string, PublicEdgePolicyRecord>([
+            [
+                'pk_live_turnstile_req',
+                {
+                    ID: 'ep-ts',
+                    PublicKey: 'pk_live_turnstile_req',
+                    Status: 'Active',
+                    AllowAnyOrigin: false,
+                    AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                    AllowedFrameDomains: null,
+                    RequireTurnstile: true,
+                    Configuration: { MaxBodyBytes: 4096 },
+                },
+            ],
+            [
+                'pk_live_signed_hp',
+                {
+                    ID: 'ep-hp',
+                    PublicKey: 'pk_live_signed_hp',
+                    Status: 'Active',
+                    AllowAnyOrigin: false,
+                    AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                    AllowedFrameDomains: null,
+                    RequireTurnstile: false,
+                    Configuration: {
+                        MaxBodyBytes: 4096,
+                        Honeypot: { Enabled: true, FieldName: '_mj_hp', MinFillDurationMs: 1500 },
+                    },
+                },
+            ],
+        ]);
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => endpoints.get(key) ?? null,
+            HoneypotSecret: 'super-secret-honeypot-hmac-key',
+            TrustProxyHeaders: true,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const tsRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_turnstile_req',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(tsRes.status).toBe(403);
+            expect(((await tsRes.json()) as { errorCode: string }).errorCode).toBe('turnstile_failed');
+
+            const hpRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_signed_hp',
+                },
+                body: JSON.stringify({ EventType: 'Page View', Honeypot: { Value: 'bot-trap' } }),
+            });
+            expect(hpRes.status).toBe(403);
+            expect(((await hpRes.json()) as { errorCode: string }).errorCode).toBe('honeypot_failed');
+        });
+    });
+
+    it('enforces signed Honeypot tokens (missing, valid, replayed) and nested Payload trap fields', async () => {
+        const secret = 'super-secret-honeypot-hmac-key';
+        const endpoint: PublicEdgePolicyRecord = {
+            ID: 'ep-hp-full',
+            PublicKey: 'pk_live_signed_hp_full',
+            Status: 'Active',
+            AllowAnyOrigin: false,
+            AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+            AllowedFrameDomains: null,
+            RequireTurnstile: false,
+            Configuration: {
+                MaxBodyBytes: 4096,
+                Honeypot: { Enabled: true, FieldName: '_mj_hp', MinFillDurationMs: 1500 },
+            },
+        };
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            HoneypotSecret: secret,
+            TrustProxyHeaders: true,
+        });
+
+        await withServer(app, async (baseUrl) => {
+            // Missing signed timestamp token when HoneypotSecret is configured -> 403 honeypot_failed
+            const missingTokenRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(missingTokenRes.status).toBe(403);
+            expect(((await missingTokenRes.json()) as { errorCode: string }).errorCode).toBe('honeypot_failed');
+
+            // Populated Payload[fieldName] trap -> 403 honeypot_failed even with a valid token
+            const challengeForTrap = CreateHoneypotChallenge({
+                Secret: secret,
+                EndpointKey: endpoint.PublicKey,
+                NowMs: Date.now() - 5000,
+            });
+            const nestedTrapRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                    'x-mj-honeypot-token': challengeForTrap.TimestampToken,
+                },
+                body: JSON.stringify({ EventType: 'Page View', Payload: { _mj_hp: 'nested-bot-trap' } }),
+            });
+            expect(nestedTrapRes.status).toBe(403);
+            expect(((await nestedTrapRes.json()) as { errorCode: string }).errorCode).toBe('honeypot_failed');
+
+            // Valid signed challenge token after MinFillDurationMs -> 202 Accepted
+            const validChallenge = CreateHoneypotChallenge({
+                Secret: secret,
+                EndpointKey: endpoint.PublicKey,
+                NowMs: Date.now() - 5000,
+            });
+            const okRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                    'x-mj-honeypot-token': validChallenge.TimestampToken,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(okRes.status).toBe(202);
+
+            // Replaying the same single-use challenge token -> 403 honeypot_failed
+            const replayRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                    'x-mj-honeypot-token': validChallenge.TimestampToken,
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(replayRes.status).toBe(403);
+            expect(((await replayRes.json()) as { errorCode: string }).errorCode).toBe('honeypot_failed');
+        });
+    });
+
+    it('accepts valid Turnstile tokens via body or header after deferred body parsing and forwards RemoteIp + ExpectedHostnames', async () => {
+        const verifiedCalls: Array<{ response?: string; remoteip?: string }> = [];
+        const verifier = new TurnstileVerifier({
+            SecretKey: 'test-turnstile-secret',
+            FetchFn: async (_url, init) => {
+                const payload = JSON.parse(String(init?.body ?? '{}')) as { response?: string; remoteip?: string };
+                verifiedCalls.push(payload);
+                const solvedHostname = payload.response === 'foreign-host-token' ? 'evil.example.net' : 'marketing.example.com';
+                return new Response(
+                    JSON.stringify({ success: true, hostname: solvedHostname }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            },
+        });
+        const guard = new PublicEdgeGuard({
+            TurnstileVerifier: verifier,
+            EndpointResolver: new PublicEndpointResolver({
+                LoadByPublicKey: async (key) =>
+                    key === 'pk_live_turnstile_ok'
+                        ? {
+                              ID: 'ep-ts-ok',
+                              PublicKey: 'pk_live_turnstile_ok',
+                              Slug: null,
+                              ResourceType: 'Page',
+                              ResourceTypeDetails: null,
+                              ResourceEntityID: '',
+                              ResourceRecordID: '',
+                              Status: 'Active',
+                              AllowAnyOrigin: false,
+                              AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                              AllowedFrameDomains: null,
+                              RequireTurnstile: true,
+                              Configuration: null,
+                          }
+                        : null,
+            }),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+        const app = express();
+        MountEngagementBeaconRoute(app, { Guard: guard });
+
+        await withServer(app, async (baseUrl) => {
+            const okRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_turnstile_ok',
+                },
+                body: JSON.stringify({ EventType: 'Page View', TurnstileToken: 'valid-ts-token-123' }),
+            });
+            expect(okRes.status).toBe(202);
+            expect(verifiedCalls).toHaveLength(1);
+            expect(verifiedCalls[0]?.response).toBe('valid-ts-token-123');
+            expect(verifiedCalls[0]?.remoteip).toBeTruthy();
+
+            // Token solved on a foreign hostname must fail closed against AllowedOrigins ExpectedHostnames
+            const foreignRes = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_turnstile_ok',
+                    'x-turnstile-token': 'foreign-host-token',
+                },
+                body: JSON.stringify({ EventType: 'Page View' }),
+            });
+            expect(foreignRes.status).toBe(403);
+            expect(((await foreignRes.json()) as { errorCode: string }).errorCode).toBe('turnstile_failed');
         });
     });
 });
