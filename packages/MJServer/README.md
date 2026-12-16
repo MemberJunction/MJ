@@ -791,7 +791,7 @@ mutation {
 
 The user cache reloads the users an MJ write names, on this server and (through the shared cache) on its peers. Two `cacheSettings` keys in `mj.config.cjs` cover what those notices cannot:
 
-- `cacheSettings.userCacheCheckIntervalSeconds` (default 300; `0` disables): how often the cache compares the user and user-role row counts and newest update times, plus the role definitions', with the database, and reloads what changed. It runs only when peers share the cache or `MJ: Users` / `MJ: User Roles` declares `TrustServerCacheCompletely = false`, so a single trusted server issues no query.
+- `cacheSettings.userCacheCheckIntervalSeconds` (default 300; `0` disables): how often the cache compares the user and user-role row counts and newest update times, plus the role definitions', with the database, and reloads what changed. It runs only when peers share the cache or `MJ: Users`, `MJ: User Roles` or `MJ: Roles` declares `TrustServerCacheCompletely = false`, so a single trusted server issues no query. `0` also turns off the periodic full reload below, which runs only where this check is scheduled.
 - `cacheSettings.userCacheReconcileIntervalSeconds` (default 21600, six hours; `0` disables): on one of those checks, the cache reloads every user once this long after its last full reload, plus a random offset of up to one check interval per server. It bounds how long a change made outside MJ that no check can name (raw SQL committed beyond the check's lookback) stays cached. Each run costs one full read per server (13–21 s at 341k users).
 
 A renamed or deleted role reloads every user, since each cached role assignment carries the role's name.

@@ -222,8 +222,30 @@ const roleNames = (u: UserInfo | undefined): string[] => (u?.UserRoles ?? []).ma
 const emails = (): string[] => cache.Users.map((u) => u.Email);
 const publishedIDs = (i = 0): string[] => (JSON.parse(store.Published[i].Payload) as { UserIDs: string[] }).UserIDs;
 
+/**
+ * A writer with a commit hook, as `GenericDatabaseProvider`: work registered with a token inside the
+ * transaction runs after the outermost commit and is dropped on rollback.
+ */
+class CommitHookWriter {
+    TransactionDepth = 1;
+    private tasks: Array<() => Promise<void>> = [];
+    CapturePostCommitToken(): { Epoch: number | null; FrameIds: number[] } | undefined {
+        return this.TransactionDepth > 0 ? { Epoch: 1, FrameIds: [1] } : undefined;
+    }
+    RunAfterCommit(task: () => Promise<void>): void { this.tasks.push(task); }
+    get Queued(): number { return this.tasks.length; }
+    async Commit(): Promise<void> {
+        this.TransactionDepth = 0;
+        for (const task of this.tasks.splice(0)) await task();
+    }
+    Rollback(): void {
+        this.TransactionDepth = 0;
+        this.tasks = [];
+    }
+}
+
 /** Raises the event `BaseEntity.RaiseEvent` raises for a save or delete. */
-function raise(entityName: string, type: 'save' | 'delete', fields: Row, extra: { OldValues?: Row; SaveSubType?: 'create' | 'update'; ChangedFieldNames?: string[]; Writer?: { TransactionDepth: number } } = {}): void {
+function raise(entityName: string, type: 'save' | 'delete', fields: Row, extra: { OldValues?: Row; SaveSubType?: 'create' | 'update'; ChangedFieldNames?: string[]; Writer?: { TransactionDepth: number } | CommitHookWriter } = {}): void {
     const baseEntity = { EntityInfo: { Name: entityName }, GetAll: (): Row => ({ ...fields }), ProviderToUse: extra.Writer };
     MJGlobal.Instance.RaiseEvent({
         component: baseEntity as unknown as BaseEntity, // test double: the members handleEntityEvent reads
@@ -1296,6 +1318,58 @@ describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
         expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
     });
 
+    it('distributes actual full read starts across replica offsets', async () => {
+        const check = 300_000;
+        async function firstSweep(fraction: number): Promise<number | undefined> {
+            vi.useFakeTimers();
+            const start = Date.now();
+            Reflect.set(cache, '_lastFullReloadAt', start);
+            Reflect.set(cache, '_reconcileOffsetFraction', fraction);
+            let first: number | undefined;
+            const refresh = vi.spyOn(cache, 'RefreshNow').mockImplementation(async () => {
+                first ??= Date.now() - start;
+            });
+            try {
+                await vi.advanceTimersByTimeAsync(20_000);
+                cache.StartStalenessChecks(check, RECONCILE_MS);
+                await vi.advanceTimersByTimeAsync(RECONCILE_MS + 2 * check);
+                expect(first).toBeDefined();
+                return first;
+            } finally {
+                cache.StopStalenessChecks();
+                refresh.mockRestore();
+                vi.useRealTimers();
+            }
+        }
+        expect(await firstSweep(0.1)).not.toEqual(await firstSweep(0.9));
+    });
+
+    it('StopStalenessChecks cancels a scheduled reconcile', async () => {
+        vi.useFakeTimers();
+        const start = Date.now();
+        Reflect.set(cache, '_lastFullReloadAt', start);
+        const refresh = vi.spyOn(cache, 'RefreshNow').mockResolvedValue(undefined);
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        cache.StopStalenessChecks();
+        await vi.advanceTimersByTimeAsync(RECONCILE_MS + 2 * CHECK_MS);
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('checks untrusted role labels on an ordinary single-node tick', async () => {
+        store.SharedAcrossProcesses = false;
+        const local = fakeProvider();
+        Object.assign(local, {
+            EntityByName: (name: string) => name === 'MJ: Roles'
+                ? { SchemaName: '__mj', BaseView: 'vwRoles', TrustServerCacheCompletely: false }
+                : undefined,
+        });
+        await cache.Refresh(local);
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        db.RenameRole(MEMBER_ROLE, 'New label');
+        await tickAfterReconcileInterval();
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
     it('eventually sees a late profile edit after an unrelated write', async () => {
         cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
         const at = (db.Newest as Date).getTime() - UserCache.StalenessLookbackMs - 1000;
@@ -1341,19 +1415,22 @@ describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
         expect(cache.UserByID(B)?.IsActive).toBe(false);
     });
 
-    it('an ID whose writer transaction timed out is retried once on the next staleness tick, then dropped', async () => {
+    it('an ID whose writer transaction timed out is retried once its writer settles, then dropped', async () => {
         UserCache.MaxTransactionWaits = 2;
         UserCache.TransactionWaitMs = 5;
-        const writer = { TransactionDepth: 1 }; // never settles: a leaked handle
+        const writer = { TransactionDepth: 1 }; // outlives the wait
         const committedAt = db.Users.get(B)?.__mj_UpdatedAt as Date; // the commit keeps an old time: the stamp does not move
         raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
         await until(() => store.Published.length === 1, 'the reload after the wait gave up');
         expect(db.FilteredUserReads).toHaveLength(1);
-        db.PutUserAt(B, 'grace@example.org', false, committedAt); // commits after that read
-        expect(cache.UserByID(B)?.IsActive).toBe(true);
-
         db.Statements = [];
         expect(await cache.RefreshIfChangedInDatabase()).toBe(false); // the stamp has not moved
+        await settle();
+        expect(db.FilteredUserReads).toHaveLength(0); // the writer is still open: the retry is not spent before its commit
+        db.PutUserAt(B, 'grace@example.org', false, committedAt); // commits after that read
+        writer.TransactionDepth = 0;
+        expect(cache.UserByID(B)?.IsActive).toBe(true);
+
         await until(() => cache.UserByID(B)?.IsActive === false, 'the retried reload');
         expect(db.FilteredUserReads).toHaveLength(1);
         expect(db.FullUserReads).toBe(0);
@@ -1368,10 +1445,12 @@ describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
         await cache.Refresh(provider);
         db.Statements = [];
         const published = store.Published.length;
-        raise('MJ: Users', 'save', { ID: C }, { SaveSubType: 'update', Writer: writer });
+        const second = { TransactionDepth: 1 };
+        raise('MJ: Users', 'save', { ID: C }, { SaveSubType: 'update', Writer: second });
         await until(() => store.Published.length === published + 1, 'the second reload after the wait gave up');
         expect(db.FilteredUserReads).toHaveLength(1);
         (provider as unknown as { TransactionDepth: number }).TransactionDepth = 1; // test double: the retry's wait gives up too
+        second.TransactionDepth = 0;
         db.Statements = [];
         await cache.RefreshIfChangedInDatabase();
         await until(() => store.Published.length === published + 2, 'the retry, after its wait gave up');
@@ -1381,6 +1460,175 @@ describe('UserCache catches up on changes it cannot name (MJ-126)', () => {
         await cache.RefreshIfChangedInDatabase();
         await settle();
         expect(db.FilteredUserReads).toHaveLength(0);
+    });
+
+    it('recovers a delayed label on a private server after another local save', async () => {
+        store.SharedAcrossProcesses = false;
+        cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+        UserCache.MaxTransactionWaits = 2;
+        UserCache.TransactionWaitMs = 5;
+        const writer = { TransactionDepth: 1 };
+        const at = db.Newest as Date;
+        raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+        await until(() => db.FilteredUserReads.length > 0, 'first targeted read');
+        await settle();
+        db.PutUserAt(B, 'edited@example.org', true, at);
+        writer.TransactionDepth = 0;
+        db.PutUser(D, 'other@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await settle();
+        await tickAfterReconcileInterval();
+        await settle();
+        expect(cache.UserByID(B)?.Email).toBe('edited@example.org');
+    });
+
+    it('a private server catches a deactivation whose transaction outlasted the wait, with no further save and no tick', async () => {
+        store.SharedAcrossProcesses = false;
+        UserCache.MaxTransactionWaits = 2;
+        UserCache.TransactionWaitMs = 5;
+        const writer = { TransactionDepth: 1 };
+        const at = db.Users.get(B)?.__mj_UpdatedAt as Date;
+        raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+        await until(() => db.FilteredUserReads.length > 0, 'the read after the wait gave up');
+        await settle();
+        expect(cache.UserByID(B)?.IsActive).toBe(true);
+        db.PutUserAt(B, 'grace@example.org', false, at);
+        writer.TransactionDepth = 0;
+        await until(() => cache.UserByID(B)?.IsActive === false, 'the deferred re-read');
+        expect(db.FullUserReads).toBe(0);
+        expect(db.Statements.filter((sql) => sql.includes('UNION ALL'))).toHaveLength(0); // no stamp query
+    });
+
+    it('a private server catches a role rename whose transaction outlasted the wait, after a save of another user', async () => {
+        store.SharedAcrossProcesses = false;
+        UserCache.MaxTransactionWaits = 2;
+        UserCache.TransactionWaitMs = 5;
+        const writer = { TransactionDepth: 1 };
+        raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'], Writer: writer });
+        await until(() => db.FullUserReads === 1, 'the full reload after the wait gave up');
+        await settle();
+        expect(roleNames(cache.UserByID(A))).toEqual(['Member']);
+        db.RenameRole(MEMBER_ROLE, 'New label');
+        writer.TransactionDepth = 0;
+        db.PutUser(D, 'd@example.org');
+        raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create' });
+        await until(() => roleNames(cache.UserByID(A))[0] === 'New label', 'the deferred full reload');
+        expect(cache.UserByID(D)?.Email).toBe('d@example.org');
+    });
+
+    it('a role rename waits for its writer\'s transaction before reloading', async () => {
+        const writer = { TransactionDepth: 1 };
+        raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'], Writer: writer });
+        await settle();
+        expect(db.FullUserReads).toBe(0);
+        db.RenameRole(MEMBER_ROLE, 'New label');
+        writer.TransactionDepth = 0;
+        await until(() => db.FullUserReads === 1, 'the reload after commit');
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    it('a role rename with no other change is found by the stamp\'s role definitions', async () => {
+        await cache.RefreshIfChangedInDatabase(true); // records the stamp
+        db.RenameRole(MEMBER_ROLE, 'New label'); // no user or assignment row moves
+        db.Statements = [];
+        expect(await cache.RefreshIfChangedInDatabase(true)).toBe(true);
+        expect(roleNames(cache.UserByID(A))).toEqual(['New label']);
+    });
+
+    describe('a writer with a commit hook', () => {
+        it('reloads after the commit, with no read before it', async () => {
+            const writer = new CommitHookWriter();
+            raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+            await settle();
+            expect(db.Statements).toHaveLength(0);
+            expect(writer.Queued).toBe(1);
+            db.PutUser(B, 'grace@example.org', false);
+            await writer.Commit();
+            await until(() => cache.UserByID(B)?.IsActive === false, 'the reload after commit');
+            expect(db.FilteredUserReads).toHaveLength(1);
+            expect(db.FullUserReads).toBe(0);
+        });
+
+        it('a long outer commit is never read early, however long it outlasts the wait', async () => {
+            UserCache.MaxTransactionWaits = 2;
+            UserCache.TransactionWaitMs = 5;
+            const writer = new CommitHookWriter();
+            raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+            await settle();
+            await settle();
+            expect(db.Statements).toHaveLength(0);
+            db.PutUser(B, 'late@example.org');
+            await writer.Commit();
+            await until(() => cache.UserByID(B)?.Email === 'late@example.org', 'the reload after commit');
+            expect(db.FilteredUserReads).toHaveLength(1);
+        });
+
+        it('a rolled-back write costs no read and no announcement', async () => {
+            const writer = new CommitHookWriter();
+            raise('MJ: Users', 'save', { ID: B }, { SaveSubType: 'update', Writer: writer });
+            raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'x' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'], Writer: writer });
+            writer.Rollback();
+            await settle();
+            expect(db.Statements).toHaveLength(0);
+            expect(store.Published).toHaveLength(0);
+        });
+
+        it('a role rename reloads everyone after the commit', async () => {
+            const writer = new CommitHookWriter();
+            raise('MJ: Roles', 'save', { ID: MEMBER_ROLE, Name: 'New label' }, { SaveSubType: 'update', ChangedFieldNames: ['Name'], Writer: writer });
+            db.RenameRole(MEMBER_ROLE, 'New label');
+            await settle();
+            expect(db.FullUserReads).toBe(0);
+            await writer.Commit();
+            await until(() => roleNames(cache.UserByID(A))[0] === 'New label', 'the full reload after commit');
+        });
+
+        it('an ordinary save on a quiet private server issues the same two reads and nothing periodic', async () => {
+            store.SharedAcrossProcesses = false;
+            cache.StartStalenessChecks(CHECK_MS, RECONCILE_MS);
+            const writer = new CommitHookWriter();
+            db.PutUser(D, 'ordinary@example.org');
+            raise('MJ: Users', 'save', { ID: D }, { SaveSubType: 'create', Writer: writer });
+            await writer.Commit();
+            await until(() => cache.UserByID(D)?.Email === 'ordinary@example.org', 'the reload');
+            await settle();
+            expect(db.Statements).toHaveLength(2); // the user row and its roles
+            db.Statements = [];
+            expect(await tickAfterReconcileInterval()).toBe(false);
+            expect(db.Statements).toHaveLength(0);
+        });
+    });
+
+    describe('a demand-only host (the MCP server)', () => {
+        it('refreshes a late label on an active, demand-only host with no timer', async () => {
+            cache.SetReconcileInterval(RECONCILE_MS);
+            const at = (db.Newest as Date).getTime() - UserCache.StalenessLookbackMs - 1_000;
+            db.PutUserAt(C, 'new-name@example.org', true, new Date(at));
+            db.PutUser(D, 'd@example.org');
+            await cache.RefreshIfChangedInDatabase(true);
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 48 * 3600000 });
+            await cache.RefreshIfChangedInDatabase(true);
+            expect(cache.UserByID(C)?.Email).toBe('new-name@example.org');
+        });
+
+        it('sends no query while idle', async () => {
+            cache.SetReconcileInterval(RECONCILE_MS);
+            vi.useFakeTimers();
+            await vi.advanceTimersByTimeAsync(2 * RECONCILE_MS);
+            vi.useRealTimers();
+            expect(db.Statements).toHaveLength(0);
+        });
+
+        it('0 turns the reconcile off on demand too', async () => {
+            cache.SetReconcileInterval(0);
+            const at = (db.Newest as Date).getTime() - UserCache.StalenessLookbackMs - 1_000;
+            db.PutUserAt(C, 'new-name@example.org', true, new Date(at));
+            db.PutUser(D, 'd@example.org');
+            await cache.RefreshIfChangedInDatabase(true);
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 48 * 3600000 });
+            await cache.RefreshIfChangedInDatabase(true);
+            expect(cache.UserByID(C)?.Email).toBe('linus@example.org');
+        });
     });
 
     it('an ordinary single-user edit triggers no full reload', async () => {
