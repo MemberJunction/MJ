@@ -402,6 +402,50 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
         expect(provider.DatasetReads).toHaveLength(2);
     });
 
+    it('the interval counts from the end of the forced read, so a loop slower than the interval is still limited', async () => {
+        await Get();
+        provider.Change('after-write');
+        const forcedReads = (): number => provider.DatasetReads.filter((r) => r.ForceRefresh === true).length;
+        const readMs = 1500; // the forced read itself takes this long
+        const read = provider.GetDatasetByName.bind(provider);
+        vi.spyOn(provider, 'GetDatasetByName').mockImplementation(async (...args: Parameters<FakeProvider['GetDatasetByName']>) => {
+            vi.setSystemTime(Date.now() + readMs);
+            return read(...args);
+        });
+        const start = Date.now();
+        vi.useFakeTimers({ toFake: ['Date'], now: start });
+        try {
+            expect(Marker(await GetBypassing())).toBe('after-write');
+            // The next call arrives longer after the first one STARTED than the interval, but sooner after it ended.
+            vi.setSystemTime(start + readMs + MetadataDatasetMemo.MinBypassIntervalMs - 1);
+            expect(start + readMs + MetadataDatasetMemo.MinBypassIntervalMs - 1 - start).toBeGreaterThan(MetadataDatasetMemo.MinBypassIntervalMs);
+            await GetBypassing();
+            expect(forcedReads()).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('a client calling BypassCache in a loop gets one forced read per interval', async () => {
+        await Get();
+        provider.Change('after-write');
+        const forcedReads = (): number => provider.DatasetReads.filter((r) => r.ForceRefresh === true).length;
+        for (let i = 0; i < 5; i++) {
+            expect(Marker(await GetBypassing())).toBe('after-write');
+        }
+        expect(forcedReads()).toBe(1);
+        expect(provider.DatasetReads).toHaveLength(2); // the warm-up and the one forced read
+
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + MetadataDatasetMemo.MinBypassIntervalMs });
+        try {
+            provider.Change('later');
+            expect(Marker(await GetBypassing())).toBe('later');
+            expect(forcedReads()).toBe(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('distinguishes two core schemas on one database', async () => {
         Object.assign(provider, { MJCoreSchemaName: 'one' });
         await Get();

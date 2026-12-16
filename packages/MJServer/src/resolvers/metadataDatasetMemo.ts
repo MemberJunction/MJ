@@ -121,6 +121,8 @@ interface MemoSlot {
     inFlight: InFlightLoad | null;
     generation: number;
     noted: string | null;
+    /** When this slot's last forced (bypass) read finished (epoch ms), for {@link MetadataDatasetMemo.MinBypassIntervalMs}. */
+    lastForcedDoneAt: number | undefined;
 }
 
 /** What one load needs: the caller's provider, user and functions, and the slot generation it started in. */
@@ -193,6 +195,16 @@ function IsTransactionAware(provider: object): provider is TransactionAware {
 export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     /** How long a served copy is trusted before the dataset status (one SQL batch) is read again. */
     public static RecheckMs: number = 5000; // 5000: matches the server cache's verification interval
+    /**
+     * After a forced (bypass) read finishes, further bypasses of that slot are served as ordinary
+     * requests for this long, from the copy that read stored; a bypass arriving while a forced read
+     * runs joins it. Counted from the read's end, not its start, so a client calling `BypassCache`
+     * in a loop gets at most one forced read per read time plus this interval instead of keeping the
+     * database reading the whole metadata set (about 60 MB) and dropping the copy for everyone.
+     * 2000: short next to the 5 s recheck, so a client's single retry after a stale status still gets
+     * rows read at most that long before its retry.
+     */
+    public static MinBypassIntervalMs: number = 2000;
     /** Default MiB budget for retained `MJ_Metadata` bodies when `Configure` is not called or receives `undefined`. */
     /**
      * 256: on a core MJ database of 553 entities the four bodies measured, at the UTF-16 bound,
@@ -246,7 +258,8 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         this.ensureBusSubscription();
         const slot = this.slotFor(MemoKeyOf(MetadataBackendIdentity(md), shape, format));
         const effectiveFilters = shape === 'canonical' ? filters : undefined;
-        if (bypassCache) {
+        const honourBypass = bypassCache && this.bypassAllowed(slot);
+        if (honourBypass) {
             this.bypassStaleWork(slot);
         }
         const memo = slot.memo;
@@ -264,7 +277,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
             serialize,
             generationAtStart: slot.generation,
             filters: effectiveFilters,
-            forceRefresh: bypassCache,
+            forceRefresh: honourBypass,
         });
         if (outcome.kind === 'no-system-user' || (outcome.hasSystemOnly && !WellKnownUserSource.Instance.IsSystemUser(user))) {
             return this.servePerCaller(md, user, effectiveFilters, build, serialize);
@@ -337,6 +350,17 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     }
 
     /**
+     * Whether a bypass is honoured now: a forced read is running (the caller joins it, at no extra
+     * cost), or none finished within {@link MinBypassIntervalMs}.
+     */
+    private bypassAllowed(slot: MemoSlot): boolean {
+        if (slot.inFlight?.forced) {
+            return true;
+        }
+        return slot.lastForcedDoneAt === undefined || Date.now() - slot.lastForcedDoneAt >= MetadataDatasetMemo.MinBypassIntervalMs;
+    }
+
+    /**
      * A bypassing caller: drops the stored copy and detaches a running build that is not itself a
      * bypass, so neither answers it. A running bypass build is kept, and the caller joins it.
      */
@@ -369,7 +393,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     private slotFor(key: MemoKey): MemoSlot {
         let slot = this.slots.get(key);
         if (!slot) {
-            slot = { memo: null, inFlight: null, generation: 0, noted: null };
+            slot = { memo: null, inFlight: null, generation: 0, noted: null, lastForcedDoneAt: undefined };
             this.slots.set(key, slot);
         }
         return slot;
@@ -380,6 +404,9 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
             const status: LoadStatus = { signatureKnown: false, signature: null };
             slot.noted = null;
             const promise: Promise<LoadOutcome> = this.loadFromProvider(slot, request, status).finally(() => {
+                if (request.forceRefresh) {
+                    slot.lastForcedDoneAt = Date.now();
+                }
                 if (slot.inFlight?.promise === promise) {
                     slot.inFlight = null;
                 }
