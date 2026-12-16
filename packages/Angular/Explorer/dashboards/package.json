@@ -96,6 +96,14 @@
     "./agent-relay-dashboards.module": {
       "types": "./dist/agent-relay-dashboards.module.d.ts",
       "default": "./dist/agent-relay-dashboards.module.js"
+    },
+    "./pages-dashboards.module": {
+      "types": "./dist/pages-dashboards.module.d.ts",
+      "default": "./dist/pages-dashboards.module.js"
+    },
+    "./web-studio-dashboards.module": {
+      "types": "./dist/web-studio-dashboards.module.d.ts",
+      "default": "./dist/web-studio-dashboards.module.js"
     }
   },
   "files": [
@@ -114,9 +122,9 @@
     "@angular/compiler": "21.2.22",
     "@angular/compiler-cli": "21.2.22",
     "@fortawesome/fontawesome-free": "6.7.2",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.5",
     "@types/d3": "^7.4.0",
-    "sass": "^1.97.3",
-    "@memberjunction/ng-test-utils": "6.3.0-edge.5"
+    "sass": "^1.97.3"
   },
   "peerDependencies": {
     "@angular/animations": "^21.2.22",
@@ -152,12 +160,10 @@
     "@memberjunction/ng-actions": "6.3.0-edge.5",
     "@memberjunction/ng-agent-requests": "6.3.0-edge.5",
     "@memberjunction/ng-agents": "6.3.0-edge.5",
-    "@memberjunction/ng-rubrics": "6.3.0-edge.5",
-    "@memberjunction/record-set-processor-base": "6.3.0-edge.5",
-    "@memberjunction/rubrics-base": "6.3.0-edge.5",
     "@memberjunction/ng-ai-test-harness": "6.3.0-edge.5",
     "@memberjunction/ng-archive-manager": "6.3.0-edge.5",
     "@memberjunction/ng-artifacts": "6.3.0-edge.5",
+    "@memberjunction/ng-auth-services": "6.3.0-edge.5",
     "@memberjunction/ng-base-application": "6.3.0-edge.5",
     "@memberjunction/ng-base-forms": "6.3.0-edge.5",
     "@memberjunction/ng-base-types": "6.3.0-edge.5",
@@ -182,17 +188,20 @@
     "@memberjunction/ng-map-view": "6.3.0-edge.5",
     "@memberjunction/ng-markdown": "6.3.0-edge.5",
     "@memberjunction/ng-media-player": "6.3.0-edge.5",
+    "@memberjunction/ng-messaging-apps": "6.3.0-edge.5",
     "@memberjunction/ng-notifications": "6.3.0-edge.5",
+    "@memberjunction/ng-pages": "6.3.0-edge.5",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.5",
     "@memberjunction/ng-react": "6.3.0-edge.5",
     "@memberjunction/ng-record-process-studio": "6.3.0-edge.5",
     "@memberjunction/ng-resource-permissions": "6.3.0-edge.5",
+    "@memberjunction/ng-rubrics": "6.3.0-edge.5",
     "@memberjunction/ng-scheduling": "6.3.0-edge.5",
     "@memberjunction/ng-search": "6.3.0-edge.5",
     "@memberjunction/ng-shared": "6.3.0-edge.5",
     "@memberjunction/ng-shared-generic": "6.3.0-edge.5",
-    "@memberjunction/ng-task-graph-editor": "6.3.0-edge.5",
     "@memberjunction/ng-tabstrip": "6.3.0-edge.5",
+    "@memberjunction/ng-task-graph-editor": "6.3.0-edge.5",
     "@memberjunction/ng-testing": "6.3.0-edge.5",
     "@memberjunction/ng-trees": "6.3.0-edge.5",
     "@memberjunction/ng-ui-components": "6.3.0-edge.5",
@@ -200,12 +209,16 @@
     "@memberjunction/ng-versions": "6.3.0-edge.5",
     "@memberjunction/ng-word-cloud": "6.3.0-edge.5",
     "@memberjunction/predictive-studio-core": "6.3.0-edge.5",
+    "@memberjunction/public-pages-core": "6.3.0-edge.5",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.5",
+    "@memberjunction/rubrics-base": "6.3.0-edge.5",
     "@memberjunction/tag-engine-base": "6.3.0-edge.5",
     "@memberjunction/templates-base-types": "6.3.0-edge.5",
     "@memberjunction/testing-engine-base": "6.3.0-edge.5",
     "@memberjunction/theme-engine": "6.3.0-edge.5",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.5",
     "@memberjunction/video-studio-core": "6.3.0-edge.5",
+    "@memberjunction/viewing-core": "6.3.0-edge.5",
     "@memberjunction/work-queue-base": "6.3.0-edge.5",
     "@memberjunction/work-queue-core": "6.3.0-edge.5",
     "ag-grid-angular": "^35.0.1",
@@ -214,10 +227,7 @@
     "codemirror": "^6.0.2",
     "d3": "^7.8.5",
     "rxjs": "^7.8.2",
-    "tslib": "^2.8.1",
-    "@memberjunction/ng-auth-services": "6.3.0-edge.5",
-    "@memberjunction/ng-messaging-apps": "6.3.0-edge.5",
-    "@memberjunction/viewing-core": "6.3.0-edge.5"
+    "tslib": "^2.8.1"
   },
   "sideEffects": true,
   "repository": {

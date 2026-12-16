@@ -71,4 +71,72 @@ describe('LiveKitWebhookParser', () => {
       stopAll.mockRestore();
     }
   });
+
+  it('extracts EgressType, RecordingMode, and TrackID from protobuf-es and plain JSON egress_ended payloads', async () => {
+    const trackEvent = await new LiveKitWebhookParser(
+      undefined,
+      receiver({
+        event: 'egress_ended',
+        room: { name: 'call-track-1' },
+        egressInfo: {
+          egressId: 'EG_TRACK_1',
+          roomName: 'call-track-1',
+          status: 3, // EGRESS_COMPLETE
+          request: { case: 'track', value: { trackId: 'TR_caller_1' } },
+          fileResults: [{ location: 'tenant-1/call-track-1/tracks/TR_caller_1.ogg', size: 4096 }],
+        } as unknown as Parameters<typeof receiver>[0]['egressInfo'],
+      }),
+    ).Parse('{}');
+
+    expect(trackEvent.Egress).toMatchObject({
+      EgressID: 'EG_TRACK_1',
+      RoomName: 'call-track-1',
+      EgressType: 'track',
+      RecordingMode: 'PerTrack',
+      TrackID: 'TR_caller_1',
+      IsCompleted: true,
+    });
+
+    const audioOnlyEvent = await new LiveKitWebhookParser(
+      undefined,
+      receiver({
+        event: 'egress_ended',
+        room: { name: 'call-audio-1' },
+        egressInfo: {
+          egressId: 'EG_AUDIO_1',
+          roomName: 'call-audio-1',
+          status: 3,
+          request: { case: 'roomComposite', value: { audioOnly: true } },
+          fileResults: [{ location: 'tenant-1/call-audio-1/audio.ogg', size: 8192 }],
+        } as unknown as Parameters<typeof receiver>[0]['egressInfo'],
+      }),
+    ).Parse('{}');
+
+    expect(audioOnlyEvent.Egress).toMatchObject({
+      EgressID: 'EG_AUDIO_1',
+      EgressType: 'room_composite',
+      RecordingMode: 'AudioOnly',
+    });
+
+    const compositeEvent = await new LiveKitWebhookParser(
+      undefined,
+      receiver({
+        event: 'egress_ended',
+        room: { name: 'call-comp-1' },
+        egressInfo: {
+          egressId: 'EG_COMP_1',
+          roomName: 'call-comp-1',
+          status: 3,
+          roomComposite: { audioOnly: false },
+          fileResults: [{ location: 'tenant-1/call-comp-1/seg-1.mp4', size: 16384 }],
+        } as unknown as Parameters<typeof receiver>[0]['egressInfo'],
+      }),
+    ).Parse('{}');
+
+    expect(compositeEvent.Egress).toMatchObject({
+      EgressID: 'EG_COMP_1',
+      EgressType: 'room_composite',
+      RecordingMode: 'Composite',
+    });
+  });
 });

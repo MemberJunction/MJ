@@ -164,6 +164,35 @@ describe('L1 Meeting Widgets (@memberjunction/ng-livekit-room)', () => {
     expect(replays[0].MeetingID).toBe('mtg-replay-1');
   });
 
+  it('<mj-meeting-card-widget> shows View Recap (not Open Replay) when only notes exist, plus an honest artifact badge', async () => {
+    const notesVm = ResolveMeetingEmbedCardViewModel({
+      MeetingID: 'mtg-notes-1',
+      Title: 'Acme Corp — Q4 Renewal',
+      Status: 'Ended',
+      HasNotes: true,
+    });
+    expect(notesVm.CanOpenReplay).toBe(false);
+    expect(notesVm.CanOpenRecap).toBe(true);
+    const f = renderComponentFixture(MJMeetingCardWidgetComponent, { inputs: { ViewModel: notesVm } });
+    await settle(f);
+    const replays: AfterOpenReplayEventArgs[] = [];
+    f.componentInstance.AfterOpenReplay.subscribe((e) => replays.push(e));
+
+    expect(f.nativeElement.querySelector('[data-testid="meeting-card-replay-btn"]')).toBeNull();
+    const recap = f.nativeElement.querySelector('[data-testid="meeting-card-recap-btn"]') as HTMLButtonElement | null;
+    expect(recap?.textContent?.trim()).toBe('View Recap');
+    expect(f.nativeElement.querySelector('[data-testid="meeting-card-artifact-badge"]')?.textContent?.trim()).toBe(notesVm.ArtifactBadgeLabel);
+    recap?.click();
+    expect(replays.map((r) => r.MeetingID)).toEqual(['mtg-notes-1']);
+
+    // A playable recording shows Open Replay and no separate recap button.
+    f.componentInstance.ViewModel = ResolveMeetingEmbedCardViewModel({ MeetingID: 'mtg-rec-1', Title: 'Recorded', Status: 'Ended', HasRecording: true });
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    await settle(f);
+    expect(f.nativeElement.querySelector('[data-testid="meeting-card-replay-btn"]')).not.toBeNull();
+    expect(f.nativeElement.querySelector('[data-testid="meeting-card-recap-btn"]')).toBeNull();
+  });
+
   it('<mj-quick-meet-widget> emits Meet Now, Join by Code, and Schedule events with cancelable Before* gates', async () => {
     const f = renderComponentFixture(MJQuickMeetWidgetComponent, {});
     await settle(f);

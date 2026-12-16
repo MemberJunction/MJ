@@ -1,0 +1,18 @@
+[
+  {
+    "fields": {
+      "Name": "workflow.enroll",
+      "Description": "Chunked Flow-agent workflow enrollment work items published by WorkflowEnrollmentService.EnrollAudience (one message per chunk of subjects; idempotent under redelivery).",
+      "TransportID": "@lookup:MJ: Work Queue Transports.Name=Database",
+      "IsFifo": false,
+      "AllowExternalPublish": false,
+      "MaxPayloadBytes": 262144,
+      "DefaultDeduplicationTTLSeconds": 3600,
+      "RetentionDays": 14,
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "A1A18F50-57CE-4981-B7D3-90C025240B01"
+    }
+  }
+]

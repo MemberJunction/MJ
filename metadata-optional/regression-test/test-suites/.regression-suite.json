@@ -2642,8 +2642,63 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=T181 - Agent Relay Teams Page",
+          "TestID": "@lookup:MJ: Tests.Name=T181 - MJ Pages Draft Page And Domain Records",
           "Sequence": 181,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4B4C5EAC-04F2-4534-82CC-A01D9737B99A"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T182 - Split Tests Experiment And Variants",
+          "Sequence": 182,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "14451091-2D0B-4D57-BC47-97C04ACB8986"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T183 - Brand Kits Palette And Assets",
+          "Sequence": 183,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "CF71063F-37C2-4D9D-A3A7-F5B07FAB5656"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T184 - Visitors And Engagement Events",
+          "Sequence": 184,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "4FD905EC-B357-42A6-98D8-739EACA7E3C5"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T185 - Workflows Audience Enrollment Records",
+          "Sequence": 185,
+          "Status": "Active"
+        },
+        "primaryKey": {
+          "ID": "15E0C1F5-F3F2-49BA-AF31-F9F1798BADF3"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=T186 - Agent Relay Teams Page",
+          "Sequence": 186,
           "Status": "Active"
         },
         "primaryKey": {

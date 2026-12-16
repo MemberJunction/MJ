@@ -6,6 +6,8 @@ export * from './meet-schedule-panel.component';
 export * from './meet-embed-card.component';
 export * from './meet-quick-launch-widget.component';
 export * from './meet-upcoming-meetings-widget.component';
+export * from './meet-home-rows';
+export * from './meet-pending-instant-meetings';
 
 /**
  * Tree-shaking retention helper ensuring the compiled `BaseDashboardPart` widgets

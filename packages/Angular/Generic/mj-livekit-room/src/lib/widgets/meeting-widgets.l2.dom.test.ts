@@ -20,6 +20,14 @@ import {
   type MeetJoinRequestedEventArgs,
 } from './index';
 
+/** The `GraphQLMeetingClient` methods these widget specs stub. */
+type MeetingClientMethods = Pick<GraphQLMeetingClient, 'CreateMeeting' | 'Meeting' | 'CreateInstantMeeting' | 'MeetingRecordingSegments'>;
+
+/** A typed `GraphQLMeetingClient` test double exposing only the stubbed methods (no `unknown` double assertion). */
+function meetingClientDouble(methods: Partial<MeetingClientMethods>): GraphQLMeetingClient {
+  return methods as GraphQLMeetingClient;
+}
+
 async function settle(f: { detectChanges: () => void; whenStable: () => Promise<void> }): Promise<void> {
   await Promise.resolve();
   f.detectChanges();
@@ -63,7 +71,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
       SourceRecordID: 'deal-42',
     });
     const createSpy = vi.fn().mockResolvedValue({ Success: true, Meeting: createdMeeting });
-    const fakeClient = { CreateMeeting: createSpy } as unknown as GraphQLMeetingClient;
+    const fakeClient = meetingClientDouble({ CreateMeeting: createSpy });
 
     const deliveredRequests: MeetIcsInviteDeliveryRequest[] = [];
     const afterEvents: AfterMeetSchedulePersistEventArgs[] = [];
@@ -118,13 +126,13 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     expect(afterEvents).toHaveLength(1);
     expect(afterEvents[0].InviteSent).toBe(true);
     expect(afterEvents[0].SourceRecordID).toBe('deal-42');
-    expect(f.nativeElement.querySelector('[data-testid="meet-schedule-confirmation"]')).not.toBeNull();
+    expect(f.nativeElement.querySelector('[data-testid="schedule-confirmation"]')).not.toBeNull();
   });
 
   it('<mj-meet-schedule-panel> strips Passcode when policy is not Passcode, clamps external Host role, and still emits AfterSchedule when InviteSender throws (P2)', async () => {
     const createdMeeting = makeMeetingInfo({ AccessPolicy: 'AuthenticatedOnly' });
     const createSpy = vi.fn().mockResolvedValue({ Success: true, Meeting: createdMeeting });
-    const fakeClient = { CreateMeeting: createSpy } as unknown as GraphQLMeetingClient;
+    const fakeClient = meetingClientDouble({ CreateMeeting: createSpy });
     const afterEvents: AfterMeetSchedulePersistEventArgs[] = [];
 
     const f = renderComponentFixture(MJMeetSchedulePanelComponent, {
@@ -222,7 +230,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
         resolveSecond = resolve;
       });
     });
-    const fakeClient = { Meeting: meetingSpy } as unknown as GraphQLMeetingClient;
+    const fakeClient = meetingClientDouble({ Meeting: meetingSpy });
 
     const f = renderComponentFixture(MJMeetEmbedCardComponent, {
       inputs: {
@@ -256,6 +264,94 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     expect(f.componentInstance.ResolvedViewModel?.Title).toBe('Second Meeting');
   });
 
+  it('<mj-meet-schedule-panel> wraps the shared schedule form, stays on its confirmation, and only joins on an explicit click', async () => {
+    const created = makeMeetingInfo();
+    const fakeClient = meetingClientDouble({ CreateMeeting: vi.fn().mockResolvedValue({ Success: true, Meeting: created }) });
+    const f = renderComponentFixture(MJMeetSchedulePanelComponent, {
+      inputs: { MeetingClientOverride: fakeClient, AgentOptions: [], ShowCancelButton: true },
+    });
+    await settle(f);
+    const el = f.nativeElement as HTMLElement;
+    expect(el.querySelector('mj-meeting-schedule-form')).not.toBeNull();
+    expect(el.textContent).not.toContain('Core MJ meeting');
+
+    const done: MeetingInfo[] = [];
+    const joins: MeetJoinRequestedEventArgs[] = [];
+    const cancels = vi.fn();
+    f.componentInstance.Done.subscribe((m) => done.push(m));
+    f.componentInstance.JoinRequested.subscribe((e) => joins.push(e));
+    f.componentInstance.CancelRequested.subscribe(cancels);
+
+    const start = new Date('2026-12-20T15:00:00.000Z');
+    await f.componentInstance.SubmitDraft(
+      { Title: 'Roadmap', StartAt: start.toISOString(), DurationMinutes: 30, TimeZone: 'UTC', AccessPolicy: 'AuthenticatedOnly', WaitingRoomEnabled: false, RecordingPolicy: 'Allowed', Invitees: [] },
+      start,
+      new Date('2026-12-20T15:30:00.000Z'),
+    );
+    await settle(f);
+    expect(f.componentInstance.CreatedMeeting?.ID).toBe('mtg-l2-1');
+    expect(joins).toHaveLength(0);
+    (el.querySelector('[data-testid="schedule-confirmation-done"]') as HTMLButtonElement).click();
+    expect(done.map((m) => m.ID)).toEqual(['mtg-l2-1']);
+    expect(joins).toHaveLength(0);
+    (el.querySelector('[data-testid="schedule-confirmation-join"]') as HTMLButtonElement).click();
+    expect(joins).toHaveLength(1);
+  });
+
+  it('<mj-meet-embed-card> offers replay only with playable media: probes recording segments for ended meetings', async () => {
+    const segmentsSpy = vi.fn().mockResolvedValue([
+      { ID: 's1', MeetingID: 'mtg-l2-1', FileID: 'file-1', EgressID: 'EG', SegmentIndex: 1, RecordingMode: 'Composite', Status: 'Ready', StartedAt: '2026-12-20T15:00:00Z' },
+    ]);
+    const ended = makeMeetingInfo({ Status: 'Ended', EndedAt: '2026-12-20T15:45:00.000Z', TranscriptID: 'tr-1' });
+    const f = renderComponentFixture(MJMeetEmbedCardComponent, {
+      inputs: { Meeting: ended, MeetingClientOverride: meetingClientDouble({ MeetingRecordingSegments: segmentsSpy }) },
+    });
+    await settle(f);
+    await settle(f);
+    expect(segmentsSpy).toHaveBeenCalledWith('mtg-l2-1');
+    expect(f.componentInstance.ResolvedViewModel?.CanOpenReplay).toBe(true);
+    expect(f.componentInstance.ResolvedViewModel?.ArtifactBadgeKind).toBe('video_recap');
+  });
+
+  it('<mj-meet-embed-card> is honest for notes-only and processing meetings and honors host ArtifactFlags', async () => {
+    const ended = makeMeetingInfo({ Status: 'Ended', EndedAt: '2026-12-20T15:45:00.000Z', TranscriptID: 'tr-1' });
+    const none = vi.fn().mockResolvedValue([]);
+    const notes = renderComponentFixture(MJMeetEmbedCardComponent, {
+      inputs: { Meeting: ended, MeetingClientOverride: meetingClientDouble({ MeetingRecordingSegments: none }) },
+    });
+    await settle(notes);
+    await settle(notes);
+    const vm = notes.componentInstance.ResolvedViewModel;
+    expect(vm?.CanOpenReplay).toBe(false);
+    expect(vm?.CanOpenRecap).toBe(true);
+    expect(vm?.ArtifactBadgeLabel).toBe('Notes only');
+
+    const processing = vi.fn().mockResolvedValue([
+      { ID: 's1', MeetingID: 'mtg-l2-1', EgressID: 'EG', SegmentIndex: 1, RecordingMode: 'Composite', Status: 'Processing', StartedAt: '2026-12-20T15:00:00Z' },
+    ]);
+    const proc = renderComponentFixture(MJMeetEmbedCardComponent, {
+      inputs: { Meeting: ended, MeetingClientOverride: meetingClientDouble({ MeetingRecordingSegments: processing }) },
+    });
+    await settle(proc);
+    await settle(proc);
+    expect(proc.componentInstance.ResolvedViewModel?.ArtifactBadgeKind).toBe('processing');
+    expect(proc.componentInstance.ResolvedViewModel?.CanOpenReplay).toBe(false);
+
+    const probe = vi.fn();
+    const host = renderComponentFixture(MJMeetEmbedCardComponent, {
+      inputs: {
+        Meeting: makeMeetingInfo({ Status: 'Ended', EndedAt: '2026-12-20T15:45:00.000Z' }),
+        ArtifactFlags: { HasRecording: false, HasSummary: true, HasWhiteboard: true },
+        MeetingClientOverride: meetingClientDouble({ MeetingRecordingSegments: probe }),
+      },
+    });
+    await settle(host);
+    expect(probe).not.toHaveBeenCalled();
+    expect(host.componentInstance.ResolvedViewModel?.HasSummary).toBe(true);
+    expect(host.componentInstance.ResolvedViewModel?.CanOpenReplay).toBe(false);
+    expect(host.componentInstance.ResolvedViewModel?.ArtifactBadgeLabel).toBe('Notes only');
+  });
+
   it('MeetQuickLaunchWidget registers under BaseDashboardPart and launches instant meetings via GraphQLMeetingClient', async () => {
     LoadMeetDashboardWidgets();
     const registration = MJGlobal.Instance.ClassFactory.GetRegistration(
@@ -269,11 +365,11 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
       Success: true,
       Meeting: makeMeetingInfo({ ID: 'mtg-instant-1', Status: 'Live', JoinCode: 'INST123456' }),
     });
-    const fakeClient = { CreateInstantMeeting: instantSpy } as unknown as GraphQLMeetingClient;
+    const fakeClient = meetingClientDouble({ CreateInstantMeeting: instantSpy });
 
     const f = renderComponentFixture(MeetQuickLaunchWidgetComponent, {
       inputs: {
-        Panel: ({ id: 'panel-quick-launch' } as unknown as MeetQuickLaunchWidgetComponent['Panel']),
+        Panel: { id: 'panel-quick-launch' } as MeetQuickLaunchWidgetComponent['Panel'],
         MeetingClientOverride: fakeClient,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -284,7 +380,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     const navEvents: Array<{ request?: { queryParams?: Record<string, string> } }> = [];
     f.componentInstance.JoinRequested.subscribe((e) => joined.push(e));
     f.componentInstance.NavigationRequested.subscribe((e) =>
-      navEvents.push(e as unknown as { request?: { queryParams?: Record<string, string> } }),
+      navEvents.push({ request: { queryParams: 'queryParams' in e.request ? e.request.queryParams : undefined } }),
     );
 
     (f.nativeElement.querySelector('[data-testid="quick-meet-now-btn"]') as HTMLButtonElement).click();
@@ -334,12 +430,12 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
 
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
       RunView: runViewSpy,
-    } as unknown as RunView);
+    } as Pick<RunView, 'RunView'> as RunView);
 
-    const fakeProvider = { CurrentUser: { ID: 'u-1', Email: 'u@mj.dev' } } as unknown as IMetadataProvider;
+    const fakeProvider = { CurrentUser: { ID: 'u-1', Email: 'u@mj.dev' } } as IMetadataProvider;
     const f = renderComponentFixture(MeetUpcomingMeetingsWidgetComponent, {
       inputs: {
-        Panel: ({ id: 'panel-upcoming' } as unknown as MeetUpcomingMeetingsWidgetComponent['Panel']),
+        Panel: { id: 'panel-upcoming' } as MeetUpcomingMeetingsWidgetComponent['Panel'],
         Provider: fakeProvider,
         PublicBaseUrl: 'https://app.mj.dev',
       },
@@ -366,7 +462,7 @@ describe('L2 Meeting Widgets & BaseDashboardPart Registrations (@memberjunction/
     // P1-6: Schedule and Replay navigation send phase: 'schedule' and phase: 'replay'
     const navEvents: Array<{ request?: { queryParams?: Record<string, string> } }> = [];
     f.componentInstance.NavigationRequested.subscribe((e) =>
-      navEvents.push(e as unknown as { request?: { queryParams?: Record<string, string> } }),
+      navEvents.push({ request: { queryParams: 'queryParams' in e.request ? e.request.queryParams : undefined } }),
     );
     f.componentInstance.OnScheduleClicked();
     expect(navEvents.at(-1)?.request?.queryParams).toEqual({ phase: 'schedule' });

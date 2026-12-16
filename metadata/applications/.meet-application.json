@@ -10,25 +10,24 @@
       "Status": "Active",
       "DefaultNavItems": [
         {
-          "Label": "Meet Home",
-          "Icon": "fa-solid fa-video",
+          "Label": "Meetings",
+          "Icon": "fa-solid fa-calendar-days",
           "ResourceType": "Custom",
           "DriverClass": "MeetingsResource",
-          "isDefault": true
+          "isDefault": true,
+          "Configuration": {
+            "View": "home"
+          }
         },
         {
-          "Label": "Conversation Console",
-          "Icon": "fa-solid fa-headset",
+          "Label": "Library",
+          "Icon": "fa-solid fa-photo-film",
           "ResourceType": "Custom",
-          "DriverClass": "HumanHandoffConsoleResource",
-          "isDefault": false
-        },
-        {
-          "Label": "Operations",
-          "Icon": "fa-solid fa-chart-line",
-          "ResourceType": "Custom",
-          "DriverClass": "TelephonyOperationsDashboard",
-          "isDefault": false
+          "DriverClass": "MeetLibraryResource",
+          "isDefault": false,
+          "Configuration": {
+            "View": "library"
+          }
         }
       ]
     },

@@ -21,6 +21,8 @@ import { ArchivingDashboardsModule } from './archiving-dashboards.module';
 import { WorkQueueDashboardsModule } from './work-queue-dashboards.module';
 import { DatabaseDesignerDashboardsModule } from './DatabaseDesigner/database-designer-dashboards.module';
 import { VideoStudioDashboardsModule } from './video-studio-dashboards.module';
+import { PagesDashboardsModule } from './pages-dashboards.module';
+import { WebStudioDashboardsModule } from './web-studio-dashboards.module';
 // Existing standalone modules
 import { MCPModule } from './MCP';
 import { IntegrationModule } from './Integration/integration.module';
@@ -65,6 +67,8 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     WorkQueueDashboardsModule,
     DatabaseDesignerDashboardsModule,
     VideoStudioDashboardsModule,
+    PagesDashboardsModule,
+    WebStudioDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)
@@ -99,6 +103,8 @@ import { NgTreesModule } from '@memberjunction/ng-trees';
     WorkQueueDashboardsModule,
     DatabaseDesignerDashboardsModule,
     VideoStudioDashboardsModule,
+    PagesDashboardsModule,
+    WebStudioDashboardsModule,
     MCPModule,
     IntegrationModule,
     // External generic modules (re-exported for backward compatibility)

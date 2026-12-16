@@ -48,12 +48,126 @@ export type HandoffDestination =
           AgentName: string;
       };
 
+/**
+ * Structured, non-duplicative context attached to a handoff request and surfaced on an offer.
+ * Top-level `Summary` and `InteractionID` live directly on {@link HandoffRequest} and
+ * {@link HandoffOfferView} and must not be duplicated here, nor may raw transcript arrays be passed.
+ */
+export interface HandoffContext {
+    /** Why the AI escalated or initiated the handoff. */
+    EscalationTrigger?: string;
+    /** Whether the caller or session identity has been verified prior to handoff. */
+    Verified?: boolean;
+    /** Optional MJ Person/Contact record ID associated with the caller, if resolved. */
+    PersonID?: string;
+    /** Optional MJ Organization/Company record ID associated with the caller, if resolved. */
+    OrganizationID?: string;
+    /** Optional `MJ: Conversations` record ID associated with the room/call, if known. */
+    ConversationID?: string;
+}
+
+const ALLOWED_HANDOFF_CONTEXT_KEYS = new Set<keyof HandoffContext>([
+    'EscalationTrigger',
+    'Verified',
+    'PersonID',
+    'OrganizationID',
+    'ConversationID',
+]);
+
+const DUPLICATED_TOP_LEVEL_HANDOFF_KEYS = new Set(['Summary', 'InteractionID']);
+
+/**
+ * Error thrown when a {@link HandoffContext} payload contains raw transcript arrays,
+ * disallowed array fields, duplicated top-level fields, or unsupported properties/types.
+ */
+export class HandoffContextValidationError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'HandoffContextValidationError';
+    }
+}
+
+/** Runtime primitive or structured value inspected by {@link ValidateHandoffContext}. */
+export type HandoffContextRuntimeValue = string | number | boolean | symbol | bigint | object | null | undefined;
+
+function assignValidatedContextField(target: HandoffContext, key: string, value: HandoffContextRuntimeValue): void {
+    switch (key) {
+        case 'EscalationTrigger':
+        case 'PersonID':
+        case 'OrganizationID':
+        case 'ConversationID':
+            if (typeof value !== 'string') {
+                throw new HandoffContextValidationError(`Invalid HandoffContext: field '${key}' must be a string.`);
+            }
+            target[key] = value;
+            return;
+        case 'Verified':
+            if (typeof value !== 'boolean') {
+                throw new HandoffContextValidationError(`Invalid HandoffContext: field 'Verified' must be a boolean.`);
+            }
+            target.Verified = value;
+            return;
+        default:
+            throw new HandoffContextValidationError(
+                `Invalid HandoffContext: unsupported field '${key}'. Only EscalationTrigger, Verified, PersonID, OrganizationID, and ConversationID are permitted.`,
+            );
+    }
+}
+
+/**
+ * Validates a {@link HandoffContext} payload at runtime and returns a shallow-cloned copy
+ * containing only permitted fields, or `undefined` when `context` is `undefined`.
+ *
+ * Rejects raw transcript arrays (top-level arrays or any array-valued field), duplicated top-level
+ * fields (`Summary`, `InteractionID`), unsupported fields, and invalid field types with a
+ * deterministic {@link HandoffContextValidationError}.
+ */
+export function ValidateHandoffContext(context?: HandoffContext | HandoffContextRuntimeValue): HandoffContext | undefined {
+    if (context === undefined) {
+        return undefined;
+    }
+    if (Array.isArray(context)) {
+        throw new HandoffContextValidationError(
+            'Invalid HandoffContext: raw transcript arrays are not permitted; Context must be a plain object.',
+        );
+    }
+    if (typeof context !== 'object' || context === null) {
+        throw new HandoffContextValidationError('Invalid HandoffContext: Context must be a plain object.');
+    }
+
+    const validated: HandoffContext = {};
+    for (const [key, value] of Object.entries(context as Record<string, HandoffContextRuntimeValue>)) {
+        if (Array.isArray(value)) {
+            throw new HandoffContextValidationError(
+                `Invalid HandoffContext: raw transcript arrays and array field '${key}' are not permitted in HandoffContext.`,
+            );
+        }
+        if (DUPLICATED_TOP_LEVEL_HANDOFF_KEYS.has(key)) {
+            throw new HandoffContextValidationError(
+                `Invalid HandoffContext: '${key}' must not be duplicated in HandoffContext; use top-level ${key} instead.`,
+            );
+        }
+        if (!ALLOWED_HANDOFF_CONTEXT_KEYS.has(key as keyof HandoffContext)) {
+            throw new HandoffContextValidationError(
+                `Invalid HandoffContext: unsupported field '${key}'. Only EscalationTrigger, Verified, PersonID, OrganizationID, and ConversationID are permitted.`,
+            );
+        }
+        if (value === undefined || value === null) {
+            continue;
+        }
+        assignValidatedContextField(validated, key, value);
+    }
+    return validated;
+}
+
 /** One request to hand the conversation over. */
 export interface HandoffRequest {
     Mode: HandoffMode;
     Destination: HandoffDestination;
     /** A short summary of the conversation so far, written by the AI. Shown on the offer and given to a taking-over agent. */
     Summary: string;
+    /** Optional structured handoff context (escalation trigger, verification state, linked person/org/conversation). */
+    Context?: HandoffContext;
 }
 
 /** Where a handoff offer stands. */
@@ -77,6 +191,8 @@ export interface HandoffOfferView {
     ExpiresAt: string;
     /** The MJ interaction ID associated with this conversation/room, if known. */
     InteractionID?: string | null;
+    /** Optional structured handoff context, if provided on the handoff request. */
+    Context?: HandoffContext;
 }
 
 /** One change to an offer, as published to the person it was offered to. */
@@ -161,6 +277,19 @@ export interface StartRoomAgentRequest {
     RealtimeVoice?: string;
     /** Optional avatar the caller picked for this agent (overrides the agent's configured avatar). */
     PreferredAvatarId?: string;
+    /** Optional structured handoff context propagated from the handoff request. */
+    Context?: HandoffContext;
+}
+
+/** Structured metadata attached to a {@link RoomHandoffEvent}. */
+export interface RoomHandoffEventDetails {
+    OfferID?: string;
+    Summary?: string;
+    Mode?: HandoffMode;
+    Target?: string;
+    Kind?: HandoffDestination['Kind'];
+    Context?: HandoffContext;
+    [key: string]: string | number | boolean | HandoffContext | undefined;
 }
 
 /** Handoff lifecycle event payload. */
@@ -169,7 +298,7 @@ export interface RoomHandoffEvent {
     EventType: 'Offered' | 'Accepted' | 'Declined' | 'Transferred' | 'Escalated';
     ActorUserID?: string;
     ActorAgentID?: string;
-    Details?: Record<string, unknown>;
+    Details?: RoomHandoffEventDetails;
     ContextUser?: UserInfo;
     Provider?: IMetadataProvider;
 }

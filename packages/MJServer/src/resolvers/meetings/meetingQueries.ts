@@ -187,6 +187,9 @@ export async function ExecuteAvailableDialInPhoneNumbers(
 /**
  * Lists ordered recording segments (`SegmentIndex ASC`) for a meeting.
  * Enforces strict Host or unbanned MeetingParticipant authorization in addition to database RLS.
+ *
+ * An unknown meeting or an unauthorized caller gets `[]` (never revealing the meeting exists), but a FAILED lookup
+ * throws, so the recap can tell "nothing was recorded" from "the lookup failed" and offer Retry.
  */
 export async function ExecuteMeetingRecordingSegments(
   provider: IMetadataProvider,
@@ -209,7 +212,10 @@ export async function ExecuteMeetingRecordingSegments(
       },
       user,
     );
-    if (!meetingRes.Success || !meetingRes.Results || meetingRes.Results.length === 0) {
+    if (!meetingRes.Success) {
+      throw new Error(`Recording lookup failed: ${meetingRes.ErrorMessage || 'the meeting could not be loaded.'}`);
+    }
+    if (!meetingRes.Results || meetingRes.Results.length === 0) {
       return [];
     }
 
@@ -232,11 +238,11 @@ export async function ExecuteMeetingRecordingSegments(
       },
       user,
     );
-    if (!segmentsRes.Success || !segmentsRes.Results) {
-      return [];
+    if (!segmentsRes.Success) {
+      throw new Error(`Recording lookup failed: ${segmentsRes.ErrorMessage || 'recording segments could not be loaded.'}`);
     }
 
-    return segmentsRes.Results.map((seg) => ({
+    return (segmentsRes.Results ?? []).map((seg) => ({
       ID: seg.ID,
       MeetingID: seg.MeetingID,
       FileID: seg.FileID ?? undefined,
@@ -253,6 +259,6 @@ export async function ExecuteMeetingRecordingSegments(
     }));
   } catch (error) {
     LogError(`[MeetingResolver] MeetingRecordingSegments failed: ${error instanceof Error ? error.message : String(error)}`);
-    return [];
+    throw error;
   }
 }

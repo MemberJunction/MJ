@@ -7,6 +7,7 @@ import {
   Input,
   Output,
 } from '@angular/core';
+import { LogError } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
@@ -29,6 +30,7 @@ import {
   MeetJoinRequestedEventArgs,
   MeetScheduleRequestedEventArgs,
 } from './meet-widget-events';
+import { MeetPendingInstantMeetings } from './meet-pending-instant-meetings';
 
 /** Registered ClassFactory key for {@link MeetQuickLaunchWidgetComponent}. */
 export const MEET_QUICK_LAUNCH_WIDGET_CLASS = 'MeetQuickLaunchWidget' as const;
@@ -110,9 +112,16 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
   @Output() ScheduleRequested = new EventEmitter<MeetScheduleRequestedEventArgs>();
 
   public StartingInstant = false;
+  /** Set when the widget is torn down (a create still in flight then ends its meeting instead of navigating). */
+  private widgetDestroyed = false;
 
   constructor(cdr: ChangeDetectorRef) {
     super(cdr);
+  }
+
+  protected override cleanup(): void {
+    this.widgetDestroyed = true;
+    super.cleanup();
   }
 
   public override async loadContent(): Promise<void> {
@@ -137,6 +146,13 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
       }
 
       const meeting = res.Meeting;
+      if (this.widgetDestroyed) {
+        // The widget went away while the meeting was being created: nobody will open its Green Room, so end it.
+        this.endAbandonedInstantMeeting(client, meeting.ID);
+        return;
+      }
+      // Hand the not-yet-joined meeting to the Meet surface, which ends it if its Green Room is abandoned.
+      MeetPendingInstantMeetings.Instance.Register(meeting.ID);
       const joinCode = meeting.JoinCode ?? null;
       const joinUrl = joinCode ? FormatMeetingJoinUrl(joinCode, this.PublicBaseUrl) : null;
 
@@ -145,7 +161,7 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
         meetingId: meeting.ID,
         joinCode: joinCode ?? '',
       });
-      this.RequestOpenNavItem('Meet Home', 'Meet', {
+      this.RequestOpenNavItem('Meetings', 'Meet', {
         meetingId: meeting.ID,
         ...(joinCode ? { joinCode } : {}),
       });
@@ -161,13 +177,25 @@ export class MeetQuickLaunchWidgetComponent extends BaseDashboardPart {
     const joinUrl = FormatMeetingJoinUrl(event.JoinCode, this.PublicBaseUrl);
     this.JoinRequested.emit(new MeetJoinRequestedEventArgs(null, event.JoinCode, joinUrl));
     this.EmitPartEvent('JoinByCodeRequested', { joinCode: event.JoinCode });
-    this.RequestOpenNavItem('Meet Home', 'Meet', { joinCode: event.JoinCode });
+    this.RequestOpenNavItem('Meetings', 'Meet', { joinCode: event.JoinCode });
   }
 
   public OnSchedule(_event: AfterQuickScheduleEventArgs): void {
     this.ScheduleRequested.emit(new MeetScheduleRequestedEventArgs('quick-launch'));
     this.EmitPartEvent('ScheduleRequested', { phase: 'schedule' });
-    this.RequestOpenNavItem('Meet Home', 'Meet', { phase: 'schedule' });
+    this.RequestOpenNavItem('Meetings', 'Meet', { phase: 'schedule' });
+  }
+
+  /** Ends an instant meeting that was created but will never reach a Green Room (best-effort, logged). */
+  private endAbandonedInstantMeeting(client: GraphQLMeetingClient, meetingId: string): void {
+    void client
+      .EndMeeting(meetingId)
+      .then((res) => {
+        if (!res.Success) {
+          LogError(`MeetQuickLaunchWidget: ending abandoned instant meeting ${meetingId} failed: ${res.ErrorMessage ?? 'unknown error'}`);
+        }
+      })
+      .catch((err) => LogError(`MeetQuickLaunchWidget: ending abandoned instant meeting ${meetingId} failed: ${err instanceof Error ? err.message : String(err)}`));
   }
 
   private resolveMeetingClient(): GraphQLMeetingClient {
