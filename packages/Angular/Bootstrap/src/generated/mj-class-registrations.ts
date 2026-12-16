@@ -833,7 +833,7 @@ import {
     RubricEngineBase,
 } from '@memberjunction/rubrics-base';
 
-// @memberjunction/ng-core-entity-forms (89 classes)
+// @memberjunction/ng-core-entity-forms (93 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -873,6 +873,8 @@ import {
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -890,6 +892,8 @@ import {
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -1894,6 +1898,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -1911,17 +1917,19 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
-    MJTestRunFeedbackFormComponentExtended,
-    MJTestRunFormComponentExtended,
-    MJTestSuiteFormComponentExtended,
-    MJTestSuiteRunFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJTestRunFeedbackFormComponentExtended,
+    MJTestRunFormComponentExtended,
+    MJTestSuiteFormComponentExtended,
+    MJTestSuiteRunFormComponentExtended,
     MLModelFormComponentExtended,
     MLModelFormPolicy,
     ProjectHierarchyPanel,
@@ -2123,7 +2131,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 986;
+export const CLASS_REGISTRATIONS_COUNT = 990;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
