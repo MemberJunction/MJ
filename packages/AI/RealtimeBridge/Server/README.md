@@ -168,12 +168,15 @@ prefix, differing instance id) with `CloseReason = 'Janitor'` — mirroring `Ses
 *scheduling* (run-once-at-boot + periodic sweep) is a host-provided hook so this package carries no
 timer/IO of its own; call `ReconcileOrphans` from the host's janitor.
 
-### Turn-taking
+### Turn-taking & chat/state hooks
 
 A `TurnTakingPolicy` is built per session from `TurnMode` (`Passive` default / `Active` / `Hybrid`)
 and fed the session's diarized **user** transcript segments. `Speak` requests a spoken update on the
-session (when the provider supports `RequestSpokenUpdate`), `PostToChat` is a documented hook for the
-Phase-2 bridge-chat channel, and `Silent` does nothing.
+session (when the provider supports `RequestSpokenUpdate`), `PostToChat` publishes through
+`bridge.SendChatMessage(...)` when the driver overrides it, and `Silent` does nothing. The engine also
+tracks and broadcasts conversational state (`initializing`, `listening`, `thinking`, `speaking`, `idle`) via
+`bridge.SetAgentState(...)` and forwards transcript metadata (`ReplacesPrevious`, `IsThought`, `Kind`,
+`UtteranceStartMs`, `UtteranceEndMs`) to the session's `TranscriptSink`.
 
 ## Testing the seam without a platform
 

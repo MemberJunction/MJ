@@ -6,7 +6,9 @@
  *   node scripts/sync-pg-metadata-support-objects.mjs           rewrite the section
  *   node scripts/sync-pg-metadata-support-objects.mjs --check   exit 1 if it is out of date
  *
- * Needs a built CodeGenLib (`packages/CodeGenLib/dist`), the same build `mj migrate` uses.
+ * Uses built CodeGenLib (`packages/CodeGenLib/dist`) when available, or falls back to
+ * `packages/CodeGenLib/src/Database/providers/postgresql/metadataSupportObjects.ts` when run
+ * with `node --import tsx` so PR source guards can check it without building CodeGenLib.
  *
  * WHY. The support objects (the vwSQLColumnsAndEntityFields introspection view and the field-sync
  * routines) used to reach a database only when `mj codegen` ran. A PostgreSQL install brought up

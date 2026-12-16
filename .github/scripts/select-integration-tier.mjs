@@ -103,6 +103,7 @@ export const TRIGGER_GLOBS = [
     '.github/scripts/wait-for-mjapi.sh',
     '.github/scripts/integration-sql-images.sh',
     '.github/scripts/integration-build.mjs',
+    '.github/scripts/lockfile-inputs.mjs',
     '.github/scripts/check-fls-wire-bundles-ran.mjs',
     '.github/scripts/select-integration-tier.mjs',
     '.github/scripts/check-integration-known-failures.mjs',
@@ -391,6 +392,15 @@ export function assertTrustedFilesUnchangedByPr(headSha, cwd) {
         git(['cat-file', '-e', `${headSha}^{commit}`], cwd);
     } catch {
         git(['fetch', '--quiet', '--no-tags', 'origin', headSha], cwd);
+    }
+    // A shallow boundary can hide a nearer common ancestor. Only a verified
+    // pass candidate needs the full history of the two commits being compared.
+    if (git(['rev-parse', '--is-shallow-repository'], cwd).trim() === 'true') {
+        const base = git(['rev-parse', 'HEAD^1'], cwd).trim();
+        git(['fetch', '--quiet', '--no-tags', '--unshallow', 'origin', base, headSha], cwd);
+        if (git(['rev-parse', '--is-shallow-repository'], cwd).trim() !== 'false') {
+            throw new Error('incomplete history for pass verification');
+        }
     }
     const mergeBase = git(['merge-base', headSha, 'HEAD^1'], cwd).trim();
     const touched = git(['diff', '--name-only', '--no-renames', mergeBase, headSha, '--', ...TRUSTED_FILES], cwd).trim();

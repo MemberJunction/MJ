@@ -76,6 +76,11 @@ runs:
           pnpm install --frozen-lockfile
         fi
 
+    - name: Prune unreferenced pnpm store entries
+      if: inputs.install == 'true' && steps.pnpm-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+      shell: bash
+      run: pnpm store prune
+
     - name: Save the pnpm store
       if: inputs.install == 'true' && steps.pnpm-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
       uses: actions/cache/save@v6

@@ -119,6 +119,13 @@ jobs:
             ./.github/scripts/validate-migration-filenames.sh "${d%/}"
           done
 
+      # Verify committed PG migration files directly instead of regenerating V*.pg.sql on CI:
+      #   1. Real `mj migrate` (the install path) applies the committed `.pg.sql` files as-is;
+      #      regenerating on CI would test something different from what users run.
+      #   2. Several PG migrations carry hand-fixes that the converter does not produce natively
+      #      (managed-PG boolean rewrites, vwEntityPermissions RoleName alias, Scoped_EntityField_SPs
+      #      hand-port), which regeneration would overwrite.
+      # Converter coverage is preserved by `packages/SQLConverter/src/__tests__/pg-migration-regression.test.ts`.
       - name: Verify committed PG migration files
         id: verify_committed
         run: |

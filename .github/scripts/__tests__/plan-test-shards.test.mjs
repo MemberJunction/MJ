@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import {
     compactBuildCache,
+    estimateColdTests,
+    broadScopeOptions,
     extractTestPackages,
     extractTestGraph,
     extractTestPackageCommands,
@@ -177,6 +179,48 @@ describe('planShards — balance', () => {
         const mean = shards.reduce((n, s) => n + s.weight, 0) / shards.length;
         const max = Math.max(...shards.map((s) => s.weight));
         expect(max).toBeLessThanOrEqual(mean * 1.25);
+    });
+});
+
+describe('affected PR scheduling', () => {
+    const tasks = [
+        { task: 'build', taskId: 'warm#build', hash: 'aaaa1111aaaa1111' },
+        { task: 'build', taskId: 'changed#build', hash: 'bbbb2222bbbb2222' },
+        { task: 'test:types', taskId: 'warm#test:types', hash: 'cccc3333cccc3333' },
+        { task: 'build', taskId: 'missing#build' },
+        { task: 'test', package: 'warm', dependencies: ['warm#build'] },
+        { task: 'test', package: 'changed', dependencies: ['changed#build'] },
+        { task: 'test', package: 'dependent', dependencies: ['warm#build', 'changed#build'] },
+        { task: 'test', package: 'other', dependencies: ['warm#test:types', 'missing#build'] },
+    ];
+    const cold = estimateColdTests(tasks, new Set(['aaaa1111aaaa1111.tar.zst']));
+
+    it('uses only direct build edges with comparable archive hashes', () => {
+        expect(cold).toEqual(new Set(['changed', 'dependent']));
+        expect(estimateColdTests(tasks, new Set(['', 'invalid.tar.zst']))).toEqual(new Set());
+    });
+
+    it('retains the normal budget for warm, narrow and unmeasured selections', () => {
+        const durations = { warm: 900, changed: 600, dependent: 600 };
+        expect(broadScopeOptions(Object.keys(durations), durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['dependent'], {}, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], { changed: 900 }, cold, undefined)).toEqual({});
+    });
+
+    it('at two thirds of measured time, splits cold suites and keeps the largest warm suite whole', () => {
+        const packages = { warm: 850, changed: 800, dependent: 800, other: 200, outside: 50 };
+        const names = ['warm', 'changed', 'dependent', 'other'];
+        const options = broadScopeOptions(names, packages, new Set([...cold, 'other']), 18);
+        expect(options.broadShards).toBe(18);
+        const plan = planShards(names, 8, {
+            ...options, packages, splitThresholdSeconds: 540,
+            commands: new Map(names.map((name) => [name, 'vitest run'])),
+        });
+        expect(allPackages(plan).sort()).toEqual(['other', 'warm']);
+        expect(plan.flatMap((s) => s.splitPackages ?? [])).toEqual([
+            'changed:1/2', 'changed:2/2', 'dependent:1/2', 'dependent:2/2',
+        ]);
     });
 });
 

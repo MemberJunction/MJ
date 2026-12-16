@@ -51,8 +51,8 @@ env:
   # The default (node_modules/.cache/turbo) lives inside a directory the pnpm setup owns and
   # would be awkward to cache independently of the store.
   TURBO_CACHE_DIR: .turbo/cache
-  # A cold PR runs every test from scratch. Allow extra runners only on that path.
-  # Scoped PRs and backstops share whole-package cache keys and the smaller pool.
+  # Allow extra runners for full PRs and affected PRs with broad build misses.
+  # Backstops retain the smaller pool and whole-package test cache keys.
   SHARD_COUNT: '8'
   COLD_PR_SHARDS: '18'
 
@@ -541,10 +541,11 @@ jobs:
       # static — committed source against committed manifests, no build and no dist — so it belongs
       # with the other pure-file guards and runs on every PR.
       #
-      # Scoped to `BaseEntity` deliberately: measured on `next`, that rule flags 0 of 535 registrations,
-      # where looser rules flag 87 and 607. The script header carries the numbers; re-measure before
-      # widening it.
-      - name: Entity manifest registration gate
+      # Monitors all concrete bootstrap `@RegisterClass` families (excluding non-bootstrap families
+      # loaded by other mechanisms — see `SKIPPED_BASE_CLASSES` in the script). Catching missing
+      # entries here fails PRs in seconds; ordering/whitespace and `lazy-feature-config.ts` drift
+      # remain covered by the full-suite freshness gate.
+      - name: Class-registration manifest gate
         # `!cancelled()` for the same reason as its neighbours: a step's default `if: success()` would
         # skip it whenever an earlier guard failed.
         if: ${{ !cancelled() }}
@@ -734,6 +735,11 @@ jobs:
           NODE_VER="$(node -v | tr -cd 'A-Za-z0-9._-')"
           echo "test_seed_prefix=turbo-test-v1-${{ runner.os }}-${NODE_VER}-${SETUP_HASH}-" >> "$GITHUB_OUTPUT"
 
+      # `test:types` = the spec type-check gate (tsc --noEmit -p tsconfig.spec.json in each
+      # DOM-testing package). Vitest/esbuild is transpile-only — it strips types and silently
+      # erases broken `import type` statements — so without this gate a spec can be
+      # vitest-green while carrying real type errors. Backstops populate the type-check
+      # cache here. PRs run the same check in the ESM job alongside the unit shards.
       - name: Build
         id: build
         env:
@@ -745,9 +751,12 @@ jobs:
           mkdir -p .turbo/cache
           find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > "$RUNNER_TEMP/restored-builds.txt"
           if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run build --log-order=stream "$TURBO_FILTER" --filter=!mj_explorer
+            npx turbo run build --log-order=stream "$TURBO_FILTER"
           else
             pnpm run build
+            if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+              npx turbo run test:types
+            fi
           fi
 
       # Re-run leakage AFTER the build regenerated the manifests, and BEFORE the freshness
@@ -869,7 +878,12 @@ jobs:
           COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}
         run: |
           EXTRA=()
-          if [[ "$COLD_PR" == true ]]; then EXTRA+=("--broad-shards=$COLD_PR_SHARDS"); fi
+          if [[ "$COLD_PR" == true ]]; then
+            EXTRA+=("--broad-shards=$COLD_PR_SHARDS")
+          elif [[ -n "$TURBO_FILTER" ]]; then
+            # Only affected PRs have a filter. Keep it intact and retain the test seed.
+            EXTRA+=("--broad-if-cold=$COLD_PR_SHARDS")
+          fi
           # The filter is itself a flag. Keep the = so the CLI parses it as one argument.
           node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240 --turbo-args="$TURBO_FILTER" "${EXTRA[@]}"
 
@@ -1214,50 +1228,6 @@ jobs:
         run: node .github/scripts/check-redis-suites-ran.mjs
 
   # ---------------------------------------------------------------------------------------
-  # Spec type-check lane (`tsc --noEmit -p tsconfig.spec.json`), running in parallel with
-  # the test shards and ESM guard instead of blocking shard fan-out inside `build`.
-  # ---------------------------------------------------------------------------------------
-  typecheck:
-    name: Spec type-checks
-    needs: build
-    timeout-minutes: 30
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    env:
-      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
-      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
-      TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-
-      - uses: ./.github/actions/mj-setup
-
-      - name: Restore the build job's turbo cache
-        uses: actions/cache/restore@v6
-        with:
-          path: .turbo/cache
-          key: turbo-run-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            turbo-run-${{ github.run_id }}-
-            turbo-v1-${{ runner.os }}-
-
-      - name: Run spec type-checks
-        env:
-          TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
-        run: |
-          if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run test:types --log-order=stream "$TURBO_FILTER"
-          else
-            npx turbo run test:types --log-order=stream
-          fi
-
-  # ---------------------------------------------------------------------------------------
   # Native-ESM import guard (#3142, follow-up to #3137): import every BUILT "type": "module"
   # package's entry point with Node's native ESM resolver and fail on the extensionless-
   # relative-specifier signature in the package's own dist/ — the bug class that tsc + bundler
@@ -1271,7 +1241,7 @@ jobs:
   # ---------------------------------------------------------------------------------------
   esm-guard:
     name: Native-ESM import guard
-    needs: build
+    needs: [changes, build]
     timeout-minutes: 45
     runs-on: ubuntu-latest
     permissions:
@@ -1286,8 +1256,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
-          filter: blob:none
+          # Same tested merge and its parents as the build job. Backstops never diff.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - uses: ./.github/actions/mj-setup
 
@@ -1313,20 +1283,35 @@ jobs:
       # drop a package from the sweep as NOT_BUILT.
       - name: Materialize dist/ from the build cache
         env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
         run: |
           if [ -n "$TURBO_FILTER" ]; then
-            npx turbo run build --log-order=stream "$TURBO_FILTER" --filter=!mj_explorer
+            npx turbo run build --log-order=stream "$TURBO_FILTER"
           else
             pnpm run build
           fi
 
+      # On large affected PRs this used to block the start of all unit shards for
+      # another 185–213s after compilation (runs 49649539012 and 49651903997).
+      # The ESM job always runs after a successful build, even with no unit shards,
+      # and the required unit-tests gate consumes its result.
+      # Full PRs also have the root postbuild's generated manifests here.
+      - name: Type-check all tests
+        if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''
+        env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
+        run: npx turbo run test:types
+
+      - name: Type-check affected tests
+        if: needs.build.outputs.turbo_filter != ''
+        env:
+          TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
+        run: npx turbo run test:types "$TURBO_FILTER"
+
       - name: Native-ESM import guard
         env:
-          # TURBO_FILTER is deliberately NOT passed here any more: this step no longer decides
-          # its scope from the build job's filter, and leaving it would imply a dependency the
-          # logic below does not have. The `Materialize dist/` step above still uses it.
-          PR_BASE_REF: ${{ github.base_ref }}
+          TESTED_BASE: ${{ needs.changes.outputs.tested_base }}
         run: |
           # Every PR scans only what it changed; the unscoped sweep is the backstop's job.
           #
@@ -1351,27 +1336,23 @@ jobs:
           # EXCEPTION: a PR that edits the guard itself gets the full sweep. That is the one
           # change that most needs the real thing rather than a narrowed subset — the same
           # reasoning the `changes` job applies when it lists gate scripts in its paths filter.
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "$PR_BASE_REF"
-            if git diff --name-only "origin/$PR_BASE_REF...HEAD" \
-                 | grep -qx '.github/scripts/check-esm-imports.mjs'; then
-              echo "The guard script itself changed — running the full sweep to exercise it."
-              node .github/scripts/check-esm-imports.mjs packages
-            else
-              node .github/scripts/check-esm-imports.mjs packages --changed-since "origin/$PR_BASE_REF"
-            fi
+          if [[ "${{ github.event_name }}" == "pull_request" && -n "$TESTED_BASE" ]] &&
+             [[ "$(git rev-parse --verify HEAD^1 2>/dev/null || true)" == "$TESTED_BASE" ]] &&
+             git diff --quiet --no-renames "$TESTED_BASE" HEAD -- .github/scripts/check-esm-imports.mjs; then
+            node .github/scripts/check-esm-imports.mjs packages --changed-since "$TESTED_BASE"
           else
+            # Backstop, changed guard or any uncertainty about the diff.
             node .github/scripts/check-esm-imports.mjs packages
           fi
 
   # ---------------------------------------------------------------------------------------
   # The single check humans (and any future branch-protection rule) read. Every lane above
-  # reports here; a skipped lane is a pass, anything else is not.
+  # reports here. A successful build always requires ESM and PR spec validation.
   # ---------------------------------------------------------------------------------------
   unit-tests:
     name: Run unit tests
     if: ${{ always() && !cancelled() }}
-    needs: [changes, guards, build, test, typecheck, esm-guard]
+    needs: [changes, guards, build, test, esm-guard]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     # issues:write so a red BACKSTOP run (push/schedule) can auto-file an alert issue.
@@ -1385,9 +1366,16 @@ jobs:
           LANES: ${{ toJSON(needs) }}
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
-          # `skipped` counts as success: the test matrix is legitimately skipped when no
-          # in-scope package has a test task. Anything else (failure, cancelled) is a red lane.
-          BAD="$(echo "$LANES" | jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key] | join(", ")')"
+          # Docs can skip the build, and an empty test matrix can skip the shards.
+          # After a build, skipping ESM would also silently drop the PR type check.
+          BAD="$(jq -r '
+            .build.result as $build |
+            [to_entries[] |
+              select(.value.result != "success") |
+              select(.value.result != "skipped" or (.key == "esm-guard" and $build == "success")) |
+              .key
+            ] | join(", ")
+          ' <<< "$LANES")"
           if [ -n "$BAD" ]; then
             echo "::error::Unit test lanes did not pass: $BAD"
             echo "failed=true" >> "$GITHUB_OUTPUT"
@@ -1448,7 +1436,7 @@ jobs:
   cleanup:
     name: Clean up run cache
     if: always() && needs.build.result != 'skipped'
-    needs: [build, test, typecheck, esm-guard, unit-tests]
+    needs: [build, test, esm-guard, unit-tests]
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

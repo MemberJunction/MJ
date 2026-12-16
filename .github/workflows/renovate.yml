@@ -26,6 +26,10 @@
 #         NPM_TOKEN: ${{ secrets.NPM_TOKEN }} # optional read-only token for private npm scopes
 #
 # Pass only the needed secrets by name rather than using `secrets: inherit`.
+#
+# A caller also gets the package cache steps below, kept in its own repository's Actions cache.
+# The longer registry timeout is not part of this workflow: it is a hostRules entry in each
+# repository's renovate.json.
 
 name: Renovate
 
@@ -97,6 +101,46 @@ jobs:
             }
           '
 
+      # Renovate's package cache holds the registry answers it has already fetched. Without it
+      # every run downloads the full release list of several hundred packages again, and while it
+      # works through those a large one (aws-amplify, zod) can pass Renovate's request timeout;
+      # Renovate then ends the whole run with "external-host-error" and this job still reports
+      # success. With it, a package that has not changed since the last run costs one small
+      # "not modified" request.
+      #
+      # Only that folder is kept. It holds public registry and GitHub answers: Renovate does not
+      # store an answer the registry marks private, and no token is written there. The rest of
+      # /tmp/renovate (the clone, .npmrc files, package manager stores) is never saved.
+      #
+      # A cache key cannot be overwritten, so each run saves under its own key and restores the
+      # newest earlier one. The folder is small (about 20 MB for this repository), and GitHub
+      # drops a cache nobody has read for seven days.
+      #
+      # The key carries the ISO week, so the first run of each week starts from nothing. Renovate
+      # removes expired entries and unused files when it exits normally, but a run that is killed
+      # skips that, and each run hands the whole folder to the next; the weekly reset bounds what
+      # can pile up. It costs little: an entry Renovate has not refreshed in seven days has
+      # expired anyway.
+      - name: Name this week's package cache
+        id: package-cache
+        run: echo "prefix=renovate-package-cache-v1-$(date -u +%G-W%V)-" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Renovate's package cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/renovate/cache/renovate/renovate-cache-v1
+          key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.package-cache.outputs.prefix }}
+
+      # The action mounts /tmp into the container, and Renovate runs there as user 12021. A folder
+      # this job created belongs to the runner's user, so Renovate could not write to it.
+      - name: Hand the cache folder to the Renovate container
+        run: |
+          sudo mkdir -p /tmp/renovate/cache/renovate/renovate-cache-v1
+          sudo chown -R 12021:0 /tmp/renovate
+
       - name: Run Renovate
         uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
         with:
@@ -108,3 +152,22 @@ jobs:
           RENOVATE_ONBOARDING: 'false'
           RENOVATE_PLATFORM_COMMIT: enabled
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      # Saved even when Renovate failed or gave up part-way: what it did fetch spares the next
+      # run. The folder is missing when a step before the hand-over failed, and neither that nor
+      # a chown error may turn the job red: the cache is a convenience.
+      - name: Take the cache folder back
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          if [ -d /tmp/renovate/cache/renovate/renovate-cache-v1 ]; then
+            sudo chown -R "$(id -u):$(id -g)" /tmp/renovate/cache/renovate/renovate-cache-v1
+          fi
+
+      - name: Save Renovate's package cache
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: /tmp/renovate/cache/renovate/renovate-cache-v1
+          key: ${{ steps.package-cache.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}

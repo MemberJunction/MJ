@@ -33,12 +33,13 @@ const WEBPACK_CONFIG = fileURLToPath(new URL('../../webpack.umd.config.cjs', imp
 const built = existsSync(BUNDLE);
 
 describe('webpack.umd.config.cjs build performance', () => {
-    it('does not transpile dependencies for IE 11 with babel-loader and uses esbuildMinify with keepNames', () => {
+    it('does not transpile dependencies for IE 11 with babel-loader and uses esbuildMinify with keepNames and es2020 target', () => {
         const config = readFileSync(WEBPACK_CONFIG, 'utf8');
         expect(config).not.toMatch(/babel-loader/);
         expect(config).not.toMatch(/ie >= 11/i);
         expect(config).toMatch(/TerserPlugin\.esbuildMinify/);
         expect(config).toMatch(/keepNames:\s*true/);
+        expect(config).toMatch(/target:\s*['"]es2020['"]/);
     });
 });
 
