@@ -218,6 +218,98 @@ export function LocalDateTimeInTimeZoneToUtc(
   return new Date(finalUtcMs);
 }
 
+/** How a wall-clock time maps onto real instants in a time zone. */
+export type MeetingWallClockKind = 'valid' | 'nonexistent' | 'ambiguous' | 'invalid';
+
+/** Result of {@link CheckWallClockInTimeZone}. */
+export interface MeetingWallClockCheck {
+  /**
+   * `valid` = exactly one instant; `nonexistent` = skipped by a spring-forward DST change (e.g. 2:30 AM on the
+   * US spring-forward day); `ambiguous` = repeated by a fall-back change (resolved to the EARLIER instant);
+   * `invalid` = not a parseable wall-clock time / zone.
+   */
+  Kind: MeetingWallClockKind;
+  /** The UTC instant the wall-clock time resolves to (`null` when `nonexistent` or `invalid`). */
+  Utc: Date | null;
+  /** What `Utc` reads as in the zone (`YYYY-MM-DDTHH:mm`); differs from the input when `nonexistent`. */
+  ResolvedWallClock: string | null;
+}
+
+/** One hour in ms: the largest real-world DST shift, the upper bound when probing for a repeated (fall-back) time. */
+const DST_PROBE_MS = 60 * MS_PER_MINUTE;
+/** 15 minutes in ms: the probe step, fine enough for sub-hour DST shifts such as Lord Howe Island's 30 minutes. */
+const DST_PROBE_STEP_MS = 15 * MS_PER_MINUTE;
+
+/**
+ * Validates the local → UTC → local round trip of a `YYYY-MM-DDTHH:mm` wall-clock time in an IANA zone, so a form
+ * never silently schedules a different wall-clock time than the one picked. A spring-forward gap time is reported as
+ * `nonexistent` (no instant); a fall-back overlap time as `ambiguous`, resolved to the earlier occurrence.
+ */
+export function CheckWallClockInTimeZone(
+  localDateTimeStr: string | null | undefined,
+  timeZone: string | null | undefined,
+): MeetingWallClockCheck {
+  const wall = (localDateTimeStr ?? '').trim().slice(0, 16);
+  const tz = (timeZone ?? '').trim();
+  const utc = LocalDateTimeInTimeZoneToUtc(wall, tz);
+  if (!utc || !IsValidIanaTimeZone(tz) || !WALL_CLOCK_DATE_TIME_PATTERN.test(wall)) {
+    return { Kind: 'invalid', Utc: null, ResolvedWallClock: null };
+  }
+  const resolved = FormatDateTimeInTimeZone(utc, tz);
+  if (resolved !== wall) {
+    return { Kind: 'nonexistent', Utc: null, ResolvedWallClock: resolved };
+  }
+  return classifyOverlap(utc, wall, tz);
+}
+
+/**
+ * Detects a fall-back overlap around `utc` by probing every DST step size up to {@link DST_PROBE_MS} in
+ * {@link DST_PROBE_STEP_MS} increments — so sub-hour transitions (e.g. `Australia/Lord_Howe`'s 30-minute shift) are
+ * caught, not only whole-hour ones. An overlap always resolves deterministically to the EARLIER occurrence.
+ */
+function classifyOverlap(utc: Date, wall: string, tz: string): MeetingWallClockCheck {
+  for (let delta = DST_PROBE_MS; delta >= DST_PROBE_STEP_MS; delta -= DST_PROBE_STEP_MS) {
+    const earlier = new Date(utc.getTime() - delta);
+    if (FormatDateTimeInTimeZone(earlier, tz) === wall) {
+      return { Kind: 'ambiguous', Utc: earlier, ResolvedWallClock: wall };
+    }
+  }
+  for (let delta = DST_PROBE_STEP_MS; delta <= DST_PROBE_MS; delta += DST_PROBE_STEP_MS) {
+    const later = new Date(utc.getTime() + delta);
+    if (FormatDateTimeInTimeZone(later, tz) === wall) {
+      return { Kind: 'ambiguous', Utc: utc, ResolvedWallClock: wall };
+    }
+  }
+  return { Kind: 'valid', Utc: utc, ResolvedWallClock: wall };
+}
+
+/** The message shown when a picked start time falls in a spring-forward daylight-saving gap. */
+export function DescribeNonexistentWallClock(timeZone: string | null | undefined): string {
+  const tz = (timeZone ?? '').trim() || 'this time zone';
+  return `That start time does not exist in ${tz} (the clocks skip it for daylight saving). Pick another time.`;
+}
+
+/**
+ * Resolves the absolute public base URL shared links (`/meet/<code>` join links, `.ics` content, copied links) are
+ * built on. A relative deployment base path (`/explorer/`, or none) is anchored to `origin`, so a copied link always
+ * works outside the application; an absolute base is used as-is. Returns `null` only when neither is known.
+ */
+export function ResolveMeetPublicBaseUrl(
+  baseUrl: string | null | undefined,
+  origin: string | null | undefined,
+): string | null {
+  const base = (baseUrl ?? '').trim();
+  if (/^https?:\/\//i.test(base)) {
+    return base.replace(/\/+$/, '');
+  }
+  const cleanOrigin = (origin ?? '').trim().replace(/\/+$/, '');
+  const path = base.replace(/^\/+|\/+$/g, '');
+  if (!cleanOrigin) {
+    return path ? `/${path}` : null;
+  }
+  return path ? `${cleanOrigin}/${path}` : cleanOrigin;
+}
+
 /**
  * Formats an instant `Date` into `YYYY-MM-DDTHH:mm` in the specified IANA `timeZone`
  * for `<input type="datetime-local">`. Falls back to local formatting when `timeZone` is invalid.
@@ -518,6 +610,14 @@ function validateScheduleWindow(
   if (!startDate) {
     errors.push({ Field: 'StartAt', Message: 'A valid start date and time is required.' });
     return { startDate: null, endDate: null };
+  }
+  const startWall = typeof draft.StartAt === 'string' ? draft.StartAt.trim() : '';
+  if (startWall && WALL_CLOCK_DATE_TIME_PATTERN.test(startWall)) {
+    const check = CheckWallClockInTimeZone(startWall, draft.TimeZone);
+    if (check.Kind === 'nonexistent') {
+      errors.push({ Field: 'StartAt', Message: DescribeNonexistentWallClock(draft.TimeZone) });
+      return { startDate: null, endDate: null };
+    }
   }
 
   let endDate: Date | null = null;

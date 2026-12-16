@@ -74,7 +74,12 @@ vi.mock('@memberjunction/livekit-room-server', async () => {
   };
 });
 
-import { ExecuteCreateInstantMeeting, ExecuteCreateMeeting, ExecuteUpdateMeeting } from '../meetings/meetingMutations.js';
+import {
+  ExecuteCreateInstantMeeting,
+  ExecuteCreateMeeting,
+  ExecuteUpdateMeeting,
+  ResolveStartMeetingAgentTurnSettings,
+} from '../meetings/meetingMutations.js';
 import { StartGuestMeetingSessionOp } from '../meetings/guestMeetingOperations.js';
 import {
   ExecuteHostMuteAll,
@@ -137,6 +142,7 @@ function makeStoreProvider(store: ModerationStore): IMetadataProvider {
       Status?: string;
       Role?: string;
       BannedAt?: Date | null;
+      AgentID?: string | null;
     },
   >(
     rows: T[],
@@ -182,6 +188,13 @@ function makeStoreProvider(store: ModerationStore): IMetadataProvider {
       }
       if (/BannedAt\s+IS\s+NULL/i.test(filter) && row.BannedAt != null) {
         return false;
+      }
+      const agentInMatch = filter.match(/AgentID\s+IN\s*\(([^)]+)\)/i);
+      if (agentInMatch) {
+        const agents = agentInMatch[1].split(',').map((a) => a.trim().replace(/^'|'$/g, '').toLowerCase());
+        if (!row.AgentID || !agents.includes(row.AgentID.toLowerCase())) {
+          return false;
+        }
       }
       return true;
     });
@@ -564,6 +577,59 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
     expect(clearWhilePasscode.ErrorMessage).toMatch(/passcode/i);
   });
 
+  it('H3: UpdateMeeting RemoveAgentIDs deletes the replaced scheduled agent (Participants alone only upserts)', async () => {
+    const remove = vi.fn(async () => true);
+    store.participants.push(makeParticipant(store, { ID: 'p-agent', AgentID: 'AGENT-SAGE', Role: 'Agent', Delete: remove }));
+    const keep = vi.fn(async () => true);
+    store.participants.push(makeParticipant(store, { ID: 'p-agent-2', AgentID: 'AGENT-COACH', Role: 'Agent', Delete: keep }));
+    const res = await ExecuteUpdateMeeting(provider, hostUser, { MeetingID: 'mtg-1', RemoveAgentIDs: ['agent-sage'] });
+    expect(res.Success).toBe(true);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(keep).not.toHaveBeenCalled();
+  });
+
+  it('rejects an update when participant persistence fails', async () => {
+    const rejected = makeParticipant(store, {
+      Save: vi.fn(async () => false),
+    });
+    vi.mocked(provider.GetEntityObject).mockResolvedValueOnce(rejected);
+
+    const result = await ExecuteUpdateMeeting(provider, hostUser, {
+      MeetingID: 'mtg-1',
+      Participants: [{ UserID: 'new-user', Role: 'Attendee' }],
+    });
+
+    expect(result.Success).toBe(false);
+  });
+
+  it('H8-R2: a failed replacement agent save never deletes the previously working scheduled agent', async () => {
+    const remove = vi.fn(async () => true);
+    store.participants.push(makeParticipant(store, { ID: 'p-agent', AgentID: 'AGENT-SAGE', Role: 'Agent', Delete: remove }));
+    const rejected = makeParticipant(store, { Save: vi.fn(async () => false) });
+    Reflect.set(rejected, 'LatestResult', { CompleteMessage: 'Insert denied' });
+    vi.mocked(provider.GetEntityObject).mockResolvedValueOnce(rejected);
+
+    const result = await ExecuteUpdateMeeting(provider, hostUser, {
+      MeetingID: 'mtg-1',
+      Participants: [{ AgentID: 'AGENT-COACH', Role: 'Agent' }],
+      RemoveAgentIDs: ['AGENT-SAGE'],
+    });
+
+    expect(result.Success).toBe(false);
+    expect(result.ErrorMessage).toContain('Insert denied');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('H3: a failed agent removal fails the update with its reason', async () => {
+    const remove = vi.fn(async () => false);
+    const agent = makeParticipant(store, { ID: 'p-agent', AgentID: 'AGENT-SAGE', Role: 'Agent', Delete: remove });
+    Reflect.set(agent, 'LatestResult', { CompleteMessage: 'Delete denied' });
+    store.participants.push(agent);
+    const res = await ExecuteUpdateMeeting(provider, hostUser, { MeetingID: 'mtg-1', RemoveAgentIDs: ['AGENT-SAGE'] });
+    expect(res.Success).toBe(false);
+    expect(res.ErrorMessage).toBe('Delete denied');
+  });
+
   it('B-P1-4: broadcasts RoleUpdated moderation event on PromoteToCoHost', async () => {
     const promoted = await ExecutePromoteToCoHost(
       provider,
@@ -581,5 +647,22 @@ describe('CreateInstantMeeting & Host/Co-Host Moderation Suite (REQ-7.2, REQ-7.4
         Role: 'CoHost',
       }),
     );
+  });
+});
+
+describe('ResolveStartMeetingAgentTurnSettings (H3-R2: scheduled agent behavior at start)', () => {
+  it('defaults to Active / Auto when omitted', () => {
+    expect(ResolveStartMeetingAgentTurnSettings()).toEqual({ TurnMode: 'Active', TurnAddressing: 'Auto' });
+    expect(ResolveStartMeetingAgentTurnSettings(null)).toEqual({ TurnMode: 'Active', TurnAddressing: 'Auto' });
+  });
+
+  it('passes valid bridge values through (On Cue, Silent Scribe, Co-Host)', () => {
+    expect(ResolveStartMeetingAgentTurnSettings({ AgentTurnMode: 'Passive', AgentTurnAddressing: 'Auto' })).toEqual({ TurnMode: 'Passive', TurnAddressing: 'Auto' });
+    expect(ResolveStartMeetingAgentTurnSettings({ AgentTurnMode: 'Passive', AgentTurnAddressing: 'Regex' })).toEqual({ TurnMode: 'Passive', TurnAddressing: 'Regex' });
+    expect(ResolveStartMeetingAgentTurnSettings({ AgentTurnMode: 'Hybrid', AgentTurnAddressing: 'Auto' })).toEqual({ TurnMode: 'Hybrid', TurnAddressing: 'Auto' });
+  });
+
+  it('ignores unknown values instead of passing them to the bridge', () => {
+    expect(ResolveStartMeetingAgentTurnSettings({ AgentTurnMode: 'Observer', AgentTurnAddressing: 'Explicit' })).toEqual({ TurnMode: 'Active', TurnAddressing: 'Auto' });
   });
 });

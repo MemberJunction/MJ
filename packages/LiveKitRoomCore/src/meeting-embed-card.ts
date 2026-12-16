@@ -1,15 +1,20 @@
 /**
  * Pure TypeScript view-model resolver for `<mj-meeting-card-widget>` and `<mj-meet-embed-card>`.
- * Computes lifecycle state (`Scheduled`, `StartingSoon`, `Live`, `Ended`, `RecordingReady`),
- * countdown copy, one-tap dial-in URI, and CTA enablement with zero Angular/MJ dependencies.
+ * Computes lifecycle state (`Scheduled`, `StartingSoon`, `Live`, `Ended`, `RecordingReady`, `NotesReady`),
+ * countdown copy, one-tap dial-in URI, honest artifact readiness, and CTA enablement with zero
+ * Angular/MJ dependencies.
+ *
+ * Artifact honesty: `CanOpenReplay` / `Open Replay` are reserved for meetings with playable media
+ * (`HasRecording` or a `RecordingUrl`). A meeting with only notes, a summary, a transcript, or a saved
+ * whiteboard resolves to `NotesReady` with a `View Recap` action instead.
  */
 
 import { FormatDialInDisplay, FormatDialInTelUri } from './meeting-dial-in';
 import {
   FormatMeetingJoinUrl,
-  IsValidIanaTimeZone,
   type MeetingScheduleAccessPolicy,
 } from './meeting-schedule-draft';
+import { FormatMeetingRange, ParseMeetingDate } from './meeting-timestamp-format';
 
 /** Visual lifecycle state surfaced on an embedded meeting card. */
 export type MeetingEmbedCardState =
@@ -17,7 +22,20 @@ export type MeetingEmbedCardState =
   | 'StartingSoon'
   | 'Live'
   | 'Ended'
-  | 'RecordingReady';
+  | 'RecordingReady'
+  | 'NotesReady';
+
+/**
+ * What post-call artifacts a meeting honestly has:
+ * - `video_recap`  — playable recording media exists.
+ * - `notes_only`   — notes / summary / transcript / whiteboard exist, but no playable recording.
+ * - `processing`   — the recording is still being processed (not yet playable).
+ * - `no_recording` — nothing was captured.
+ */
+export type ArtifactBadgeKind = 'video_recap' | 'audio_recap' | 'notes_only' | 'no_recording' | 'processing';
+
+/** What a meeting's playable recording carries: picture and sound, or sound only. */
+export type MeetingRecordingMediaKind = 'video' | 'audio';
 
 /** Semantic badge tone mapped by L1 widgets to `--mj-status-*` tokens. */
 export type MeetingEmbedCardTone = 'info' | 'warning' | 'success' | 'neutral' | 'error';
@@ -44,7 +62,17 @@ export interface MeetingEmbedCardInput {
   IsRecording?: boolean;
   HasRecording?: boolean;
   RecordingUrl?: string | null;
+  /** True while a recording exists but is still being processed (not yet playable). */
+  RecordingProcessing?: boolean;
+  /** What the playable recording carries (`audio` → `Audio + Recap`); omitted reads as `video`. */
+  RecordingMediaKind?: MeetingRecordingMediaKind | null;
   TranscriptID?: string | null;
+  /** Meeting notes were captured (agent or human). */
+  HasNotes?: boolean;
+  /** An executive summary exists. */
+  HasSummary?: boolean;
+  /** At least one whiteboard was saved for the meeting. */
+  HasWhiteboard?: boolean;
   ParticipantCount?: number | null;
   TimeZone?: string | null;
   /** Minutes before `ScheduledStartAt` when a Scheduled meeting transitions to `StartingSoon` (default 15). */
@@ -71,7 +99,18 @@ export interface MeetingEmbedCardViewModel {
   PrimaryActionLabel: string;
   CanCopyGuestLink: boolean;
   CanDownloadIcs: boolean;
+  /** True only when playable recording media exists — never for notes-only meetings. */
   CanOpenReplay: boolean;
+  /** True when any post-call artifact (recording or notes/summary/transcript/whiteboard) can be opened. */
+  CanOpenRecap: boolean;
+  /** Honest artifact readiness for ended meetings; `null` while the meeting is upcoming or live. */
+  ArtifactBadgeKind: ArtifactBadgeKind | null;
+  /** Human label for {@link ArtifactBadgeKind} (`Video + Recap`, `Notes only`, `Processing`, `No recording`). */
+  ArtifactBadgeLabel: string | null;
+  HasRecording: boolean;
+  HasNotes: boolean;
+  HasSummary: boolean;
+  HasWhiteboard: boolean;
   WaitingRoomEnabled: boolean;
   HasPasscode: boolean;
   IsRecording: boolean;
@@ -92,13 +131,14 @@ export function ResolveMeetingEmbedCardViewModel(
   input: MeetingEmbedCardInput,
   now: Date = new Date(),
 ): MeetingEmbedCardViewModel {
-  const startDate = parseOptionalDate(input.ScheduledStartAt ?? input.StartedAt);
-  const endDate = parseOptionalDate(input.ScheduledEndAt ?? input.EndedAt);
+  const startDate = ParseMeetingDate(input.ScheduledStartAt ?? input.StartedAt);
+  const endDate = ParseMeetingDate(input.ScheduledEndAt ?? input.EndedAt);
+  const artifacts = ResolveMeetingArtifactReadiness(input);
   const thresholdMin = Math.max(
     1,
     Math.floor(input.StartingSoonThresholdMinutes ?? DEFAULT_STARTING_SOON_THRESHOLD_MINUTES),
   );
-  const state = resolveCardState(input, startDate, endDate, now, thresholdMin);
+  const state = resolveCardState(input, artifacts, startDate, endDate, now, thresholdMin);
   const isCancelled = input.Status === 'Cancelled';
   const joinCode = input.JoinCode?.trim() || null;
   const joinUrl =
@@ -115,7 +155,9 @@ export function ResolveMeetingEmbedCardViewModel(
 
   const badge = resolveBadgePresentation(state, isCancelled);
   const canJoin = state === 'Scheduled' || state === 'StartingSoon' || state === 'Live';
-  const canOpenReplay = state === 'RecordingReady';
+  const canOpenReplay = state === 'RecordingReady' && artifacts.HasRecording;
+  const canOpenRecap = state === 'RecordingReady' || state === 'NotesReady';
+  const artifactKind = isPostCallState(state, isCancelled) ? artifacts.Kind : null;
   const canDownloadIcs = !isCancelled && startDate !== null;
   const canCopyGuestLink = !isCancelled && joinUrl !== null;
 
@@ -139,14 +181,97 @@ export function ResolveMeetingEmbedCardViewModel(
     CanCopyGuestLink: canCopyGuestLink,
     CanDownloadIcs: canDownloadIcs,
     CanOpenReplay: canOpenReplay,
+    CanOpenRecap: canOpenRecap,
+    ArtifactBadgeKind: artifactKind,
+    ArtifactBadgeLabel: artifactKind ? ARTIFACT_BADGE_LABELS[artifactKind] : null,
+    HasRecording: artifacts.HasRecording,
+    HasNotes: artifacts.HasNotes,
+    HasSummary: artifacts.HasSummary,
+    HasWhiteboard: artifacts.HasWhiteboard,
     WaitingRoomEnabled: Boolean(input.WaitingRoomEnabled),
     HasPasscode: Boolean(input.HasPasscode),
     IsRecording: Boolean(input.IsRecording),
   };
 }
 
+/** Honest artifact readiness derived from a meeting's raw artifact flags. */
+export interface MeetingArtifactReadiness {
+  Kind: ArtifactBadgeKind;
+  HasRecording: boolean;
+  HasNotes: boolean;
+  HasSummary: boolean;
+  HasWhiteboard: boolean;
+  HasTranscript: boolean;
+}
+
+/** Human labels for each {@link ArtifactBadgeKind}. */
+export const ARTIFACT_BADGE_LABELS: Readonly<Record<ArtifactBadgeKind, string>> = {
+  video_recap: 'Video + Recap',
+  audio_recap: 'Audio + Recap',
+  notes_only: 'Notes only',
+  processing: 'Processing',
+  no_recording: 'No recording',
+};
+
+/**
+ * Classifies a meeting's post-call artifacts. Playable recording media wins (`video_recap`, or `audio_recap` for a
+ * sound-only recording); a recording still being processed reports `processing`; any notes / summary / transcript /
+ * whiteboard without media reports `notes_only`; otherwise `no_recording`.
+ */
+export function ResolveMeetingArtifactReadiness(input: {
+  HasRecording?: boolean;
+  RecordingUrl?: string | null;
+  RecordingProcessing?: boolean;
+  RecordingMediaKind?: MeetingRecordingMediaKind | null;
+  TranscriptID?: string | null;
+  HasNotes?: boolean;
+  HasSummary?: boolean;
+  HasWhiteboard?: boolean;
+}): MeetingArtifactReadiness {
+  const hasRecording = Boolean(input.HasRecording || input.RecordingUrl?.trim());
+  const hasTranscript = Boolean(input.TranscriptID?.trim());
+  const hasSummary = Boolean(input.HasSummary);
+  const hasWhiteboard = Boolean(input.HasWhiteboard);
+  const hasNotes = Boolean(input.HasNotes) || hasSummary || hasTranscript;
+  return {
+    Kind: resolveArtifactKind(hasRecording, Boolean(input.RecordingProcessing), hasNotes || hasWhiteboard, input.RecordingMediaKind ?? 'video'),
+    HasRecording: hasRecording,
+    HasNotes: hasNotes,
+    HasSummary: hasSummary,
+    HasWhiteboard: hasWhiteboard,
+    HasTranscript: hasTranscript,
+  };
+}
+
+function resolveArtifactKind(hasRecording: boolean, processing: boolean, hasNotes: boolean, media: MeetingRecordingMediaKind): ArtifactBadgeKind {
+  if (hasRecording && !processing) {
+    return media === 'audio' ? 'audio_recap' : 'video_recap';
+  }
+  if (processing) {
+    return 'processing';
+  }
+  return hasNotes ? 'notes_only' : 'no_recording';
+}
+
+function isPostCallState(state: MeetingEmbedCardState, isCancelled: boolean): boolean {
+  return !isCancelled && (state === 'Ended' || state === 'RecordingReady' || state === 'NotesReady');
+}
+
+function resolveEndedState(artifacts: MeetingArtifactReadiness): MeetingEmbedCardState {
+  switch (artifacts.Kind) {
+    case 'video_recap':
+    case 'audio_recap':
+      return 'RecordingReady';
+    case 'notes_only':
+      return 'NotesReady';
+    default:
+      return 'Ended';
+  }
+}
+
 function resolveCardState(
   input: MeetingEmbedCardInput,
+  artifacts: MeetingArtifactReadiness,
   startDate: Date | null,
   endDate: Date | null,
   now: Date,
@@ -155,19 +280,16 @@ function resolveCardState(
   if (input.Status === 'Live') {
     return 'Live';
   }
-  const hasReplayArtifact = Boolean(
-    input.HasRecording || input.RecordingUrl?.trim() || input.TranscriptID?.trim(),
-  );
   if (input.Status === 'Ended') {
-    return hasReplayArtifact ? 'RecordingReady' : 'Ended';
+    return resolveEndedState(artifacts);
   }
   if (input.Status === 'Cancelled') {
     return 'Ended';
   }
 
-  // Scheduled — treat past-end unstarted meetings as Ended (or RecordingReady if replay artifacts exist)
+  // Scheduled — treat past-end unstarted meetings as Ended (or RecordingReady / NotesReady when artifacts exist)
   if (endDate && now.getTime() > endDate.getTime()) {
-    return hasReplayArtifact ? 'RecordingReady' : 'Ended';
+    return resolveEndedState(artifacts);
   }
   if (startDate) {
     const minutesUntilStart = (startDate.getTime() - now.getTime()) / MS_PER_MINUTE;
@@ -190,6 +312,8 @@ function resolveBadgePresentation(
       return { label: 'Starting Soon', tone: 'warning' };
     case 'RecordingReady':
       return { label: 'Recording Ready', tone: 'info' };
+    case 'NotesReady':
+      return { label: 'Notes Ready', tone: 'info' };
     case 'Ended':
       return isCancelled
         ? { label: 'Cancelled', tone: 'error' }
@@ -208,6 +332,8 @@ function resolvePrimaryActionLabel(state: MeetingEmbedCardState, isCancelled: bo
       return 'Join Now';
     case 'RecordingReady':
       return 'Open Replay';
+    case 'NotesReady':
+      return 'View Recap';
     case 'Ended':
       return isCancelled ? 'Cancelled' : 'Ended';
     case 'Scheduled':
@@ -225,29 +351,8 @@ function formatScheduleLabel(
   if (!startDate) {
     return state === 'Live' ? 'In progress' : 'Unscheduled instant meeting';
   }
-  const tz = IsValidIanaTimeZone(timeZone) ? timeZone!.trim() : 'UTC';
-  try {
-    const startFmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      month: 'short',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    if (!endDate) {
-      return startFmt.format(startDate);
-    }
-    const endFmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: tz,
-      hour: 'numeric',
-      minute: '2-digit',
-    });
-    return `${startFmt.format(startDate)} – ${endFmt.format(endDate)}`;
-  } catch {
-    return endDate
-      ? `${startDate.toISOString()} – ${endDate.toISOString()}`
-      : startDate.toISOString();
-  }
+  // Omitted / invalid zones resolve to the viewer's local zone — never a silent UTC fallback.
+  return FormatMeetingRange(startDate, endDate, timeZone);
 }
 
 function formatCountdownLabel(
@@ -268,12 +373,4 @@ function formatCountdownLabel(
   const hours = Math.floor(diffMinutes / MINUTES_PER_HOUR);
   const remMin = diffMinutes % MINUTES_PER_HOUR;
   return remMin > 0 ? `Starts in ${hours}h ${remMin}m` : `Starts in ${hours}h`;
-}
-
-function parseOptionalDate(value: Date | string | null | undefined): Date | null {
-  if (!value) {
-    return null;
-  }
-  const d = value instanceof Date ? value : new Date(value);
-  return Number.isFinite(d.getTime()) ? d : null;
 }

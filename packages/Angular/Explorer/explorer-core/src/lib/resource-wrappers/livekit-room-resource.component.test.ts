@@ -57,6 +57,7 @@ vi.mock('@memberjunction/ng-shared', () => ({
   BaseResourceComponent: class {
     public ProviderToUse = hoisted.provider;
     protected NotifyLoadComplete(): void {}
+    public ngOnDestroy(): void {}
   },
 }));
 
@@ -77,10 +78,17 @@ vi.mock('@memberjunction/ng-mj-livekit-room', () => ({
   TURN_MODE_OPTIONS: [],
 }));
 
+vi.mock('@memberjunction/ng-base-application', async () => {
+  const fakes = await import('./__tests__/fake-meet-session');
+  return { CreateMeetSessionOwnerToken: fakes.FakeCreateMeetSessionOwnerToken };
+});
+
 vi.mock('@memberjunction/ai-engine-base', () => ({
   AIEngineBase: { Instance: { Agents: [{ ID: 'agent-1', Name: 'Sage' }] } },
 }));
 
+import { MJGlobal } from '@memberjunction/global';
+import { FakeMeetSession } from './__tests__/fake-meet-session';
 import { LiveKitRoomResource } from './livekit-room-resource.component';
 
 const ROOM = { ConversationID: 'conv-1', Name: 'Standup' };
@@ -113,5 +121,99 @@ describe('LiveKitRoomResource.OpenTranscript', () => {
       { Kind: 'agent', Speaker: 'Sage', Message: 'hello' },
     ]);
     expect(resource.LoadingTranscript).toBe(false);
+  });
+});
+
+describe('LiveKitRoomResource: MJ Meet immersive mode', () => {
+  const STORE_KEY = '___SINGLETON__MeetActiveSessionService';
+  let session: FakeMeetSession;
+  let resource: LiveKitRoomResource;
+  type SyncState = Parameters<LiveKitRoomResource['OnRoomStateSync']>[0];
+  type SyncRoom = Parameters<LiveKitRoomResource['OnRoomStateSync']>[1];
+  const room = { ToggleMicrophone: vi.fn(), ToggleCamera: vi.fn(), LeaveRoom: vi.fn() } as Pick<SyncRoom, 'ToggleMicrophone' | 'ToggleCamera' | 'LeaveRoom'> as SyncRoom;
+  const state = {
+    Status: 'connected',
+    RoomName: 'mj-room-1',
+    Local: { Identity: 'me', DisplayName: 'Priya Nair' },
+    Remote: [],
+    ActiveSpeakerIdentities: [],
+    LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+  } as Partial<SyncState> as SyncState;
+
+  beforeEach(() => {
+    session = new FakeMeetSession();
+    const store = MJGlobal.Instance.GetGlobalObjectStore();
+    if (store) {
+      store[STORE_KEY] = session;
+    }
+    resource = new LiveKitRoomResource();
+    Reflect.set(resource, 'UpdateQueryParams', vi.fn());
+    Reflect.set(resource, 'cdr', { markForCheck: vi.fn(), detectChanges: vi.fn() });
+    vi.mocked(room.LeaveRoom).mockClear();
+  });
+  afterEach(() => {
+    const store = MJGlobal.Instance.GetGlobalObjectStore();
+    if (store) {
+      Reflect.deleteProperty(store, STORE_KEY);
+    }
+  });
+
+  it('owns the session before rendering the room, enters immersive mode, and Return restores it', () => {
+    resource.JoinExistingRoom('mj-room-1');
+    expect(resource.Phase).toBe('live');
+    expect(session.HasActiveSession()).toBe(true);
+    expect(session.ImmersiveModeActive).toBe(true);
+    resource.OnRoomStateSync(state, room);
+    expect(session.Current?.RoomName).toBe('mj-room-1');
+    expect(session.Current?.MicrophoneEnabled).toBe(true);
+    resource.OnExplorerBackRequested();
+    expect(session.ImmersiveModeActive).toBe(false);
+    void session.ReturnToCall();
+    expect(session.ImmersiveModeActive).toBe(true);
+  });
+
+  it('← Explorer minimizes like Meet: stage hidden, shortcuts off, Return restores it (M4)', () => {
+    resource.JoinExistingRoom('mj-room-1');
+    resource.OnRoomStateSync(state, room);
+    resource.OnExplorerBackRequested();
+    expect(resource.Minimized).toBe(true);
+    resource.RestoreImmersiveCall();
+    expect(resource.Minimized).toBe(false);
+    resource.OnExplorerBackRequested();
+    resource.OnRoomLeft();
+    expect(resource.Minimized).toBe(false);
+  });
+
+  it('leaves immersive mode and releases the session when the call ends', () => {
+    resource.JoinExistingRoom('mj-room-1');
+    resource.OnRoomStateSync(state, room);
+    resource.OnRoomLeft();
+    expect(session.ImmersiveModeActive).toBe(false);
+    expect(session.HasActiveSession()).toBe(false);
+  });
+
+  it('refuses to open a second room while another resource owns the connected call (C1-R2)', () => {
+    expect(
+      session.RegisterSession(
+        {
+          SessionId: 'mtg-a', RoomName: 'mj-mtg-a', MeetingId: 'mtg-a', Title: 'Call A', SourceDriverClass: 'MeetingsResource',
+          MicrophoneEnabled: false, CameraEnabled: false, ScreenShareEnabled: false, ActiveSpeakerName: null, ParticipantCount: 2,
+          PreviewVideoStream: null,
+        },
+        'meetings-owner',
+      ),
+    ).toBe(true);
+    resource.Phase = 'landing';
+    resource.JoinExistingRoom('mj-room-1');
+    expect(resource.Phase).toBe('landing');
+    expect(resource.CallBlockedMessage).toContain('Call A');
+    // A stray state sync from this resource can neither hijack A's PiP nor keep a second call running.
+    resource.OnRoomStateSync(state, room);
+    expect(session.Current?.Title).toBe('Call A');
+    expect(session.Current?.MicrophoneEnabled).toBe(false);
+    expect(room.LeaveRoom).toHaveBeenCalled();
+    // Tearing this resource down never clears A's session.
+    resource.ngOnDestroy();
+    expect(session.Current?.Title).toBe('Call A');
   });
 });

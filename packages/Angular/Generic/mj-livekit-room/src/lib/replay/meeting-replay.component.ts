@@ -16,13 +16,24 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, type SafeResourceUrl } from '@angular/platform-browser';
-import { RunView } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { RunView, type RunViewParams } from '@memberjunction/core';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   GraphQLDataProvider,
   GraphQLMeetingClient,
   type MeetingInfo,
 } from '@memberjunction/graphql-dataprovider';
+import {
+  ARTIFACT_BADGE_LABELS,
+  BuildLegacyWhiteboardArtifactDescription,
+  BuildWhiteboardArtifactMeetingMarker,
+  FormatMeetingRange,
+  IsWhiteboardArtifactForMeeting,
+  MJ_WHITEBOARD_ARTIFACT_TYPE_ID,
+  FormatMeetingTimestamp,
+  ResolveMeetingArtifactReadiness,
+  type MeetingArtifactReadiness,
+} from '@memberjunction/livekit-room-core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MintMediaAccessUrl } from '@memberjunction/ng-media-player';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
@@ -31,11 +42,17 @@ import {
   BuildWebVttForSegment,
   BuildWebVttFromTranscriptCues,
   CanUserAccessMeetingReplay,
+  DeriveMeetingRecapChapters,
+  FindActiveChapterIndex,
   FindActiveCueIndex,
   FormatReplayTimestamp,
+  IsPlayableReplaySegment,
+  ResolveReplaySegmentMediaKind,
   ResolveSegmentForTimestamp,
   ResolveTranscriptCueSeekTarget,
   ResolveTranscriptMsForPlayback,
+  type MeetingRecapChapter,
+  type MeetingRecapDecisionItem,
   type MeetingReplayChatItem,
   type MeetingReplaySegment,
   type MeetingReplayTranscriptCue,
@@ -43,11 +60,24 @@ import {
   type ReplayPlaylistEntry,
 } from './meeting-replay-utils';
 
+/** Payload of {@link MJMeetingReplayComponent.AskAgentRequested}. */
+export interface MeetingRecapAskAgentRequest {
+  MeetingID: string;
+  Question: string;
+}
+
 /** Active tab within the companion drawer of `<mj-meeting-replay>`. */
 export type MeetingReplayDrawerTab = 'transcript' | 'chat' | 'whiteboards';
 
-/** Built-in Whiteboard Artifact Type ID matching `MJLiveKitRoomComponent.OnSaveWhiteboardArtifact`. */
-const MJ_WHITEBOARD_ARTIFACT_TYPE_ID = 'B9634092-7B74-4F00-8D67-5133F6996A73';
+/** Result an {@link MJMeetingReplayComponent.AskAgentHandler} acknowledges a recap question with. */
+export interface MeetingRecapAskAgentResult {
+  /** Whether the question was accepted (answered, or delivered to the agent's conversation). */
+  Success: boolean;
+  /** The agent's answer, when it answered inline. */
+  Answer?: string | null;
+  /** Why the question was not accepted. */
+  ErrorMessage?: string | null;
+}
 
 /** Milliseconds per second conversion factor. */
 const MS_PER_SECOND = 1_000; // Time unit conversion: 1s = 1000ms
@@ -70,7 +100,18 @@ interface WhiteboardArtifactRow {
 }
 
 /**
- * L2 synchronized post-meeting replay workspace (`<mj-meeting-replay>`).
+ * L2 post-call **Recap** workspace (`<mj-meeting-replay>`).
+ *
+ * Two honest layouts:
+ * - **Video recap** (`Playlist.length > 0`): multi-segment player with **AI Chapters** pills synced to playback
+ *   (explicit `ChaptersOverride`, else derived from transcript cues; clicking seeks), Executive Summary, saved whiteboard
+ *   card (`Inspect Board`), **Decisions & MJ Records Updated**, an **Ask <agent> about this meeting** box, and the
+ *   transcript / chat / whiteboards companion drawer.
+ * - **Notes-only recap** (no playable recording): NO empty media box — a calm layout promoting the summary, decisions,
+ *   transcript, saved whiteboards and Ask, under an honest `Notes only` / `No recording` / `Processing` badge
+ *   (`ResolveMeetingArtifactReadiness`).
+ *
+ * All timestamps render in the viewer's local zone (`FormatMeetingTimestamp` / `FormatMeetingRange`).
  *
  * Capabilities:
  * - **Multi-Segment Seamless Playlist Playback:** Loads ordered `Ready` `MJ: Meeting Recording Segments`
@@ -99,7 +140,7 @@ interface WhiteboardArtifactRow {
       @if (Loading) {
         <div class="mj-mr__state" data-testid="meeting-replay-loading">
           <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-          <span>Loading meeting replay…</span>
+          <span>Loading meeting recap…</span>
         </div>
       } @else if (AccessDenied) {
         <div class="mj-mr__denied" role="alert" data-testid="meeting-replay-access-denied">
@@ -116,20 +157,27 @@ interface WhiteboardArtifactRow {
           <div class="mj-mr__header-info">
             <h2 class="mj-mr__title" data-testid="replay-meeting-title">{{ meeting.Title }}</h2>
             <div class="mj-mr__meta">
-              <span class="mj-mr__status-badge">{{ meeting.Status }}</span>
-              @if (meeting.EndedAt) {
-                <span><i class="fa-solid fa-clock" aria-hidden="true"></i> {{ meeting.EndedAt | date: 'medium' }}</span>
+              @if (HeaderTimeLabel) {
+                <span data-testid="replay-meeting-time"><i class="fa-regular fa-clock" aria-hidden="true"></i> {{ HeaderTimeLabel }} (local time)</span>
               }
+              <span class="mj-mr__badge mj-mr__badge--{{ ArtifactReadiness.Kind }}" data-testid="replay-artifact-badge">
+                <i [class]="ArtifactBadgeIcon" aria-hidden="true"></i> {{ ArtifactBadgeLabel }}
+              </span>
               @if (TotalDurationSeconds > 0) {
                 <span data-testid="replay-total-duration">
                   <i class="fa-solid fa-film" aria-hidden="true"></i>
                   {{ FormatTime(TotalDurationSeconds) }} total ({{ Playlist.length }} {{ Playlist.length === 1 ? 'segment' : 'segments' }})
                 </span>
               }
+              @if (LinkedRecordLabel) {
+                <span class="mj-mr__badge mj-mr__badge--brand" data-testid="replay-linked-record">
+                  <i class="fa-solid fa-link" aria-hidden="true"></i> {{ LinkedRecordLabel }}
+                </span>
+              }
             </div>
           </div>
           <div class="mj-mr__header-actions">
-            @if (HasCaptions) {
+            @if (HasRecording && HasCaptions) {
               <button
                 mjButton
                 type="button"
@@ -145,76 +193,100 @@ interface WhiteboardArtifactRow {
           </div>
         </header>
 
-        <div class="mj-mr__workspace">
-          <!-- Left pane: Media player + segment playlist pills -->
-          <div class="mj-mr__player-pane">
-            @if (ActiveEntry; as entry) {
-              <div class="mj-mr__media-frame" [class.mj-mr__media-frame--audio]="entry.Segment.RecordingMode === 'AudioOnly'">
-                @if (entry.Segment.RecordingMode === 'AudioOnly') {
-                  <div class="mj-mr__audio-stage" data-testid="replay-audio-stage">
-                    <div class="mj-mr__audio-badge">
-                      <i class="fa-solid fa-waveform-lines" aria-hidden="true"></i>
-                      <span>Audio-Only Recording — Segment {{ entry.Segment.SegmentIndex }}</span>
+        @if (RecordingLookupError) {
+          <div class="mj-mr__notice mj-mr__notice--error" role="alert" data-testid="replay-recording-lookup-error">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            Couldn't check this meeting's recording ({{ RecordingLookupError }}). The notes below are still available.
+          </div>
+        } @else if (UnplayableSegmentCount > 0) {
+          <div class="mj-mr__notice" role="status" data-testid="replay-recording-unplayable">
+            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+            {{ UnplayableSegmentCount }} recording {{ UnplayableSegmentCount === 1 ? 'segment is' : 'segments are' }} saved but not playable here.
+          </div>
+        }
+
+        @if (HasRecording) {
+          <div class="mj-mr__workspace" data-testid="replay-video-layout">
+            <!-- Left pane: player, AI chapters, segments, summary & whiteboard -->
+            <div class="mj-mr__player-pane">
+              @if (ActiveEntry; as entry) {
+                <div class="mj-mr__media-frame" [class.mj-mr__media-frame--audio]="IsAudioEntry(entry)">
+                  @if (IsAudioEntry(entry)) {
+                    <div class="mj-mr__audio-stage" data-testid="replay-audio-stage">
+                      <div class="mj-mr__audio-badge">
+                        <i class="fa-solid fa-waveform-lines" aria-hidden="true"></i>
+                        <span>Audio-Only Recording — Segment {{ entry.Segment.SegmentIndex }}</span>
+                      </div>
+                      <audio
+                        #mediaElement
+                        class="mj-mr__audio"
+                        controls
+                        [src]="ActiveMediaUrl || ''"
+                        data-testid="replay-media-element"
+                        (timeupdate)="OnMediaTimeUpdate($event)"
+                        (ended)="OnMediaEnded()"
+                        (loadedmetadata)="OnMediaLoadedMetadata()">
+                        @if (CaptionsTrackUrl) {
+                          <track kind="captions" srclang="en" label="Captions" [src]="CaptionsTrackUrl" [default]="CaptionsVisible" />
+                        }
+                      </audio>
                     </div>
-                    <audio
+                  } @else {
+                    <video
                       #mediaElement
-                      class="mj-mr__audio"
+                      class="mj-mr__video"
                       controls
+                      playsinline
                       [src]="ActiveMediaUrl || ''"
                       data-testid="replay-media-element"
                       (timeupdate)="OnMediaTimeUpdate($event)"
                       (ended)="OnMediaEnded()"
                       (loadedmetadata)="OnMediaLoadedMetadata()">
                       @if (CaptionsTrackUrl) {
-                        <track
-                          kind="captions"
-                          srclang="en"
-                          label="Captions"
-                          [src]="CaptionsTrackUrl"
-                          [default]="CaptionsVisible" />
+                        <track kind="captions" srclang="en" label="Captions" [src]="CaptionsTrackUrl" [default]="CaptionsVisible" />
                       }
-                    </audio>
+                    </video>
+                  }
+
+                  @if (CaptionsVisible && ActiveCue; as activeCaption) {
+                    <div class="mj-mr__caption-overlay" role="status" aria-live="polite" data-testid="replay-caption-overlay">
+                      @if (activeCaption.SpeakerLabel) {
+                        <strong class="mj-mr__caption-speaker">{{ activeCaption.SpeakerLabel }}:</strong>
+                      }
+                      <span>{{ activeCaption.Text }}</span>
+                    </div>
+                  }
+                </div>
+
+                @if (Chapters.length > 0) {
+                  <div class="mj-mr__chapters" data-testid="replay-chapters">
+                    <div class="mj-mr__chapters-label" data-testid="replay-chapters-label">{{ ChaptersLabel }}</div>
+                    <div class="mj-mr__chapter-pills" role="tablist" [attr.aria-label]="ChaptersLabel">
+                      @for (chapter of Chapters; track chapter.ID; let idx = $index) {
+                        <button
+                          mjButton
+                          type="button"
+                          Size="sm"
+                          role="tab"
+                          [Variant]="idx === ActiveChapterIndex ? 'primary' : 'outline'"
+                          [attr.aria-selected]="idx === ActiveChapterIndex"
+                          [attr.data-testid]="'replay-chapter-' + idx"
+                          (click)="SeekToChapter(chapter)">
+                          <span class="mj-mr__chapter-time">{{ FormatTime(chapter.StartMs / 1000) }}</span>
+                          <span>{{ chapter.Label }}</span>
+                        </button>
+                      }
+                    </div>
                   </div>
-                } @else {
-                  <video
-                    #mediaElement
-                    class="mj-mr__video"
-                    controls
-                    playsinline
-                    [src]="ActiveMediaUrl || ''"
-                    data-testid="replay-media-element"
-                    (timeupdate)="OnMediaTimeUpdate($event)"
-                    (ended)="OnMediaEnded()"
-                    (loadedmetadata)="OnMediaLoadedMetadata()">
-                    @if (CaptionsTrackUrl) {
-                      <track
-                        kind="captions"
-                        srclang="en"
-                        label="Captions"
-                        [src]="CaptionsTrackUrl"
-                        [default]="CaptionsVisible" />
-                    }
-                  </video>
                 }
 
-                @if (CaptionsVisible && ActiveCue; as activeCaption) {
-                  <div class="mj-mr__caption-overlay" role="status" aria-live="polite" data-testid="replay-caption-overlay">
-                    @if (activeCaption.SpeakerLabel) {
-                      <strong class="mj-mr__caption-speaker">{{ activeCaption.SpeakerLabel }}:</strong>
-                    }
-                    <span>{{ activeCaption.Text }}</span>
-                  </div>
-                }
-              </div>
+                <div class="mj-mr__timeline-bar" data-testid="replay-timeline-bar">
+                  <span>Now playing: <strong>Segment {{ entry.Segment.SegmentIndex }}</strong></span>
+                  <span data-testid="replay-current-time">
+                    {{ FormatTime(CumulativeCurrentSeconds) }} / {{ FormatTime(TotalDurationSeconds) }}
+                  </span>
+                </div>
 
-              <div class="mj-mr__timeline-bar" data-testid="replay-timeline-bar">
-                <span>Now playing: <strong>Segment {{ entry.Segment.SegmentIndex }}</strong></span>
-                <span data-testid="replay-current-time">
-                  {{ FormatTime(CumulativeCurrentSeconds) }} / {{ FormatTime(TotalDurationSeconds) }}
-                </span>
-              </div>
-
-              @if (Playlist.length > 0) {
                 <div class="mj-mr__segments" role="tablist" aria-label="Recording segments" data-testid="replay-segment-list">
                   @for (item of Playlist; track item.Segment.ID; let idx = $index) {
                     <button
@@ -227,58 +299,188 @@ interface WhiteboardArtifactRow {
                       [attr.data-testid]="'replay-segment-pill-' + item.Segment.SegmentIndex"
                       (click)="SelectSegment(idx, 0)">
                       <span>Segment {{ item.Segment.SegmentIndex }}</span>
-                      <span class="mj-mr__mode-chip">
-                        {{ item.Segment.RecordingMode === 'AudioOnly' ? 'Audio Only' : 'Video' }}
-                      </span>
+                      <span class="mj-mr__mode-chip">{{ item.Segment.RecordingMode === 'AudioOnly' ? 'Audio Only' : 'Video' }}</span>
                       <span class="mj-mr__duration-chip">{{ FormatTime(item.DurationSeconds) }}</span>
                     </button>
                   }
                 </div>
               }
-            } @else {
-              <div class="mj-mr__empty-media" data-testid="replay-no-recordings">
-                <i class="fa-solid fa-video-slash" aria-hidden="true"></i>
-                <p>No completed cloud recording segments are available for this meeting yet.</p>
-              </div>
-            }
-          </div>
 
-          <!-- Right pane: Tabbed companion drawer -->
-          <aside class="mj-mr__drawer" aria-label="Meeting companion archive">
+              <ng-container [ngTemplateOutlet]="summaryCard"></ng-container>
+              <ng-container [ngTemplateOutlet]="whiteboardCard"></ng-container>
+            </div>
+
+            <!-- Right pane: decisions, Ask agent, companion drawer -->
+            <aside class="mj-mr__side-pane" aria-label="Meeting recap">
+              <ng-container [ngTemplateOutlet]="decisionsCard"></ng-container>
+              <ng-container [ngTemplateOutlet]="askCard"></ng-container>
+              <ng-container [ngTemplateOutlet]="drawer"></ng-container>
+            </aside>
+          </div>
+        } @else {
+          <!-- Notes-only recap: no recording, so no empty media box. -->
+          <div class="mj-mr__notes-banner" role="status" data-testid="replay-notes-only">
+            <i [class]="ArtifactBadgeIcon" aria-hidden="true"></i>
+            <span>{{ NotesOnlyExplanation }}</span>
+          </div>
+          <div class="mj-mr__workspace mj-mr__workspace--notes" data-testid="replay-notes-layout">
+            <div class="mj-mr__player-pane">
+              <ng-container [ngTemplateOutlet]="summaryCard"></ng-container>
+              <ng-container [ngTemplateOutlet]="decisionsCard"></ng-container>
+              @if (TranscriptCues.length > 0) {
+                <section class="mj-mr__card" data-testid="recap-notes-transcript">
+                  <h3 class="mj-mr__card-title"><i class="fa-solid fa-align-left" aria-hidden="true"></i> Transcript</h3>
+                  <ul class="mj-mr__cue-list mj-mr__cue-list--static">
+                    @for (cue of TranscriptCues; track cue.ID) {
+                      <li class="mj-mr__cue-item mj-mr__cue-item--static" [attr.data-testid]="'replay-cue-' + cue.ID">
+                        <span class="mj-mr__cue-time">{{ FormatTime(cue.StartMs / 1000) }}</span>
+                        <span class="mj-mr__cue-body">
+                          <strong class="mj-mr__cue-speaker">{{ cue.SpeakerLabel }}</strong>
+                          <span class="mj-mr__cue-text">{{ cue.Text }}</span>
+                        </span>
+                      </li>
+                    }
+                  </ul>
+                </section>
+              }
+            </div>
+            <aside class="mj-mr__side-pane" aria-label="Meeting recap">
+              <ng-container [ngTemplateOutlet]="askCard"></ng-container>
+              <ng-container [ngTemplateOutlet]="whiteboardCard"></ng-container>
+              @if (ChatMessages.length > 0) {
+                <section class="mj-mr__card" data-testid="recap-notes-chat">
+                  <h3 class="mj-mr__card-title"><i class="fa-solid fa-comments" aria-hidden="true"></i> Chat archive</h3>
+                  <ul class="mj-mr__chat-list">
+                    @for (msg of ChatMessages; track msg.ID) {
+                      <li class="mj-mr__chat-item" [attr.data-testid]="'replay-chat-msg-' + msg.ID">
+                        <div class="mj-mr__chat-head">
+                          <strong class="mj-mr__chat-sender">{{ msg.SenderDisplayName }}</strong>
+                          <span class="mj-mr__chat-time">{{ FormatChatTime(msg.SentAt) }}</span>
+                        </div>
+                        <p class="mj-mr__chat-body">{{ msg.Body }}</p>
+                      </li>
+                    }
+                  </ul>
+                </section>
+              }
+            </aside>
+          </div>
+        }
+
+        <ng-template #summaryCard>
+          <section class="mj-mr__card" data-testid="recap-summary">
+            <h3 class="mj-mr__card-title"><i class="fa-solid fa-file-lines" aria-hidden="true"></i> Executive Summary</h3>
+            @if (ExecutiveSummary?.trim()) {
+              <p class="mj-mr__summary-text" data-testid="recap-summary-text">{{ ExecutiveSummary }}</p>
+            } @else {
+              <p class="mj-mr__empty-card" data-testid="recap-summary-empty">
+                No executive summary was captured for this meeting yet.
+                @if (ShowAskAgent) {
+                  Ask {{ AgentName }} below to draft one from the transcript.
+                }
+              </p>
+            }
+          </section>
+        </ng-template>
+
+        <ng-template #decisionsCard>
+          <section class="mj-mr__card" data-testid="recap-decisions">
+            <h3 class="mj-mr__card-title"><i class="fa-solid fa-check-double mj-mr__icon-success" aria-hidden="true"></i> Decisions &amp; MJ Records Updated</h3>
+            @if (DecisionItems.length === 0) {
+              <p class="mj-mr__empty-card" data-testid="recap-decisions-empty">No decisions or MJ record updates were captured for this meeting.</p>
+            } @else {
+              <ul class="mj-mr__decision-list">
+                @for (item of DecisionItems; track item.ID) {
+                  <li class="mj-mr__decision" [attr.data-testid]="'recap-decision-' + item.ID">
+                    <div class="mj-mr__decision-text">
+                      <strong>{{ item.Title }}</strong>
+                      @if (item.Detail) {
+                        <small>{{ item.Detail }}</small>
+                      }
+                    </div>
+                    @if (item.EntityName && item.RecordID) {
+                      <button mjButton type="button" Variant="flat" Size="sm" [attr.data-testid]="'recap-decision-open-' + item.ID" (click)="OpenRecord(item)">
+                        <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open
+                      </button>
+                    }
+                  </li>
+                }
+              </ul>
+            }
+          </section>
+        </ng-template>
+
+        <ng-template #whiteboardCard>
+          <section class="mj-mr__card" data-testid="recap-whiteboards">
+            <h3 class="mj-mr__card-title"><i class="fa-solid fa-chalkboard" aria-hidden="true"></i> Saved Whiteboard{{ SavedWhiteboards.length === 1 ? '' : 's' }}</h3>
+            @if (SavedWhiteboards.length === 0) {
+              <p class="mj-mr__empty-card" data-testid="recap-whiteboards-empty">No whiteboards were saved during this meeting.</p>
+            } @else {
+              <ul class="mj-mr__wb-list">
+                @for (wb of SavedWhiteboards; track wb.ArtifactID) {
+                  <li class="mj-mr__wb-item mj-mr__wb-item--recap">
+                    <div class="mj-mr__wb-info">
+                      <strong class="mj-mr__wb-name">{{ wb.Name }}</strong>
+                      @if (wb.CreatedAt) {
+                        <small class="mj-mr__wb-desc">Saved {{ FormatWhenSaved(wb.CreatedAt) }}</small>
+                      }
+                    </div>
+                    <button mjButton type="button" Variant="secondary" Size="sm" [attr.data-testid]="'recap-wb-inspect-' + wb.ArtifactID" (click)="OpenWhiteboard(wb)">
+                      Inspect Board
+                    </button>
+                  </li>
+                }
+              </ul>
+            }
+          </section>
+        </ng-template>
+
+        <ng-template #askCard>
+          @if (ShowAskAgent) {
+            <section class="mj-mr__card mj-mr__card--ask" data-testid="recap-ask-agent">
+              <h3 class="mj-mr__card-title"><i class="fa-solid fa-wand-magic-sparkles mj-mr__icon-violet" aria-hidden="true"></i> Ask {{ AgentName }} about this meeting</h3>
+              <form class="mj-mr__ask-row" (ngSubmit)="SubmitAskAgent()">
+                <label class="mj-mr__sr-only" for="mj-mr-ask">Question for {{ AgentName }}</label>
+                <input
+                  id="mj-mr-ask"
+                  name="AskQuestion"
+                  type="text"
+                  class="mj-mr__search-input"
+                  [placeholder]="AskPlaceholder"
+                  data-testid="recap-ask-input"
+                  [(ngModel)]="AskQuestion" />
+                <button mjButton type="submit" Variant="primary" Size="sm" data-testid="recap-ask-submit"
+                  [disabled]="!AskQuestion.trim() || AskingAgent || !AskAgentHandler"
+                  [attr.title]="AskAgentHandler ? null : AskUnavailableMessage">{{ AskingAgent ? 'Asking…' : 'Ask' }}</button>
+              </form>
+              @if (!AskAgentHandler) {
+                <p class="mj-mr__ask-note" data-testid="recap-ask-unavailable">{{ AskUnavailableMessage }}</p>
+              }
+              @if (AskAgentAnswer) {
+                <p class="mj-mr__ask-answer" data-testid="recap-ask-answer">{{ AskAgentAnswer }}</p>
+              }
+              @if (AskAgentNote) {
+                <p class="mj-mr__ask-note" role="status" data-testid="recap-ask-note">{{ AskAgentNote }}</p>
+              }
+            </section>
+          }
+        </ng-template>
+
+        <ng-template #drawer>
+          <div class="mj-mr__drawer" aria-label="Meeting companion archive">
             <div class="mj-mr__tabs" role="tablist" aria-label="Replay companion tabs">
-              <button
-                mjButton
-                type="button"
-                Size="sm"
-                [Variant]="ActiveTab === 'transcript' ? 'primary' : 'flat'"
-                role="tab"
-                [attr.aria-selected]="ActiveTab === 'transcript'"
-                data-testid="replay-tab-transcript"
-                (click)="SelectTab('transcript')">
+              <button mjButton type="button" Size="sm" [Variant]="ActiveTab === 'transcript' ? 'primary' : 'flat'" role="tab"
+                [attr.aria-selected]="ActiveTab === 'transcript'" data-testid="replay-tab-transcript" (click)="SelectTab('transcript')">
                 <i class="fa-solid fa-align-left" aria-hidden="true"></i>
                 <span>Transcript ({{ TranscriptCues.length }})</span>
               </button>
-              <button
-                mjButton
-                type="button"
-                Size="sm"
-                [Variant]="ActiveTab === 'chat' ? 'primary' : 'flat'"
-                role="tab"
-                [attr.aria-selected]="ActiveTab === 'chat'"
-                data-testid="replay-tab-chat"
-                (click)="SelectTab('chat')">
+              <button mjButton type="button" Size="sm" [Variant]="ActiveTab === 'chat' ? 'primary' : 'flat'" role="tab"
+                [attr.aria-selected]="ActiveTab === 'chat'" data-testid="replay-tab-chat" (click)="SelectTab('chat')">
                 <i class="fa-solid fa-comments" aria-hidden="true"></i>
                 <span>Chat Archive ({{ ChatMessages.length }})</span>
               </button>
-              <button
-                mjButton
-                type="button"
-                Size="sm"
-                [Variant]="ActiveTab === 'whiteboards' ? 'primary' : 'flat'"
-                role="tab"
-                [attr.aria-selected]="ActiveTab === 'whiteboards'"
-                data-testid="replay-tab-whiteboards"
-                (click)="SelectTab('whiteboards')">
+              <button mjButton type="button" Size="sm" [Variant]="ActiveTab === 'whiteboards' ? 'primary' : 'flat'" role="tab"
+                [attr.aria-selected]="ActiveTab === 'whiteboards'" data-testid="replay-tab-whiteboards" (click)="SelectTab('whiteboards')">
                 <i class="fa-solid fa-chalkboard" aria-hidden="true"></i>
                 <span>Saved Whiteboards ({{ SavedWhiteboards.length }})</span>
               </button>
@@ -288,32 +490,16 @@ interface WhiteboardArtifactRow {
               <div class="mj-mr__drawer-panel" role="tabpanel" data-testid="replay-panel-transcript">
                 <div class="mj-mr__search">
                   <label class="mj-mr__sr-only" for="mj-mr-transcript-search">Search transcript</label>
-                  <input
-                    id="mj-mr-transcript-search"
-                    type="search"
-                    class="mj-mr__search-input"
-                    placeholder="Search transcript by speaker or text…"
-                    data-testid="replay-transcript-search"
-                    [(ngModel)]="TranscriptSearchQuery"
-                  />
+                  <input id="mj-mr-transcript-search" type="search" class="mj-mr__search-input" placeholder="Search transcript by speaker or text…"
+                    data-testid="replay-transcript-search" [(ngModel)]="TranscriptSearchQuery" />
                 </div>
                 @if (FilteredTranscriptCues.length === 0) {
                   <p class="mj-mr__empty-tab" data-testid="replay-transcript-empty">No matching transcript lines.</p>
                 } @else {
                   <ul class="mj-mr__cue-list">
                     @for (cue of FilteredTranscriptCues; track cue.ID) {
-                      <li
-                        class="mj-mr__cue-item"
-                        [class.mj-mr__cue-item--active]="IsActiveCue(cue)"
-                        [attr.data-testid]="'replay-cue-' + cue.ID">
-                        <button
-                          mjButton
-                          type="button"
-                          Variant="flat"
-                          Size="sm"
-                          class="mj-mr__cue-btn"
-                          [attr.data-testid]="'replay-cue-seek-' + cue.ID"
-                          (click)="OnTranscriptCueClick(cue)">
+                      <li class="mj-mr__cue-item" [class.mj-mr__cue-item--active]="IsActiveCue(cue)" [attr.data-testid]="'replay-cue-' + cue.ID">
+                        <button mjButton type="button" Variant="flat" Size="sm" class="mj-mr__cue-btn" [attr.data-testid]="'replay-cue-seek-' + cue.ID" (click)="OnTranscriptCueClick(cue)">
                           <span class="mj-mr__cue-time">{{ FormatTime(cue.StartMs / 1000) }}</span>
                           <span class="mj-mr__cue-body">
                             <strong class="mj-mr__cue-speaker">{{ cue.SpeakerLabel }}</strong>
@@ -331,14 +517,8 @@ interface WhiteboardArtifactRow {
               <div class="mj-mr__drawer-panel" role="tabpanel" data-testid="replay-panel-chat">
                 <div class="mj-mr__search">
                   <label class="mj-mr__sr-only" for="mj-mr-chat-search">Search chat archive</label>
-                  <input
-                    id="mj-mr-chat-search"
-                    type="search"
-                    class="mj-mr__search-input"
-                    placeholder="Search chat archive…"
-                    data-testid="replay-chat-search"
-                    [(ngModel)]="ChatSearchQuery"
-                  />
+                  <input id="mj-mr-chat-search" type="search" class="mj-mr__search-input" placeholder="Search chat archive…"
+                    data-testid="replay-chat-search" [(ngModel)]="ChatSearchQuery" />
                 </div>
                 @if (FilteredChatMessages.length === 0) {
                   <p class="mj-mr__empty-tab" data-testid="replay-chat-empty">No chat messages archived for this meeting.</p>
@@ -348,7 +528,7 @@ interface WhiteboardArtifactRow {
                       <li class="mj-mr__chat-item" [attr.data-testid]="'replay-chat-msg-' + msg.ID">
                         <div class="mj-mr__chat-head">
                           <strong class="mj-mr__chat-sender">{{ msg.SenderDisplayName }}</strong>
-                          <span class="mj-mr__chat-time">{{ msg.SentAt | date: 'shortTime' }}</span>
+                          <span class="mj-mr__chat-time">{{ FormatChatTime(msg.SentAt) }}</span>
                         </div>
                         <p class="mj-mr__chat-body">{{ msg.Body }}</p>
                       </li>
@@ -372,13 +552,7 @@ interface WhiteboardArtifactRow {
                             <p class="mj-mr__wb-desc">{{ wb.Description }}</p>
                           }
                         </div>
-                        <button
-                          mjButton
-                          type="button"
-                          Variant="outline"
-                          Size="sm"
-                          [attr.data-testid]="'replay-wb-open-' + wb.ArtifactID"
-                          (click)="OpenWhiteboard(wb)">
+                        <button mjButton type="button" Variant="outline" Size="sm" [attr.data-testid]="'replay-wb-open-' + wb.ArtifactID" (click)="OpenWhiteboard(wb)">
                           <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
                           <span>Open</span>
                         </button>
@@ -388,12 +562,12 @@ interface WhiteboardArtifactRow {
                 }
               </div>
             }
-          </aside>
-        </div>
+          </div>
+        </ng-template>
       } @else {
         <div class="mj-mr__state" data-testid="meeting-replay-empty">
           <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-          <span>Select a completed meeting to open replay.</span>
+          <span>Select a completed meeting to open its recap.</span>
         </div>
       }
     </section>
@@ -471,14 +645,6 @@ interface WhiteboardArtifactRow {
         gap: 0.75rem;
         font-size: 0.8125rem;
         color: var(--mj-text-secondary);
-      }
-      .mj-mr__status-badge {
-        padding: 0.125rem 0.5rem;
-        border-radius: 999px;
-        background: var(--mj-status-info-bg);
-        color: var(--mj-status-info-text);
-        border: 1px solid var(--mj-status-info-border);
-        font-weight: 600;
       }
       .mj-mr__workspace {
         display: grid;
@@ -562,18 +728,6 @@ interface WhiteboardArtifactRow {
       .mj-mr__duration-chip {
         font-size: 0.75rem;
         opacity: 0.85;
-      }
-      .mj-mr__empty-media {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 0.5rem;
-        padding: 2.5rem 1rem;
-        border-radius: 12px;
-        background: var(--mj-bg-surface-card);
-        border: 1px dashed var(--mj-border-strong);
-        color: var(--mj-text-secondary);
-        text-align: center;
       }
       .mj-mr__drawer {
         display: flex;
@@ -715,6 +869,199 @@ interface WhiteboardArtifactRow {
         color: var(--mj-text-muted);
         text-align: center;
       }
+      .mj-mr__badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        padding: 0.125rem 0.5rem;
+        border-radius: 999px;
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-card);
+        color: var(--mj-text-secondary);
+        font-weight: 600;
+      }
+      .mj-mr__badge--video_recap,
+      .mj-mr__badge--audio_recap {
+        background: var(--mj-status-success-bg);
+        border-color: var(--mj-status-success-border);
+        color: var(--mj-status-success-text);
+      }
+      .mj-mr__badge--notes_only {
+        background: var(--mj-status-info-bg);
+        border-color: var(--mj-status-info-border);
+        color: var(--mj-status-info-text);
+      }
+      .mj-mr__badge--processing {
+        background: var(--mj-status-warning-bg);
+        border-color: var(--mj-status-warning-border);
+        color: var(--mj-status-warning-text);
+      }
+      .mj-mr__badge--brand {
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-bg-surface));
+        color: var(--mj-brand-primary);
+      }
+      .mj-mr__side-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+        min-width: 0;
+      }
+      .mj-mr__card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+        padding: 1rem 1.125rem;
+        border-radius: 12px;
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
+      }
+      .mj-mr__card--ask {
+        border-color: color-mix(in srgb, var(--mj-text-violet) 30%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-text-violet) 4%, var(--mj-bg-surface));
+      }
+      .mj-mr__card-title {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      .mj-mr__icon-success {
+        color: var(--mj-status-success);
+      }
+      .mj-mr__icon-violet {
+        color: var(--mj-text-violet);
+      }
+      .mj-mr__summary-text {
+        margin: 0;
+        font-size: 0.875rem;
+        line-height: 1.55;
+        color: var(--mj-text-secondary);
+        white-space: pre-line;
+      }
+      .mj-mr__empty-card {
+        margin: 0;
+        font-size: 0.8125rem;
+        color: var(--mj-text-muted);
+      }
+      .mj-mr__decision-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+      }
+      .mj-mr__decision {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.625rem 0.75rem;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-subtle);
+      }
+      .mj-mr__decision-text {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        min-width: 0;
+        font-size: 0.875rem;
+      }
+      .mj-mr__decision-text small {
+        font-size: 0.75rem;
+        color: var(--mj-text-muted);
+      }
+      .mj-mr__ask-row {
+        display: flex;
+        gap: 0.5rem;
+      }
+      .mj-mr__ask-note {
+        margin: 0;
+        font-size: 0.75rem;
+        color: var(--mj-text-muted);
+      }
+      .mj-mr__ask-answer {
+        margin: 0;
+        padding: 0.5rem 0.75rem;
+        border-radius: var(--mj-radius-md);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-primary);
+        font-size: 0.8125rem;
+        white-space: pre-wrap;
+      }
+      .mj-mr__notice {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 0 0 0.75rem;
+        padding: 0.5rem 0.75rem;
+        border-radius: var(--mj-radius-md);
+        border: 1px solid var(--mj-border-default);
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+        font-size: 0.8125rem;
+      }
+      .mj-mr__notice--error {
+        border-color: var(--mj-status-error-border);
+        background: var(--mj-status-error-bg);
+        color: var(--mj-status-error-text);
+      }
+      .mj-mr__chapters {
+        display: flex;
+        flex-direction: column;
+        gap: 0.375rem;
+      }
+      .mj-mr__chapters-label {
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: var(--mj-text-muted);
+      }
+      .mj-mr__chapter-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.375rem;
+      }
+      .mj-mr__chapter-time {
+        font-family: monospace;
+        font-size: 0.75rem;
+        opacity: 0.85;
+      }
+      .mj-mr__notes-banner {
+        display: flex;
+        align-items: center;
+        gap: 0.625rem;
+        padding: 0.75rem 1rem;
+        border-radius: 12px;
+        background: var(--mj-status-info-bg);
+        border: 1px solid var(--mj-status-info-border);
+        color: var(--mj-status-info-text);
+        font-size: 0.875rem;
+      }
+      .mj-mr__workspace--notes {
+        grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr);
+      }
+      .mj-mr__cue-list--static {
+        max-height: 420px;
+        overflow-y: auto;
+      }
+      .mj-mr__cue-item--static {
+        display: flex;
+        gap: 0.625rem;
+        padding: 0.5rem 0.625rem;
+      }
+      .mj-mr__wb-item--recap {
+        background: var(--mj-bg-surface-sunken);
+      }
+      @media (max-width: 767px) {
+        .mj-mr__workspace--notes {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
       .mj-mr__sr-only {
         position: absolute;
         width: 1px;
@@ -762,6 +1109,26 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   @Input() public MeetingClientOverride: GraphQLMeetingClient | null = null;
   /** Optional media URL resolver injection seam (tests). */
   @Input() public ResolveMediaUrlOverride: ((fileID: string) => Promise<string | null>) | null = null;
+  /** Executive summary of the meeting (e.g. produced by the AI co-host); an empty state renders when absent. */
+  @Input() public ExecutiveSummary: string | null = null;
+  /** Decisions, tasks and MJ record updates captured during the meeting; an empty state renders when absent. */
+  @Input() public Decisions: MeetingRecapDecisionItem[] | null = null;
+  /** Explicit AI chapters; when absent, chapters are derived from the transcript cues. */
+  @Input() public ChaptersOverride: MeetingRecapChapter[] | null = null;
+  /** Entity display name of the MJ record the meeting is linked to (e.g. `Deals`). */
+  @Input() public SourceEntityName: string | null = null;
+  /** Human label of the linked MJ record. */
+  @Input() public SourceRecordLabel: string | null = null;
+  /** Name of the agent the Ask box addresses. */
+  @Input() public AgentName = 'Sage';
+  /** Whether the `Ask <agent> about this meeting` box renders. */
+  @Input() public ShowAskAgent = true;
+  /**
+   * Answers (or delivers) a recap question and acknowledges it. The draft is cleared and a confirmation shown ONLY when
+   * this resolves `{ Success: true }`; on failure the user's text stays. Without one, the Ask box is disabled and says
+   * asking is unavailable here — it never pretends a question was sent.
+   */
+  @Input() public AskAgentHandler: ((request: MeetingRecapAskAgentRequest) => Promise<MeetingRecapAskAgentResult>) | null = null;
 
   /** Emits when the user clicks Open on a saved whiteboard artifact. */
   @Output() public WhiteboardOpened = new EventEmitter<MeetingReplayWhiteboardItem>();
@@ -769,6 +1136,10 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   @Output() public SegmentChanged = new EventEmitter<{ SegmentIndex: number; Segment: MeetingReplaySegment }>();
   /** Emits when the host requests closing the replay workspace. */
   @Output() public CloseRequested = new EventEmitter<void>();
+  /** Emits the question typed into `Ask <agent> about this meeting`; the host routes it to the agent. */
+  @Output() public AskAgentRequested = new EventEmitter<MeetingRecapAskAgentRequest>();
+  /** Emits when the user opens the MJ record behind a decision / record-update item. */
+  @Output() public RecordOpened = new EventEmitter<MeetingRecapDecisionItem>();
 
   public Loading = false;
   public AccessDenied = false;
@@ -787,19 +1158,154 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
   public CaptionsTrackUrl: SafeResourceUrl | null = null;
   public CumulativeCurrentSeconds = 0;
   public ActiveCueIndex = -1;
+  /** Text of the `Ask <agent>` box. */
+  public AskQuestion = '';
+  /** The outcome line under the Ask box (delivered, or why not). */
+  public AskAgentNote: string | null = null;
+  /** The agent's inline answer to the last question, when the handler returned one. */
+  public AskAgentAnswer: string | null = null;
+  /** True while a question awaits the handler's acknowledgement. */
+  public AskingAgent = false;
+  /** Why recording segments could not be looked up (distinct from "no recording"), or `null`. */
+  public RecordingLookupError: string | null = null;
+  /** Ready segments that have no playable media (no resolvable URL, or a non-audio/video type). */
+  public UnplayableSegmentCount = 0;
 
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly sanitizer = inject(DomSanitizer);
   private initialized = false;
   private loadSeq = 0;
+  /**
+   * Ask generation: bumped whenever the recap switches to a different meeting. An Ask still in flight for the previous
+   * meeting is then discarded on arrival — it never shows its answer in, or clears the draft of, the new meeting.
+   */
+  private askGeneration = 0;
+  /** The meeting the Ask box currently belongs to. */
+  private askMeetingId: string | null = null;
   private pendingSeekOffsetSec: number | null = null;
+  /** Play once the next segment's media has loaded (auto-advance), never before Angular swaps the source. */
+  private pendingAutoPlay = false;
   private generatedCaptionObjectUrl: string | null = null;
   private transcriptOriginMs: number | null = null;
   private resolvedCaptionsFileUrl: string | null = null;
+  private recordingProcessing = false;
+  private chapterCache: { Cues: readonly MeetingReplayTranscriptCue[]; Chapters: MeetingRecapChapter[] } | null = null;
 
   /** Active playlist entry currently loaded in the media player. */
   public get ActiveEntry(): ReplayPlaylistEntry | null {
     return this.Playlist[this.ActivePlaylistIndex] ?? null;
+  }
+
+  /** True when the meeting has playable recording media (the video recap layout); otherwise the notes-only recap renders. */
+  public get HasRecording(): boolean {
+    return this.Playlist.length > 0;
+  }
+
+  /** Whether a playlist entry plays as audio (audio-only mode, or an `audio/*` file), else as video. */
+  public IsAudioEntry(entry: ReplayPlaylistEntry): boolean {
+    return ResolveReplaySegmentMediaKind(entry.Segment) === 'audio';
+  }
+
+  /**
+   * The timestamp-pill heading: `AI Chapters` only for real chapter metadata the host supplied
+   * ({@link ChaptersOverride}); evenly spaced excerpts derived from the transcript are `Transcript Highlights`.
+   */
+  public get ChaptersLabel(): string {
+    return this.ChaptersOverride ? 'AI Chapters' : 'Transcript Highlights';
+  }
+
+  /** Honest artifact readiness for the badge (`Video + Recap` / `Notes only` / `Processing` / `No recording`). */
+  public get ArtifactReadiness(): MeetingArtifactReadiness {
+    return ResolveMeetingArtifactReadiness({
+      HasRecording: this.HasRecording,
+      RecordingProcessing: !this.HasRecording && this.recordingProcessing,
+      RecordingMediaKind: this.Playlist.some((entry) => !this.IsAudioEntry(entry)) ? 'video' : 'audio',
+      TranscriptID: this.TranscriptCues.length > 0 ? (this.ResolvedMeeting?.TranscriptID ?? null) : null,
+      HasNotes: this.TranscriptCues.length > 0 || this.DecisionItems.length > 0,
+      HasSummary: Boolean(this.ExecutiveSummary?.trim()),
+      HasWhiteboard: this.SavedWhiteboards.length > 0,
+    });
+  }
+
+  /** Badge label for {@link ArtifactReadiness}. */
+  public get ArtifactBadgeLabel(): string {
+    return ARTIFACT_BADGE_LABELS[this.ArtifactReadiness.Kind];
+  }
+
+  /** Font Awesome icon for {@link ArtifactReadiness}. */
+  public get ArtifactBadgeIcon(): string {
+    switch (this.ArtifactReadiness.Kind) {
+      case 'video_recap':
+        return 'fa-solid fa-circle-play';
+      case 'audio_recap':
+        return 'fa-solid fa-headphones';
+      case 'processing':
+        return 'fa-solid fa-hourglass-half';
+      case 'notes_only':
+        return 'fa-solid fa-note-sticky';
+      default:
+        return 'fa-solid fa-video-slash';
+    }
+  }
+
+  /** Plain explanation for the notes-only layout. */
+  public get NotesOnlyExplanation(): string {
+    switch (this.ArtifactReadiness.Kind) {
+      case 'processing':
+        return 'The recording is still processing. Notes, transcript and whiteboards are below; the video appears here once it is ready.';
+      case 'notes_only':
+        return 'Notes only — this meeting was not recorded, so the recap is built from its notes, transcript and whiteboards.';
+      default:
+        return 'No recording — nothing was captured for this meeting yet.';
+    }
+  }
+
+  /** Meeting window (or end time) in the viewer's local zone. */
+  public get HeaderTimeLabel(): string {
+    const m = this.ResolvedMeeting;
+    if (!m) {
+      return '';
+    }
+    const start = m.StartedAt ?? m.ScheduledStartAt ?? null;
+    const end = m.EndedAt ?? m.ScheduledEndAt ?? null;
+    return start ? FormatMeetingRange(start, end) : FormatMeetingTimestamp(end);
+  }
+
+  /** `Deals: Acme Q4 Renewal`-style label of the linked MJ record, or `null`. */
+  public get LinkedRecordLabel(): string | null {
+    const entity = this.SourceEntityName?.trim();
+    const record = this.SourceRecordLabel?.trim();
+    if (entity && record) {
+      return `${entity}: ${record}`;
+    }
+    return record || entity || null;
+  }
+
+  /** Decisions & record updates (never `null`). */
+  public get DecisionItems(): MeetingRecapDecisionItem[] {
+    return this.Decisions ?? [];
+  }
+
+  /** AI chapters: explicit when supplied, otherwise derived from the transcript (memoized per cue array). */
+  public get Chapters(): MeetingRecapChapter[] {
+    if (this.ChaptersOverride) {
+      return [...this.ChaptersOverride].sort((a, b) => a.StartMs - b.StartMs);
+    }
+    if (!this.chapterCache || this.chapterCache.Cues !== this.TranscriptCues) {
+      this.chapterCache = { Cues: this.TranscriptCues, Chapters: DeriveMeetingRecapChapters(this.TranscriptCues) };
+    }
+    return this.chapterCache.Chapters;
+  }
+
+  /** Index of the chapter currently playing (synced to the active transcript cue / playback position). */
+  public get ActiveChapterIndex(): number {
+    const transcriptMs = this.ActiveCue?.StartMs ?? this.currentTranscriptMs();
+    return FindActiveChapterIndex(this.Chapters, transcriptMs);
+  }
+
+  /** Placeholder for the Ask box. */
+  public get AskPlaceholder(): string {
+    return `e.g., Draft a follow-up email with the decisions…`;
   }
 
   /** Total cumulative recording duration in seconds across all `Ready` segments. */
@@ -870,6 +1376,107 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
 
   public ngOnDestroy(): void {
     this.revokeCaptionObjectUrl();
+  }
+
+  /** Formats a chat message time in the viewer's local zone. */
+  public FormatChatTime(sentAt: string | null | undefined): string {
+    return FormatMeetingTimestamp(sentAt, { Style: 'time' });
+  }
+
+  /** Formats a save timestamp in the viewer's local zone. */
+  public FormatWhenSaved(value: string | null | undefined): string {
+    return FormatMeetingTimestamp(value);
+  }
+
+  /** Seeks playback to an AI chapter. */
+  public SeekToChapter(chapter: MeetingRecapChapter): void {
+    this.seekTranscriptMs(chapter.StartMs);
+  }
+
+  /** The message shown when no {@link AskAgentHandler} is wired. */
+  public get AskUnavailableMessage(): string {
+    return `Asking ${this.AgentName} about this meeting isn't available here.`;
+  }
+
+  /**
+   * Sends the Ask-box question through {@link AskAgentHandler} and waits for its acknowledgement. Only an accepted
+   * question clears the draft; a failure (or no handler) keeps the text and says why.
+   */
+  public async SubmitAskAgent(): Promise<void> {
+    const question = this.AskQuestion.trim();
+    const meetingId = this.ResolvedMeeting?.ID;
+    if (!question || !meetingId || this.AskingAgent) {
+      return;
+    }
+    const handler = this.AskAgentHandler;
+    if (!handler) {
+      this.AskAgentNote = this.AskUnavailableMessage;
+      this.cdr.markForCheck();
+      return;
+    }
+    const request: MeetingRecapAskAgentRequest = { MeetingID: meetingId, Question: question };
+    this.syncAskTarget(meetingId);
+    const generation = this.askGeneration;
+    this.AskingAgent = true;
+    this.AskAgentNote = null;
+    this.cdr.markForCheck();
+    try {
+      const result = await handler(request);
+      if (this.isAskCurrent(generation, meetingId)) {
+        this.applyAskResult(result, request);
+      }
+    } catch (err) {
+      if (this.isAskCurrent(generation, meetingId)) {
+        this.AskAgentNote = `${this.AgentName} could not take the question: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } finally {
+      if (generation === this.askGeneration) {
+        this.AskingAgent = false;
+      }
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Whether an Ask started under `generation` for `meetingId` still belongs to the recap on screen. */
+  private isAskCurrent(generation: number, meetingId: string): boolean {
+    return generation === this.askGeneration && UUIDsEqual(this.ResolvedMeeting?.ID ?? meetingId, meetingId);
+  }
+
+  /**
+   * Points the Ask box at `meetingId`. A different meeting starts a new Ask generation: the previous meeting's pending
+   * question, answer and note are dropped (its reply is discarded when it arrives); the draft text is left as typed.
+   */
+  private syncAskTarget(meetingId: string | null): void {
+    if (!meetingId) {
+      return;
+    }
+    if (this.askMeetingId && UUIDsEqual(this.askMeetingId, meetingId)) {
+      return;
+    }
+    const switching = this.askMeetingId !== null;
+    this.askMeetingId = meetingId;
+    if (switching) {
+      this.askGeneration++;
+      this.AskingAgent = false;
+      this.AskAgentAnswer = null;
+      this.AskAgentNote = null;
+    }
+  }
+
+  private applyAskResult(result: MeetingRecapAskAgentResult, request: MeetingRecapAskAgentRequest): void {
+    if (!result?.Success) {
+      this.AskAgentNote = result?.ErrorMessage?.trim() || `${this.AgentName} could not take the question. Your question is still here.`;
+      return;
+    }
+    this.AskQuestion = '';
+    this.AskAgentAnswer = result.Answer?.trim() || null;
+    this.AskAgentNote = this.AskAgentAnswer ? null : `${this.AgentName} has your question.`;
+    this.AskAgentRequested.emit(request);
+  }
+
+  /** Emits {@link RecordOpened} for a decision that points at an MJ record. */
+  public OpenRecord(item: MeetingRecapDecisionItem): void {
+    this.RecordOpened.emit(item);
   }
 
   /** Formats seconds as `MM:SS` or `H:MM:SS` for template bindings. */
@@ -945,12 +1552,7 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
 
   /** Click handler for any transcript line — maps transcript time onto the owning segment & local offset. */
   public OnTranscriptCueClick(cue: MeetingReplayTranscriptCue): void {
-    const target = ResolveTranscriptCueSeekTarget(this.Playlist, cue.StartMs, this.transcriptOriginMs);
-    if (!target) {
-      this.SeekToCumulativeSeconds(cue.StartMs / MS_PER_SECOND);
-      return;
-    }
-    this.SelectSegment(target.PlaylistIndex, target.OffsetSeconds);
+    this.seekTranscriptMs(cue.StartMs);
   }
 
   /** Handles HTMLMediaElement `timeupdate` events to keep cumulative offset and active cue in sync. */
@@ -984,23 +1586,26 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       this.pendingSeekOffsetSec = null;
     }
     this.applyCaptionTrackMode();
+    if (this.pendingAutoPlay && media && typeof media.play === 'function') {
+      this.pendingAutoPlay = false;
+      void Promise.resolve(media.play()).catch(() => undefined);
+    }
   }
 
   /** Seamlessly auto-advances from Segment N to Segment N+1 when a segment finishes playing. */
   public OnMediaEnded(): void {
     const nextIndex = this.ActivePlaylistIndex + 1;
     if (nextIndex < this.Playlist.length) {
+      // Play once the NEW source has loaded (loadedmetadata), not on the old element state before Angular swaps it.
+      this.pendingAutoPlay = true;
       this.SelectSegment(nextIndex, 0);
-      const media = this.MediaElementRef?.nativeElement;
-      if (media && typeof media.play === 'function') {
-        void Promise.resolve(media.play()).catch(() => undefined);
-      }
     }
   }
 
   /** Loads meeting metadata, enforces participant/host access, and hydrates playlist + companion tabs. */
   public async LoadReplay(): Promise<void> {
     const seq = ++this.loadSeq;
+    this.syncAskTarget(this.Meeting?.ID ?? this.MeetingID ?? null);
     this.Loading = true;
     this.AccessDenied = false;
     this.ErrorMessage = null;
@@ -1036,7 +1641,9 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       const cues = transcriptData.Cues;
       this.transcriptOriginMs = transcriptData.OriginMs;
       this.resolvedCaptionsFileUrl = null;
-      this.Playlist = BuildReplayPlaylist(segments);
+      const playable = segments.filter((seg) => IsPlayableReplaySegment(seg));
+      this.UnplayableSegmentCount = segments.filter((seg) => seg.Status === 'Ready').length - playable.filter((seg) => seg.Status === 'Ready').length;
+      this.Playlist = BuildReplayPlaylist(playable);
       this.TranscriptCues = cues;
       this.ChatMessages = chat;
       this.SavedWhiteboards = whiteboards;
@@ -1060,6 +1667,26 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     }
   }
 
+  /** Maps a transcript-timeline offset onto the owning segment & local offset, then seeks. */
+  private seekTranscriptMs(transcriptMs: number): void {
+    const target = ResolveTranscriptCueSeekTarget(this.Playlist, transcriptMs, this.transcriptOriginMs);
+    if (!target) {
+      this.SeekToCumulativeSeconds(transcriptMs / MS_PER_SECOND);
+      return;
+    }
+    this.SelectSegment(target.PlaylistIndex, target.OffsetSeconds);
+  }
+
+  /** Approximate transcript-timeline position of the playhead (used between cues). */
+  private currentTranscriptMs(): number | null {
+    if (!this.HasRecording) {
+      return null;
+    }
+    const entry = this.ActiveEntry;
+    const localSec = entry ? Math.max(0, this.CumulativeCurrentSeconds - entry.CumulativeStartSeconds) : 0;
+    return ResolveTranscriptMsForPlayback(this.Playlist, this.ActivePlaylistIndex, localSec, this.transcriptOriginMs);
+  }
+
   private denyAccess(reason: string): void {
     this.AccessDenied = true;
     this.ErrorMessage = reason;
@@ -1072,6 +1699,7 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     this.CaptionsTrackUrl = null;
     this.resolvedCaptionsFileUrl = null;
     this.transcriptOriginMs = null;
+    this.recordingProcessing = false;
     this.revokeCaptionObjectUrl();
     this.cdr.markForCheck();
   }
@@ -1088,11 +1716,24 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
     return client.GetMeeting(id);
   }
 
+  /**
+   * Loads the recording segments with resolved media URLs. A lookup failure is recorded in
+   * {@link RecordingLookupError} (shown as its own notice, never as "No recording") and the rest of the recap loads.
+   */
   private async loadSegmentsWithUrls(meetingID: string): Promise<MeetingReplaySegment[]> {
-    const rawSegments: MeetingReplaySegment[] = this.SegmentsOverride
-      ? this.SegmentsOverride.map((s) => ({ ...s }))
-      : await this.resolveMeetingClient().MeetingRecordingSegments(meetingID);
+    this.RecordingLookupError = null;
+    let rawSegments: MeetingReplaySegment[];
+    try {
+      rawSegments = this.SegmentsOverride
+        ? this.SegmentsOverride.map((s) => ({ ...s }))
+        : await this.resolveMeetingClient().MeetingRecordingSegments(meetingID);
+    } catch (err) {
+      this.RecordingLookupError = err instanceof Error ? err.message : String(err);
+      this.recordingProcessing = false;
+      return [];
+    }
 
+    this.recordingProcessing = rawSegments.some((s) => s.Status === 'Processing' || s.Status === 'Recording');
     const hydrated: MeetingReplaySegment[] = [];
     for (const seg of rawSegments) {
       if (seg.MediaUrl) {
@@ -1187,33 +1828,65 @@ export class MJMeetingReplayComponent extends BaseAngularComponent implements On
       }));
   }
 
+  /**
+   * Loads the meeting's saved whiteboards: artifacts carrying the stable meeting marker
+   * (`BuildWhiteboardArtifactMeetingMarker`) plus — for boards saved before the marker existed — the legacy
+   * room-name description match, in one batched round trip, unioned and de-duplicated by artifact ID.
+   */
   private async loadSavedWhiteboards(meeting: MeetingInfo): Promise<MeetingReplayWhiteboardItem[]> {
     if (this.SavedWhiteboardsOverride) {
       return this.SavedWhiteboardsOverride.slice();
     }
-    if (!meeting.RoomName || !this.ProviderToUse) {
+    const params = this.buildWhiteboardQueries(meeting);
+    if (params.length === 0 || !this.ProviderToUse) {
       return [];
     }
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const res = await rv.RunView<WhiteboardArtifactRow>(
-      {
-        EntityName: 'MJ: Artifacts',
-        ExtraFilter: `TypeID='${EscapeSQLString(MJ_WHITEBOARD_ARTIFACT_TYPE_ID)}' AND Description LIKE '%${EscapeSQLString(meeting.RoomName)}%'`,
-        Fields: ['ID', 'Name', 'Description', '__mj_CreatedAt'],
-        OrderBy: '__mj_CreatedAt DESC',
-        ResultType: 'simple',
-      },
-      this.ProviderToUse.CurrentUser,
-    );
-    if (!res.Success || !res.Results) {
-      return [];
+    const results = await rv.RunViews<WhiteboardArtifactRow>(params, this.ProviderToUse.CurrentUser);
+    const seen = new UUIDSet();
+    const rows: WhiteboardArtifactRow[] = [];
+    for (const result of results ?? []) {
+      for (const row of result?.Success ? (result.Results ?? []) : []) {
+        if (!IsWhiteboardArtifactForMeeting(row.Description, meeting.ID, meeting.RoomName)) {
+          continue;
+        }
+        if (!seen.Has(row.ID)) {
+          seen.Add(row.ID);
+          rows.push(row);
+        }
+      }
     }
-    return res.Results.map((row) => ({
+    rows.sort((a, b) => (Date.parse(b.__mj_CreatedAt ?? '') || 0) - (Date.parse(a.__mj_CreatedAt ?? '') || 0));
+    return rows.map((row) => ({
       ArtifactID: row.ID,
       Name: row.Name,
       Description: row.Description,
       CreatedAt: row.__mj_CreatedAt ?? null,
     }));
+  }
+
+  /** Marker query first, then the legacy room-name match (escaped `LIKE`: room names can contain `_`). */
+  private buildWhiteboardQueries(meeting: MeetingInfo): RunViewParams[] {
+    const typeFilter = `TypeID='${EscapeSQLString(MJ_WHITEBOARD_ARTIFACT_TYPE_ID)}'`;
+    const base: Omit<RunViewParams, 'ExtraFilter'> = {
+      EntityName: 'MJ: Artifacts',
+      Fields: ['ID', 'Name', 'Description', '__mj_CreatedAt'],
+      OrderBy: '__mj_CreatedAt DESC',
+      ResultType: 'simple',
+    };
+    const params: RunViewParams[] = [];
+    const marker = BuildWhiteboardArtifactMeetingMarker(meeting.ID);
+    if (marker) {
+      // The marker carries no LIKE wildcards (`meet-meeting-id:<lower-case uuid>`), so a plain contains match is literal.
+      params.push({ ...base, ExtraFilter: `${typeFilter} AND Description LIKE '%${EscapeSQLString(marker)}%'` });
+    }
+    // Legacy boards (saved before the marker): the EXACT legacy description only — never a contains match, which
+    // would pull in boards from other rooms whose names contain this one.
+    const legacy = BuildLegacyWhiteboardArtifactDescription(meeting.RoomName);
+    if (legacy) {
+      params.push({ ...base, ExtraFilter: `${typeFilter} AND Description = '${EscapeSQLString(legacy)}'` });
+    }
+    return params;
   }
 
   private async resolveCaptionsTrack(

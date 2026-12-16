@@ -16,10 +16,12 @@ import type { LiveKitChatAttachment, LiveKitChatComposeRequest, LiveKitChatMessa
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="lk-chat">
-      <header class="lk-chat__head">
-        <span><i class="fa-solid fa-comment"></i> Chat</span>
-        <button type="button" class="lk-chat__close" aria-label="Close chat panel" title="Close" (click)="Close.emit()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-      </header>
+      @if (ShowHeader) {
+        <header class="lk-chat__head">
+          <span><i class="fa-solid fa-comment"></i> Chat</span>
+          <button type="button" class="lk-chat__close" aria-label="Close chat panel" title="Close" (click)="Close.emit()"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+        </header>
+      }
       @if (ChatPolicy !== 'Everyone') {
         <div class="lk-chat__policy-banner" data-testid="chat-policy-banner">
           <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
@@ -378,6 +380,8 @@ export class LiveKitChatPanelComponent implements AfterViewChecked {
   @Output() public Retry = new EventEmitter<LiveKitChatMessage>();
   /** Emits when the user closes the panel. */
   @Output() public Close = new EventEmitter<void>();
+  /** Render the panel's own header (title + close). Off inside the room's tabbed drawer, which has its own head. */
+  @Input() public ShowHeader = true;
 
   /** Available quick emoji reactions. */
   public readonly AvailableEmojis = ['👍', '❤️', '🎉', '👏', '😂'] as const;

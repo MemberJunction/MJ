@@ -5,9 +5,12 @@
   <span class="board-save"><i class="fa-solid fa-circle-check"></i> {{ SavedLabel }}</span>
   <span class="board-legend">
     <span><span class="sw sw--you"></span>You</span>
-    <span><span class="sw sw--sage"></span>{{ AgentName }} <i class="fa-solid fa-feather legend-feather"></i></span>
+    @if (AgentActive) {
+      <span class="board-legend__agent"><span class="sw sw--sage"></span>{{ AgentName }} <i class="fa-solid fa-feather legend-feather"></i></span>
+    }
   </span>
   <div class="head-end">
+    @if (AgentActive) {
     <button type="button" class="head-btn head-btn--sees" [class.on]="SeesOpen" (click)="ToggleSees($event)">
       <span class="eye-pulse"></span><i class="fa-regular fa-eye"></i> What {{ AgentName }} sees
       @if (SeesOpen) {
@@ -19,6 +22,7 @@
           [LastDeltaLabel]="LastDeltaLabel"/>
       }
     </button>
+    }
     <span class="export-wrap">
       <button type="button" class="head-btn" [class.on]="ExportOpen" (click)="ToggleExport($event)">
         <i class="fa-solid fa-file-export"></i> Export
@@ -158,12 +162,18 @@
 @if (ShowStatusBar) {
 <div class="board-status">
   <span class="stat"><b>{{ ElementCount }}</b> elements</span>
-  <span class="stat">you <b>{{ UserCount }}</b> · {{ AgentName }} <b>{{ AgentCount }}</b></span>
+  @if (AgentActive) {
+    <span class="stat">you <b>{{ UserCount }}</b> · {{ AgentName }} <b>{{ AgentCount }}</b></span>
+  } @else {
+    <span class="stat">you <b>{{ UserCount }}</b></span>
+  }
   <span class="stat">synced <b>{{ LastDeltaLabel }}</b> · seq <b>{{ CurrentSeq }}</b></span>
   <span class="seg-r">
-    <span class="stat ctx-live" [title]="AgentName + '’s live context: current'">
-      <span class="d"></span><span class="ctx-live__text"> {{ AgentName }}'s live context: current</span>
-    </span>
+    @if (AgentActive) {
+      <span class="stat ctx-live" [title]="AgentName + '’s live context: current'">
+        <span class="d"></span><span class="ctx-live__text"> {{ AgentName }}'s live context: current</span>
+      </span>
+    }
     <span class="stat persist" title="Persists as a session artifact when the call ends">
       <i class="fa-solid fa-box-archive" aria-hidden="true"></i>
       <span class="persist__long">persists as <b>session artifact</b> when the call ends</span>

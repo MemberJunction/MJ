@@ -18,6 +18,10 @@ import {
   ResolveMeetingEmbedCardViewModel,
   ValidateMeetingScheduleDraft,
   type MeetingEmbedCardInput,
+  CheckWallClockInTimeZone as checkWallClockDst,
+  ResolveMeetPublicBaseUrl as resolveMeetPublicBaseUrl,
+  ValidateMeetingScheduleDraft as validateDraftDst,
+  CreateDefaultMeetingScheduleDraft as createDraftDst,
 } from '../index';
 
 describe('Meeting Dial-In Formatters (L0)', () => {
@@ -291,7 +295,7 @@ describe('ResolveMeetingEmbedCardViewModel (L0)', () => {
     TimeZone: 'UTC',
   };
 
-  it('resolves all 5 states: Scheduled, StartingSoon, Live, Ended, RecordingReady', () => {
+  it('resolves the lifecycle states: Scheduled, StartingSoon, Live, Ended, RecordingReady', () => {
     // 1. Scheduled (> 15m before start)
     const scheduled = ResolveMeetingEmbedCardViewModel(
       baseInput,
@@ -381,5 +385,64 @@ describe('ResolveMeetingEmbedCardViewModel (L0)', () => {
     expect(pastWithRecording.State).toBe('RecordingReady');
     expect(pastWithRecording.CanJoin).toBe(false);
     expect(pastWithRecording.CanOpenReplay).toBe(true);
+  });
+});
+
+describe('DST-safe local ↔ UTC round trip (M6)', () => {
+  it('reports a spring-forward gap time as nonexistent instead of silently shifting it', () => {
+    const check = checkWallClockDst('2027-03-14T02:30', 'America/Chicago');
+    expect(check.Kind).toBe('nonexistent');
+    expect(check.Utc).toBeNull();
+    expect(check.ResolvedWallClock).not.toBe('2027-03-14T02:30');
+  });
+
+  it('resolves a fall-back repeated time to the earlier instant and flags it ambiguous', () => {
+    const check = checkWallClockDst('2027-11-07T01:30', 'America/Chicago');
+    expect(check.Kind).toBe('ambiguous');
+    // 01:30 CDT (UTC-5) = 06:30Z is the earlier occurrence.
+    expect(check.Utc?.toISOString()).toBe('2027-11-07T06:30:00.000Z');
+  });
+
+  it('detects a 30-minute fall-back overlap (Australia/Lord_Howe) and resolves it to the earlier instant (M4-R2)', () => {
+    // 2027-04-04: Lord Howe returns from LHDT (UTC+11) to LHST (UTC+10:30) at 02:00, so 01:30-01:59 happens twice.
+    const check = checkWallClockDst('2027-04-04T01:45', 'Australia/Lord_Howe');
+    expect(check.Kind).toBe('ambiguous');
+    // 01:45 LHDT (UTC+11) = 14:45Z the previous day is the earlier occurrence (the later is 15:15Z).
+    expect(check.Utc?.toISOString()).toBe('2027-04-03T14:45:00.000Z');
+    expect(check.ResolvedWallClock).toBe('2027-04-04T01:45');
+  });
+
+  it('keeps a Lord Howe time just outside the 30-minute overlap valid', () => {
+    const check = checkWallClockDst('2027-04-04T02:15', 'Australia/Lord_Howe');
+    expect(check.Kind).toBe('valid');
+    expect(check.Utc?.toISOString()).toBe('2027-04-03T15:45:00.000Z');
+  });
+
+  it('round-trips an ordinary time exactly', () => {
+    const check = checkWallClockDst('2027-06-01T09:15', 'America/Chicago');
+    expect(check.Kind).toBe('valid');
+    expect(check.Utc?.toISOString()).toBe('2027-06-01T14:15:00.000Z');
+    expect(checkWallClockDst('not-a-date', 'America/Chicago').Kind).toBe('invalid');
+  });
+
+  it('refuses a draft whose start falls in the DST gap', () => {
+    const draft = { ...createDraftDst(new Date('2027-01-01T00:00:00Z'), 'America/Chicago'), Title: 'Gap', StartAt: '2027-03-14T02:30', EndAt: '' };
+    const result = validateDraftDst(draft);
+    expect(result.Valid).toBe(false);
+    expect(result.Errors.some((e) => e.Field === 'StartAt' && /daylight saving/.test(e.Message))).toBe(true);
+  });
+});
+
+describe('ResolveMeetPublicBaseUrl (M5)', () => {
+  it('anchors a relative base path to the origin so shared links are absolute', () => {
+    expect(resolveMeetPublicBaseUrl('/explorer/', 'https://mj.example.com')).toBe('https://mj.example.com/explorer');
+    expect(resolveMeetPublicBaseUrl(null, 'https://mj.example.com/')).toBe('https://mj.example.com');
+    expect(resolveMeetPublicBaseUrl('/', 'https://mj.example.com')).toBe('https://mj.example.com');
+  });
+
+  it('keeps an absolute base as-is and degrades without an origin', () => {
+    expect(resolveMeetPublicBaseUrl('https://cdn.example.com/app/', 'https://mj.example.com')).toBe('https://cdn.example.com/app');
+    expect(resolveMeetPublicBaseUrl('/explorer', null)).toBe('/explorer');
+    expect(resolveMeetPublicBaseUrl(null, null)).toBeNull();
   });
 });

@@ -21,6 +21,9 @@ class StubResourceComponent extends BaseResourceComponent {
   }
 }
 
+
+/** The call host's owner token (only the owner may patch the session). */
+const OWNER = 'call-host-owner';
 describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservation (DOM)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -32,13 +35,13 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
     Reflect.deleteProperty(window, 'documentPictureInPicture');
   });
 
-  it('stays hidden until a call is active and Explorer navigates away from Meet, then renders controls and live elapsed timer', async () => {
+  it('stays hidden until a call is active and Explorer navigates away from Meet, then renders the compact audio-first pill with a live timer', async () => {
     const meetSession = new MeetActiveSessionService();
     const toggleMic = vi.fn(async () => {
-      meetSession.UpdateSession({ MicrophoneEnabled: !(meetSession.Current?.MicrophoneEnabled ?? true) });
+      meetSession.UpdateSession({ MicrophoneEnabled: !(meetSession.Current?.MicrophoneEnabled ?? true) }, OWNER);
     });
     const toggleCam = vi.fn(async () => {
-      meetSession.UpdateSession({ CameraEnabled: !(meetSession.Current?.CameraEnabled ?? false) });
+      meetSession.UpdateSession({ CameraEnabled: !(meetSession.Current?.CameraEnabled ?? false) }, OWNER);
     });
     const leaveCall = vi.fn(async () => undefined);
 
@@ -49,7 +52,7 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
     fixture.detectChanges();
     expect(query(fixture, '[data-testid="mj-meet-floating-pip"]')).toBeNull();
 
-    meetSession.StartSession(
+    meetSession.RegisterSession(
       {
         SessionId: 'mtg-42',
         RoomName: 'mj-mtg-42',
@@ -62,7 +65,7 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
         ActiveSpeakerName: 'Ada Lovelace',
         ParticipantCount: 5,
         PreviewVideoStream: null,
-      },
+      }, OWNER,
       {
         ToggleMicrophone: toggleMic,
         ToggleCamera: toggleCam,
@@ -77,9 +80,16 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
     fixture.componentRef.setInput('Hidden', false);
     fixture.detectChanges();
 
-    expect(query(fixture, '[data-testid="mj-meet-floating-pip"]')).not.toBeNull();
+    const pip = query(fixture, '[data-testid="mj-meet-floating-pip"]') as HTMLElement;
+    expect(pip).not.toBeNull();
+    // Audio-first: one compact pill — no blank "Call active in background" stage box, no camera button.
+    expect(pip.getAttribute('data-mode')).toBe('pill');
+    expect(pip.classList.contains('mj-meet-pip--pill')).toBe(true);
+    expect(pip.querySelector('.mj-meet-pip__stage')).toBeNull();
+    expect(pip.textContent).not.toContain('Call active in background');
+    expect(query(fixture, '[data-testid="mj-meet-pip-cam"]')).toBeNull();
     expect(query(fixture, '[data-testid="mj-meet-pip-title"]')?.textContent?.trim()).toBe('Product Roadmap');
-    expect(query(fixture, '[data-testid="mj-meet-pip-meta"]')?.textContent).toContain('5 participants');
+    expect(query(fixture, '[data-testid="mj-meet-pip-status"]')?.textContent?.trim()).toBe('Ada Lovelace speaking');
 
     // Advance clock 65 seconds and verify timer increments
     vi.advanceTimersByTime(65_000);
@@ -92,12 +102,32 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
     (query(fixture, '[data-testid="mj-meet-pip-return"]') as HTMLButtonElement).click();
     expect(returnSpy).toHaveBeenCalledTimes(1);
 
-    // Mic & camera controls invoke callbacks
+    // The pill's Mic control invokes the host callback
     (query(fixture, '[data-testid="mj-meet-pip-mic"]') as HTMLButtonElement).click();
-    (query(fixture, '[data-testid="mj-meet-pip-cam"]') as HTMLButtonElement).click();
     await Promise.resolve();
     expect(toggleMic).toHaveBeenCalledTimes(1);
+
+    // The AI agent's live status wins over the active speaker; with neither, the participant count shows
+    meetSession.UpdateSession({ AiAgentStatus: 'Sage listening' }, OWNER);
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="mj-meet-pip-status"]')?.textContent?.trim()).toBe('Sage listening');
+    meetSession.UpdateSession({ AiAgentStatus: null, ActiveSpeakerName: null }, OWNER);
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="mj-meet-pip-status"]')?.textContent?.trim()).toBe('5 in call');
+
+    // A preview video stream switches to the compact video card with Mic, Cam, Return and Leave
+    const stream = { id: 'preview-stream', getTracks: () => [] } as Pick<MediaStream, 'id' | 'getTracks'> as MediaStream;
+    meetSession.UpdateSession({ PreviewVideoStream: stream }, OWNER);
+    fixture.detectChanges();
+    const videoPip = query(fixture, '[data-testid="mj-meet-floating-pip"]') as HTMLElement;
+    expect(videoPip.getAttribute('data-mode')).toBe('video');
+    expect(query(fixture, '[data-testid="mj-meet-pip-video"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="mj-meet-pip-elapsed"]')?.textContent).toContain('01:05');
+    (query(fixture, '[data-testid="mj-meet-pip-cam"]') as HTMLButtonElement).click();
+    await Promise.resolve();
     expect(toggleCam).toHaveBeenCalledTimes(1);
+    expect(query(fixture, '[data-testid="mj-meet-pip-mic"]')).not.toBeNull();
+    expect(query(fixture, '[data-testid="mj-meet-pip-return"]')).not.toBeNull();
 
     // Leave disconnects cleanly and hides PiP
     (query(fixture, '[data-testid="mj-meet-pip-leave"]') as HTMLButtonElement).click();
@@ -134,7 +164,7 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
       inputs: { Hidden: false },
     });
 
-    meetSession.StartSession({
+    meetSession.RegisterSession({
       SessionId: 'mtg-doc-pip',
       RoomName: 'mj-mtg-doc-pip',
       MeetingId: 'mtg-doc-pip',
@@ -146,7 +176,7 @@ describe('<mj-meet-floating-pip> & ComponentCacheManager active-call preservatio
       ActiveSpeakerName: null,
       ParticipantCount: 2,
       PreviewVideoStream: null,
-    });
+    }, OWNER);
     fixture.detectChanges();
 
     const popoutBtn = query(fixture, '[data-testid="mj-meet-pip-popout"]') as HTMLButtonElement;
