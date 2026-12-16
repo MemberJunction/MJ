@@ -112,13 +112,17 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         },
     });
 
+    let providerResolveCalls = 0;
     const rateLimiter = new InMemorySlidingWindowRateLimiter();
     const app = express();
     const mountPath = MountEngagementBeaconWithResolver(
         app,
         (subpath) => subpath,
         {
-            ResolveProvider: () => provider,
+            ResolveProvider: () => {
+                providerResolveCalls++;
+                return provider;
+            },
             ResolveContextUser: async () => systemUser,
             RateLimiter: rateLimiter,
             SecureCookies: true,
@@ -206,7 +210,8 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.equal((await badForgetAppRes.json()).errorCode, 'invalid_application_id');
         recordAssertion('consent-and-forget-boundary-validation-verified');
 
-        // 2. Anonymous desktop visits (human + bot scanner) via /engagement/events
+        // 2. Anonymous desktop visits (human + bot scanner) via /engagement/events (endpoint cache is warm -> 0 extra ResolveProvider calls)
+        const resolvesBeforeWarmBeacons = providerResolveCalls;
         const baseNowMs = Date.now();
         const desktopFirstIso = new Date(baseNowMs - 4 * 60 * 60 * 1000).toISOString();
         const desktopSecondIso = new Date(baseNowMs - 3 * 60 * 60 * 1000).toISOString();
@@ -319,6 +324,12 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         recordAssertion('beacon-buffered-cross-device-bot-and-eu-events');
 
         // 3. Flush buffer & verify raw cookie tokens NEVER enter WorkQueue payloads
+        assert.equal(
+            providerResolveCalls,
+            resolvesBeforeWarmBeacons,
+            'Warm-cache /engagement/events and /engagement/beacon requests must not eagerly resolve providers',
+        );
+        recordAssertion('beacon-lazy-provider-allocation-verified');
         await EngagementEventService.Instance.Flush();
         assert.ok(publishedBatches.length >= 1);
         const serializedWorkQueue = JSON.stringify(publishedBatches);
@@ -800,13 +811,17 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             },
         });
 
+        let dbProviderResolveCalls = 0;
         const rateLimiter = new InMemorySlidingWindowRateLimiter();
         const app = express();
         const mountPath = MountEngagementBeaconWithResolver(
             app,
             (subpath) => subpath,
             {
-                ResolveProvider: () => provider,
+                ResolveProvider: () => {
+                    dbProviderResolveCalls++;
+                    return provider;
+                },
                 ResolveContextUser: async () => systemUser,
                 RateLimiter: rateLimiter,
                 SecureCookies: true,
@@ -891,6 +906,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             recordAssertion('db-consent-and-forget-boundary-validation');
 
             // 2. Desktop (2 human + 1 Barracuda link-scanner), Mobile (sendBeacon text/plain), EU DE (unconsented)
+            const dbResolvesBeforeWarmBeacons = dbProviderResolveCalls;
             const dbNowMs = Date.now();
             const dbDesktopFirstIso = new Date(dbNowMs - 4 * 60 * 60 * 1000).toISOString();
             const dbDesktopSecondIso = new Date(dbNowMs - 3 * 60 * 60 * 1000).toISOString();
@@ -999,6 +1015,12 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(euRes.status, 202);
 
             // 3. Flush buffer & prove raw cookies NEVER enter WorkQueue payloads
+            assert.equal(
+                dbProviderResolveCalls,
+                dbResolvesBeforeWarmBeacons,
+                'Warm-cache DB beacon /events and /beacon requests must not eagerly resolve providers',
+            );
+            recordAssertion('db-beacon-lazy-provider-allocation');
             await EngagementEventService.Instance.Flush();
             assert.ok(publishedBatches.length >= 1);
             const serialized = JSON.stringify(publishedBatches);
