@@ -13,15 +13,23 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import type { Subscription } from 'rxjs';
-import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import type { MeetingInfo } from '@memberjunction/graphql-dataprovider';
+import { UUIDsEqual } from '@memberjunction/global';
+import type { MeetingInfo, RealtimeModelVoices, RealtimeVoiceOption } from '@memberjunction/graphql-dataprovider';
 import {
+  DEFAULT_MEET_AGENT_BEHAVIOR_MODE,
+  FormatMeetingRange,
   LiveKitPreviewBackgroundEffects,
+  MEET_AGENT_BEHAVIOR_PRESETS,
+  MapMeetAgentBehaviorToTurnSettings,
   type ILiveKitPreviewBackgroundEffects,
   type LiveKitBackgroundEffect,
   type LiveKitPreviewEffectResult,
+  type MeetAgentBehaviorMode,
+  type MeetAgentBehaviorPreset,
+  type MeetAgentTurnSettings,
 } from '@memberjunction/livekit-room-core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { CameraCheckComponent, LOCAL_MEDIA_CONTROLLER_FACTORY } from '@memberjunction/ng-realtime-media';
 import {
@@ -41,6 +49,9 @@ import {
   type MediaVideoSource,
   type SpeakerTestHandle,
 } from '@memberjunction/ai-realtime-client/media';
+import { MJMeetAgentPickerComponent } from './meet-agent-picker.component';
+import type { MeetAgentOption } from './meet-agent-catalog';
+import { MJMeetModelVoicePickerComponent, ShowMeetModelPicker } from './meet-model-voice-picker.component';
 
 /** Join confirmation payload emitted on {@link MJMeetingLobbyComponent.JoinConfirmed}. */
 export interface MJMeetingLobbyJoinEvent {
@@ -50,7 +61,13 @@ export interface MJMeetingLobbyJoinEvent {
   startWithVideo: boolean;
 }
 
-/** Complete Green Room device and media effect choices emitted on {@link MJMeetingLobbyComponent.JoinPrefsConfirmed}. */
+/**
+ * Complete Green Room device, media-effect and AI co-host choices emitted on
+ * {@link MJMeetingLobbyComponent.JoinPrefsConfirmed}.
+ *
+ * The camelCase members are the original (published) payload; the PascalCase AI co-host members were added by the
+ * MJ Meet 2.0 Green Room and are always present (`null` when no agent is selected).
+ */
 export interface MJMeetingLobbyJoinPrefs extends MJMeetingLobbyJoinEvent {
   /** Selected microphone device ID, or `null` for default. */
   microphoneDeviceId: string | null;
@@ -62,6 +79,16 @@ export interface MJMeetingLobbyJoinPrefs extends MJMeetingLobbyJoinEvent {
   backgroundEffect: LiveKitBackgroundEffect;
   /** Whether noise suppression starts enabled. */
   noiseFilterEnabled: boolean;
+  /** The AI co-host (target agent) chosen in the Green Room, or `null` for a people-only meeting. */
+  AgentID: string | null;
+  /** The intent-first behavior chosen for the AI co-host (`on_cue` by default). */
+  BehaviorMode: MeetAgentBehaviorMode;
+  /** Bridge turn-taking settings implied by {@link BehaviorMode} (see `MapMeetAgentBehaviorToTurnSettings`). */
+  TurnSettings: MeetAgentTurnSettings;
+  /** The Realtime model chosen under "Model & voice tuning", or `null` for the agent's default model. */
+  ModelId: string | null;
+  /** The voice chosen under "Model & voice tuning", or `null` for the default voice. */
+  Voice: RealtimeVoiceOption | null;
 }
 
 /** Preset virtual background option shown in the Green Room effects bar. */
@@ -72,6 +99,12 @@ export interface MJVirtualBackgroundPreset {
   Label: string;
   /** Data URI or image URL applied when selected. */
   ImageUrl: string;
+}
+
+/** Recording-policy badge rendered in the Green Room meeting panel. */
+export interface MJMeetingLobbyRecordingBadge {
+  Label: 'Recording allowed' | 'Automatic recording' | 'Recording off';
+  Tone: 'neutral' | 'warning' | 'muted';
 }
 
 const DEFAULT_VIRTUAL_BACKGROUND_PRESETS: readonly MJVirtualBackgroundPreset[] = [
@@ -109,19 +142,38 @@ export const GREEN_ROOM_PREVIEW_EFFECTS_FACTORY = new InjectionToken<() => ILive
 export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
   "Background effects aren't supported in this browser, so your preview shows your camera without them.";
 
+/** Maps a meeting `RecordingPolicy` to the honest Green Room badge copy. */
+export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'] | null | undefined): MJMeetingLobbyRecordingBadge {
+  switch (policy) {
+    case 'Automatic':
+      return { Label: 'Automatic recording', Tone: 'warning' };
+    case 'Allowed':
+      return { Label: 'Recording allowed', Tone: 'neutral' };
+    default:
+      return { Label: 'Recording off', Tone: 'muted' };
+  }
+}
+
 /**
- * Live Pre-Join Green Room component rendered before joining an MJ Meet session:
- * - Embeds `<mj-camera-check>` backed by `MediaPreview` with real video preview, live mic meter, and mic/camera selection.
- * - Enumerates speaker (`audiooutput`) devices and plays a WebAudio verification tone via `setSinkId`.
- * - Exposes camera background effects (`None`, `Blur`, `Virtual BG`) and noise cancellation toggles.
- * - Handles iOS Safari audio-context unlock prompts and Screen Wake Lock acquisition/release.
- * - Persists all per-user media defaults strictly through `UserInfoEngine.Instance` (zero browser web storage).
+ * Live Pre-Join Green Room rendered before joining an MJ Meet session (MJ Meet 2.0 balanced two-column layout).
+ *
+ * **Left column** — a live 16:9 camera preview (`<mj-camera-check>` backed by `MediaPreview`) with overlaid round
+ * Mic / Cam toggles, background-effect pills (`Off` / `Soft Blur` / `Studio`) applied live through
+ * `ILiveKitPreviewBackgroundEffects`, an inline three-column Mic / Camera / Speaker device row and a subtle speaker test.
+ *
+ * **Right column** — meeting title, live participant / status chips, linked MJ record chip, the honest recording-policy
+ * badge, the intent-first **AI Co-Host** card (agent picker, `On Cue` / `Silent Scribe` / `Co-Host` behavior chips and
+ * a collapsible "Model & voice tuning" row hosting `<mj-meet-model-voice-picker>`), and full-width
+ * `Join meeting now` / `Invite people or copy guest link` actions.
+ *
+ * Persists media defaults through `UserInfoEngine` (zero browser web storage); handles the iOS audio-unlock prompt and
+ * the Screen Wake Lock.
  */
 @Component({
   selector: 'mj-meeting-lobby',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule, CameraCheckComponent, MJButtonDirective],
+  imports: [CommonModule, FormsModule, CameraCheckComponent, MJButtonDirective, MJMeetAgentPickerComponent, MJMeetModelVoicePickerComponent],
   template: `
     <div class="mj-mtg-lobby" data-testid="mj-meeting-lobby">
       <div class="mj-mtg-lobby__card">
@@ -143,13 +195,13 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         }
 
         <div class="mj-mtg-lobby__content">
-          <!-- Left: Live Green Room Preview & Hardware Controls -->
+          <!-- Left: live 16:9 preview, effects and devices -->
           <div class="mj-mtg-lobby__preview-col">
-            <div class="mj-mtg-lobby__preview" [attr.data-effect-status]="PreviewEffectStatus">
+            <div class="mj-mtg-lobby__preview" data-testid="greenroom-preview" [attr.data-effect-status]="PreviewEffectStatus">
               <mj-camera-check
                 [Heading]="''"
                 [ShowDisplayName]="false"
-                [ShowDeviceSelection]="true"
+                [ShowDeviceSelection]="false"
                 [ShowControls]="false"
                 [ConfirmLabel]="'Ready'"
                 [MicrophoneOn]="StartWithAudio"
@@ -157,241 +209,368 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
                 [CameraSource]="EffectivePreviewCameraSource"
                 [Devices]="PreviewState?.Devices ?? []"
                 [MicrophoneLevel]="ReadMicrophoneLevel"
-                [SelectedMicrophoneID]="PreviewState?.Choices?.MicrophoneDeviceID ?? SelectedMicrophoneDeviceId"
-                [SelectedCameraID]="PreviewState?.Choices?.CameraDeviceID ?? SelectedCameraDeviceId"
+                [SelectedMicrophoneID]="CurrentMicrophoneId"
+                [SelectedCameraID]="CurrentCameraId"
                 (DeviceSelected)="OnCameraCheckDeviceSelected($event)"
                 (Confirmed)="OnJoin()"
               ></mj-camera-check>
+
+              @if (BackgroundMode !== 'none' && PreviewEffectStatus === 'applied') {
+                <span class="mj-mtg-lobby__effect-badge" data-testid="greenroom-effect-badge">
+                  <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                  <span>{{ BackgroundMode === 'blur' ? 'Soft Blur active' : 'Studio backdrop active' }}</span>
+                </span>
+              }
 
               <div class="mj-mtg-lobby__controls">
                 <button
                   type="button"
                   mjButton
+                  Shape="circle"
                   [Variant]="StartWithAudio ? 'secondary' : 'danger'"
-                  Size="sm"
                   data-testid="greenroom-mic-toggle"
                   [attr.aria-pressed]="StartWithAudio"
-                  [title]="StartWithAudio ? 'Mute Microphone' : 'Unmute Microphone'"
+                  [AriaLabel]="StartWithAudio ? 'Mute microphone' : 'Unmute microphone'"
+                  [title]="StartWithAudio ? 'Mute microphone' : 'Unmute microphone'"
                   (click)="ToggleAudio()"
                 >
                   <i [class]="StartWithAudio ? 'fa-solid fa-microphone' : 'fa-solid fa-microphone-slash'" aria-hidden="true"></i>
-                  <span>{{ StartWithAudio ? 'Mic On' : 'Mic Off' }}</span>
                 </button>
                 <button
                   type="button"
                   mjButton
+                  Shape="circle"
                   [Variant]="StartWithVideo ? 'secondary' : 'danger'"
-                  Size="sm"
                   data-testid="greenroom-cam-toggle"
                   [attr.aria-pressed]="StartWithVideo"
-                  [title]="StartWithVideo ? 'Turn Off Camera' : 'Turn On Camera'"
+                  [AriaLabel]="StartWithVideo ? 'Turn off camera' : 'Turn on camera'"
+                  [title]="StartWithVideo ? 'Turn off camera' : 'Turn on camera'"
                   (click)="ToggleVideo()"
                 >
                   <i [class]="StartWithVideo ? 'fa-solid fa-video' : 'fa-solid fa-video-slash'" aria-hidden="true"></i>
-                  <span>{{ StartWithVideo ? 'Cam On' : 'Cam Off' }}</span>
                 </button>
               </div>
             </div>
 
-            <!-- Speaker Output & WebAudio Test Tone -->
-            <div class="mj-mtg-lobby__panel">
-              <div class="mj-mtg-lobby__speaker-row">
-                <label class="mj-mtg-lobby__field-label" for="mj-greenroom-speaker">
-                  <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
-                  <span>Speaker output</span>
-                </label>
-                <div class="mj-mtg-lobby__speaker-inputs">
-                  <select
-                    id="mj-greenroom-speaker"
-                    class="mj-mtg-lobby__select"
-                    data-testid="greenroom-speaker-select"
-                    [ngModel]="SelectedSpeakerDeviceId ?? ''"
-                    (ngModelChange)="OnSpeakerSelected($event || null)"
-                  >
-                    <option value="">System Default Speaker</option>
-                    @for (speaker of SpeakerDevices; track speaker.DeviceID) {
-                      <option [value]="speaker.DeviceID">{{ speaker.Label || 'Speaker' }}</option>
-                    }
-                  </select>
+            <!-- Background effects -->
+            <div class="mj-mtg-lobby__effect-strip">
+              <span class="mj-mtg-lobby__strip-label">Background</span>
+              <div class="mj-mtg-lobby__pill-group" role="radiogroup" aria-label="Background effect">
+                <button
+                  type="button"
+                  mjButton
+                  Size="sm"
+                  role="radio"
+                  [attr.aria-checked]="BackgroundMode === 'none'"
+                  [Variant]="BackgroundMode === 'none' ? 'primary' : 'secondary'"
+                  data-testid="greenroom-bg-none"
+                  (click)="OnBackgroundModeChange('none')"
+                >Off</button>
+                <button
+                  type="button"
+                  mjButton
+                  Size="sm"
+                  role="radio"
+                  [attr.aria-checked]="BackgroundMode === 'blur'"
+                  [Variant]="BackgroundMode === 'blur' ? 'primary' : 'secondary'"
+                  data-testid="greenroom-bg-blur"
+                  (click)="OnBackgroundModeChange('blur')"
+                >Soft Blur</button>
+                <button
+                  type="button"
+                  mjButton
+                  Size="sm"
+                  role="radio"
+                  [attr.aria-checked]="BackgroundMode === 'image'"
+                  [Variant]="BackgroundMode === 'image' ? 'primary' : 'secondary'"
+                  data-testid="greenroom-bg-studio"
+                  (click)="OnBackgroundModeChange('image')"
+                >Studio</button>
+              </div>
+              <button
+                type="button"
+                mjButton
+                Size="sm"
+                [Variant]="NoiseFilterEnabled ? 'secondary' : 'flat'"
+                class="mj-mtg-lobby__noise"
+                data-testid="greenroom-noise-toggle"
+                [attr.aria-pressed]="NoiseFilterEnabled"
+                (click)="OnToggleNoiseFilter()"
+              >
+                <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
+                <span>Noise filter {{ NoiseFilterEnabled ? 'on' : 'off' }}</span>
+              </button>
+            </div>
+
+            @if (BackgroundMode === 'image' && VirtualBackgroundPresets.length > 1) {
+              <div class="mj-mtg-lobby__presets" data-testid="greenroom-bg-presets" role="radiogroup" aria-label="Studio backdrop">
+                @for (preset of VirtualBackgroundPresets; track preset.Id) {
                   <button
                     type="button"
                     mjButton
-                    Variant="outline"
                     Size="sm"
-                    data-testid="greenroom-test-speaker"
-                    [disabled]="IsTestingSpeaker"
-                    (click)="TestSpeaker()"
-                  >
-                    <i class="fa-solid fa-bell" aria-hidden="true"></i>
-                    <span>{{ IsTestingSpeaker ? 'Playing...' : 'Test Speaker' }}</span>
-                  </button>
-                </div>
-                @if (SpeakerTestStatus) {
-                  <div class="mj-mtg-lobby__status-note" data-testid="greenroom-speaker-status">{{ SpeakerTestStatus }}</div>
+                    role="radio"
+                    [attr.aria-checked]="BackgroundImageUrl === preset.ImageUrl"
+                    [Variant]="BackgroundImageUrl === preset.ImageUrl ? 'primary' : 'flat'"
+                    (click)="OnBackgroundPresetSelected(preset.ImageUrl)"
+                  >{{ preset.Label }}</button>
                 }
               </div>
-
-              <!-- Background Effects & Noise Cancellation -->
-              <div class="mj-mtg-lobby__effects-row">
-                <div class="mj-mtg-lobby__field-label">
-                  <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                  <span>Video &amp; Audio Effects</span>
-                </div>
-                <div class="mj-mtg-lobby__effect-chips">
-                  <button
-                    type="button"
-                    mjButton
-                    [Variant]="BackgroundMode === 'none' ? 'primary' : 'outline'"
-                    Size="sm"
-                    data-testid="greenroom-bg-none"
-                    (click)="OnBackgroundModeChange('none')"
-                  >
-                    Off
-                  </button>
-                  <button
-                    type="button"
-                    mjButton
-                    [Variant]="BackgroundMode === 'blur' ? 'primary' : 'outline'"
-                    Size="sm"
-                    data-testid="greenroom-bg-blur"
-                    (click)="OnBackgroundModeChange('blur')"
-                  >
-                    Blur
-                  </button>
-                  <button
-                    type="button"
-                    mjButton
-                    [Variant]="BackgroundMode === 'image' ? 'primary' : 'outline'"
-                    Size="sm"
-                    data-testid="greenroom-bg-virtual"
-                    (click)="OnBackgroundModeChange('image')"
-                  >
-                    Virtual BG
-                  </button>
-                  <button
-                    type="button"
-                    mjButton
-                    [Variant]="NoiseFilterEnabled ? 'primary' : 'outline'"
-                    Size="sm"
-                    data-testid="greenroom-noise-toggle"
-                    [attr.aria-pressed]="NoiseFilterEnabled"
-                    (click)="OnToggleNoiseFilter()"
-                  >
-                    <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
-                    <span>Noise Filter: {{ NoiseFilterEnabled ? 'On' : 'Off' }}</span>
-                  </button>
-                </div>
-
-                @if (BackgroundMode === 'image' && VirtualBackgroundPresets.length > 0) {
-                  <div class="mj-mtg-lobby__presets" data-testid="greenroom-bg-presets">
-                    @for (preset of VirtualBackgroundPresets; track preset.Id) {
-                      <button
-                        type="button"
-                        mjButton
-                        [Variant]="BackgroundImageUrl === preset.ImageUrl ? 'primary' : 'outline'"
-                        Size="sm"
-                        (click)="OnBackgroundPresetSelected(preset.ImageUrl)"
-                      >
-                        {{ preset.Label }}
-                      </button>
-                    }
-                  </div>
-                }
-                @if (EffectsHint) {
-                  <div class="mj-mtg-lobby__status-note" data-testid="greenroom-effects-hint" role="status">
-                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                    <span>{{ EffectsHint }}</span>
-                  </div>
-                }
+            }
+            @if (EffectsHint) {
+              <div class="mj-mtg-lobby__status-note" data-testid="greenroom-effects-hint" role="status">
+                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                <span>{{ EffectsHint }}</span>
               </div>
+            }
 
-              <!-- iOS Audio Unlock Banner -->
-              @if (NeedsIosAudioUnlock && !IosAudioUnlocked) {
-                <div class="mj-mtg-lobby__ios-unlock" data-testid="greenroom-ios-unlock-banner" role="alert">
-                  <div class="mj-mtg-lobby__ios-copy">
-                    <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i>
-                    <span>Tap to unlock iOS speaker playback before joining.</span>
-                  </div>
-                  <button
-                    type="button"
-                    mjButton
-                    Variant="primary"
-                    Size="sm"
-                    data-testid="greenroom-ios-unlock-btn"
-                    (click)="OnUnlockIosAudio()"
-                  >
-                    Unlock Audio
-                  </button>
-                </div>
+            <!-- Inline 3-column device selectors -->
+            <div class="mj-mtg-lobby__device-row" data-testid="greenroom-device-row">
+              <label class="mj-mtg-lobby__device">
+                <span class="mj-mtg-lobby__device-label"><i class="fa-solid fa-microphone" aria-hidden="true"></i> Microphone</span>
+                <select
+                  class="mj-mtg-lobby__select"
+                  data-testid="greenroom-mic-select"
+                  [ngModel]="CurrentMicrophoneId ?? ''"
+                  (ngModelChange)="OnDeviceSelected('microphone', $event)"
+                >
+                  @if (Microphones.length === 0) {
+                    <option value="">System default</option>
+                  }
+                  @for (d of Microphones; track d.DeviceID) {
+                    <option [value]="d.DeviceID">{{ d.Label || 'Microphone' }}</option>
+                  }
+                </select>
+              </label>
+              <label class="mj-mtg-lobby__device">
+                <span class="mj-mtg-lobby__device-label"><i class="fa-solid fa-video" aria-hidden="true"></i> Camera</span>
+                <select
+                  class="mj-mtg-lobby__select"
+                  data-testid="greenroom-cam-select"
+                  [ngModel]="CurrentCameraId ?? ''"
+                  (ngModelChange)="OnDeviceSelected('camera', $event)"
+                >
+                  @if (Cameras.length === 0) {
+                    <option value="">System default</option>
+                  }
+                  @for (d of Cameras; track d.DeviceID) {
+                    <option [value]="d.DeviceID">{{ d.Label || 'Camera' }}</option>
+                  }
+                </select>
+              </label>
+              <label class="mj-mtg-lobby__device">
+                <span class="mj-mtg-lobby__device-label"><i class="fa-solid fa-volume-high" aria-hidden="true"></i> Speaker</span>
+                <select
+                  class="mj-mtg-lobby__select"
+                  data-testid="greenroom-speaker-select"
+                  [ngModel]="SelectedSpeakerDeviceId ?? ''"
+                  (ngModelChange)="OnSpeakerSelected($event || null)"
+                >
+                  <option value="">System default</option>
+                  @for (speaker of SpeakerDevices; track speaker.DeviceID) {
+                    <option [value]="speaker.DeviceID">{{ speaker.Label || 'Speaker' }}</option>
+                  }
+                </select>
+              </label>
+            </div>
+            <div class="mj-mtg-lobby__speaker-test">
+              <button
+                type="button"
+                mjButton
+                Variant="flat"
+                Size="sm"
+                data-testid="greenroom-test-speaker"
+                [disabled]="IsTestingSpeaker"
+                (click)="TestSpeaker()"
+              >
+                <i class="fa-solid fa-bell" aria-hidden="true"></i>
+                <span>{{ IsTestingSpeaker ? 'Playing…' : 'Test speaker' }}</span>
+              </button>
+              @if (SpeakerTestStatus) {
+                <span class="mj-mtg-lobby__status-note" data-testid="greenroom-speaker-status">{{ SpeakerTestStatus }}</span>
               }
             </div>
+
+            @if (NeedsIosAudioUnlock && !IosAudioUnlocked) {
+              <div class="mj-mtg-lobby__ios-unlock" data-testid="greenroom-ios-unlock-banner" role="alert">
+                <div class="mj-mtg-lobby__ios-copy">
+                  <i class="fa-solid fa-mobile-screen" aria-hidden="true"></i>
+                  <span>Tap to unlock iOS speaker playback before joining.</span>
+                </div>
+                <button type="button" mjButton Variant="primary" Size="sm" data-testid="greenroom-ios-unlock-btn" (click)="OnUnlockIosAudio()">
+                  Unlock Audio
+                </button>
+              </div>
+            }
           </div>
 
-          <!-- Right: Meeting Info & Roster -->
+          <!-- Right: meeting context, AI co-host, actions -->
           <div class="mj-mtg-lobby__info-col">
-            <div class="mj-mtg-lobby__status-pill">
-              {{ Meeting.Status }}
+            <div class="mj-mtg-lobby__title-block">
+              <h1 class="mj-mtg-lobby__title" data-testid="greenroom-title">{{ Meeting.Title }}</h1>
+              <div class="mj-mtg-lobby__chips" data-testid="greenroom-chips">
+                <span class="mj-mtg-lobby__chip" [class.mj-mtg-lobby__chip--success]="ParticipantChip.Live" data-testid="greenroom-participant-chip">
+                  @if (ParticipantChip.Live) {
+                    <span class="mj-mtg-lobby__live-dot" aria-hidden="true"></span>
+                  } @else {
+                    <i class="fa-solid fa-user-group" aria-hidden="true"></i>
+                  }
+                  <span>{{ ParticipantChip.Label }}</span>
+                </span>
+                <span class="mj-mtg-lobby__chip" data-testid="greenroom-status-chip">
+                  <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                  <span>{{ StatusLabel }}</span>
+                </span>
+                @if (LinkedRecordLabel) {
+                  <span class="mj-mtg-lobby__chip mj-mtg-lobby__chip--brand" data-testid="greenroom-linked-record-chip">
+                    <i class="fa-solid fa-link" aria-hidden="true"></i>
+                    <span>{{ LinkedRecordLabel }}</span>
+                  </span>
+                }
+                <span
+                  class="mj-mtg-lobby__chip"
+                  [class.mj-mtg-lobby__chip--warning]="RecordingBadge.Tone === 'warning'"
+                  [class.mj-mtg-lobby__chip--muted]="RecordingBadge.Tone === 'muted'"
+                  data-testid="greenroom-recording-badge"
+                >
+                  <i class="fa-solid fa-circle-dot mj-mtg-lobby__rec-dot" aria-hidden="true"></i>
+                  <span>{{ RecordingBadge.Label }}</span>
+                </span>
+              </div>
             </div>
-            <h1 class="mj-mtg-lobby__title">{{ Meeting.Title }}</h1>
-
-            @if (Meeting.Description) {
-              <p class="mj-mtg-lobby__desc">{{ Meeting.Description }}</p>
-            }
 
             <div class="mj-mtg-lobby__meta-list">
               <div class="mj-mtg-lobby__meta-item">
                 <i class="fa-solid fa-user-tie" aria-hidden="true"></i>
                 <span>Host: <strong>{{ Meeting.HostUserName || 'Host' }}</strong></span>
               </div>
-              @if (Meeting.ScheduledStartAt) {
-                <div class="mj-mtg-lobby__meta-item">
+              @if (ScheduleLabel) {
+                <div class="mj-mtg-lobby__meta-item" data-testid="greenroom-schedule-label">
                   <i class="fa-solid fa-clock" aria-hidden="true"></i>
-                  <span>{{ FormatTime(Meeting.ScheduledStartAt) }}</span>
+                  <span>{{ ScheduleLabel }}</span>
                 </div>
+              }
+              @if (Meeting.Description) {
+                <p class="mj-mtg-lobby__desc">{{ Meeting.Description }}</p>
               }
               @if (Meeting.AllowPhoneDialIn && Meeting.DialInPhoneNumber) {
                 <div class="mj-mtg-lobby__dialin-box">
-                  <div class="mj-mtg-lobby__dialin-title">
-                    <i class="fa-solid fa-phone" aria-hidden="true"></i>
-                    <span>Phone Dial-In</span>
-                  </div>
-                  <div class="mj-mtg-lobby__dialin-details">
-                    <span>Number: <strong>{{ Meeting.DialInPhoneNumber }}</strong></span>
-                    @if (Meeting.DialInCode) {
-                      <span>PIN Code: <strong>{{ Meeting.DialInCode }}</strong></span>
-                    }
-                  </div>
+                  <i class="fa-solid fa-phone" aria-hidden="true"></i>
+                  <span>Dial-in <strong>{{ Meeting.DialInPhoneNumber }}</strong></span>
+                  @if (Meeting.DialInCode) {
+                    <span>PIN <strong>{{ Meeting.DialInCode }}</strong></span>
+                  }
                 </div>
               }
             </div>
 
-            @if (Meeting.Participants && Meeting.Participants.length > 0) {
-              <div class="mj-mtg-lobby__roster">
-                <div class="mj-mtg-lobby__roster-label">Invited ({{ Meeting.Participants.length }})</div>
-                <div class="mj-mtg-lobby__roster-chips">
-                  @for (p of Meeting.Participants; track p.ID) {
-                    <span class="mj-mtg-lobby__roster-chip">
-                      {{ p.UserName || p.AgentName || p.ExternalName || p.UserEmail || p.ExternalEmail || 'Guest' }}
-                    </span>
+            @if (ShowAgentSetup) {
+              <section class="mj-mtg-lobby__ai-card" data-testid="greenroom-ai-card" aria-label="AI co-host setup">
+                <div class="mj-mtg-lobby__ai-head">
+                  <strong class="mj-mtg-lobby__ai-title">
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <span>AI Co-Host{{ SelectedAgent ? ': ' + SelectedAgent.Name : '' }}</span>
+                  </strong>
+                  @if (SelectedAgentID) {
+                    <span class="mj-mtg-lobby__chip mj-mtg-lobby__chip--violet">Included</span>
                   }
                 </div>
-              </div>
+                @if (AgentOptions.length > 0) {
+                  <mj-meet-agent-picker
+                    [Agents]="AgentOptions"
+                    [SelectedAgentID]="SelectedAgentID"
+                    [AllowNone]="true"
+                    NoneLabel="No AI co-host (people only)"
+                    Placeholder="Choose an AI co-host…"
+                    (SelectedAgentIDChange)="OnAgentSelected($event)"
+                  ></mj-meet-agent-picker>
+                }
+                @if (SelectedAgentID) {
+                  <div class="mj-mtg-lobby__behavior-grid" role="radiogroup" aria-label="AI co-host behavior" data-testid="greenroom-behavior-group">
+                    @for (preset of BehaviorPresets; track preset.Mode) {
+                      <button
+                        type="button"
+                        mjButton
+                        role="radio"
+                        [attr.aria-checked]="preset.Mode === BehaviorMode"
+                        [Variant]="preset.Mode === BehaviorMode ? 'primary' : 'secondary'"
+                        [attr.data-testid]="'greenroom-behavior-' + preset.Mode"
+                        (click)="OnBehaviorModeChange(preset.Mode)"
+                      >
+                        <i [class]="preset.Icon" aria-hidden="true"></i>
+                        <span class="mj-mtg-lobby__behavior-label">{{ preset.Label }}</span>
+                        <small class="mj-mtg-lobby__behavior-hint">{{ preset.Hint }}</small>
+                      </button>
+                    }
+                  </div>
+                  @if (RealtimeModels.length > 0) {
+                    <div class="mj-mtg-lobby__tuning">
+                      <button
+                        type="button"
+                        mjButton
+                        Variant="flat"
+                        Size="sm"
+                        data-testid="greenroom-tuning-toggle"
+                        [attr.aria-expanded]="TuningExpanded"
+                        aria-controls="mj-greenroom-tuning"
+                        (click)="ToggleTuning()"
+                      >
+                        <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                        <span>Model &amp; voice tuning ({{ TuningSummary }})</span>
+                        <i class="fa-solid" [class.fa-chevron-down]="!TuningExpanded" [class.fa-chevron-up]="TuningExpanded" aria-hidden="true"></i>
+                      </button>
+                      @if (TuningExpanded) {
+                        <div id="mj-greenroom-tuning" class="mj-mtg-lobby__tuning-box" data-testid="greenroom-tuning-box">
+                          <mj-meet-model-voice-picker
+                            [Models]="RealtimeModels"
+                            [ShowModelPicker]="EffectiveShowModelPicker"
+                            [ModelId]="ModelId"
+                            [DefaultModelId]="SelectedAgent?.DefaultModelId ?? null"
+                            [Voice]="Voice"
+                            (ModelIdChange)="OnModelPicked($event)"
+                            (VoiceChange)="OnVoicePicked($event)"
+                          ></mj-meet-model-voice-picker>
+                        </div>
+                      }
+                    </div>
+                  }
+                }
+              </section>
             }
 
-            <!-- Join sits in the info column, right under the meeting details, so it stays above the fold. -->
             <div class="mj-mtg-lobby__join-actions">
               <button
                 type="button"
                 mjButton
                 Variant="primary"
+                Size="lg"
                 [FullWidth]="true"
-                class="mj-mtg-lobby__join-btn"
                 data-testid="greenroom-join-btn"
+                [disabled]="Joining"
+                [attr.aria-busy]="Joining"
                 (click)="OnJoin()"
               >
-                <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
-                <span>Join Now</span>
+                @if (Joining) {
+                  <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                  <span>Joining…</span>
+                } @else {
+                  <i class="fa-solid fa-right-to-bracket" aria-hidden="true"></i>
+                  <span>Join meeting now</span>
+                }
               </button>
+              @if (ShowInviteButton) {
+                <button
+                  type="button"
+                  mjButton
+                  Variant="secondary"
+                  [FullWidth]="true"
+                  data-testid="greenroom-invite-btn"
+                  (click)="OnInvitePeople()"
+                >
+                  <i class="fa-solid fa-user-plus" aria-hidden="true"></i>
+                  <span>Invite people or copy guest link</span>
+                </button>
+              }
             </div>
           </div>
         </div>
@@ -408,11 +587,11 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
       }
       .mj-mtg-lobby__card {
         width: 100%;
-        max-width: 1040px;
+        max-width: 1120px;
         background: var(--mj-bg-surface);
         border: 1px solid var(--mj-border-default);
         border-radius: var(--mj-radius-lg);
-        padding: var(--mj-space-4);
+        padding: var(--mj-space-5);
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-3);
@@ -434,69 +613,114 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         border-radius: var(--mj-radius-full);
         padding: var(--mj-space-1) var(--mj-space-3);
       }
+      /* Balanced two columns: the preview and the meeting panel share the width evenly. */
       .mj-mtg-lobby__content {
         display: grid;
-        grid-template-columns: minmax(320px, 1.25fr) minmax(260px, 1fr);
-        gap: var(--mj-space-5);
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: var(--mj-space-6);
+        align-items: start;
       }
-      @media (max-width: 820px) {
+      @media (max-width: 860px) {
         .mj-mtg-lobby__content {
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr);
         }
       }
-      .mj-mtg-lobby__preview-col {
+      .mj-mtg-lobby__preview-col,
+      .mj-mtg-lobby__info-col {
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-3);
+        min-width: 0;
       }
       .mj-mtg-lobby__preview {
+        position: relative;
+        aspect-ratio: 16 / 9;
         background: var(--mj-bg-surface-sunken);
         border: 1px solid var(--mj-border-default);
-        border-radius: var(--mj-radius-md);
-        padding: var(--mj-space-3);
-        display: flex;
-        flex-direction: column;
-        gap: var(--mj-space-3);
+        border-radius: var(--mj-radius-lg);
+        overflow: hidden;
       }
-      /* Hide inner mj-camera-check footer button when rendered inside Green Room so Join Now remains single primary CTA */
+      /* The Green Room owns the camera check's chrome: only its live video stage shows. */
+      .mj-mtg-lobby__preview ::ng-deep .check,
+      .mj-mtg-lobby__preview ::ng-deep .check__preview {
+        width: 100%;
+        height: 100%;
+      }
+      .mj-mtg-lobby__preview ::ng-deep .check__controls,
       .mj-mtg-lobby__preview ::ng-deep .check__actions {
         display: none;
       }
-      .mj-mtg-lobby__controls {
-        display: flex;
-        justify-content: center;
-        gap: var(--mj-space-2);
+      .mj-mtg-lobby__preview ::ng-deep .check__video {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
       }
-      .mj-mtg-lobby__panel {
-        background: var(--mj-bg-surface-card);
-        border: 1px solid var(--mj-border-subtle);
-        border-radius: var(--mj-radius-md);
-        padding: var(--mj-space-3);
+      .mj-mtg-lobby__effect-badge {
+        position: absolute;
+        top: var(--mj-space-3);
+        left: var(--mj-space-3);
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-1);
+        padding: var(--mj-space-1) var(--mj-space-2);
+        border-radius: var(--mj-radius-full);
+        background: color-mix(in srgb, black 55%, transparent);
+        color: color-mix(in srgb, white 92%, transparent);
+        font-size: var(--mj-text-xs);
+      }
+      .mj-mtg-lobby__controls {
+        position: absolute;
+        left: 50%;
+        bottom: var(--mj-space-3);
+        transform: translateX(-50%);
         display: flex;
-        flex-direction: column;
         gap: var(--mj-space-3);
       }
-      .mj-mtg-lobby__speaker-row,
-      .mj-mtg-lobby__effects-row {
+      .mj-mtg-lobby__effect-strip {
         display: flex;
-        flex-direction: column;
-        gap: var(--mj-space-2);
-      }
-      .mj-mtg-lobby__field-label {
-        display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--mj-space-2);
+      }
+      .mj-mtg-lobby__strip-label {
         font-size: var(--mj-text-xs);
         font-weight: var(--mj-font-semibold);
-        color: var(--mj-text-secondary);
+        color: var(--mj-text-muted);
       }
-      .mj-mtg-lobby__speaker-inputs {
-        display: flex;
+      .mj-mtg-lobby__pill-group,
+      .mj-mtg-lobby__presets {
+        display: inline-flex;
+        flex-wrap: wrap;
+        gap: var(--mj-space-1);
+      }
+      .mj-mtg-lobby__noise {
+        margin-left: auto;
+      }
+      .mj-mtg-lobby__device-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: var(--mj-space-2);
+      }
+      @media (max-width: 560px) {
+        .mj-mtg-lobby__device-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      .mj-mtg-lobby__device {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-1);
+        min-width: 0;
+      }
+      .mj-mtg-lobby__device-label {
+        display: inline-flex;
         align-items: center;
+        gap: var(--mj-space-1);
+        font-size: var(--mj-text-xs);
+        color: var(--mj-text-muted);
       }
       .mj-mtg-lobby__select {
-        flex: 1 1 auto;
+        width: 100%;
         min-width: 0;
         background: var(--mj-bg-surface);
         color: var(--mj-text-primary);
@@ -504,16 +728,19 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         border-radius: var(--mj-radius-sm);
         padding: var(--mj-space-1) var(--mj-space-2);
         font-size: var(--mj-text-sm);
+        text-overflow: ellipsis;
+      }
+      .mj-mtg-lobby__speaker-test {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
       }
       .mj-mtg-lobby__status-note {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-1);
         font-size: var(--mj-text-xs);
         color: var(--mj-text-muted);
-      }
-      .mj-mtg-lobby__effect-chips,
-      .mj-mtg-lobby__presets {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--mj-space-2);
       }
       .mj-mtg-lobby__ios-unlock {
         display: flex;
@@ -532,27 +759,10 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         align-items: center;
         gap: var(--mj-space-2);
       }
-      .mj-mtg-lobby__join-actions {
-        display: flex;
-        margin-top: var(--mj-space-2);
-        padding-top: var(--mj-space-3);
-        border-top: 1px solid var(--mj-border-subtle);
-      }
-      .mj-mtg-lobby__info-col {
+      .mj-mtg-lobby__title-block {
         display: flex;
         flex-direction: column;
-        gap: var(--mj-space-3);
-      }
-      .mj-mtg-lobby__status-pill {
-        align-self: flex-start;
-        font-size: var(--mj-text-xs);
-        font-weight: var(--mj-font-semibold);
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-        padding: var(--mj-space-1) var(--mj-space-2);
-        border-radius: var(--mj-radius-full);
-        background: var(--mj-status-info-bg);
-        color: var(--mj-status-info-text);
+        gap: var(--mj-space-2);
       }
       .mj-mtg-lobby__title {
         margin: 0;
@@ -560,74 +770,143 @@ export const GREEN_ROOM_EFFECTS_UNSUPPORTED_HINT =
         font-weight: var(--mj-font-semibold);
         color: var(--mj-text-primary);
       }
-      .mj-mtg-lobby__desc {
-        margin: 0;
+      .mj-mtg-lobby__chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--mj-space-1);
+      }
+      .mj-mtg-lobby__chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--mj-space-1);
+        font-size: var(--mj-text-xs);
+        padding: var(--mj-space-1) var(--mj-space-2);
+        border-radius: var(--mj-radius-full);
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-subtle);
         color: var(--mj-text-secondary);
-        font-size: var(--mj-text-sm);
+      }
+      .mj-mtg-lobby__chip--success {
+        background: var(--mj-status-success-bg);
+        border-color: var(--mj-status-success-border);
+        color: var(--mj-status-success-text);
+      }
+      .mj-mtg-lobby__chip--brand {
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-bg-surface));
+        color: var(--mj-brand-primary);
+      }
+      .mj-mtg-lobby__chip--violet {
+        background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
+        border-color: color-mix(in srgb, var(--mj-text-violet) 30%, var(--mj-bg-surface));
+        color: var(--mj-text-violet);
+      }
+      .mj-mtg-lobby__chip--warning {
+        background: var(--mj-status-warning-bg);
+        border-color: var(--mj-status-warning-border);
+        color: var(--mj-status-warning-text);
+      }
+      .mj-mtg-lobby__chip--muted {
+        color: var(--mj-text-muted);
+      }
+      .mj-mtg-lobby__rec-dot {
+        color: var(--mj-status-error);
+      }
+      .mj-mtg-lobby__chip--muted .mj-mtg-lobby__rec-dot {
+        color: var(--mj-text-disabled);
+      }
+      .mj-mtg-lobby__live-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: var(--mj-radius-full);
+        background: var(--mj-status-success);
       }
       .mj-mtg-lobby__meta-list {
         display: flex;
         flex-direction: column;
         gap: var(--mj-space-2);
       }
-      .mj-mtg-lobby__meta-item {
+      .mj-mtg-lobby__meta-item,
+      .mj-mtg-lobby__dialin-box {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--mj-space-2);
         color: var(--mj-text-secondary);
         font-size: var(--mj-text-sm);
       }
-      .mj-mtg-lobby__dialin-box {
-        background: var(--mj-bg-surface-card);
-        border: 1px solid var(--mj-border-subtle);
-        border-radius: var(--mj-radius-sm);
-        padding: var(--mj-space-3);
+      .mj-mtg-lobby__desc {
+        margin: 0;
+        color: var(--mj-text-secondary);
+        font-size: var(--mj-text-sm);
+      }
+      .mj-mtg-lobby__ai-card {
         display: flex;
         flex-direction: column;
-        gap: var(--mj-space-1);
+        gap: var(--mj-space-3);
+        padding: var(--mj-space-4);
+        border-radius: var(--mj-radius-lg);
+        border: 1px solid color-mix(in srgb, var(--mj-text-violet) 25%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-text-violet) 5%, var(--mj-bg-surface));
       }
-      .mj-mtg-lobby__dialin-title {
-        font-size: var(--mj-text-xs);
-        font-weight: var(--mj-font-semibold);
-        color: var(--mj-text-primary);
+      .mj-mtg-lobby__ai-head {
         display: flex;
         align-items: center;
+        justify-content: space-between;
         gap: var(--mj-space-2);
       }
-      .mj-mtg-lobby__dialin-details {
-        display: flex;
-        flex-direction: column;
-        gap: var(--mj-space-1);
-        font-size: var(--mj-text-xs);
-        color: var(--mj-text-secondary);
-      }
-      .mj-mtg-lobby__roster {
-        display: flex;
-        flex-direction: column;
+      .mj-mtg-lobby__ai-title {
+        display: inline-flex;
+        align-items: center;
         gap: var(--mj-space-2);
-      }
-      .mj-mtg-lobby__roster-label {
-        font-size: var(--mj-text-xs);
-        font-weight: var(--mj-font-semibold);
-        color: var(--mj-text-muted);
-      }
-      .mj-mtg-lobby__roster-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--mj-space-1);
-      }
-      .mj-mtg-lobby__roster-chip {
-        font-size: var(--mj-text-xs);
-        background: var(--mj-bg-surface-card);
-        border: 1px solid var(--mj-border-subtle);
+        font-size: var(--mj-text-sm);
         color: var(--mj-text-primary);
-        border-radius: var(--mj-radius-full);
-        padding: var(--mj-space-1) var(--mj-space-2);
+      }
+      .mj-mtg-lobby__ai-title i {
+        color: var(--mj-text-violet);
+      }
+      .mj-mtg-lobby__behavior-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: var(--mj-space-2);
+      }
+      /* Behavior chips are stacked icon/label/hint cards: wrapper-scoped so mjButton defaults stay intact elsewhere. */
+      .mj-mtg-lobby__behavior-grid > button {
+        flex-direction: column;
+        height: auto;
+        padding: var(--mj-space-2);
+        gap: var(--mj-space-1);
+        white-space: normal;
+        text-align: center;
+      }
+      .mj-mtg-lobby__behavior-label {
+        font-weight: var(--mj-font-semibold);
+      }
+      .mj-mtg-lobby__behavior-hint {
+        font-size: var(--mj-text-xs);
+        opacity: 0.85;
+      }
+      .mj-mtg-lobby__tuning {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+      }
+      .mj-mtg-lobby__tuning-box {
+        padding: var(--mj-space-3);
+        border-radius: var(--mj-radius-md);
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-subtle);
+      }
+      .mj-mtg-lobby__join-actions {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+        padding-top: var(--mj-space-2);
       }
     `,
   ],
 })
-export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
+export class MJMeetingLobbyComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef, { optional: true });
   private readonly mediaControllerFactory = inject(LOCAL_MEDIA_CONTROLLER_FACTORY, { optional: true });
   private readonly previewEffectsFactory = inject(GREEN_ROOM_PREVIEW_EFFECTS_FACTORY, { optional: true });
@@ -646,22 +925,58 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
 
   /** Meeting metadata rendered beside the Green Room hardware check. */
   @Input() public Meeting!: MeetingInfo;
-  /** Optional metadata provider used to scope `UserInfoEngine`. */
-  @Input() public Provider?: IMetadataProvider;
   /**
    * Whether the card shows its own "Back to Meetings" button. Hosts that already render a back control above the lobby
    * (e.g. Explorer's Meet resource with "Back to Meet Home") set this to `false` so only one back button appears.
    */
   @Input() public ShowBackButton = true;
-  /** Preset virtual background backdrops selectable in the Green Room. */
+  /** Preset virtual backdrops; the first one is the `Studio` pill's default backdrop. */
   @Input() public VirtualBackgroundPresets: readonly MJVirtualBackgroundPreset[] = DEFAULT_VIRTUAL_BACKGROUND_PRESETS;
+  /** Entity display name of the MJ record this meeting is linked to (e.g. `Deals`); resolved from metadata when omitted. */
+  @Input() public SourceEntityName: string | null = null;
+  /** Human label of the linked MJ record (e.g. `Acme Q4 Renewal`). */
+  @Input() public SourceRecordLabel: string | null = null;
+  /** Live participant count from the host (e.g. the room's presence); overrides the count derived from `Meeting.Participants`. */
+  @Input() public LiveParticipantCount: number | null = null;
+  /** AI agents the user may bring as co-host. The AI co-host card is hidden when empty and no agent is preselected. */
+  @Input() public AgentOptions: readonly MeetAgentOption[] = [];
+  /** The preselected AI co-host (target agent) ID, or `null` for a people-only meeting. */
+  @Input() public SelectedAgentID: string | null = null;
+  /** The preselected AI co-host behavior. */
+  @Input() public BehaviorMode: MeetAgentBehaviorMode = DEFAULT_MEET_AGENT_BEHAVIOR_MODE;
+  /** Active Realtime models and their voices for the "Model & voice tuning" row (hidden when empty). */
+  @Input() public RealtimeModels: RealtimeModelVoices[] = [];
+  /** Whether the user holds the right to pick a Realtime model (see `ShowMeetModelPicker`). */
+  @Input() public CanPickModelVoice = false;
+  /** The preselected Realtime model, or `null` for the agent's default model. */
+  @Input() public ModelId: string | null = null;
+  /** The preselected voice, or `null` for the default voice. */
+  @Input() public Voice: RealtimeVoiceOption | null = null;
+  /** Whether the `Invite people or copy guest link` button shows. */
+  @Input() public ShowInviteButton = true;
+  /**
+   * Whether the host's join is in flight. The Join button is disabled meanwhile; the camera / microphone preview stays
+   * live, so a failed join returns to a WORKING Green Room (the preview is released only when the lobby is destroyed —
+   * on a successful transition to the live room — or on Back / {@link ReleasePreview}).
+   */
+  @Input() public Joining = false;
 
   /** Fires on join with core audio/video booleans. */
   @Output() public JoinConfirmed = new EventEmitter<MJMeetingLobbyJoinEvent>();
-  /** Fires on join with the complete Green Room device and effect configuration. */
+  /** Fires on join with the complete Green Room device, effect and AI co-host configuration. */
   @Output() public JoinPrefsConfirmed = new EventEmitter<MJMeetingLobbyJoinPrefs>();
   /** Fires when the user navigates back out of the lobby. */
   @Output() public Cancelled = new EventEmitter<void>();
+  /** Fires when the user asks to invite people / copy the guest link; the host opens `<mj-meet-invite-dialog>`. */
+  @Output() public InvitePeopleRequested = new EventEmitter<MeetingInfo>();
+  /** Fires when the AI co-host selection changes (`null` = people only). */
+  @Output() public SelectedAgentIDChange = new EventEmitter<string | null>();
+  /** Fires when the AI co-host behavior chip changes. */
+  @Output() public BehaviorModeChange = new EventEmitter<MeetAgentBehaviorMode>();
+  /** Fires when the Realtime model changes under "Model & voice tuning". */
+  @Output() public ModelIdChange = new EventEmitter<string | null>();
+  /** Fires when the voice changes under "Model & voice tuning". */
+  @Output() public VoiceChange = new EventEmitter<RealtimeVoiceOption | null>();
 
   /** Whether microphone starts unmuted on join. */
   public StartWithAudio: boolean = DEFAULT_GREEN_ROOM_MEDIA_DEFAULTS.MicrophoneOn;
@@ -675,9 +990,9 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   public SelectedSpeakerDeviceId: string | null = null;
   /** Enumerated browser speaker output devices. */
   public SpeakerDevices: readonly MediaDevice[] = [];
-  /** Selected camera background effect mode (`none`, `blur`, or `image`). */
+  /** Selected camera background effect mode (`none` = Off, `blur` = Soft Blur, `image` = Studio). */
   public BackgroundMode: GreenRoomBackgroundMode = DEFAULT_GREEN_ROOM_MEDIA_DEFAULTS.BackgroundEffect;
-  /** Selected virtual background image URL when {@link BackgroundMode} is `'image'`. */
+  /** Selected studio backdrop image URL when {@link BackgroundMode} is `'image'`. */
   public BackgroundImageUrl: string | null = null;
   /** Whether microphone noise suppression starts enabled on join. */
   public NoiseFilterEnabled: boolean = DEFAULT_GREEN_ROOM_MEDIA_DEFAULTS.NoiseFilterEnabled;
@@ -699,6 +1014,10 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
   public EffectsHint: string | null = null;
   /** Status of the live preview background effect (`none`, `applied`, `unsupported`, or `pending`). */
   public PreviewEffectStatus: 'none' | 'pending' | 'applied' | 'unsupported' = 'none';
+  /** Whether the "Model & voice tuning" row is expanded. */
+  public TuningExpanded = false;
+  /** Behavior presets rendered as the AI co-host chips. */
+  public readonly BehaviorPresets: ReadonlyArray<MeetAgentBehaviorPreset> = MEET_AGENT_BEHAVIOR_PRESETS;
 
   /**
    * Camera source bound to `<mj-camera-check>`: the background-processed stream while an effect is live,
@@ -708,16 +1027,112 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     return this.processedCameraSource ?? this.PreviewState?.CameraSource ?? null;
   }
 
+  /** Microphones offered by the preview. */
+  public get Microphones(): readonly MediaDevice[] {
+    return (this.PreviewState?.Devices ?? []).filter((d) => d.Kind === 'microphone');
+  }
+
+  /** Cameras offered by the preview. */
+  public get Cameras(): readonly MediaDevice[] {
+    return (this.PreviewState?.Devices ?? []).filter((d) => d.Kind === 'camera');
+  }
+
+  /** The microphone in use (preview choice first, then the saved default). */
+  public get CurrentMicrophoneId(): string | null {
+    return this.PreviewState?.Choices?.MicrophoneDeviceID ?? this.SelectedMicrophoneDeviceId;
+  }
+
+  /** The camera in use (preview choice first, then the saved default). */
+  public get CurrentCameraId(): string | null {
+    return this.PreviewState?.Choices?.CameraDeviceID ?? this.SelectedCameraDeviceId;
+  }
+
+  /** The selected AI co-host option, when it is one of {@link AgentOptions}. */
+  public get SelectedAgent(): MeetAgentOption | null {
+    const id = this.SelectedAgentID;
+    return id ? (this.AgentOptions.find((a) => UUIDsEqual(a.ID, id)) ?? null) : null;
+  }
+
+  /** Whether the AI co-host card renders. */
+  public get ShowAgentSetup(): boolean {
+    return this.AgentOptions.length > 0 || Boolean(this.SelectedAgentID);
+  }
+
+  /** Whether the model select shows inside the tuning row. */
+  public get EffectiveShowModelPicker(): boolean {
+    return ShowMeetModelPicker(this.CanPickModelVoice, this.RealtimeModels, this.SelectedAgent?.AllowModelOverride);
+  }
+
+  /** `Gemini Live · Aoede`-style summary of the current model & voice choice for the collapsed tuning row. */
+  public get TuningSummary(): string {
+    const id = this.ModelId;
+    const model = id ? this.RealtimeModels.find((m) => UUIDsEqual(m.ModelID, id)) : undefined;
+    return `${model?.ModelName ?? 'Default model'} · ${this.Voice?.Name ?? 'Default voice'}`;
+  }
+
+  /** Honest recording-policy badge for the meeting. */
+  public get RecordingBadge(): MJMeetingLobbyRecordingBadge {
+    return ResolveLobbyRecordingBadge(this.Meeting?.RecordingPolicy);
+  }
+
+  /** Human status chip text. */
+  public get StatusLabel(): string {
+    switch (this.Meeting?.Status) {
+      case 'Live':
+        return 'Live now';
+      case 'Ended':
+        return 'Ended';
+      case 'Cancelled':
+        return 'Cancelled';
+      default:
+        return 'Scheduled';
+    }
+  }
+
+  /** Participant chip: live presence when known, else the invited roster size. */
+  public get ParticipantChip(): { Label: string; Live: boolean } {
+    const roster = this.Meeting?.Participants ?? [];
+    const present = this.LiveParticipantCount ?? roster.filter((p) => p.JoinedAt && !p.LeftAt && !p.BannedAt).length;
+    if (present > 0) {
+      return { Label: `${present} ${present === 1 ? 'participant' : 'participants'} in the room`, Live: true };
+    }
+    const invited = roster.filter((p) => !p.BannedAt).length;
+    return { Label: invited > 0 ? `${invited} invited` : 'No one has joined yet', Live: false };
+  }
+
+  /** `Deals: Acme Q4 Renewal`-style label of the linked MJ record, or `null` when the meeting is not linked. */
+  public get LinkedRecordLabel(): string | null {
+    const entityName = this.SourceEntityName?.trim() || this.resolveSourceEntityName();
+    const recordLabel = this.SourceRecordLabel?.trim() || null;
+    if (entityName && recordLabel) {
+      return `${entityName}: ${recordLabel}`;
+    }
+    if (recordLabel) {
+      return recordLabel;
+    }
+    return entityName && this.Meeting?.SourceRecordID ? `Linked ${entityName} record` : null;
+  }
+
+  /** Scheduled window in the viewer's local zone (never silent UTC). */
+  public get ScheduleLabel(): string {
+    return FormatMeetingRange(this.Meeting?.ScheduledStartAt ?? null, this.Meeting?.ScheduledEndAt ?? null);
+  }
+
   /** Current combined Green Room join preferences snapshot. */
   public get CurrentJoinPrefs(): MJMeetingLobbyJoinPrefs {
     return {
       startWithAudio: this.StartWithAudio,
       startWithVideo: this.StartWithVideo,
-      microphoneDeviceId: this.PreviewState?.Choices.MicrophoneDeviceID ?? this.SelectedMicrophoneDeviceId,
-      cameraDeviceId: this.PreviewState?.Choices.CameraDeviceID ?? this.SelectedCameraDeviceId,
+      microphoneDeviceId: this.CurrentMicrophoneId,
+      cameraDeviceId: this.CurrentCameraId,
       speakerDeviceId: this.SelectedSpeakerDeviceId,
       backgroundEffect: this.resolveBackgroundEffect(),
       noiseFilterEnabled: this.NoiseFilterEnabled,
+      AgentID: this.SelectedAgentID,
+      BehaviorMode: this.BehaviorMode,
+      TurnSettings: MapMeetAgentBehaviorToTurnSettings(this.BehaviorMode),
+      ModelId: this.SelectedAgentID ? this.ModelId : null,
+      Voice: this.SelectedAgentID ? this.Voice : null,
     };
   }
 
@@ -753,7 +1168,16 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.cdr?.markForCheck();
   }
 
-  /** Handles microphone or camera device selection from `<mj-camera-check>`. */
+  /** Handles a microphone or camera pick from the inline device row. */
+  public OnDeviceSelected(kind: 'microphone' | 'camera', deviceId: string | null): void {
+    const id = deviceId?.trim();
+    if (!id) {
+      return;
+    }
+    this.OnCameraCheckDeviceSelected({ Kind: kind, DeviceID: id });
+  }
+
+  /** Handles microphone or camera device selection (inline device row or `<mj-camera-check>`). */
   public OnCameraCheckDeviceSelected(selection: MediaDeviceSelection): void {
     if (selection.Kind === 'microphone') {
       this.SelectedMicrophoneDeviceId = selection.DeviceID;
@@ -773,7 +1197,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.cdr?.markForCheck();
   }
 
-  /** Switches camera background mode (`none` | `blur` | `image`) and persists via `UserInfoEngine.Instance`. */
+  /** Switches the background pill (`none` = Off, `blur` = Soft Blur, `image` = Studio) and persists it. */
   public OnBackgroundModeChange(mode: GreenRoomBackgroundMode): void {
     this.BackgroundMode = mode;
     if (mode === 'image' && !this.BackgroundImageUrl && this.VirtualBackgroundPresets.length > 0) {
@@ -787,7 +1211,7 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.cdr?.markForCheck();
   }
 
-  /** Selects a virtual background preset image and persists via `UserInfoEngine.Instance`. */
+  /** Selects a studio backdrop and persists via `UserInfoEngine.Instance`. */
   public OnBackgroundPresetSelected(imageUrl: string): void {
     this.BackgroundMode = 'image';
     this.BackgroundImageUrl = imageUrl;
@@ -804,6 +1228,51 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.NoiseFilterEnabled = !this.NoiseFilterEnabled;
     this.prefsStore.Save({ NoiseFilterEnabled: this.NoiseFilterEnabled });
     this.cdr?.markForCheck();
+  }
+
+  /** Picks the AI co-host (`null` = people only); a model the new agent forbids overriding is dropped. */
+  public OnAgentSelected(agentId: string | null): void {
+    this.SelectedAgentID = agentId;
+    this.SelectedAgentIDChange.emit(agentId);
+    if (!agentId || this.SelectedAgent?.AllowModelOverride === false) {
+      this.clearModelChoice();
+    }
+    this.cdr?.markForCheck();
+  }
+
+  /** Picks the AI co-host behavior chip. */
+  public OnBehaviorModeChange(mode: MeetAgentBehaviorMode): void {
+    if (mode === this.BehaviorMode) {
+      return;
+    }
+    this.BehaviorMode = mode;
+    this.BehaviorModeChange.emit(mode);
+    this.cdr?.markForCheck();
+  }
+
+  /** Expands / collapses the "Model & voice tuning" row. */
+  public ToggleTuning(): void {
+    this.TuningExpanded = !this.TuningExpanded;
+    this.cdr?.markForCheck();
+  }
+
+  /** Records a model pick from `<mj-meet-model-voice-picker>`. */
+  public OnModelPicked(modelId: string | null): void {
+    this.ModelId = modelId;
+    this.ModelIdChange.emit(modelId);
+    this.cdr?.markForCheck();
+  }
+
+  /** Records a voice pick from `<mj-meet-model-voice-picker>`. */
+  public OnVoicePicked(voice: RealtimeVoiceOption | null): void {
+    this.Voice = voice;
+    this.VoiceChange.emit(voice);
+    this.cdr?.markForCheck();
+  }
+
+  /** Asks the host to open the invite dialog (preview hardware keeps running). */
+  public OnInvitePeople(): void {
+    this.InvitePeopleRequested.emit(this.Meeting);
   }
 
   /** Queries available browser speaker output devices for the speaker selector. */
@@ -848,8 +1317,15 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     return unlocked;
   }
 
-  /** Persists latest choices, releases Green Room hardware handles, and emits join events. */
+  /**
+   * Persists latest choices and emits the join events. The preview is NOT released here: the join can still fail
+   * (or be cancelled), and the Green Room must stay usable. The host destroys the lobby when the call goes live, which
+   * releases the hardware ({@link ngOnDestroy}).
+   */
   public OnJoin(): void {
+    if (this.Joining) {
+      return;
+    }
     const prefs = this.CurrentJoinPrefs;
     this.prefsStore.Save({
       MicrophoneOn: prefs.startWithAudio,
@@ -861,12 +1337,16 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
       BackgroundImageUrl: this.BackgroundImageUrl,
       NoiseFilterEnabled: prefs.noiseFilterEnabled,
     });
-    this.teardownResources();
     this.JoinConfirmed.emit({
       startWithAudio: prefs.startWithAudio,
       startWithVideo: prefs.startWithVideo,
     });
     this.JoinPrefsConfirmed.emit(prefs);
+  }
+
+  /** Releases the preview hardware and wake lock now (for a host that keeps the lobby mounted after a join). */
+  public ReleasePreview(): void {
+    this.teardownResources();
   }
 
   /** Releases preview hardware and wake lock before returning to meetings list. */
@@ -875,13 +1355,30 @@ export class MJMeetingLobbyComponent implements OnInit, OnDestroy {
     this.Cancelled.emit();
   }
 
-  /** Formats an ISO timestamp cleanly for the meeting card header. */
+  /** Formats an ISO timestamp in the viewer's local zone. @deprecated Use {@link ScheduleLabel}. */
   public FormatTime(iso: string): string {
-    try {
-      return new Date(iso).toLocaleString();
-    } catch {
-      return iso;
+    return FormatMeetingRange(iso, null) || iso;
+  }
+
+  private clearModelChoice(): void {
+    if (this.ModelId !== null) {
+      this.ModelId = null;
+      this.ModelIdChange.emit(null);
     }
+    if (this.Voice !== null) {
+      this.Voice = null;
+      this.VoiceChange.emit(null);
+    }
+  }
+
+  private resolveSourceEntityName(): string | null {
+    const entityId = this.Meeting?.SourceEntityID;
+    if (!entityId) {
+      return null;
+    }
+    const entities = this.ProviderToUse?.Entities ?? [];
+    const match = entities.find((e) => UUIDsEqual(e.ID, entityId));
+    return match ? match.DisplayNameOrName : null;
   }
 
   private resolveUserSettingsEngine(): UserInfoEngine {

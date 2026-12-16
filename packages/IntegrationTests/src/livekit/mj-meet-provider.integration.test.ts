@@ -281,8 +281,11 @@ describe('Cross-Stack MJMeetProvider, MJMeetTranscriptSource, RFC-5545 .ics & Me
       DialInPhoneNumber: '+1 (555) 867-5309',
       DialInCode: generatedPin,
     });
-    expect(cardVm.State).toBe('RecordingReady');
-    expect(cardVm.CanOpenReplay).toBe(true);
+    // A transcript without playable media is a notes-only recap — never "Open Replay".
+    expect(cardVm.State).toBe('NotesReady');
+    expect(cardVm.CanOpenReplay).toBe(false);
+    expect(cardVm.CanOpenRecap).toBe(true);
+    expect(cardVm.ArtifactBadgeKind).toBe('notes_only');
     expect(cardVm.DialInTelUri).toBe(`tel:+15558675309,,${generatedPin}#`);
 
     const fakePersistence: ITranscriptPersistenceStore = {

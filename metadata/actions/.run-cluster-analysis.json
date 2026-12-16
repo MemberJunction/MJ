@@ -219,6 +219,63 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "AutoK",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true (and K is omitted), automatically selects K via Silhouette/X-Means.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "692784F5-E611-4D8B-B016-F7575C711841"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Seed",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional deterministic PRNG seed for reproducible clustering, projection, and sampled silhouette scoring.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3A67099B-2C06-4A39-8EBA-06FEEC022399"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxVectors",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional upper bound on streamed vectors when clustering large corpora.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "23349702-D5ED-4626-92E1-207CBC3AFF58"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DriverKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ClassFactory cluster algorithm driver key (e.g. 'InProcess' or 'RemoteEMeans').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "77D5D303-0FB3-45C0-824B-D32A15E5F5C3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "AnalysisID",
             "Type": "Output",
             "ValueType": "Scalar",

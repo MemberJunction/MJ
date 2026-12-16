@@ -1,4 +1,5 @@
-<div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible">
+<div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible && !IsMeetImmersiveMode"
+  [class.shell-container--meet-immersive]="IsMeetImmersiveMode">
   <!-- Skip link (WCAG 2.4.1) — MUST stay the first focusable element in the shell.
        Consuming apps that added their own skip link should remove it on upgrade. -->
   <a class="mj-skip-link" href="#mj-main-content" (click)="skipToMainContent($event)">Skip to main content</a>
@@ -667,7 +668,7 @@
       data-mj-tour-anchor="core.shell.tab-strip"
       mjSharePanel="Main content"
       mjSharePanelIcon="fa-solid fa-table-cells-large"
-      [class.hide-tab-bar]="!tabBarVisible || TabStripHidden"
+      [class.hide-tab-bar]="!tabBarVisible || TabStripHidden || IsMeetImmersiveMode"
       (firstResourceLoadComplete)="onFirstResourceLoadComplete()"
       (layoutInitError)="handleLayoutError()">
     </mj-tab-container>
@@ -810,7 +811,8 @@
 <mj-user-impersonation-dialog></mj-user-impersonation-dialog>
 
 <!-- Persistent Explorer-wide Floating PiP overlay for an active MJ Meet call -->
+<!-- Shown whenever the call is not on screen: on another tab, or minimized to the PiP from its own tab. -->
 <mj-meet-floating-pip
-  [Hidden]="IsViewingMeetCallTab"
+  [Hidden]="IsMeetImmersiveMode"
   (ReturnRequested)="OnReturnToMeetCall()">
 </mj-meet-floating-pip>
