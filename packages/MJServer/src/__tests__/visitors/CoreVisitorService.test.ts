@@ -4429,3 +4429,177 @@ describe('TestRatchet: ADV-2 anonymous merge before PromoteVerifiedIdentity prop
         expect(executedSqls[1]).toContain('"MergedIntoVisitorID"');
     });
 });
+
+describe('TestRatchet: ADV-3 fail-closed ConsentCategories across conditional SQL predicates and MergeVisitorIdentity', () => {
+    it('emits JSON-type-safe fail-closed ConsentCategories SQL predicates on both PostgreSQL and SQL Server and preserves non-boolean category denials during MergeVisitorIdentity', async () => {
+        expect(
+            EvaluateVisitorConsent({
+                TrackingConsentState: 'Granted',
+                JurisdictionCode: 'US',
+                ConsentCategories: { enrichment: null as unknown as boolean },
+            }).EnrichmentAllowed,
+        ).toBe(false);
+
+        const visId = crypto.randomUUID();
+        const srcId = crypto.randomUUID();
+        const rows = new Map<string, Record<string, unknown>>([
+            [
+                visId,
+                {
+                    ID: visId,
+                    VisitorKeyHash: HashVisitorKey('adv3-target'),
+                    IdentityConfidence: 'Anonymous',
+                    TrackingConsentState: 'Granted',
+                    Configuration: JSON.stringify({ ConsentCategories: { enrichment: true, analytics: true } }),
+                    FirstSeenAt: new Date('2026-12-10T00:00:00Z'),
+                    LastSeenAt: new Date('2026-12-10T00:00:00Z'),
+                    IsErased: false,
+                },
+            ],
+            [
+                srcId,
+                {
+                    ID: srcId,
+                    VisitorKeyHash: HashVisitorKey('adv3-source'),
+                    IdentityConfidence: 'Anonymous',
+                    TrackingConsentState: 'Granted',
+                    Configuration: JSON.stringify({ ConsentCategories: { enrichment: null, analytics: 'true' } }),
+                    FirstSeenAt: new Date('2026-12-11T00:00:00Z'),
+                    LastSeenAt: new Date('2026-12-11T00:00:00Z'),
+                    IsErased: false,
+                },
+            ],
+        ]);
+        const visEntity = new EntityInfo({
+            ID: crypto.randomUUID(),
+            Name: 'MJ: Visitors',
+            SchemaName: '__mj',
+            BaseTable: 'Visitor',
+            Status: 'Active',
+            EntityFields: [],
+        });
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+        const wrap = (state: Record<string, unknown>): Record<string, unknown> =>
+            new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    Save: async () => {
+                        rows.set(String(state.ID), { ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (_t, p: string, v: unknown) => {
+                        state[p] = v;
+                        return true;
+                    },
+                },
+            );
+
+        const pgExecutedSql: string[] = [];
+        const pgProvider = {
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: [visEntity],
+            EntityByName: () => visEntity,
+            QuoteIdentifier: (c: string) => `"${c}"`,
+            QuoteSchemaAndView: (s: string, t: string) => `"${s}"."${t}"`,
+            BuildParameterPlaceholder: (i: number) => `$${i + 1}`,
+            ExecuteSQL: async (sql: string) => {
+                pgExecutedSql.push(sql);
+                return [{ UpdatedCount: 1 }];
+            },
+            RunView: async <T>(params: { ExtraFilter?: string }) => {
+                const f = params.ExtraFilter ?? '';
+                const matched = Array.from(rows.values()).filter((r) => f.includes(String(r.ID)));
+                return {
+                    Success: true,
+                    Results: matched.map((r) => wrap({ ...r })) as T[],
+                    RowCount: matched.length,
+                    TotalRowCount: matched.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        await CoreVisitorService.Instance.RecordEnrichment(
+            { VisitorID: visId, EnrichmentProfile: { Provider: 'Test' } },
+            user,
+            pgProvider,
+        );
+        await CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+            visId,
+            { CapturedAt: '2026-12-12T00:00:00Z', PageURL: '/pricing' },
+            new Date('2026-12-12T00:00:00Z'),
+            user,
+            pgProvider,
+        );
+        expect(pgExecutedSql).toHaveLength(2);
+        // PostgreSQL enrichment predicate
+        expect(pgExecutedSql[0]).not.toContain(`COALESCE("Configuration"::jsonb->'ConsentCategories'->>'enrichment', 'true') = 'true'`);
+        expect(pgExecutedSql[0]).toContain(`jsonb_typeof("Configuration"::jsonb) = 'object'`);
+        expect(pgExecutedSql[0]).toContain(`jsonb_typeof("Configuration"::jsonb->'ConsentCategories') = 'object'`);
+        expect(pgExecutedSql[0]).toContain(`'true'::jsonb`);
+        expect(pgExecutedSql[0]).not.toContain('?');
+        // PostgreSQL analytics touch predicate
+        expect(pgExecutedSql[1]).not.toContain(`COALESCE("Configuration"::jsonb->'ConsentCategories'->>'analytics', 'true') = 'true'`);
+        expect(pgExecutedSql[1]).toContain(`jsonb_typeof("Configuration"::jsonb) = 'object'`);
+        expect(pgExecutedSql[1]).toContain(`'analytics'`);
+        expect(pgExecutedSql[1]).toContain(`'true'::jsonb`);
+
+        // SQL Server enrichment and analytics touch predicates
+        const ssExecutedSql: string[] = [];
+        const ssProvider = {
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: [visEntity],
+            EntityByName: () => visEntity,
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            QuoteSchemaAndView: (s: string, t: string) => `[${s}].[${t}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: async (sql: string) => {
+                ssExecutedSql.push(sql);
+                return [{ UpdatedCount: 1 }];
+            },
+            RunView: pgProvider.RunView,
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        await CoreVisitorService.Instance.RecordEnrichment(
+            { VisitorID: visId, EnrichmentProfile: { Provider: 'Test' } },
+            user,
+            ssProvider,
+        );
+        await CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+            visId,
+            { CapturedAt: '2026-12-13T00:00:00Z', PageURL: '/demo' },
+            new Date('2026-12-13T00:00:00Z'),
+            user,
+            ssProvider,
+        );
+        expect(ssExecutedSql).toHaveLength(2);
+        for (const [idx, cat] of [
+            [0, 'enrichment'],
+            [1, 'analytics'],
+        ] as const) {
+            expect(ssExecutedSql[idx]).not.toContain(`COALESCE(JSON_VALUE([Configuration], '$.ConsentCategories.${cat}'), 'true') = 'true'`);
+            expect(ssExecutedSql[idx]).toContain('ISJSON([Configuration]) = 1');
+            expect(ssExecutedSql[idx]).toContain('OPENJSON([Configuration])');
+            expect(ssExecutedSql[idx]).toContain('[type] NOT IN (0, 5)');
+            expect(ssExecutedSql[idx]).toContain(`OPENJSON([Configuration], '$.ConsentCategories')`);
+            expect(ssExecutedSql[idx]).toContain(`[key] = '${cat}' AND NOT ([type] = 3 AND [value] = 'true')`);
+        }
+
+        // MergeVisitorIdentity preserves non-boolean category denials (null / string "true") as strict boolean false
+        const merged = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: srcId, TargetVisitorID: visId },
+            user,
+            pgProvider,
+        );
+        expect(merged.Success).toBe(true);
+        const mergedCfg = JSON.parse(String(merged.CanonicalVisitor?.Configuration ?? '{}'));
+        expect(mergedCfg.ConsentCategories?.enrichment).toBe(false);
+        expect(mergedCfg.ConsentCategories?.analytics).toBe(false);
+    });
+});

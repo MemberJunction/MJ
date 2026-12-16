@@ -872,21 +872,81 @@ function mergeConsentCategories(
 }
 
 /**
- * Conservatively merges persisted and incoming consent categories: a category denied on EITHER side stays denied,
- * so a request that lost a creation race can never relax categories the winning row already denied.
+ * Conservatively merges persisted and incoming consent categories: any defined non-`true` value
+ * (including `false`, `null`, strings, or numbers) on EITHER side is normalized to strict `false`,
+ * and any malformed non-object `ConsentCategories` container fails closed on `analytics` and `enrichment`.
  */
 function mergeConsentCategoriesConservatively(
     persisted: Record<string, boolean> | null | undefined,
     incoming: Record<string, boolean> | null | undefined,
 ): Record<string, boolean> | null {
-    if (!persisted && !incoming) {
+    if (persisted == null && incoming == null) {
         return null;
     }
-    const merged: Record<string, boolean> = { ...(incoming ?? {}) };
-    for (const [category, allowed] of Object.entries(persisted ?? {})) {
-        merged[category] = allowed !== undefined && allowed !== true ? false : merged[category] ?? allowed;
+    const persistedIsMalformed = persisted != null && (typeof persisted !== 'object' || Array.isArray(persisted));
+    const incomingIsMalformed = incoming != null && (typeof incoming !== 'object' || Array.isArray(incoming));
+    if (persistedIsMalformed || incomingIsMalformed) {
+        return { analytics: false, enrichment: false };
     }
+    const merged: Record<string, boolean> = {};
+    const applyEntries = (source: Record<string, boolean> | null | undefined): void => {
+        if (!source) {
+            return;
+        }
+        for (const [category, rawAllowed] of Object.entries(source)) {
+            if (rawAllowed === undefined) {
+                continue;
+            }
+            const normalized = rawAllowed === true;
+            merged[category] = merged[category] === false || !normalized ? false : true;
+        }
+    };
+    applyEntries(persisted);
+    applyEntries(incoming);
     return merged;
+}
+
+/**
+ * Builds a strict JSON-type-aware, fail-closed SQL privacy predicate for `Configuration` across
+ * PostgreSQL (`jsonb_typeof` + `'true'::jsonb`) and SQL Server (`ISJSON` + `OPENJSON` type checks),
+ * matching {@link EvaluateVisitorConsent} by rejecting any defined `categoryKey` whose JSON value is
+ * not strict boolean `true` as well as any malformed non-object `Configuration` or `ConsentCategories`.
+ */
+function buildStrictCategoryPrivacySqlPredicate(
+    q: (col: string) => string,
+    isPg: boolean,
+    consentPredicate: string,
+    categoryKey: 'analytics' | 'enrichment',
+): string {
+    const cfg = q('Configuration');
+    if (isPg) {
+        const cfgJson = `${cfg}::jsonb`;
+        const ccJson = `${cfgJson}->'ConsentCategories'`;
+        const catJson = `${ccJson}->'${categoryKey}'`;
+        return (
+            `AND ${consentPredicate} ` +
+            `AND (${cfg} IS NULL OR (` +
+            `jsonb_typeof(${cfgJson}) = 'object' ` +
+            `AND COALESCE(${cfgJson}->'GlobalPrivacyControl', 'false'::jsonb) <> 'true'::jsonb ` +
+            `AND (` +
+            `(${ccJson}) IS NULL ` +
+            `OR jsonb_typeof(${ccJson}) = 'null' ` +
+            `OR (jsonb_typeof(${ccJson}) = 'object' AND ((${catJson}) IS NULL OR (${catJson}) = 'true'::jsonb))` +
+            `)))`
+        );
+    }
+    return (
+        `AND ${consentPredicate} ` +
+        `AND (${cfg} IS NULL OR (` +
+        `ISJSON(${cfg}) = 1 ` +
+        `AND LEFT(LTRIM(${cfg}), 1) = '{' ` +
+        `AND NOT EXISTS (SELECT 1 FROM OPENJSON(${cfg}) WHERE [key] = 'GlobalPrivacyControl' AND [type] = 3 AND [value] = 'true') ` +
+        `AND NOT EXISTS (SELECT 1 FROM OPENJSON(${cfg}) WHERE [key] = 'ConsentCategories' AND [type] NOT IN (0, 5)) ` +
+        `AND (` +
+        `NOT EXISTS (SELECT 1 FROM OPENJSON(${cfg}) WHERE [key] = 'ConsentCategories' AND [type] = 5) ` +
+        `OR NOT EXISTS (SELECT 1 FROM OPENJSON(${cfg}, '$.ConsentCategories') WHERE [key] = '${categoryKey}' AND NOT ([type] = 3 AND [value] = 'true'))` +
+        `)))`
+    );
 }
 
 /** Erased-visitor consent decision (tracking and enrichment always blocked). */
@@ -2143,15 +2203,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const consentPredicate = requireOptIn
             ? `${q('TrackingConsentState')} = 'Granted'`
             : `${q('TrackingConsentState')} <> 'Denied'`;
-        const privacyPredicate = isPg
-            ? `AND ${consentPredicate} ` +
-              `AND (${q('Configuration')} IS NULL OR (` +
-              `COALESCE(${q('Configuration')}::jsonb->>'GlobalPrivacyControl', 'false') <> 'true' ` +
-              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'enrichment', 'true') = 'true'))`
-            : `AND ${consentPredicate} ` +
-              `AND (${q('Configuration')} IS NULL OR (` +
-              `COALESCE(JSON_VALUE(${q('Configuration')}, '$.GlobalPrivacyControl'), 'false') <> 'true' ` +
-              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.enrichment'), 'true') = 'true'))`;
+        const privacyPredicate = buildStrictCategoryPrivacySqlPredicate(q, isPg, consentPredicate, 'enrichment');
         const whereClause = `WHERE ${q('ID')} = ${p(3)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ${privacyPredicate}`;
         const sql = isPg
             ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
@@ -4018,15 +4070,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const mergedGpc = sourceConfig?.GlobalPrivacyControl === true || targetConfig?.GlobalPrivacyControl === true;
         const sourceCategories = sourceConfig?.ConsentCategories;
         const targetCategories = targetConfig?.ConsentCategories;
-        let mergedCategories: Record<string, boolean> | undefined;
-        if (sourceCategories || targetCategories) {
-            mergedCategories = { ...(targetCategories ?? {}) };
-            for (const [category, allowed] of Object.entries(sourceCategories ?? {})) {
-                if (allowed === false || !(category in mergedCategories)) {
-                    mergedCategories[category] = allowed;
-                }
-            }
-        }
+        const mergedCategories =
+            mergeConsentCategoriesConservatively(targetCategories, sourceCategories) ?? undefined;
         const gpcChanged = mergedGpc && targetConfig?.GlobalPrivacyControl !== true;
         const categoriesChanged =
             mergedCategories !== undefined &&
@@ -4446,15 +4491,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const consentPredicate = requireOptIn
             ? `${q('TrackingConsentState')} = 'Granted'`
             : `${q('TrackingConsentState')} <> 'Denied'`;
-        const privacyPredicate = isPg
-            ? `AND ${consentPredicate} ` +
-              `AND (${q('Configuration')} IS NULL OR (` +
-              `COALESCE(${q('Configuration')}::jsonb->>'GlobalPrivacyControl', 'false') <> 'true' ` +
-              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'analytics', 'true') = 'true'))`
-            : `AND ${consentPredicate} ` +
-              `AND (${q('Configuration')} IS NULL OR (` +
-              `COALESCE(JSON_VALUE(${q('Configuration')}, '$.GlobalPrivacyControl'), 'false') <> 'true' ` +
-              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.analytics'), 'true') = 'true'))`;
+        const privacyPredicate = buildStrictCategoryPrivacySqlPredicate(q, isPg, consentPredicate, 'analytics');
         const whereClause = `WHERE ${q('ID')} = ${p(4)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ${privacyPredicate}`;
         const sql = isPg
             ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
