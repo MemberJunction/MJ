@@ -60,6 +60,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: mermaid@11.16.1
+  - mermaid@11.16.1
 
 packages:
   - 'packages/*'
