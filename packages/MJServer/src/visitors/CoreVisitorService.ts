@@ -1362,41 +1362,72 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitor: MJVisitorEntity,
         state: InFlightMutationState,
     ): Promise<void> {
-        const cfg = readVisitorConfiguration(visitor) ?? {};
-        const needsGpc = state.GpcSetConcurrently && cfg.GlobalPrivacyControl !== true;
-        const needsDenied = state.ConsentDeniedConcurrently && visitor.TrackingConsentState !== 'Denied';
-        const needsUnknownReset =
-            !needsDenied && state.ConsentResetToUnknownConcurrently && visitor.TrackingConsentState === 'Granted';
-        const missingDeniedCategories = Array.from(state.DeniedCategories).filter(
-            (cat) => cfg.ConsentCategories?.[cat] !== false,
+        await this.applyConcurrentPrivacyReconcileLoop(
+            visitor,
+            state,
+            'Failed reconciling concurrent consent opt-out on visitor',
         );
-        if (!needsGpc && !needsDenied && !needsUnknownReset && missingDeniedCategories.length === 0) {
-            return;
-        }
-        const nextCategories = { ...(cfg.ConsentCategories ?? {}) };
-        for (const cat of missingDeniedCategories) {
-            nextCategories[cat] = false;
-        }
-        if (needsGpc || missingDeniedCategories.length > 0) {
-            this.assignConfiguration(visitor, {
-                ...cfg,
-                ...(missingDeniedCategories.length > 0 ? { ConsentCategories: nextCategories } : {}),
-                ...(needsGpc ? { GlobalPrivacyControl: true } : {}),
-            });
-        }
-        if (needsDenied) {
-            visitor.TrackingConsentState = 'Denied';
-        } else if (needsUnknownReset) {
-            visitor.TrackingConsentState = 'Unknown';
-        }
-        if (!(await visitor.Save())) {
-            throw new Error(
-                `Failed reconciling concurrent consent opt-out on visitor ${visitor.ID}: ${
-                    visitor.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`,
+    }
+
+    /**
+     * Re-applies in-flight opt-out/reset privacy signals across bounded Save() passes so signals
+     * arriving *during* a compensating Save() are also preserved; returns true when concurrently erased.
+     */
+    private async applyConcurrentPrivacyReconcileLoop(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+        errorPrefix: string,
+        priorAttribution: { FirstTouch: string | null; LastTouch: string | null; FirstSeen: Date; LastSeen: Date } | null = null,
+    ): Promise<boolean> {
+        // Bounded reconciliation passes when new opt-outs/resets race a compensating Save().
+        const maxReconcilePasses = 3;
+        let attributionRestored = false;
+        for (let pass = 1; pass <= maxReconcilePasses; pass++) {
+            const cfg = readVisitorConfiguration(visitor) ?? {};
+            const needsGpc = state.GpcSetConcurrently && cfg.GlobalPrivacyControl !== true;
+            const needsDenied = state.ConsentDeniedConcurrently && visitor.TrackingConsentState !== 'Denied';
+            const needsUnknownReset =
+                !needsDenied && state.ConsentResetToUnknownConcurrently && visitor.TrackingConsentState === 'Granted';
+            const missingDeniedCategories = Array.from(state.DeniedCategories).filter(
+                (cat) => cfg.ConsentCategories?.[cat] !== false,
             );
+            const needsAttributionRestore = priorAttribution !== null && !attributionRestored;
+            if (!needsGpc && !needsDenied && !needsUnknownReset && missingDeniedCategories.length === 0 && !needsAttributionRestore) {
+                break;
+            }
+            const nextCategories = { ...(cfg.ConsentCategories ?? {}) };
+            for (const cat of missingDeniedCategories) {
+                nextCategories[cat] = false;
+            }
+            if (needsGpc || missingDeniedCategories.length > 0) {
+                this.assignConfiguration(visitor, {
+                    ...cfg,
+                    ...(missingDeniedCategories.length > 0 ? { ConsentCategories: nextCategories } : {}),
+                    ...(needsGpc ? { GlobalPrivacyControl: true } : {}),
+                });
+            }
+            if (needsDenied) {
+                visitor.TrackingConsentState = 'Denied';
+            } else if (needsUnknownReset) {
+                visitor.TrackingConsentState = 'Unknown';
+            }
+            if (needsAttributionRestore && priorAttribution) {
+                visitor.FirstTouchAttribution = priorAttribution.FirstTouch;
+                visitor.LastTouchAttribution = priorAttribution.LastTouch;
+                visitor.FirstSeenAt = priorAttribution.FirstSeen;
+                visitor.LastSeenAt = priorAttribution.LastSeen;
+                attributionRestored = true;
+            }
+            if (!(await visitor.Save())) {
+                throw new Error(
+                    `${errorPrefix} ${visitor.ID}: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            if (await this.reapplyConcurrentErasureIfNeeded(visitor, state)) {
+                return true;
+            }
         }
-        await this.reapplyConcurrentErasureIfNeeded(visitor, state);
+        return await this.reapplyConcurrentErasureIfNeeded(visitor, state);
     }
 
     /**
@@ -1979,6 +2010,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                         decision,
                         prevConsentState,
                         prevConfigRaw,
+                        downgradedDuringLookup,
                         input,
                         hash,
                         jurisdiction,
@@ -2038,6 +2070,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         initialDecision: VisitorConsentDecision,
         prevConsentState: MJVisitorEntity['TrackingConsentState'],
         prevConfigRaw: string | null,
+        downgradedDuringLookup: boolean,
         input: GetOrCreateVisitorInput,
         hash: string,
         jurisdiction: MJJurisdictionEntity | null,
@@ -2051,6 +2084,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         let candidateDecision: VisitorConsentDecision = initialDecision;
         let expectedConsent = prevConsentState;
         let expectedConfig = prevConfigRaw;
+        let sawDowngradeToUnknown = downgradedDuringLookup;
 
         for (let attempt = 1; attempt <= maxCasAttempts; attempt++) {
             if (await this.updateVisitorVisitCasSql(candidate, expectedConsent, expectedConfig, contextUser, provider)) {
@@ -2081,6 +2115,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     ConsentDecision: buildErasedConsentDecision(),
                 };
             }
+            if (prevConsentState !== 'Unknown' && reloaded.TrackingConsentState === 'Unknown') {
+                sawDowngradeToUnknown = true;
+            }
             expectedConsent = reloaded.TrackingConsentState;
             expectedConfig = reloaded.Configuration;
             const reloadedCfg = readVisitorConfiguration(reloaded);
@@ -2092,7 +2129,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const strictConsent: VisitorTrackingConsentState =
                 reloaded.TrackingConsentState === 'Denied' || input.TrackingConsentState === 'Denied'
                     ? 'Denied'
-                    : reloaded.TrackingConsentState === 'Unknown' && input.TrackingConsentState === 'Granted' && expectedConsent !== prevConsentState
+                    : reloaded.TrackingConsentState === 'Unknown' && input.TrackingConsentState === 'Granted' && sawDowngradeToUnknown
                       ? 'Unknown'
                       : (input.TrackingConsentState ?? reloaded.TrackingConsentState);
             candidateDecision = EvaluateVisitorConsent({
@@ -2162,7 +2199,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
     }
 
-    /** Re-applies concurrent GPC/Denied opt-out signals that raced `target.Save()` and re-checks concurrent erasure. */
+    /** Re-applies concurrent GPC/Denied/Unknown opt-out signals that raced `target.Save()` and re-checks concurrent erasure. */
     private async reconcileConcurrentPrivacySignal(
         target: MJVisitorEntity,
         hash: string,
@@ -2171,38 +2208,14 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         state: InFlightMutationState,
         priorAttribution: { FirstTouch: string | null; LastTouch: string | null; FirstSeen: Date; LastSeen: Date } | null,
     ): Promise<GetOrCreateVisitorResult> {
-        const cfg = readVisitorConfiguration(target) ?? {};
-        const nextCategories = { ...(cfg.ConsentCategories ?? {}) };
-        for (const cat of state.DeniedCategories) {
-            nextCategories[cat] = false;
-        }
-        const hasDeniedCategories = state.DeniedCategories.size > 0;
-        if (state.GpcSetConcurrently || hasDeniedCategories) {
-            this.assignConfiguration(target, {
-                ...cfg,
-                ...(hasDeniedCategories ? { ConsentCategories: nextCategories } : {}),
-                ...(state.GpcSetConcurrently ? { GlobalPrivacyControl: true } : {}),
-            });
-        }
-        if (state.ConsentDeniedConcurrently) {
-            target.TrackingConsentState = 'Denied';
-        } else if (state.ConsentResetToUnknownConcurrently && target.TrackingConsentState === 'Granted') {
-            target.TrackingConsentState = 'Unknown';
-        }
-        if (priorAttribution) {
-            target.FirstTouchAttribution = priorAttribution.FirstTouch;
-            target.LastTouchAttribution = priorAttribution.LastTouch;
-            target.FirstSeenAt = priorAttribution.FirstSeen;
-            target.LastSeenAt = priorAttribution.LastSeen;
-        }
-        if (!(await target.Save())) {
-            throw new Error(
-                `Failed reconciling concurrent privacy opt-out on visitor ${target.ID}: ${
-                    target.LatestResult?.CompleteMessage ?? 'unknown error'
-                }`,
-            );
-        }
-        if (await this.reapplyConcurrentErasureIfNeeded(target, state)) {
+        if (
+            await this.applyConcurrentPrivacyReconcileLoop(
+                target,
+                state,
+                'Failed reconciling concurrent privacy opt-out on visitor',
+                priorAttribution,
+            )
+        ) {
             return {
                 Visitor: target,
                 Created: false,

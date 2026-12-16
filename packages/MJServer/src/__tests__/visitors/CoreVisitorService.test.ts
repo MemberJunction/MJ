@@ -2269,4 +2269,119 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
             }),
         ).toBe(false);
     });
+
+    it('preserves downgradedDuringLookup Unknown reset even after a config-only SQL CAS miss', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'visit-cas-downgrade-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let bypassLookupCount = 0;
+        let sqlUpdates = 0;
+        const raceSqlProvider = {
+            ...harness.Provider,
+            PlatformKey: 'mssql',
+            QuoteSchemaAndView: (s: string, v: string) => `[${s}].[${v}]`,
+            QuoteIdentifier: (c: string) => `[${c}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && params.ExtraFilter?.includes("ID = '")) {
+                    bypassLookupCount++;
+                    if (bypassLookupCount === 1) {
+                        // Simulate concurrent Reset -> Unknown arriving between FindVisitorByHash and FindVisitorByID
+                        await CoreVisitorService.Instance.UpdateConsentState(
+                            { VisitorID: Visitor.ID, TrackingConsentState: 'Unknown' },
+                            harness.User,
+                            harness.Provider,
+                        );
+                        return harness.Provider.RunView<T>(params);
+                    }
+                }
+                return res;
+            },
+            ExecuteSQL: vi.fn(async (sql: string) => {
+                if (sql.includes('SET ')) {
+                    sqlUpdates++;
+                    if (sqlUpdates === 1) {
+                        // Simulate a concurrent non-consent Configuration change causing attempt 1 CAS miss
+                        const rows = harness.Tables.get('MJ: Visitors') ?? [];
+                        const row = rows.find((r) => r.ID === Visitor.ID);
+                        if (row) {
+                            row.Configuration = JSON.stringify({ CustomNote: 'concurrent-config-change' });
+                        }
+                        return [{ UpdatedCount: 0 }];
+                    }
+                    return [{ UpdatedCount: 1 }];
+                }
+                return [];
+            }),
+        } as IMetadataProvider & IRunViewProvider;
+
+        const result = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'visit-cas-downgrade-key',
+                JurisdictionCode: 'US',
+                TrackingConsentState: 'Granted',
+                SeenAt: new Date(Date.now() + 5_000),
+                Attribution: { UTMSource: 'cas-downgrade-source' },
+            },
+            harness.User,
+            raceSqlProvider,
+        );
+        expect(bypassLookupCount).toBe(2);
+        expect(sqlUpdates).toBe(2);
+        expect(result.Visitor.TrackingConsentState).toBe('Unknown');
+    });
+
+    it('reconciles a concurrent ResetToUnknown that arrives DURING compensating Save()', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'reconcile-during-save-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let saveCount = 0;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            saveCount++;
+                            if (saveCount === 1) {
+                                // Race 1 during outer Save() #1: denied category triggers reconciliation Save() #2
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    { VisitorID: Visitor.ID, ConsentCategories: { enrichment: false } },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            } else if (saveCount === 2) {
+                                // Race 2 during reconciliation Save() #2: concurrent reset to Unknown
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    { VisitorID: Visitor.ID, TrackingConsentState: 'Unknown' },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const updated = await CoreVisitorService.Instance.UpdateConsentState(
+            { VisitorID: Visitor.ID, TrackingConsentState: 'Granted' },
+            harness.User,
+            raceProvider,
+        );
+        expect(saveCount).toBeGreaterThanOrEqual(3);
+        expect(updated?.TrackingConsentState).toBe('Unknown');
+    });
 });
