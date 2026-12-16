@@ -46,6 +46,7 @@ describe('coreReservedServerExtensionRoots', () => {
                 '/healthcheck',
                 '/esignature',
                 '/media',
+                '/livekit',
                 '/oauth',
                 '/health',
                 '/realtime',
@@ -61,6 +62,7 @@ describe('coreReservedServerExtensionRoots', () => {
         expect(validateServerExtensionRootPath('/Healthcheck', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/esignature', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/media', extra)).toMatch(/reserved prefix/);
+        expect(validateServerExtensionRootPath('/livekit', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/widget', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime', extra)).toMatch(/reserved prefix/);
         expect(validateServerExtensionRootPath('/realtime-proxy', extra)).toMatch(/reserved prefix/);

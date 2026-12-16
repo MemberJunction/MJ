@@ -408,6 +408,30 @@ export function ComputeMedian(values: readonly number[]): number {
     return (sorted[mid - 1] + sorted[mid]) / PAIR_AVERAGE_DIVISOR;
 }
 
+/**
+ * PB13 keeps the historical ten consecutive saves as the unit of work. Three full
+ * batches are the smallest odd sample that tolerates one pause while still gating
+ * on a slowdown in two batches. Never retry a failed save or filter invalid timings.
+ */
+export async function MeasureDatestampsOnlySaves(
+    save: (index: number) => Promise<void>,
+    clock: () => number = () => performance.now(),
+): Promise<{ MedianMs: number; SamplesMs: number[] }> {
+    const samples: number[] = [];
+    for (let batch = 0; batch < 3; batch++) {
+        const start = clock();
+        for (let i = 0; i < 10; i++) {
+            await save(batch * 10 + i);
+        }
+        const elapsedMs = Number((clock() - start).toFixed(2));
+        if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) {
+            throw new Error(`PB13: invalid elapsed time for batch ${batch + 1}: ${elapsedMs} ms`);
+        }
+        samples.push(elapsedMs);
+    }
+    return { MedianMs: ComputeMedian(samples), SamplesMs: samples };
+}
+
 function measureBatches(
     clock: () => number,
     runBatch: () => void,

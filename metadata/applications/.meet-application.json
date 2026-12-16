@@ -10,8 +10,8 @@
       "Status": "Active",
       "DefaultNavItems": [
         {
-          "Label": "Meetings",
-          "Icon": "fa-solid fa-users",
+          "Label": "Meet Home",
+          "Icon": "fa-solid fa-video",
           "ResourceType": "Custom",
           "DriverClass": "MeetingsResource",
           "isDefault": true
@@ -29,13 +29,85 @@
           "ResourceType": "Custom",
           "DriverClass": "TelephonyOperationsDashboard",
           "isDefault": false
+        }
+      ]
+    },
+    "relatedEntities": {
+      "MJ: Application Entities": [],
+      "MJ: Components": [
+        {
+          "fields": {
+            "ApplicationID": "@parent:ID",
+            "Name": "MeetQuickLaunchWidget",
+            "Namespace": "MJ/Meet",
+            "Version": "1.0.0",
+            "Title": "Quick Meet",
+            "Description": "Start an instant MJ Meet room, join by code, or schedule a meeting.",
+            "Type": "Widget",
+            "Status": "Published",
+            "ApprovalStatus": "Approved",
+            "ExecutionMode": "Compiled",
+            "DriverClass": "MeetQuickLaunchWidget",
+            "Icon": "fa-solid fa-video",
+            "Category": "Communication",
+            "SupportedSurfaces": "home,dashboard,tray",
+            "Specification": {
+              "name": "MeetQuickLaunchWidget",
+              "namespace": "MJ/Meet",
+              "version": "1.0.0",
+              "title": "Quick Meet",
+              "description": "Start an instant MJ Meet room, join by code, or schedule a meeting.",
+              "type": "widget",
+              "driverClass": "MeetQuickLaunchWidget",
+              "defaultColSpan": 4,
+              "supportedSurfaces": [
+                "home",
+                "dashboard",
+                "tray"
+              ],
+              "selfHeaded": false
+            }
+          },
+          "primaryKey": {
+            "ID": "D46EE69E-ED53-4B34-A702-4A4EF2BF3352"
+          }
         },
         {
-          "Label": "Live Room",
-          "Icon": "fa-solid fa-video",
-          "ResourceType": "Custom",
-          "DriverClass": "LiveKitRoomResource",
-          "isDefault": false
+          "fields": {
+            "ApplicationID": "@parent:ID",
+            "Name": "MeetUpcomingMeetingsWidget",
+            "Namespace": "MJ/Meet",
+            "Version": "1.0.0",
+            "Title": "Upcoming Meetings",
+            "Description": "Displays live and upcoming MJ Meet sessions with one-click join and dial-in.",
+            "Type": "Widget",
+            "Status": "Published",
+            "ApprovalStatus": "Approved",
+            "ExecutionMode": "Compiled",
+            "DriverClass": "MeetUpcomingMeetingsWidget",
+            "Icon": "fa-solid fa-calendar-days",
+            "Category": "Communication",
+            "SupportedSurfaces": "home,dashboard,tray",
+            "Specification": {
+              "name": "MeetUpcomingMeetingsWidget",
+              "namespace": "MJ/Meet",
+              "version": "1.0.0",
+              "title": "Upcoming Meetings",
+              "description": "Displays live and upcoming MJ Meet sessions with one-click join and dial-in.",
+              "type": "widget",
+              "driverClass": "MeetUpcomingMeetingsWidget",
+              "defaultColSpan": 6,
+              "supportedSurfaces": [
+                "home",
+                "dashboard",
+                "tray"
+              ],
+              "selfHeaded": false
+            }
+          },
+          "primaryKey": {
+            "ID": "9AD850AB-FE50-4616-8FD9-36D1E17A016B"
+          }
         }
       ]
     },

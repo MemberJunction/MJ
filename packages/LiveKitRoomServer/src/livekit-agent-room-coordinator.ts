@@ -15,6 +15,7 @@
  * @module @memberjunction/livekit-room-server
  */
 
+import os from 'node:os';
 import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
@@ -40,13 +41,19 @@ import {
 } from '@memberjunction/ai-bridge-base';
 import {
   AIBridgeEngine,
+  BuildInitialRoomAwarenessFraming,
+  type RoomRosterAgent,
   type ActiveBridgeSession,
   type BridgeTranscriptSink,
   type BridgeTurnTakingToolHandler,
   type RoomTurnSnapshot,
 } from '@memberjunction/ai-bridge-server';
 import { LiveKitTokenService, type MintedToken } from './livekit-token-service';
-import { LiveKitParticipantService } from './livekit-participant-service';
+import {
+  BuildCompactTurnSnapshot,
+  LiveKitParticipantService,
+} from './livekit-participant-service';
+import { LiveKitRoomRegistryService } from './livekit-room-registry';
 import { ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 
 /**
@@ -99,6 +106,8 @@ export interface RealtimeSessionStartContext {
   RealtimeVoice?: string;
   /** The room being joined. */
   RoomName: string;
+  /** Explicitly marks the target LiveKit room as using E2EE; server refuses agent joins in E2EE rooms. */
+  E2EEEnabled?: boolean;
   /** The user the session runs as. */
   ContextUser?: UserInfo;
   /** The metadata provider for the session. */
@@ -119,7 +128,10 @@ export interface RealtimeSessionStartContext {
    * the model and driver class context actually resolved for the session, before session opening.
    */
   ResolveHostTools?: (resolved: { ModelID?: string; ModelVendorID?: string; DriverClass?: string }) => RealtimeToolDefinition[] | undefined;
-  /** Host-authored instructions appended to the system prompt (for example the phone framing). */
+  /**
+   * Host-authored instructions appended to the system prompt (for example the phone framing). In model-native mode
+   * (the default, `MJ_REALTIME_MODERATOR_MODE` not `'on'`) the coordinator appends its room-awareness framing here.
+   */
   HostFraming?: string;
   /** Role-tagged transcript so far, framed into the prompt when a lost model session is re-opened mid-call. */
   PriorTranscript?: string;
@@ -136,6 +148,8 @@ export interface RealtimeSessionStartContext {
    * {@link AvatarDelivery}.
    */
   PhoneCall?: boolean;
+  /** The avatar the caller picked for this session; overrides the agent's configured avatar. Absent: the agent's own. */
+  PreferredAvatarId?: string;
 }
 
 /**
@@ -227,6 +241,8 @@ export interface StartAgentRoomSessionParams {
   RealtimeModelID?: string;
   /** Optional per-session VOICE override (provider-native voice id) — gives this agent a distinct voice. */
   RealtimeVoice?: string;
+  /** The avatar the caller picked for this session (overrides the agent's configured avatar). */
+  PreferredAvatarId?: string;
   /** Explicit override for whether the model is full-duplex. When omitted, resolved from model metadata or driver capabilities. */
   FullDuplex?: boolean;
   /** Extra aliases the agent answers to (for Passive turn-taking). */
@@ -239,6 +255,8 @@ export interface StartAgentRoomSessionParams {
    * mode (gated meeting) always uses `'Regex'`.
    */
   TurnAddressing?: TurnAddressingMode;
+  /** Explicitly marks the target LiveKit room as using E2EE; server refuses agent joins in E2EE rooms. */
+  E2EEEnabled?: boolean;
   /** The user the session runs as. */
   ContextUser?: UserInfo;
   /** The metadata provider for the session. */
@@ -258,6 +276,14 @@ export interface RoomAgentEntry {
   SessionBridgeID: string;
   /** The names this agent answers to (display name + aliases) — used to build its addressing matcher. */
   Names: string[];
+  /** LiveKit bot participant identity used to publish compact `mj.turn` attribute updates. */
+  BotIdentity?: string;
+  /** Original (non-lowercased) LiveKit room name. */
+  RoomName?: string;
+  /** The TARGET agent this co-agent voices, when known (the agent people think of as "in the room"). */
+  TargetAgentID?: string;
+  /** A short role / specialty of the voiced agent (its description), when known — used in room-awareness framing. */
+  AgentRole?: string;
 }
 
 /** The result of starting an agent room session. */
@@ -374,6 +400,62 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
   }
 
   /**
+   * Pushes a compact `mj.turn` participant attribute snapshot for `roomName` to connected viewers
+   * (eliminating 1s client polling of `GetLiveKitRoomTurnState`) and persists the snapshot into
+   * `LiveKitRoomRegistry` for cross-instance fallback reads.
+   */
+  public async PublishRoomTurnSnapshot(
+    roomName: string,
+    botIdentity?: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+    options?: { PushWhenEmpty?: boolean },
+  ): Promise<void> {
+    const trimmedRoom = roomName.trim();
+    if (!trimmedRoom) {
+      return;
+    }
+    const rawSnapshot = this.GetRoomTurnState(trimmedRoom);
+    const floorHolderId = rawSnapshot?.FloorHolderAgentSessionId ?? null;
+    const holderName =
+      (floorHolderId && rawSnapshot?.Agents?.find((agent) => agent.AgentSessionID === floorHolderId)?.Names[0]) ||
+      floorHolderId ||
+      null;
+    const compact = BuildCompactTurnSnapshot({
+      RoomName: trimmedRoom,
+      FloorHolderName: holderName,
+      FloorHolderAgentID: floorHolderId,
+      HumanSpeaking: rawSnapshot?.HumanSpeaking ?? false,
+    });
+
+    const targetIdentity = botIdentity ?? this.GetAgentsInRoom(trimmedRoom).find((entry) => entry.BotIdentity)?.BotIdentity;
+    if (targetIdentity && (rawSnapshot !== null || options?.PushWhenEmpty)) {
+      try {
+        this.participantService ??= new LiveKitParticipantService();
+        if (this.participantService.IsConfigured) {
+          await this.participantService.SetParticipantTurnSnapshot(trimmedRoom, targetIdentity, compact);
+        }
+      } catch (err) {
+        LogStatus(`[LiveKitAgentRoomCoordinator] Failed to push mj.turn attribute on "${trimmedRoom}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (rawSnapshot !== null || options?.PushWhenEmpty) {
+      try {
+        await LiveKitRoomRegistryService.Instance.SetTurnState(
+          trimmedRoom,
+          this.getHostInstanceID(),
+          rawSnapshot ?? compact,
+          contextUser,
+          provider,
+        );
+      } catch (err) {
+        LogStatus(`[LiveKitAgentRoomCoordinator] Failed to persist TurnStateJSON for "${trimmedRoom}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /**
    * Overrides the token service used to mint the bot token (e.g. to inject explicit credentials).
    *
    * @param service The token service to use.
@@ -429,9 +511,13 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     const botName = params.AgentName ?? 'Agent';
     // `agent-<agent session id>`: the identity the bridge, the engine and other agents' bots read as an agent's.
     const botIdentity = AgentParticipantIdentity(params.AgentSessionID);
-    // Fail before opening a model session when LiveKit isn't configured. The bot's token itself is minted once the
-    // session is open, because whether the bot watches depends on the session (see agentWatches).
+    // Fail before opening a model session when LiveKit isn't configured or when the room uses E2EE.
     this.tokenService.AssertConfigured();
+    if (params.E2EEEnabled === true || (await this.isRoomE2EE(params.RoomName))) {
+      throw new Error(
+        `Refusing to join agent '${botName}' into E2EE room '${params.RoomName}': server/worker has no E2EE key material.`,
+      );
+    }
 
     // Multi-agent MEETING detection: if the room already holds an agent, THIS agent joins as a meeting
     // participant — auto-response OFF, speaks only when addressed by name. When a room becomes multi-agent
@@ -448,6 +534,12 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     const moderatorMode = process.env.MJ_REALTIME_MODERATOR_MODE === 'on';
     const isMeeting = moderatorMode && existingAgents.length > 0;
     const addressing: TurnAddressingMode = isMeeting ? 'Regex' : params.TurnAddressing ?? 'Auto';
+    const agentRole = this.resolveAgentRole(params.TargetAgentID ?? params.AgentID);
+    // Model-native mode (the default): no moderator and no turn-taking tools — the model knows who is in the room and
+    // takes turns conversationally. It gets its room awareness at join here, and live roster updates from the engine.
+    const hostFraming = moderatorMode
+      ? params.Host?.HostFraming
+      : this.appendRoomAwareness(params.Host?.HostFraming, { Name: botName, Role: agentRole }, existingAgents);
 
     let resolvedFullDuplex: boolean | undefined = params.FullDuplex;
     if (resolvedFullDuplex === undefined && params.RealtimeModelID) {
@@ -455,8 +547,13 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     }
 
     const host = params.Host;
+    // Turn-taking tools (`i_am_addressed` / `yield_turn`) are only for a turn-based model that takes turns by tool:
+    // in moderator mode (unless name matching is forced), or on an explicit 'ModelSide' request. Never in the default
+    // model-native mode otherwise, and never for a full-duplex model.
+    const wantsTurnTools = (isFd: boolean): boolean =>
+      !isFd && addressing !== 'Regex' && (moderatorMode || params.TurnAddressing === 'ModelSide');
     const buildToolsForFullDuplex = (isFd: boolean): RealtimeToolDefinition[] | undefined => {
-      const turnTakingTools = isFd || addressing === 'Regex' ? [] : [...TURN_TAKING_TOOL_DEFINITIONS];
+      const turnTakingTools = wantsTurnTools(isFd) ? [...TURN_TAKING_TOOL_DEFINITIONS] : [];
       return (host?.HostTools?.length ?? 0) > 0 || turnTakingTools.length > 0
         ? [...(host?.HostTools ?? []), ...turnTakingTools]
         : undefined;
@@ -480,6 +577,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         TargetAgentID: params.TargetAgentID,
         RealtimeModelID: params.RealtimeModelID,
         RealtimeVoice: params.RealtimeVoice,
+        PreferredAvatarId: params.PreferredAvatarId,
         RoomName: params.RoomName,
         ContextUser: params.ContextUser,
         MetadataProvider: params.MetadataProvider,
@@ -488,7 +586,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         MeetingMode: isMeeting || undefined,
         SelfNames: isMeeting ? selfNames : undefined,
         HostTools: initialTools,
-        HostFraming: host?.HostFraming,
+        HostFraming: hostFraming,
         ConversationID: host?.ConversationID,
         PriorTranscript: priorTranscript,
         ResolveHostTools: (resolved) => {
@@ -506,7 +604,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
           return buildToolsForFullDuplex(resolvedFullDuplex ?? false);
         },
       });
-      const declaredTurnToolsInitially = !resolvedFullDuplex && addressing !== 'Regex';
+      const declaredTurnToolsInitially = wantsTurnTools(resolvedFullDuplex ?? false);
       if (resolvedFullDuplex === undefined) {
         resolvedFullDuplex = opened.Capabilities?.FullDuplex === true;
       } else if (opened.Capabilities?.FullDuplex !== undefined && opened.Capabilities.FullDuplex !== resolvedFullDuplex) {
@@ -592,6 +690,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
         ParticipationMode: 'proactive',
         // The voiced TARGET agent (e.g. Sage) — the moderator resolves its role + per-agent turnTaking.mode.
         TargetAgentID: params.TargetAgentID,
+        AgentRole: agentRole,
         // NativeModuleSpecifier tells LiveKitNativeMeetingSdk which native room-client wrapper to load — the
         // @livekit/rtc-node-backed @memberjunction/ai-bridge-livekit-native by default, overridable via env
         // (e.g. a one-line module setting Gemini's 16 kHz inbound rate). AccessToken is the pre-signed bot
@@ -603,6 +702,8 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
           NativeModuleSpecifier: this.resolveNativeModuleSpecifier(),
           // The bot reads the cameras and screens of people who allow it, only when this agent watches.
           AgentVision: watches,
+          // Server-backed room-admin audio mute via RoomServiceClient.mutePublishedTrack.
+          MuteParticipant: (participantId: string) => this.muteRoomParticipant(params.RoomName, participantId),
         },
         ContextUser: params.ContextUser,
         MetadataProvider: params.MetadataProvider,
@@ -625,19 +726,33 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
           // An agent that leaves on its own (every human gone, the model lost, a handoff) must drop off the room's roster too.
           if (started.SessionBridgeID) {
             this.removeFromRoster(started.SessionBridgeID);
+            void this.syncRegistrySessionDelta(params.RoomName, -1, params.ContextUser?.ID ?? null, botIdentity, params.ContextUser, params.MetadataProvider);
           }
           await host?.OnSessionEnded?.(reason);
         },
       });
     } catch (err) {
-      await this.closeModelSessionOfFailedStart(session, err);
+      const normalizedError: string | object | Error =
+        err instanceof Error || typeof err === 'string' || (typeof err === 'object' && err !== null)
+          ? err
+          : String(err);
+      await this.closeModelSessionOfFailedStart(session, normalizedError);
       throw err;
     }
     started.SessionBridgeID = active.SessionBridgeID;
 
-    this.addToRoster(roomKey, { AgentSessionID: params.AgentSessionID, SessionBridgeID: active.SessionBridgeID, Names: selfNames });
+    this.addToRoster(roomKey, {
+      AgentSessionID: params.AgentSessionID,
+      SessionBridgeID: active.SessionBridgeID,
+      Names: selfNames,
+      BotIdentity: botIdentity,
+      RoomName: params.RoomName,
+      TargetAgentID: params.TargetAgentID,
+      AgentRole: agentRole,
+    });
     activeTurnHandler = active.TurnTakingToolHandler;
     this.bindTurnTools(session, active.TurnTakingToolHandler, botName, finalFullDuplex);
+    void this.syncRegistrySessionDelta(params.RoomName, 1, params.ContextUser?.ID ?? null, botIdentity, params.ContextUser, params.MetadataProvider);
 
     // The room just became (or stayed) multi-agent → retroactively re-gate the agents already in it into
     // meeting mode so the whole room takes turns, not just the newcomers. Capability-gated in the engine:
@@ -714,6 +829,25 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     }
   }
 
+  /** Checks whether the LiveKit room advertises E2EE metadata so agents do not join encrypted rooms. */
+  private async isRoomE2EE(roomName: string): Promise<boolean> {
+    if (!this.participantService) {
+      return false;
+    }
+    return this.participantService.IsRoomE2EE(roomName);
+  }
+
+  /** Mutes a participant's published audio track server-side via `RoomServiceClient.mutePublishedTrack`. */
+  private async muteRoomParticipant(roomName: string, identity: string): Promise<void> {
+    this.participantService ??= new LiveKitParticipantService();
+    const result = await this.participantService.MuteParticipantAudio(roomName, identity, true);
+    if (!result.Success) {
+      throw new Error(
+        `LiveKitAgentRoomCoordinator: could not mute participant "${identity}" in room "${roomName}": ${result.ErrorMessage ?? 'unknown error'}`,
+      );
+    }
+  }
+
   /**
    * Mints the bot's join token with its attributes: `mj.agentWatches` when the agent watches, so the room offers people
    * the choice from the moment the bot joins, and `mj.agentAvatar` when the agent asked for an avatar. Minted once the
@@ -729,7 +863,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
    * session's co-agent run first ({@link FailedStartRecorder}), since the close alone would finalize that run as completed.
    * Neither step throws: a failure is logged, so the caller sees why the start failed and the session is still closed.
    */
-  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startError: unknown): Promise<void> {
+  private async closeModelSessionOfFailedStart(session: IRealtimeSession, startError: Error | string | object): Promise<void> {
     try {
       await this.failedStartRecorder?.(session, startError instanceof Error ? startError.message : String(startError));
     } catch (err) {
@@ -743,11 +877,17 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
   }
 
   /** Installs the engine's turn-taking tool handler on the model session, when the session has one (a turn-based model in a room). */
-  private bindTurnTools(session: IRealtimeSession, handler: BridgeTurnTakingToolHandler | undefined, botName: string, isFullDuplex: boolean): void {
+  private bindTurnTools(
+    session: IRealtimeSession,
+    handler: BridgeTurnTakingToolHandler | undefined,
+    botName: string,
+    isFullDuplex: boolean,
+  ): void {
     if (!handler) {
       return;
     }
-    // Full-duplex models never get turn-taking tools; do not bind turn-taking handlers to them
+    // Full-duplex models never get turn-taking tools; do not bind turn-taking handlers to them — least of all in
+    // model-native mode (moderator off), where turn-taking is the model's own conversational judgment.
     if (isFullDuplex) {
       return;
     }
@@ -759,6 +899,31 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
       return;
     }
     this.turnToolBinder(session, handler);
+  }
+
+  /**
+   * The voiced agent's description (its role / specialty), for room-awareness framing. Safe when the AI engine is not
+   * loaded or the caller cannot read agents: no role.
+   */
+  private resolveAgentRole(agentID: string | undefined): string | undefined {
+    if (!agentID) {
+      return undefined;
+    }
+    try {
+      const agents = AIEngine.Instance.Agents ?? [];
+      const description = agents.find((a) => UUIDsEqual(a.ID, agentID))?.Description?.trim();
+      return description && description.length > 0 ? description : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Appends the model-native room-awareness framing (self + agents already present + norms) to the host's framing. */
+  private appendRoomAwareness(hostFraming: string | undefined, self: RoomRosterAgent, existingAgents: RoomAgentEntry[]): string {
+    const others: RoomRosterAgent[] = existingAgents.map((e) => ({ Name: e.Names[0] ?? 'Agent', Role: e.AgentRole }));
+    const awareness = BuildInitialRoomAwarenessFraming(self, others);
+    const base = hostFraming?.trim();
+    return base ? `${base}\n\n${awareness}` : awareness;
   }
 
   /**
@@ -846,6 +1011,7 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
     contextUser?: UserInfo,
     provider?: IMetadataProvider,
   ): Promise<boolean> {
+    const matchedRoom = this.findEntryForBridge(sessionBridgeID);
     try {
       return await this.bridgeOps.StopBridgeSession(sessionBridgeID, reason, contextUser, provider);
     } catch (err) {
@@ -855,6 +1021,46 @@ export class LiveKitAgentRoomCoordinator extends BaseSingleton<LiveKitAgentRoomC
       // Drop this agent from its room roster so the count reflects who's actually present (the NEXT agent's
       // meeting-vs-solo decision reads it). Done in finally — even a failed stop means we asked it to leave.
       this.removeFromRoster(sessionBridgeID);
+      if (matchedRoom) {
+        void this.syncRegistrySessionDelta(matchedRoom.RoomName, -1, contextUser?.ID ?? null, undefined, contextUser, provider);
+      }
+    }
+  }
+
+  private getHostInstanceID(): string {
+    return `${os.hostname()}:${process.pid}`;
+  }
+
+  private findEntryForBridge(sessionBridgeID: string): { RoomName: string; BotIdentity?: string } | undefined {
+    for (const [roomKey, roster] of this.roomRosters) {
+      const entry = roster.find((e) => e.SessionBridgeID === sessionBridgeID);
+      if (entry) {
+        return { RoomName: entry.RoomName ?? roomKey, BotIdentity: entry.BotIdentity };
+      }
+    }
+    return undefined;
+  }
+
+  private async syncRegistrySessionDelta(
+    roomName: string,
+    delta: number,
+    ownerUserID: string | null,
+    botIdentity?: string,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider,
+  ): Promise<void> {
+    try {
+      await LiveKitRoomRegistryService.Instance.AdjustSessionBridgeCount(
+        roomName,
+        this.getHostInstanceID(),
+        delta,
+        ownerUserID,
+        contextUser,
+        provider,
+      );
+      await this.PublishRoomTurnSnapshot(roomName, botIdentity, contextUser, provider);
+    } catch {
+      // Registry sync is best-effort inside coordinator unit tests running without a live database provider.
     }
   }
 

@@ -1,5 +1,5 @@
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
-import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor, type FilterNode as CoreFilterNode } from "@memberjunction/core";
+import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, type EntityDeleteOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor, type FilterNode as CoreFilterNode } from "@memberjunction/core";
 import {
     MJUserViewEntity,
     MJUserViewEntity_IColumnFormat as ColumnFormat,
@@ -451,15 +451,13 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         return result;
     }
 
-    override async Delete(): Promise<boolean> {
+    override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (this.UserCanDelete) {
-            // if we get here, the user can delete the view, so we delete it
-            if (super.Delete()) {
+            const deleted = await super.Delete(options);
+            if (deleted) {
                 this.ResetCachedCanUserSettings();
-                return true;
             }
-            else
-                return false;
+            return deleted;
         }
         else {
             // if we get here, the user can't delete the view, so we don't delete it, add a last error and return false
