@@ -1,7 +1,8 @@
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { LogError, type BaseEntity } from '@memberjunction/core';
+import { LogError, Metadata, type BaseEntity } from '@memberjunction/core';
+import type { MJConversationDetailEntityExtended } from '@memberjunction/core-entities';
 import { ChatMessage } from '@memberjunction/ai';
 import { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
@@ -107,6 +108,15 @@ export class ExecuteAgentAction extends BaseAction {
             const lastRunId = this.getStringParam(params, 'lastrunid');
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
 
+            // A run is linked only to a conversation message the caller may write.
+            if (conversationDetailId && !(await this.callerMayWriteConversationDetail(params, conversationDetailId))) {
+                return {
+                    Success: false,
+                    ResultCode: 'CONVERSATION_ACCESS_DENIED',
+                    Message: 'You do not have access to this conversation.'
+                };
+            }
+
             const runner = new AgentRunner();
             const runResult = await runner.RunAgent({
                 agent: agent as MJAIAgentEntityExtended,
@@ -174,6 +184,25 @@ export class ExecuteAgentAction extends BaseAction {
                 examples: memoryContext.examples.map((example: BaseEntity) => example.GetAll())
             }
         };
+    }
+
+    /**
+     * Whether the caller may write the conversation message `detailId`: it loads as the caller, and the caller owns
+     * its conversation or holds an `Edit` or `Owner` grant on it (the conversation message save rule).
+     */
+    private async callerMayWriteConversationDetail(params: RunActionParams, detailId: string): Promise<boolean> {
+        if (!params.ContextUser) {
+            return false;
+        }
+        const md = params.Provider ?? new Metadata();
+        const detail = await md.GetEntityObject<MJConversationDetailEntityExtended>(
+            'MJ: Conversation Details',
+            params.ContextUser
+        );
+        if (!(await detail.Load(detailId))) {
+            return false;
+        }
+        return detail.CurrentUserMayWrite();
     }
 
     // ------------------------------------------------------------------------
