@@ -2,6 +2,7 @@ import { Component } from '@angular/core';
 import { ComponentFixture } from '@angular/core/testing';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AuthorizationInfo, AuthorizationRoleInfo, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { ResourceData } from '@memberjunction/core-entities';
 import { BaseResourceComponent, NavigationService } from '@memberjunction/ng-shared';
@@ -179,5 +180,81 @@ describe('Admin container (DOM)', () => {
         expect(fixture.componentInstance.ActiveSection).toBe('app-roles');
         expect(navigation.service.UpdateTabQueryParams).not.toHaveBeenCalled();
         expect(navigation.params$.value).toEqual({ section: 'app-roles', entity: 'MJ: Users' });
+    });
+
+    it('groups sections by optional group label into labeled MJLeftNavSection entries', async () => {
+        const { fixture } = await render({ section: 'app-roles' });
+        active = fixture;
+        (fixture.componentInstance as unknown as { Sections: AdminSection[] }).Sections = [
+            { id: 'app-roles', group: 'Directory', label: 'App Roles', icon: 'fa-solid fa-people-roof', description: '', source: { kind: 'resource', driverClass: 'AdminContainerSpecRolesSection' } },
+            { id: 'security', group: 'Access Control', label: 'Security Center', icon: 'fa-solid fa-lock', description: '', source: { kind: 'resource', driverClass: 'AdminContainerSpecSecuritySection' } },
+        ];
+
+        const navSections = fixture.componentInstance.NavSections;
+        expect(navSections).toHaveLength(2);
+        expect(navSections[0].label).toBe('Directory');
+        expect(navSections[0].items.map(i => i.id)).toEqual(['app-roles']);
+        expect(navSections[1].label).toBe('Access Control');
+        expect(navSections[1].items.map(i => i.id)).toEqual(['security']);
+    });
+
+    it('hides unauthorized sections and refuses deep links into unauthorized sections', async () => {
+        const devRoleId = '11111111-1111-1111-1111-111111111111';
+        const viewerRoleId = '22222222-2222-2222-2222-222222222222';
+        const authId = 'aaaa0000-0000-0000-0000-000000000099';
+        const viewerProvider = {
+            CurrentUser: { ID: 'u-viewer', Name: 'Viewer', Type: 'User', UserRoles: [{ RoleID: viewerRoleId }] } as unknown as UserInfo,
+            Authorizations: [] as AuthorizationInfo[],
+            AuthorizationRoles: [
+                new AuthorizationRoleInfo({
+                    ID: 'bbbb0000-0000-0000-0000-000000000099',
+                    AuthorizationID: authId,
+                    RoleID: devRoleId,
+                    Type: 'Allow',
+                }),
+            ],
+        } as unknown as IMetadataProvider;
+        viewerProvider.Authorizations.push(
+            new AuthorizationInfo({
+                ID: authId,
+                Name: 'Admin: Security Only',
+                ParentID: null,
+                IsActive: true,
+                UseAuditLog: false,
+            }, viewerProvider),
+        );
+
+        const navigation = fakeNavigation({ section: 'security' });
+        const fixture = RenderComponentFixture(SpecAdminContainerComponent, {
+            imports: [
+                MJPageLayoutComponent,
+                MJPageHeaderComponent,
+                MJPageBodyComponent,
+                MJLeftNavComponent,
+                MJLeftNavContentComponent,
+                MJSurfaceComponent,
+                MJBadgeComponent,
+                RolesSectionStub,
+                SecuritySectionStub,
+            ],
+            declarations: [SpecAdminContainerComponent],
+            providers: [{ provide: NavigationService, useValue: navigation.service }],
+            setup: instance => {
+                instance.Provider = viewerProvider;
+                (instance as unknown as { Sections: AdminSection[] }).Sections = [
+                    { id: 'app-roles', label: 'App Roles', icon: 'fa-solid fa-people-roof', description: '', source: { kind: 'resource', driverClass: 'AdminContainerSpecRolesSection' } },
+                    { id: 'security', label: 'Security Center', icon: 'fa-solid fa-lock', description: '', authorizationName: 'Admin: Security Only', source: { kind: 'resource', driverClass: 'AdminContainerSpecSecuritySection' } },
+                ];
+                instance.Data = new ResourceData({
+                    Configuration: { tabId: TAB_ID, resourceType: 'Custom', driverClass: 'SpecAdmin', queryParams: { section: 'security' } },
+                });
+            },
+        });
+        active = fixture;
+        await settle(fixture);
+
+        // Unauthorized 'security' section must be excluded from NavSections and deep-link falls back to 'app-roles'
+        expect(fixture.componentInstance.NavSections.flatMap(s => s.items.map(i => i.id))).toEqual(['app-roles']);
+        expect(fixture.componentInstance.ActiveSection).toBe('app-roles');
     });
 });

@@ -1,19 +1,5 @@
-<mj-page-header-interior
-  Role="region"
-  AriaLabel="Telemetry sharing"
-  Title="Telemetry sharing"
-  Subtitle="What this install shares with MemberJunction">
-  <div actions>
-    <button mjButton variant="secondary" size="sm" data-action="refresh" [disabled]="IsLoading" (click)="Refresh()">
-      <i class="fa-solid fa-rotate"></i> Refresh
-    </button>
-  </div>
-</mj-page-header-interior>
-
 <mj-page-body-interior>
   <div class="ts-page">
-    <p class="ts-intro">This install shares nothing until you select a tier. Recording stays on this install at every tier.</p>
-
     @if (ErrorMessage) {
       <div class="ts-notice ts-notice--error" data-notice="error">
         <i class="fa-solid fa-circle-exclamation"></i> {{ ErrorMessage }}
@@ -38,81 +24,124 @@
         </div>
       }
 
-      <section class="ts-card">
-        <h3 class="ts-card-title">Consent tier</h3>
-        <div class="ts-tiers" role="radiogroup" aria-label="Consent tier">
-          @for (tier of Tiers; track tier.Value) {
-            <label class="ts-tier" [class.ts-tier--selected]="SelectedTier === tier.Value" [class.ts-tier--disabled]="IsManaged">
-              <input
-                type="radio"
-                name="consent-tier"
-                [value]="tier.Value"
-                [checked]="SelectedTier === tier.Value"
-                [disabled]="IsManaged || IsSaving"
-                (change)="SelectTier(tier.Value)" />
-              <span class="ts-tier-text">
-                <span class="ts-tier-label">{{ tier.Label }}</span>
-                <span class="ts-tier-description">{{ tier.Description }}</span>
+      <div class="ts-tiers-grid" role="radiogroup" aria-label="Consent tier">
+        @for (tier of Tiers; track tier.Value; let idx = $index) {
+          <label class="ts-tier-card" [class.ts-tier-card--selected]="SelectedTier === tier.Value" [class.ts-tier-card--disabled]="IsManaged">
+            <input
+              type="radio"
+              class="ts-tier-radio"
+              name="consent-tier"
+              [value]="tier.Value"
+              [checked]="SelectedTier === tier.Value"
+              [disabled]="IsManaged || IsSaving"
+              (change)="SelectTier(tier.Value)" />
+            <div class="ts-tier-card__top">
+              <span class="ts-tier-card__label">Tier {{ idx }}: {{ tier.Label }}</span>
+              @if (SelectedTier === tier.Value) {
+                <i class="fa-solid fa-circle-check ts-tier-card__check" aria-hidden="true"></i>
+              }
+            </div>
+            <span class="ts-tier-card__description">{{ tier.Description }}</span>
+          </label>
+        }
+      </div>
+
+      @if (CanSave) {
+        <div class="ts-save-bar">
+          <span class="ts-save-bar__hint">Unsaved consent tier change.</span>
+          <button mjButton variant="primary" size="sm" data-action="save" [disabled]="!CanSave" (click)="Save()">
+            {{ IsSaving ? 'Saving...' : 'Save Consent Tier' }}
+          </button>
+        </div>
+      } @else {
+        <button mjButton variant="primary" size="sm" data-action="save" class="ts-save-hidden" [disabled]="true" (click)="Save()">Save</button>
+      }
+
+      <section class="ts-panel">
+        <div class="ts-panel__header">
+          <div>
+            <h3 class="ts-panel__title">
+              <i class="fa-solid fa-code" aria-hidden="true"></i>
+              PreviewNextPackage() Inspector
+            </h3>
+            <p class="ts-panel__sub">Exact JSON payload that the next send would dispatch at the selected tier. Nothing is sent.</p>
+          </div>
+          <div class="ts-panel__actions">
+            @if (Preview?.allowlistCompliant) {
+              <span class="ts-pill ts-pill--green">
+                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                TelemetrySchemaDsl 100% Compliant
               </span>
-            </label>
+            }
+            <button mjButton variant="secondary" size="sm" data-action="refresh" [disabled]="IsLoading" (click)="Refresh()">
+              <i class="fa-solid fa-rotate"></i> Refresh
+            </button>
+            <button mjButton variant="secondary" size="sm" data-action="preview" [disabled]="!CanPreview" (click)="BuildPreview()">
+              <i class="fa-solid fa-eye"></i> {{ IsPreviewing ? 'Building...' : 'Preview' }}
+            </button>
+            @if (Preview) {
+              <button mjButton variant="secondary" size="sm" data-action="copy" (click)="CopyPreview()">
+                <i class="fa-solid fa-copy"></i>
+                @switch (CopyState) {
+                  @case ('copied') { Copied }
+                  @case ('failed') { Copy failed }
+                  @default { Copy }
+                }
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="ts-panel__body">
+          @if (Preview) {
+            @if (PreviewSections.length > 0) {
+              <ul class="ts-sections">
+                @for (section of PreviewSections; track section.Name) {
+                  <li class="ts-section" [attr.data-section]="section.Name">
+                    <span class="ts-section-name">{{ section.Name }}</span>
+                    <span class="ts-section-count">{{ section.Count }} rows</span>
+                  </li>
+                }
+              </ul>
+            }
+            <pre class="ts-json">{{ Preview.payloadJson }}</pre>
+          } @else {
+            <p class="ts-empty-preview">Click <strong>Preview</strong> to inspect the exact anonymized JSON payload for the selected tier.</p>
           }
         </div>
-        <div class="ts-card-actions">
-          <button mjButton variant="primary" size="sm" data-action="save" [disabled]="!CanSave" (click)="Save()">
-            {{ IsSaving ? 'Saving...' : 'Save' }}
-          </button>
-        </div>
       </section>
 
-      <section class="ts-card">
-        <h3 class="ts-card-title">Status</h3>
-        <dl class="ts-status">
-          <dt>Install ID</dt>
-          <dd class="ts-mono">{{ Consent.InstallID }}</dd>
-          <dt>Address</dt>
-          <dd class="ts-mono">{{ Consent.EndpointURL }}</dd>
-          <dt>Key registered</dt>
-          <dd>{{ Consent.KeyRegistered ? 'Yes' : 'No' }}</dd>
-          <dt>Pending packages</dt>
-          <dd>{{ Consent.PendingCount }}</dd>
-          <dt>Failed packages</dt>
-          <dd>{{ Consent.DeadLetterCount }}</dd>
-          <dt>Last delivery</dt>
-          <dd>{{ Consent.LastDeliveredAt ? (Consent.LastDeliveredAt | date: 'medium') : 'None' }}</dd>
-        </dl>
-      </section>
-
-      <section class="ts-card">
-        <h3 class="ts-card-title">Preview what sharing sends</h3>
-        <p class="ts-hint">Builds the package that the next send would send at the selected tier. Nothing is sent.</p>
-        <div class="ts-card-actions">
-          <button mjButton variant="secondary" size="sm" data-action="preview" [disabled]="!CanPreview" (click)="BuildPreview()">
-            <i class="fa-solid fa-eye"></i> {{ IsPreviewing ? 'Building...' : 'Preview' }}
-          </button>
+      <section class="ts-panel">
+        <div class="ts-panel__header">
+          <h3 class="ts-panel__title">
+            <i class="fa-solid fa-server" aria-hidden="true"></i>
+            Install Delivery Status
+          </h3>
         </div>
-
-        @if (Preview) {
-          <ul class="ts-sections">
-            @for (section of PreviewSections; track section.Name) {
-              <li class="ts-section" [attr.data-section]="section.Name">
-                <span class="ts-section-name">{{ section.Name }}</span>
-                <span class="ts-section-count">{{ section.Count }} rows</span>
-              </li>
-            }
-          </ul>
-          <div class="ts-json-header">
-            <span>Package JSON</span>
-            <button mjButton variant="secondary" size="sm" data-action="copy" (click)="CopyPreview()">
-              <i class="fa-solid fa-copy"></i>
-              @switch (CopyState) {
-                @case ('copied') { Copied }
-                @case ('failed') { Copy failed }
-                @default { Copy }
-              }
-            </button>
-          </div>
-          <pre class="ts-json">{{ Preview.payloadJson }}</pre>
-        }
+        <div class="ts-panel__body">
+          <dl class="ts-status">
+            <div class="ts-status__item">
+              <dt>Install ID</dt>
+              <dd class="ts-mono">{{ Consent.InstallID }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Endpoint</dt>
+              <dd class="ts-mono">{{ Consent.EndpointURL }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Key Registered</dt>
+              <dd>{{ Consent.KeyRegistered ? 'Yes' : 'No' }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Pending / Failed</dt>
+              <dd>{{ Consent.PendingCount }} pending &middot; {{ Consent.DeadLetterCount }} failed</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Last Delivery</dt>
+              <dd>{{ Consent.LastDeliveredAt ? (Consent.LastDeliveredAt | date: 'medium') : 'None' }}</dd>
+            </div>
+          </dl>
+        </div>
       </section>
     }
   </div>

@@ -920,7 +920,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (142 classes)
+// @memberjunction/ng-dashboards (155 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -931,12 +931,26 @@ import {
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
+    AdminCredentialsHubComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
+    AdminRuntimeTelemetryWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeInspectorComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
@@ -1937,12 +1951,26 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
+    AdminCredentialsHubComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
+    AdminRuntimeTelemetryWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeInspectorComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
@@ -2097,7 +2125,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 975;
+export const CLASS_REGISTRATIONS_COUNT = 988;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

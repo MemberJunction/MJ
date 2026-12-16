@@ -1,33 +1,41 @@
-<mj-page-header-interior
-  Title="Security Center"
-  Subtitle="Entity, field, and role-based access control">
-  <div meta>
-    @if (PendingCount > 0) {
-      <mj-stat-badge Variant="warning" [Count]="PendingCount" Label="unsaved changes"></mj-stat-badge>
-    }
+<div class="sc-page">
+  <div class="sc-toolbar" role="toolbar" aria-label="Security Center actions">
+    <div class="sc-toolbar__left">
+      @if (SelectedEntity; as entity) {
+        <span class="sc-toolbar__crumb">
+          <span class="sc-toolbar__crumb-muted">Entities / {{ entity.SchemaName }} /</span>
+          <strong>{{ entity.Name }}</strong>
+        </span>
+      } @else {
+        <span class="sc-toolbar__crumb"><strong>Entity &amp; Field Security</strong></span>
+      }
+      <span class="sc-pill sc-pill--neutral">{{ ProviderToUse.Entities.length }} Entities</span>
+      @if (PendingCount > 0) {
+        <mj-stat-badge Variant="warning" [Count]="PendingCount" Label="unsaved changes"></mj-stat-badge>
+      }
+    </div>
+    <div class="sc-toolbar__right">
+      <mj-refresh-button [Loading]="IsSaving" (Clicked)="RefreshAll()"></mj-refresh-button>
+      <button mjButton variant="secondary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="Discard()">
+        Discard
+      </button>
+      <button mjButton variant="primary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="SaveAll()">
+        <i class="fa-solid fa-floppy-disk"></i> Save All…
+      </button>
+    </div>
   </div>
-  <div actions>
-    <mj-refresh-button [Loading]="IsSaving" (Clicked)="RefreshAll()"></mj-refresh-button>
-    <button mjButton variant="secondary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="Discard()">
-      Discard
-    </button>
-    <button mjButton variant="primary" size="sm" [disabled]="!CanAdminister || PendingCount === 0 || IsSaving" (click)="SaveAll()">
-      <i class="fa-solid fa-floppy-disk"></i> Save All…
-    </button>
-  </div>
-</mj-page-header-interior>
 
-@if (!CanAdminister) {
-  <mj-alert Variant="info" Message="Only an Owner can change access settings. You can browse every entity's rules and simulate access."></mj-alert>
-}
+  @if (!CanAdminister) {
+    <mj-alert Variant="info" Message="Only an Owner can change access settings. You can browse every entity's rules and simulate access."></mj-alert>
+  }
 
-@if (StatusMessage) {
-  <mj-alert [Variant]="StatusMessage.Kind" [Dismissible]="true" (Dismissed)="DismissStatus()">
-    {{ StatusMessage.Text }}
-  </mj-alert>
-}
+  @if (StatusMessage) {
+    <mj-alert [Variant]="StatusMessage.Kind" [Dismissible]="true" (Dismissed)="DismissStatus()">
+      {{ StatusMessage.Text }}
+    </mj-alert>
+  }
 
-<div class="sc-workbench">
+  <div class="sc-workbench">
 
   <!-- ZONE 1: entity browser -->
   <aside class="sc-browser">
@@ -135,4 +143,5 @@
       [RuleSource]="SimulatorRuleSource">
     </mj-field-access-simulator>
   </aside>
+</div>
 </div>

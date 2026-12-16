@@ -1,0 +1,130 @@
+[
+  {
+    "fields": {
+      "Name": "Admin: Access",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Root authorization for all Admin application tabs and sections. Roles granted this authorization inherit access to Overview, Analytics & Audit, Identity & Access, and System & Dev."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100001"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.445Z",
+      "checksum": "e312c23cca76332eee560aa79b4aae786ae0261f845c9330eaca48e48a0eaae5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Overview",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to the configurable Admin Overview Card Grid dashboard."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100002"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.509Z",
+      "checksum": "dd7e709c80c2c512378fb1868ca07fbeb1886d6dd500cae91d5558d32a234312"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to the Admin Analytics & Audit tab and all child usage and audit sections."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100003"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.534Z",
+      "checksum": "f288088146ef1862846e3782e6f12ae7b6a284d1694d42827abc92a6e975e739"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics: Usage",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Analytics",
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants access to Member Activity, Content & Data, and per-member AI Spend views inside Admin -> Analytics & Audit."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100004"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.613Z",
+      "checksum": "96683663b0a9f631b913ec967c0c27f42653e6f7616a16ccbd7af8318e1b9674"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Analytics: Audit Log",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Analytics",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to raw MJ: Audit Logs and Error Hotspots inside Admin -> Analytics & Audit."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100005"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.636Z",
+      "checksum": "edda1ed4c7caccde619eb3b41d090c2ff77f82ab147154753780332b497b3f24"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: Identity & Access",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to Users, Roles, Apps, Security Center, Authorizations, Permissions, Credentials, and API Keys."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100006"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.560Z",
+      "checksum": "c22d8850141a7fe235586bead3735be52ed30bb3111d0bbb2a9ae0c31a842bb2"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Admin: System & Dev",
+      "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Access",
+      "IsActive": true,
+      "UseAuditLog": true,
+      "Description": "Grants access to Health & Telemetry, Telemetry Sharing, SQL Logging, Execution Limits, Metadata Overrides, Database Designer, and Developer Tools."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100007"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.583Z",
+      "checksum": "fff51b72801d5597752f9cc3c0481e1156f2cf7b8dac956cc4e22385f9a73fdb"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Data Explorer: ERD",
+      "ParentID": null,
+      "IsActive": true,
+      "UseAuditLog": false,
+      "Description": "Grants visibility to the Entity-Relationship Diagram (ERD) tab inside Data Explorer."
+    },
+    "primaryKey": {
+      "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100008"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.472Z",
+      "checksum": "edc90e8e20968a85b4dfb8698d1368d49ed9c5f51946566a43cc4cbe9250dd53"
+    }
+  }
+]

@@ -1,0 +1,41 @@
+{
+  "fields": {
+    "Name": "Admin Overview",
+    "Description": "Configurable Card Grid command center combining member usage analytics, runtime system health, top active members, and security watchlist widgets.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "CategoryID": null,
+    "Type": "Config",
+    "Scope": "App",
+    "ApplicationID": "@lookup:MJ: Applications.Name=Admin",
+    "DriverClass": null,
+    "UIConfigDetails": "{\"layout\":null,\"layoutMode\":\"card-grid\",\"settings\":{\"theme\":\"light\",\"showHeaders\":true,\"enablePopout\":false,\"enableMaximize\":true,\"enableDragDrop\":true,\"enableResize\":true},\"cardGrid\":{\"columns\":12,\"gapPx\":16,\"globalLayout\":{\"placements\":[{\"placementId\":\"admin-member-adoption\",\"title\":\"Member Adoption & Sessions\",\"icon\":\"fa-solid fa-chart-area\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminMemberAdoptionWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":1},{\"placementId\":\"admin-runtime-telemetry\",\"title\":\"Live Runtime Telemetry (24h Ring Buffer)\",\"icon\":\"fa-solid fa-wave-square\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminRuntimeTelemetryWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":2},{\"placementId\":\"admin-top-members\",\"title\":\"Most Active Members\",\"icon\":\"fa-solid fa-user-clock\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminTopMembersWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":3},{\"placementId\":\"admin-security-watchlist\",\"title\":\"Health & Security Watchlist\",\"icon\":\"fa-solid fa-shield-halved\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminSecurityWatchlistWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":4}]},\"roleLayouts\":[]}}",
+    "EnvironmentID": "@lookup:MJ: Environments.Name=Default"
+  },
+  "relatedEntities": {
+    "MJ: Dashboard User Preferences": [
+      {
+        "fields": {
+          "DashboardID": "@parent:ID",
+          "UserID": null,
+          "Scope": "App",
+          "ApplicationID": "@lookup:MJ: Applications.Name=Admin",
+          "DisplayOrder": 1
+        },
+        "primaryKey": {
+          "ID": "A1D0B2E4-7C5F-4A9E-8B31-6E2F9A4C0102"
+        },
+        "sync": {
+          "lastModified": "2026-12-16T00:40:01.767Z",
+          "checksum": "e61e843827ddb9e42b5b48fea8cc19c455c82ff4648e0e388f9b552cca04b854"
+        }
+      }
+    ]
+  },
+  "primaryKey": {
+    "ID": "A1D0B2E4-7C5F-4A9E-8B31-6E2F9A4C0101"
+  },
+  "sync": {
+    "lastModified": "2026-12-16T01:47:58.564Z",
+    "checksum": "cbbff4338f2d350d83750ded2f7e67e3ada0e536a46d0d3ab6226709feb1a961"
+  }
+}

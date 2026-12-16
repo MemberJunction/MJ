@@ -10,8 +10,9 @@ import {
     inject
 } from '@angular/core';
 import { BaseResourceComponent, BaseDashboard } from '@memberjunction/ng-shared';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { MJGlobal } from '@memberjunction/global';
-import { DashboardEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { DashboardEngine, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJLeftNavItem, MJLeftNavSection } from '@memberjunction/ng-ui-components';
 import { take } from 'rxjs';
 
@@ -30,10 +31,24 @@ export interface AdminSection {
      * a section was renamed keep opening it.
      */
     aliases?: string[];
+    /** Optional uppercase left-rail group header label rendered by `<mj-left-nav>`. */
+    group?: string;
+    /**
+     * Optional `MJ: Authorizations` name required to show and open this section.
+     * Omit for sections open to anyone who can access the parent tab.
+     */
+    authorizationName?: string;
     label: string;
     icon: string;
     description: string;
-    source: AdminSectionSource;
+    /** Optional right-aligned count or status badge rendered in `<mj-left-nav>`. */
+    badge?: string | number;
+    /**
+     * Optional child sections rendered as an expandable branch in `<mj-left-nav>`.
+     * Clicking a parent branch expands it and opens its first child (or its own `source` if provided).
+     */
+    children?: AdminSection[];
+    source?: AdminSectionSource;
 }
 
 /**
@@ -45,7 +60,7 @@ export interface AdminSection {
  *   `ResourceType: "Dashboards"` nav items).
  */
 export type AdminSectionSource =
-    | { kind: 'resource'; driverClass: string }
+    | { kind: 'resource'; driverClass: string; config?: Record<string, unknown> }
     | { kind: 'dashboard'; dashboardName: string };
 
 /**
@@ -79,10 +94,26 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     public LoadError: string | null = null;
     public IsLoading = false;
 
+    /** Optional window/export header actions enabled by Analytics & Audit container. */
+    public ShowWindowControls = false;
+    public WindowDays: 7 | 30 | 90 = 30;
+    public readonly WindowOptions: ReadonlyArray<7 | 30 | 90> = [7, 30, 90];
+
+    public OnHeaderWindowSelect(days: 7 | 30 | 90): void {
+        this.WindowDays = days;
+        this.cdr.markForCheck();
+    }
+
+    public OnHeaderExportClick(): void {
+        // Subclasses can override to export current view data as CSV.
+    }
+
     /** Whether the left navigation rail is collapsed to its icon-only strip. */
     public RailCollapsed = false;
     /** Current expanded width of the left navigation rail in pixels. */
     public RailWidth = BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
+    /** Ids of currently-expanded tree branches in `<mj-left-nav>`. Collapsed by default. */
+    public ExpandedIds: string[] = [];
 
     public get DefaultRailWidth(): number {
         return BaseAdminContainerComponent.DEFAULT_RAIL_WIDTH_PX;
@@ -128,6 +159,10 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         }
     }
     protected currentSectionId: string | null = null;
+    /** Alias id that triggered the current section load (e.g. `credentials-audit` -> `credentials`). */
+    protected pendingSectionAlias: string | null = null;
+    /** One-shot navigation config passed by an embedded child requesting a sibling section switch. */
+    protected pendingSectionConfig: Record<string, unknown> | null = null;
 
     protected readonly cdr = inject(ChangeDetectorRef);
 
@@ -140,12 +175,14 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         // GetQueryParams() still holds the restored section. A section the deep link already chose wins.
         const requested = this.ActiveSection || this.GetQueryParams()['section'];
         if (!this.ActiveSection) {
-            const initial = this.findSection(requested)?.id ?? this.Sections[0]?.id ?? '';
-            const target = this.findSection(initial);
+            const matched = this.findSection(requested);
+            const target = matched ?? this.VisibleSections[0];
             if (target) {
+                const matchedAlias = requested && requested !== target.id && matched === target ? requested : null;
+                this.pendingSectionAlias = matchedAlias;
                 await this.selectSection(target, /*syncUrl*/ false);
                 // A link that used a former id (an alias) is rewritten to the section's current id.
-                if (requested && requested !== target.id && this.findSection(requested) === target) {
+                if (matchedAlias) {
                     this.UpdateQueryParams({ section: target.id });
                 }
             }
@@ -170,13 +207,72 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     public override async GetResourceDisplayName(): Promise<string> { return this.ContainerTitle; }
     public override async GetResourceIconClass(): Promise<string> { return this.ContainerIcon; }
 
+    /** Sections the signed-in user is authorized to see and navigate to (preserving tree children). */
+    public get VisibleSections(): AdminSection[] {
+        return this.filterAuthorizedSections(this.Sections);
+    }
+
+    private filterAuthorizedSections(sections: AdminSection[]): AdminSection[] {
+        const result: AdminSection[] = [];
+        for (const s of sections) {
+            if (!UserHasNavItemAuthorization(s.authorizationName, this.ProviderToUse)) {
+                continue;
+            }
+            if (s.children?.length) {
+                const visibleChildren = this.filterAuthorizedSections(s.children);
+                if (visibleChildren.length > 0 || s.source) {
+                    result.push({ ...s, children: visibleChildren });
+                }
+            } else {
+                result.push(s);
+            }
+        }
+        return result;
+    }
+
     /**
-     * Single-section view of `Sections` shaped for `<mj-left-nav>`. AdminSection
-     * already has the required id / label / icon / description fields, so it's
-     * structurally compatible with MJLeftNavItem.
+     * Left-rail sections shaped for `<mj-left-nav>`. When sections declare a `group`,
+     * groups items by label in declaration order; otherwise returns one unlabeled section.
+     * Groups that contain at least one expandable branch give leaf siblings and child items
+     * `children: []` so `<mj-left-nav>` aligns icons and indents children properly.
      */
     public get NavSections(): MJLeftNavSection[] {
-        return [{ items: this.Sections }];
+        const visible = this.VisibleSections;
+        const rawGroups: Array<{ label?: string; sections: AdminSection[] }> = [];
+        if (!visible.some(s => Boolean(s.group))) {
+            rawGroups.push({ sections: visible });
+        } else {
+            const byLabel = new Map<string, { label?: string; sections: AdminSection[] }>();
+            for (const section of visible) {
+                const key = section.group ?? '';
+                let bucket = byLabel.get(key);
+                if (!bucket) {
+                    bucket = section.group ? { label: section.group, sections: [] } : { sections: [] };
+                    byLabel.set(key, bucket);
+                    rawGroups.push(bucket);
+                }
+                bucket.sections.push(section);
+            }
+        }
+
+        return rawGroups.map((grp) => {
+            const items: MJLeftNavItem[] = grp.sections.map(s => this.toNavItem(s));
+            return grp.label ? { label: grp.label, items } : { items };
+        });
+    }
+
+    private toNavItem(section: AdminSection): MJLeftNavItem {
+        const item: MJLeftNavItem = {
+            id: section.id,
+            label: section.label,
+            icon: section.icon,
+            description: section.description,
+            badge: section.badge,
+        };
+        if (section.children?.length) {
+            item.children = section.children.map(c => this.toNavItem(c));
+        }
+        return item;
     }
 
     /**
@@ -187,12 +283,41 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         return this.findSection(this.ActiveSection)?.label ?? '';
     }
 
+    /** Adapter from `<mj-left-nav>`'s ItemToggled event (chevron click). */
+    public OnNavItemToggled(item: MJLeftNavItem): void {
+        if (this.ExpandedIds.includes(item.id)) {
+            this.ExpandedIds = this.ExpandedIds.filter(id => id !== item.id);
+        } else {
+            this.ExpandedIds = [...this.ExpandedIds, item.id];
+        }
+        this.cdr.markForCheck();
+    }
+
     /** Adapter from `<mj-left-nav>`'s ItemClicked event back to `selectSection`. */
     public OnNavItemClicked(item: MJLeftNavItem): void {
-        const section = this.Sections.find(s => s.id === item.id);
-        if (section) {
-            void this.OnSectionClick(section);
+        const section = this.findSection(item.id);
+        if (!section) return;
+        if (section.children?.length) {
+            const isExpanded = this.ExpandedIds.includes(section.id);
+            const activeInBranch = section.children.some(c => c.id === this.ActiveSection);
+            if (!isExpanded) {
+                this.ExpandedIds = [...this.ExpandedIds, section.id];
+                this.cdr.markForCheck();
+                if (!activeInBranch) {
+                    const target = section.children[0];
+                    if (target) void this.OnSectionClick(target);
+                }
+            } else if (activeInBranch) {
+                // Clicking an already-expanded parent whose child is active collapses it.
+                this.ExpandedIds = this.ExpandedIds.filter(id => id !== section.id);
+                this.cdr.markForCheck();
+            } else {
+                const target = section.children[0];
+                if (target) void this.OnSectionClick(target);
+            }
+            return;
         }
+        void this.OnSectionClick(section);
     }
 
     /** Updates collapsed state when the user toggles the left rail and persists via UserInfoEngine. */
@@ -218,11 +343,14 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
     /** Called by the framework on browser back/forward + deep-link entry. */
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
         const section = params['section'];
-        if (!section || section === this.ActiveSection) return;
+        if (!section) return;
         const target = this.findSection(section);
-        if (target) {
-            void this.selectSection(target, /*syncUrl*/ false);
+        if (!target) return;
+        if (section !== target.id) {
+            this.pendingSectionAlias = section;
         }
+        if (target.id === this.ActiveSection) return;
+        void this.selectSection(target, /*syncUrl*/ false);
     }
 
     public async OnSectionClick(section: AdminSection): Promise<void> {
@@ -230,9 +358,44 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         await this.selectSection(section, /*syncUrl*/ true);
     }
 
+    /**
+     * Programmatically switch to another section within this Admin container (for example,
+     * Quick Actions in Credentials Overview navigating to Stored Credentials, Types,
+     * Categories, or Audit Log). Passes optional one-shot config such as `{ openCreatePanel: true }`.
+     */
+    public async NavigateToSection(sectionId: string, config?: Record<string, unknown>): Promise<void> {
+        const target = this.findSection(sectionId);
+        if (!target) return;
+        this.pendingSectionConfig = config ?? null;
+        if (target.id === this.ActiveSection) {
+            this.applyPendingConfigToCached(target.id);
+            return;
+        }
+        await this.selectSection(target, /*syncUrl*/ true);
+        this.applyPendingConfigToCached(target.id);
+    }
+
+    private applyPendingConfigToCached(sectionId: string): void {
+        if (!this.pendingSectionConfig) return;
+        const ref = this.cache.get(sectionId);
+        if (!ref) return;
+        const cfg = this.pendingSectionConfig;
+        this.pendingSectionConfig = null;
+        const inst = ref.instance as { ApplyNavigationConfig?: (c: Record<string, unknown>) => void };
+        if (typeof inst.ApplyNavigationConfig === 'function') {
+            inst.ApplyNavigationConfig(cfg);
+        }
+    }
+
     // ---------- protected ----------
 
     private async selectSection(section: AdminSection, syncUrl: boolean): Promise<void> {
+        // If a parent branch without its own direct source was resolved (e.g. via deep link),
+        // redirect cleanly to its first child and expand the branch.
+        if (!section.source && section.children?.length) {
+            this.ensureParentExpanded(section.id);
+            section = section.children[0];
+        }
         // Guard against duplicate calls for the same section. Without this,
         // ngOnInit's own GetQueryParams read races with the workspace stream's
         // synchronous replay through OnQueryParamsChanged on first mount —
@@ -243,6 +406,10 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         // future caller (and the ngOnInit ↔ stream-replay race specifically).
         if (section.id === this.ActiveSection) {
             return;
+        }
+        const parentId = this.findParentSectionId(section.id);
+        if (parentId) {
+            this.ensureParentExpanded(parentId);
         }
         this.ActiveSection = section.id;
         this.IsLoading = true;
@@ -310,8 +477,11 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         }
 
         // Otherwise, create fresh
+        if (!section.source) {
+            return;
+        }
         const ref = section.source.kind === 'resource'
-            ? await this.createResourceRef(section.source.driverClass)
+            ? await this.createResourceRef(section.source.driverClass, section.source.config)
             : await this.createDashboardRef(section.source.dashboardName);
 
         if (ref) {
@@ -349,7 +519,10 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         if (idx >= 0) this.contentHost.detach(idx);
     }
 
-    private async createResourceRef(driverClass: string): Promise<ComponentRef<unknown> | null> {
+    private async createResourceRef(
+        driverClass: string,
+        extraConfig?: Record<string, unknown>,
+    ): Promise<ComponentRef<unknown> | null> {
         const reg = await MJGlobal.Instance.ClassFactory.GetRegistrationAsync(BaseResourceComponent, driverClass);
         if (!reg) {
             this.LoadError = `Component "${driverClass}" is not registered. Make sure its module is imported.`;
@@ -358,7 +531,19 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         const ref = this.contentHost.createComponent(reg.SubClass as Type<BaseResourceComponent>);
         const instance = ref.instance as BaseResourceComponent;
         instance.ParentTabId = this.getTabId();
-        if (this.Data) instance.Data = this.Data;
+        const baseCfg = (this.Data?.Configuration ?? {}) as Record<string, unknown>;
+        const mergedCfg: Record<string, unknown> = {
+            ...baseCfg,
+            ...(extraConfig ?? {}),
+            ...(this.pendingSectionConfig ?? {}),
+            ...(this.pendingSectionAlias ? { initialSubSection: this.pendingSectionAlias } : {}),
+            navigateToSection: (sectionId: string, navCfg?: Record<string, unknown>) => {
+                void this.NavigateToSection(sectionId, navCfg);
+            },
+        };
+        instance.Data = new ResourceData({ ...(this.Data ?? {}), Configuration: mergedCfg });
+        this.pendingSectionAlias = null;
+        this.pendingSectionConfig = null;
         return ref;
     }
 
@@ -411,10 +596,37 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         return ref;
     }
 
-    /** The section with this id, or the one that lists it among its former ids. */
+    /** The authorized section (top-level or nested child) with this id or alias. */
     private findSection(id: string | undefined | null): AdminSection | undefined {
         if (!id) return undefined;
-        return this.Sections.find(s => s.id === id) ?? this.Sections.find(s => s.aliases?.includes(id));
+        const flat = this.flattenSections(this.VisibleSections);
+        return flat.find(s => s.id === id) ?? flat.find(s => s.aliases?.includes(id));
+    }
+
+    private flattenSections(sections: AdminSection[]): AdminSection[] {
+        const out: AdminSection[] = [];
+        for (const s of sections) {
+            out.push(s);
+            if (s.children?.length) {
+                out.push(...this.flattenSections(s.children));
+            }
+        }
+        return out;
+    }
+
+    private findParentSectionId(childId: string): string | null {
+        for (const s of this.VisibleSections) {
+            if (s.children?.some(c => c.id === childId)) {
+                return s.id;
+            }
+        }
+        return null;
+    }
+
+    private ensureParentExpanded(parentId: string): void {
+        if (!this.ExpandedIds.includes(parentId)) {
+            this.ExpandedIds = [...this.ExpandedIds, parentId];
+        }
     }
 
     private clampRailWidth(width: number): number {

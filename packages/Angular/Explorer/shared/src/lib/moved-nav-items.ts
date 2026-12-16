@@ -32,6 +32,12 @@ export const MOVED_NAV_ITEMS: readonly MovedNavItem[] = [
   { FromApplication: 'Credentials', FromApplicationPath: 'credentials', FromNavItem: 'Types', ToApplication: 'Admin', ToNavItem: 'Identity & Access', FromApplicationRetired: true, ToQueryParams: { section: 'credentials-types' } },
   { FromApplication: 'Credentials', FromApplicationPath: 'credentials', FromNavItem: 'Categories', ToApplication: 'Admin', ToNavItem: 'Identity & Access', FromApplicationRetired: true, ToQueryParams: { section: 'credentials-categories' } },
   { FromApplication: 'Credentials', FromApplicationPath: 'credentials', FromNavItem: 'Audit Log', ToApplication: 'Admin', ToNavItem: 'Identity & Access', FromApplicationRetired: true, ToQueryParams: { section: 'credentials-audit' } },
+  // Admin redesign consolidations (6 tabs -> 4 tabs, ERD moved to Data Explorer)
+  { FromApplication: 'Admin', FromNavItem: 'Data & Schema', ToApplication: 'Data Explorer', ToNavItem: 'ERD' },
+  { FromApplication: 'Admin', FromNavItem: 'Monitoring', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'observatory' } },
+  { FromApplication: 'Admin', FromNavItem: 'Developer Tools', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'graphql' } },
+  { FromApplication: 'Admin', FromNavItem: 'Execution Limits', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'execution-limits' } },
+  { FromApplication: 'Admin', FromNavItem: 'Metadata Overrides', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'metadata-overrides' } },
 ];
 
 /** True when two names are the same without regard to case or outer spaces. */

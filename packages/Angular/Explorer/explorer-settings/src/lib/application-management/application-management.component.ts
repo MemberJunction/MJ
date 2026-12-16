@@ -24,7 +24,7 @@ interface FilterOptions {
   standalone: false,
   selector: 'mj-application-management',
   templateUrl: './application-management.component.html',
-  styleUrls: ['../shared/styles/_admin-patterns.css', './application-management.component.css']
+  styleUrls: ['../shared/styles/_admin-patterns.css', '../shared/styles/_modern-directory.css', './application-management.component.css']
 })
 @RegisterClass(BaseDashboard, 'ApplicationManagement')
 export class ApplicationManagementComponent extends BaseDashboard implements OnDestroy {
@@ -567,8 +567,8 @@ export class ApplicationManagementComponent extends BaseDashboard implements OnD
       return 'fa-home';
     }
 
-    // Default icon for applications
-    return 'fa-grid-2';
+    // Default icon for applications (FA Free)
+    return 'fa-cubes';
   }
 
   /** @deprecated Use {@link GetAppIcon}. */

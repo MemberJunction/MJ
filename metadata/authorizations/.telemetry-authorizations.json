@@ -7,6 +7,12 @@
       "UseAuditLog": true,
       "Description": "Grants permission to select the telemetry consent tier of this install and to preview what sharing sends."
     },
-    "primaryKey": { "ID": "1509CD37-792A-4972-9B45-3F758DE2410D" }
+    "primaryKey": {
+      "ID": "1509CD37-792A-4972-9B45-3F758DE2410D"
+    },
+    "sync": {
+      "lastModified": "2026-12-16T00:38:56.688Z",
+      "checksum": "486b99d845a5c3063bf5580003314400c3b4605ac8f59abf7f1460822b32b2a9"
+    }
   }
 ]

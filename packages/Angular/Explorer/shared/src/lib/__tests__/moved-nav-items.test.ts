@@ -275,6 +275,43 @@ describe('ResolveMovedNavItem', () => {
     expect(retiredRoot?.App.Name).toBe('Notetaker');
     expect(retiredRoot?.Move.ToNavItem).toBe('Recordings');
   });
+
+  it('redirects consolidated Admin nav items (Data & Schema, Monitoring, Developer Tools, Execution Limits, Metadata Overrides)', async () => {
+    const adminApp = application('DBCB423E-F36B-1410-8DAC-00021F8B792E', 'Admin', [
+      navItem('Overview', 'AdminOverviewResource', true),
+      navItem('Analytics & Audit', 'AdminAnalyticsAudit'),
+      navItem('Identity & Access', 'AdminIdentityAccess'),
+      navItem('System & Dev', 'AdminSystemDev'),
+    ]);
+    const dataExplorerApp = application('867CB743-50F2-4239-AEE1-97F147C77B8F', 'Data Explorer', [
+      navItem('Data', 'DataExplorerResource', true),
+      navItem('ERD', 'EntityAdmin'),
+    ]);
+
+    const erdMove = await ResolveMovedNavItem('Admin', 'Data & Schema', [adminApp, dataExplorerApp]);
+    expect(erdMove?.App).toBe(dataExplorerApp);
+    expect(erdMove?.Move.ToNavItem).toBe('ERD');
+
+    const monMove = await ResolveMovedNavItem('Admin', 'Monitoring', [adminApp]);
+    expect(monMove?.App).toBe(adminApp);
+    expect(monMove?.Move.ToNavItem).toBe('System & Dev');
+    expect(monMove?.Move.ToQueryParams).toEqual({ section: 'observatory' });
+
+    const devMove = await ResolveMovedNavItem('Admin', 'Developer Tools', [adminApp]);
+    expect(devMove?.App).toBe(adminApp);
+    expect(devMove?.Move.ToNavItem).toBe('System & Dev');
+    expect(devMove?.Move.ToQueryParams).toEqual({ section: 'graphql' });
+
+    const limitsMove = await ResolveMovedNavItem('Admin', 'Execution Limits', [adminApp]);
+    expect(limitsMove?.App).toBe(adminApp);
+    expect(limitsMove?.Move.ToNavItem).toBe('System & Dev');
+    expect(limitsMove?.Move.ToQueryParams).toEqual({ section: 'execution-limits' });
+
+    const overridesMove = await ResolveMovedNavItem('Admin', 'Metadata Overrides', [adminApp]);
+    expect(overridesMove?.App).toBe(adminApp);
+    expect(overridesMove?.Move.ToNavItem).toBe('System & Dev');
+    expect(overridesMove?.Move.ToQueryParams).toEqual({ section: 'metadata-overrides' });
+  });
 });
 
 describe('NavigationService.SwitchToApp for a moved nav item', () => {

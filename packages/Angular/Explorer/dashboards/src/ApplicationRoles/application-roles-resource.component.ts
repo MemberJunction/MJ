@@ -85,6 +85,47 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
   // For the "Add Role" dropdown per application
   SelectedRoleIdToAdd: Map<string, string> = new Map();
 
+  // Compact toolbar search & access-policy filter
+  SearchQuery = '';
+  AccessFilter: 'all' | 'restricted' | 'open' = 'all';
+
+  get FilteredApplicationGroups(): ApplicationGroup[] {
+    const q = this.SearchQuery.trim().toLowerCase();
+    return this.ApplicationGroups.filter(g => {
+      if (this.AccessFilter === 'restricted' && g.Roles.length === 0) return false;
+      if (this.AccessFilter === 'open' && g.Roles.length > 0) return false;
+      if (q && !g.ApplicationName.toLowerCase().includes(q) && !g.Roles.some(r => r.RoleName.toLowerCase().includes(q))) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  get RestrictedAppCount(): number {
+    return this.ApplicationGroups.filter(g => g.Roles.length > 0).length;
+  }
+
+  get OpenAppCount(): number {
+    return this.ApplicationGroups.filter(g => g.Roles.length === 0).length;
+  }
+
+  OnSearchInput(value: string): void {
+    this.SearchQuery = value;
+    this.cdr.detectChanges();
+  }
+
+  SetAccessFilter(filter: 'all' | 'restricted' | 'open'): void {
+    this.AccessFilter = filter;
+    this.cdr.detectChanges();
+  }
+
+  OpenAddRoleEditor(group: ApplicationGroup, event: Event): void {
+    event.stopPropagation();
+    if (!group.Expanded) {
+      this.OnGroupExpandedChange(group, true);
+    }
+  }
+
   private readonly confirmService = inject(MJConfirmService);
 
   constructor(private cdr: ChangeDetectorRef) {

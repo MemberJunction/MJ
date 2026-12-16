@@ -1,0 +1,203 @@
+<div class="ua-page">
+    @if (ErrorMessage) {
+        <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+
+    @if (Snapshot; as snap) {
+        <section class="ua-kpi-strip" aria-label="Cross-app operational monitors">
+            <button type="button" class="ua-kpi-card" (click)="OpenAPIKeys()">
+                <div class="ua-kpi-card__top">
+                    <span>API Keys</span>
+                    <i class="fa-solid fa-key" aria-hidden="true"></i>
+                </div>
+                <div class="ua-kpi-card__val">
+                    <span>Active</span>
+                    <span class="ua-kpi-card__meta ua-kpi-card__meta--ok">Scoped</span>
+                </div>
+                <span class="ua-kpi-card__link">API Keys &middot; Usage &rarr;</span>
+            </button>
+
+            <button type="button" class="ua-kpi-card" (click)="OpenPermissionAudit()">
+                <div class="ua-kpi-card__top">
+                    <span>Permission Audit</span>
+                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                </div>
+                <div class="ua-kpi-card__val">
+                    <span>{{ snap.AuditLogs.length }}</span>
+                    <span class="ua-kpi-card__meta ua-kpi-card__meta--ok">events</span>
+                </div>
+                <span class="ua-kpi-card__link">Permission Audit &rarr;</span>
+            </button>
+
+            <button type="button" class="ua-kpi-card" (click)="OpenAIAnalytics()">
+                <div class="ua-kpi-card__top">
+                    <span>AI Conversations</span>
+                    <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                </div>
+                <div class="ua-kpi-card__val">
+                    <span>{{ snap.Conversations }}</span>
+                    <span class="ua-kpi-card__meta ua-kpi-card__meta--ok">${{ snap.TotalAISpend.toFixed(2) }}</span>
+                </div>
+                <span class="ua-kpi-card__link">AI &middot; Analytics &rarr;</span>
+            </button>
+
+            <button type="button" class="ua-kpi-card" (click)="OpenObservatory()">
+                <div class="ua-kpi-card__top">
+                    <span>Health &amp; Probes</span>
+                    <i class="fa-solid fa-heart-pulse" aria-hidden="true"></i>
+                </div>
+                <div class="ua-kpi-card__val">
+                    <span>Live</span>
+                    <span class="ua-kpi-card__meta ua-kpi-card__meta--ok">CRUD</span>
+                </div>
+                <span class="ua-kpi-card__link">System &middot; Probes &rarr;</span>
+            </button>
+
+            <button type="button" class="ua-kpi-card" (click)="SetTab('errors')">
+                <div class="ua-kpi-card__top">
+                    <span>Error Hotspots</span>
+                    <i class="fa-solid fa-bug" aria-hidden="true"></i>
+                </div>
+                <div class="ua-kpi-card__val">
+                    <span>{{ snap.ErrorCount }}</span>
+                    <span class="ua-kpi-card__meta" [class.ua-kpi-card__meta--warn]="snap.ErrorCount > 0" [class.ua-kpi-card__meta--ok]="snap.ErrorCount === 0">
+                        {{ snap.ErrorHotspots.length }} groups
+                    </span>
+                </div>
+                <span class="ua-kpi-card__link">Inspect Errors &rarr;</span>
+            </button>
+        </section>
+
+        <div class="ua-subtabs" role="tablist">
+            <button type="button" role="tab" class="ua-subtab" [class.active]="ActiveTab === 'audit'" (click)="SetTab('audit')">
+                <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+                Audit Logs ({{ snap.AuditLogs.length }})
+            </button>
+            <button type="button" role="tab" class="ua-subtab" [class.active]="ActiveTab === 'errors'" (click)="SetTab('errors')">
+                <i class="fa-solid fa-bug" aria-hidden="true"></i>
+                Error Hotspots ({{ snap.ErrorHotspots.length }})
+            </button>
+        </div>
+
+        @if (ActiveTab === 'audit') {
+            <div class="ua-filter-bar">
+                <div class="ua-search-box">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input
+                        type="search"
+                        class="ua-input"
+                        placeholder="Filter audit events, users, entities, JSON..."
+                        [(ngModel)]="SearchTerm"
+                        aria-label="Filter audit logs" />
+                </div>
+                <span class="ua-select-wrap">
+                    <select class="ua-select" [(ngModel)]="TypeFilter" aria-label="Filter by audit log type">
+                        <option value="all">Type: All</option>
+                        @for (t of AuditTypeOptions; track t) {
+                            <option [value]="t">{{ t }}</option>
+                        }
+                    </select>
+                    <i class="fa-solid fa-chevron-down ua-select-caret" aria-hidden="true"></i>
+                </span>
+                <span class="ua-select-wrap">
+                    <select class="ua-select" [(ngModel)]="StatusFilter" aria-label="Filter by status">
+                        <option value="all">Status: All</option>
+                        <option value="success">Status: Success</option>
+                        <option value="failed">Status: Failed</option>
+                    </select>
+                    <i class="fa-solid fa-chevron-down ua-select-caret" aria-hidden="true"></i>
+                </span>
+            </div>
+
+            <section class="ua-card">
+                <div class="ua-card__header">
+                    <div>
+                        <h3 class="ua-card__title">
+                            <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i>
+                            MJ: Audit Logs ({{ FilteredAuditLogs.length }})
+                        </h3>
+                        <p class="ua-card__sub">Click any row to inspect structured JSON details</p>
+                    </div>
+                </div>
+                <div class="ua-table-wrap">
+                    <table class="ua-table">
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>Audit Log Type</th>
+                                <th>User</th>
+                                <th>Entity</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (row of FilteredAuditLogs; track row.ID) {
+                                <tr class="ua-table__row" [class.is-selected]="ExpandedAuditId === row.ID" (click)="ToggleExpand(row.ID)">
+                                    <td class="ua-mono ua-muted-cell">{{ FormatDate(row.CreatedAt) }}</td>
+                                    <td><strong>{{ row.AuditLogType }}</strong></td>
+                                    <td>{{ row.UserName }}</td>
+                                    <td class="ua-muted-cell">{{ row.EntityName }}</td>
+                                    <td>
+                                        <span
+                                            class="ua-status-pill"
+                                            [class.ua-status-pill--error]="IsFailedStatus(row.Status)"
+                                            [class.ua-status-pill--success]="!IsFailedStatus(row.Status)">
+                                            {{ row.Status }}
+                                        </span>
+                                    </td>
+                                </tr>
+                                @if (ExpandedAuditId === row.ID) {
+                                    <tr>
+                                        <td colspan="5" class="ua-code-cell">
+                                            <pre class="ua-code">{{ FormatJson(row.Details) }}</pre>
+                                        </td>
+                                    </tr>
+                                }
+                            } @empty {
+                                <tr><td colspan="5" class="ua-empty">No audit logs match the current filter.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        } @else {
+            <section class="ua-card">
+                <div class="ua-card__header">
+                    <div>
+                        <h3 class="ua-card__title">
+                            <i class="fa-solid fa-bug" aria-hidden="true"></i>
+                            Error Hotspots ({{ snap.ErrorHotspots.length }} categories)
+                        </h3>
+                        <p class="ua-card__sub">Grouped from MJ: Error Logs over the last {{ WindowDays }} days</p>
+                    </div>
+                </div>
+                <div class="ua-table-wrap">
+                    <table class="ua-table">
+                        <thead>
+                            <tr>
+                                <th>Category</th>
+                                <th class="num">Occurrences</th>
+                                <th>Latest Message</th>
+                                <th class="num">Last Seen</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (err of snap.ErrorHotspots; track err.Category) {
+                                <tr>
+                                    <td><strong>{{ err.Category }}</strong></td>
+                                    <td class="num"><span class="ua-status-pill ua-status-pill--error">{{ err.Count }}</span></td>
+                                    <td class="ua-muted-cell">{{ err.LatestMessage }}</td>
+                                    <td class="num ua-mono ua-muted-cell">{{ FormatDate(err.LatestAt) }}</td>
+                                </tr>
+                            } @empty {
+                                <tr><td colspan="4" class="ua-empty">No error hotspots recorded in this window.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    } @else if (IsLoading) {
+        <mj-loading text="Loading audit logs..."></mj-loading>
+    }
+</div>

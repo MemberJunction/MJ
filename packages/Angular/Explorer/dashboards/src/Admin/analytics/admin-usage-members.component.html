@@ -1,0 +1,184 @@
+<div class="ua-page">
+    @if (ErrorMessage) {
+        <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+
+    @if (Snapshot) {
+        <section class="ua-card">
+            <div class="ua-card__header">
+                <div>
+                    <h3 class="ua-card__title">
+                        <i class="fa-solid fa-grip" aria-hidden="true"></i>
+                        30-Day Member Activity Matrix (Lieb Dot-Plot)
+                    </h3>
+                    <p class="ua-card__sub">Local-first daily engagement grid &middot; Click any member to inspect their drawer</p>
+                </div>
+                <button type="button" mjButton variant="secondary" size="sm" (click)="ToggleMatrix()">
+                    {{ ShowMatrix ? 'Hide Matrix' : 'Show Matrix' }}
+                </button>
+            </div>
+
+            @if (ShowMatrix) {
+                <div class="ua-card__body">
+                    <div class="ua-matrix">
+                        <div class="ua-matrix__head">
+                            <span class="ua-matrix__head-name">Member</span>
+                            <div class="ua-matrix__head-dates">
+                                @for (lbl of MatrixDateLabels; track lbl) {
+                                    <span>{{ lbl }}</span>
+                                }
+                            </div>
+                            <span class="ua-matrix__head-score">Active d</span>
+                        </div>
+
+                        @for (m of Snapshot.Members.slice(0, 12); track m.UserID) {
+                            <button type="button" class="ua-matrix__row" [class.is-selected]="SelectedMember?.UserID === m.UserID" (click)="SelectMember(m)">
+                                <span class="ua-matrix__name">{{ m.Name }}</span>
+                                <span class="ua-matrix__dots" aria-hidden="true">
+                                    @for (lvl of m.Activity30d; track $index) {
+                                        <span class="ua-dot" [class]="'ua-dot--' + lvl"></span>
+                                    }
+                                </span>
+                                <span class="ua-matrix__score" [class.is-zero]="ActiveDaysCount(m) === 0">{{ ActiveDaysCount(m) }}/30</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </section>
+
+        <div class="ua-filter-bar">
+            <div class="ua-search-box">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input
+                    type="search"
+                    class="ua-input"
+                    placeholder="Search members by name, email, or role..."
+                    [(ngModel)]="SearchTerm"
+                    aria-label="Search members" />
+            </div>
+            <div class="ua-seg-group" role="group" aria-label="Filter members">
+                <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'all'" (click)="SetFilter('all')">All</button>
+                <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'active'" (click)="SetFilter('active')">Active</button>
+                <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'dormant'" (click)="SetFilter('dormant')">Dormant / Never</button>
+                <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'ai'" (click)="SetFilter('ai')">AI Users</button>
+            </div>
+        </div>
+
+        <section class="ua-card">
+            <div class="ua-card__header">
+                <div>
+                    <h3 class="ua-card__title">
+                        <i class="fa-solid fa-users" aria-hidden="true"></i>
+                        Member Activity Directory ({{ FilteredMembers.length }})
+                    </h3>
+                    <p class="ua-card__sub">Click any member row to inspect exact dashboards, collections, and login history</p>
+                </div>
+            </div>
+            <div class="ua-table-wrap">
+                <table class="ua-table">
+                    <thead>
+                        <tr>
+                            <th>Member</th>
+                            <th>Role</th>
+                            <th>Last Login</th>
+                            <th class="num">Sessions</th>
+                            <th class="num">Dashboards</th>
+                            <th class="num">Collections</th>
+                            <th class="num">Conversations</th>
+                            <th class="num">AI Spend</th>
+                            <th class="ua-col-chevron"></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (m of FilteredMembers; track m.UserID) {
+                            <tr
+                                class="ua-table__row"
+                                [attr.data-member-id]="m.UserID"
+                                [class.is-selected]="SelectedMember?.UserID === m.UserID"
+                                (click)="SelectMember(m)">
+                                <td>
+                                    <div class="ua-user">
+                                        <span class="ua-avatar" [class]="'ua-avatar--' + m.AvatarIndex">{{ m.Initials }}</span>
+                                        <div class="ua-user__text">
+                                            <span class="ua-member-name">{{ m.Name }}</span>
+                                            <span class="ua-member-email">{{ m.Email }}</span>
+                                        </div>
+                                    </div>
+                                </td>
+                                <td><span class="ua-role-pill">{{ m.Role }}</span></td>
+                                <td class="ua-muted-cell">{{ FormatDate(m.LastLoginAt) }}</td>
+                                <td class="num">{{ m.Sessions }}</td>
+                                <td class="num">{{ m.DashboardsAccessed }}</td>
+                                <td class="num">{{ m.CollectionsAccessed }}</td>
+                                <td class="num">{{ m.Conversations }}</td>
+                                <td class="num ua-spend">${{ m.AISpend.toFixed(2) }}</td>
+                                <td class="ua-col-chevron">
+                                    <i
+                                        class="fa-solid"
+                                        [class.fa-chevron-up]="SelectedMember?.UserID === m.UserID"
+                                        [class.fa-chevron-down]="SelectedMember?.UserID !== m.UserID"
+                                        aria-hidden="true"></i>
+                                </td>
+                            </tr>
+                            @if (SelectedMember?.UserID === m.UserID) {
+                                <tr class="ua-expand-row">
+                                    <td colspan="9">
+                                        <div class="ua-inline-member-card">
+                                            <div class="ua-drawer-stats">
+                                                <div class="ua-drawer-stat">
+                                                    <span class="ua-drawer-stat__val">{{ m.Sessions }}</span>
+                                                    <span class="ua-drawer-stat__lbl">Sessions</span>
+                                                </div>
+                                                <div class="ua-drawer-stat">
+                                                    <span class="ua-drawer-stat__val">{{ m.DashboardsAccessed }}</span>
+                                                    <span class="ua-drawer-stat__lbl">Dashboards</span>
+                                                </div>
+                                                <div class="ua-drawer-stat">
+                                                    <span class="ua-drawer-stat__val">{{ m.CollectionsAccessed }}</span>
+                                                    <span class="ua-drawer-stat__lbl">Collections</span>
+                                                </div>
+                                                <div class="ua-drawer-stat">
+                                                    <span class="ua-drawer-stat__val">${{ m.AISpend.toFixed(2) }}</span>
+                                                    <span class="ua-drawer-stat__lbl">AI Spend</span>
+                                                </div>
+                                            </div>
+                                            <div class="ua-grid-2">
+                                                <div>
+                                                    <h4 class="ua-subhead">Accessed Dashboards ({{ m.RecentDashboards.length }})</h4>
+                                                    @for (item of m.RecentDashboards; track item.RecordID) {
+                                                        <div class="ua-detail-row">
+                                                            <span>{{ item.Name }}</span>
+                                                            <span class="ua-muted">{{ item.TotalCount }} opens</span>
+                                                        </div>
+                                                    } @empty {
+                                                        <p class="ua-muted">No dashboards accessed in this window.</p>
+                                                    }
+                                                </div>
+                                                <div>
+                                                    <h4 class="ua-subhead">Accessed Collections ({{ m.RecentCollections.length }})</h4>
+                                                    @for (item of m.RecentCollections; track item.RecordID) {
+                                                        <div class="ua-detail-row">
+                                                            <span>{{ item.Name }}</span>
+                                                            <span class="ua-muted">{{ item.TotalCount }} opens</span>
+                                                        </div>
+                                                    } @empty {
+                                                        <p class="ua-muted">No collections accessed in this window.</p>
+                                                    }
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        } @empty {
+                            <tr><td colspan="9" class="ua-empty">No members match the current filter.</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    } @else if (IsLoading) {
+        <mj-loading text="Loading member analytics..."></mj-loading>
+    }
+</div>

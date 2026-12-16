@@ -78,6 +78,8 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
     public CurrentView: ViewType = 'overview';
     public ListFilter: APIKeyFilter = 'all';
     public MainTab: MainTab = 'keys';
+    /** True when hosted as individual tree-nav views inside Admin → Identity & Access (hides inner sub-tab bar). */
+    public IsEmbeddedInAdmin = false;
 
     // Application and scope counts for tab badges
     public ApplicationCount = 0;
@@ -127,6 +129,14 @@ export class APIKeysResourceComponent extends BaseResourceComponent implements O
 
     async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        if (cfg?.['embeddedInAdmin'] === true) {
+            this.IsEmbeddedInAdmin = true;
+        }
+        const initialTab = cfg?.['initialTab'];
+        if (initialTab === 'keys' || initialTab === 'applications' || initialTab === 'scopes' || initialTab === 'usage') {
+            this.MainTab = initialTab;
+        }
         this.registerAgentClientTools();
         await this.loadData();
         this.publishAgentContext();

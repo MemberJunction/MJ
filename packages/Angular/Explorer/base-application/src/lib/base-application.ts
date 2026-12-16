@@ -2,6 +2,7 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, IMetadataProvider, LogError } from '@memberjunction/core';
 import { ApplicationSettingEngine, DashboardEngine, MJDashboardUserPreferenceEntity } from '@memberjunction/core-entities';
 import { NavItem } from './interfaces/nav-item.interface';
+import { UserHasNavItemAuthorization } from './nav-item-authorization';
 import { IsNavItemSettingName, MergeNavItemExtensions, NavItemSetting } from './nav-item-extensions';
 import { TabRequest } from './interfaces/tab-request.interface';
 import { AppShellLayout } from './app-shell-layout';
@@ -99,7 +100,8 @@ export class BaseApplication {
   async GetNavItems(): Promise<NavItem[]> {
     const appItems = this.getDefaultNavItems();
     const settings = await this.getNavItemSettings();
-    return settings.length > 0 ? MergeNavItemExtensions(appItems, settings) : appItems;
+    const merged = settings.length > 0 ? MergeNavItemExtensions(appItems, settings) : appItems;
+    return merged.filter((item) => UserHasNavItemAuthorization(item.AuthorizationName, this.Provider));
   }
 
   /** The parsed `DefaultNavItems`, cached; an empty list when unset or invalid. */
