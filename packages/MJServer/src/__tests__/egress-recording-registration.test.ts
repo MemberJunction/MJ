@@ -1073,5 +1073,37 @@ describe('Canonical Egress Recording Registration', () => {
       expect(conv.RecordingFileID).toBe(regSeg2.RecordingFileID);
       expect(conv.EgressID).toBe('EG_MEET_PT_2');
     });
+
+    it('verifies egress room ownership in StopAndRegisterEgressRecording when RoomName is supplied', async () => {
+      const { provider } = makeProvider();
+
+      // Cross-room mismatch: LiveKit reports egress belongs to another room -> refused before StopRecording
+      h.getRoomForEgress.mockResolvedValueOnce('other-room-99');
+      const refused = await StopAndRegisterEgressRecording(
+        { EgressID: 'eg-other-1', RoomName: 'expected-room-1', RecordingMode: 'AudioOnly' },
+        user,
+        provider,
+      );
+      expect(refused.Success).toBe(false);
+      expect(refused.ErrorMessage).toMatch(/FORBIDDEN/i);
+      expect(h.stopRecording).not.toHaveBeenCalled();
+
+      // Matching room: permitted and proceeds to stop & register
+      h.getRoomForEgress.mockResolvedValueOnce('expected-room-1');
+      h.stopRecording.mockResolvedValueOnce({
+        EgressID: 'eg-own-1',
+        RoomName: 'expected-room-1',
+        Status: 'EGRESS_COMPLETE',
+        OutputLocation: 'tenant-1/expected-room-1/audio.ogg',
+        OutputSizeBytes: 4096,
+      });
+      const allowed = await StopAndRegisterEgressRecording(
+        { EgressID: 'eg-own-1', RoomName: 'expected-room-1', RecordingMode: 'AudioOnly' },
+        user,
+        provider,
+      );
+      expect(allowed.Success).toBe(true);
+      expect(h.stopRecording).toHaveBeenCalledWith('eg-own-1');
+    });
   });
 });

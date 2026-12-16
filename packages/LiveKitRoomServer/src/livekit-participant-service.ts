@@ -136,10 +136,24 @@ export interface UpdateParticipantPermissionsParams {
   CanSubscribe?: boolean;
   /** Whether the participant may publish data-channel messages. */
   CanPublishData?: boolean;
-  /** Specific track sources allowed when `CanPublish` is enabled. */
+  /**
+   * Specific track sources allowed when `CanPublish` is enabled.
+   * Note: LiveKit treats an empty array as permitting any track source, not none.
+   */
   CanPublishSources?: TrackSource[];
-  /** Whether the participant is hidden from other participants in the room. */
+  /**
+   * Whether the participant is hidden from other participants in the room.
+   * Note: a barge promotion requires `Hidden: false` alongside `CanPublish: true` so other participants receive audio.
+   */
   Hidden?: boolean;
+}
+
+/** Optional token-revocation settings for {@link LiveKitParticipantService.RemoveParticipant}. */
+export interface RemoveParticipantOptions {
+  /** When true, passes a `revokeTokenTs` cutoff (current Unix seconds) to LiveKit's `removeParticipant` API. */
+  RevokeToken?: boolean;
+  /** Explicit Unix timestamp (in seconds) forwarded as `revokeTokenTs` to `removeParticipant`. Overrides `RevokeToken`. */
+  RevokeTokenTs?: bigint | number;
 }
 
 /** Classification of a target participant for selective subscription gating. */
@@ -177,6 +191,7 @@ export class LiveKitParticipantService {
   private readonly configured: boolean;
   private readonly sipWhisperEnabled: boolean;
   private readonly client: ParticipantUpdateClientLike;
+  private readonly permissionUpdateChains = new Map<string, Promise<void>>();
 
   /**
    * @param config Explicit credentials; omitted fields fall back to environment variables (via
@@ -340,22 +355,29 @@ export class LiveKitParticipantService {
       return { Success: false, ErrorMessage: 'At least one permission field must be specified.' };
     }
 
-    return this.runRoomServiceOperation(roomName, identity, async () => {
-      const current = await this.readCurrentParticipantPermission(roomName, identity);
-      if (!current.Ok) {
-        return current.Result;
-      }
-      const permission = this.mergeParticipantPermission(current.Permission, patch);
-      await this.client.updateParticipant(roomName, identity, { permission });
-      return { Success: true };
-    });
+    return this.serializeParticipantPermissionUpdate(roomName, identity, () =>
+      this.runRoomServiceOperation(roomName, identity, async () => {
+        const current = await this.readCurrentParticipantPermission(roomName, identity);
+        if (!current.Ok) {
+          return current.Result;
+        }
+        const permission = this.mergeParticipantPermission(current.Permission, patch);
+        await this.client.updateParticipant(roomName, identity, { permission });
+        return { Success: true };
+      }),
+    );
   }
 
   /**
-   * Removes a participant (e.g. an AI agent bot during cross-instance session stop) from a LiveKit room
-   * via `RoomServiceClient.removeParticipant`.
+   * Removes a participant (e.g. an AI agent bot or observer) from a LiveKit room via
+   * `RoomServiceClient.removeParticipant`. Pass `{ RevokeToken: true }` (or an explicit `RevokeTokenTs`
+   * Unix-second cutoff) to include `revokeTokenTs` in the removal request.
    */
-  public async RemoveParticipant(roomName: string, identity: string): Promise<ParticipantUpdateResult> {
+  public async RemoveParticipant(
+    roomName: string,
+    identity: string,
+    options?: RemoveParticipantOptions,
+  ): Promise<ParticipantUpdateResult> {
     if (!this.configured) {
       return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
     }
@@ -363,7 +385,12 @@ export class LiveKitParticipantService {
       return { Success: false, ErrorMessage: 'RoomServiceClient.removeParticipant is unavailable.' };
     }
     try {
-      await this.client.removeParticipant(roomName, identity);
+      const revokeTokenTs = this.resolveRevokeTokenTs(options);
+      if (revokeTokenTs !== undefined) {
+        await this.client.removeParticipant(roomName, identity, { revokeTokenTs });
+      } else {
+        await this.client.removeParticipant(roomName, identity);
+      }
       return { Success: true };
     } catch (error) {
       if (error instanceof TwirpError && error.code === 'not_found') {
@@ -806,6 +833,49 @@ export class LiveKitParticipantService {
       permission.hidden = patch.hidden;
     }
     return permission;
+  }
+
+  /** Serializes concurrent read-merge-write permission updates for the same `(roomName, identity)` pair within this service instance. */
+  private async serializeParticipantPermissionUpdate<T>(
+    roomName: string,
+    identity: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const key = `${roomName}\0${identity}`;
+    const prior = this.permissionUpdateChains.get(key) ?? Promise.resolve();
+    let releaseCurrent!: () => void;
+    const currentGate = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
+    });
+    const nextTail = prior.then(() => currentGate);
+    this.permissionUpdateChains.set(key, nextTail);
+
+    await prior;
+    try {
+      return await operation();
+    } finally {
+      releaseCurrent();
+      if (this.permissionUpdateChains.get(key) === nextTail) {
+        this.permissionUpdateChains.delete(key);
+      }
+    }
+  }
+
+  /** Resolves an optional `revokeTokenTs` Unix-second cutoff for `RemoveParticipant`. */
+  private resolveRevokeTokenTs(options?: RemoveParticipantOptions): bigint | undefined {
+    if (options?.RevokeTokenTs !== undefined) {
+      if (typeof options.RevokeTokenTs === 'bigint') {
+        return options.RevokeTokenTs;
+      }
+      if (Number.isFinite(options.RevokeTokenTs) && options.RevokeTokenTs >= 0) {
+        return BigInt(Math.floor(options.RevokeTokenTs));
+      }
+      return undefined;
+    }
+    if (options?.RevokeToken === true) {
+      return BigInt(Math.floor(Date.now() / 1000));
+    }
+    return undefined;
   }
 
   /** Evaluates the fail-closed SIP whisper feature gate for `UpdateTrackSubscriptions`. */
