@@ -1,0 +1,38 @@
+[
+  {
+    "fields": {
+      "Name": "Antigravity CLI",
+      "Description": "Local Antigravity CLI subscription inference provider (agy)."
+    },
+    "primaryKey": {
+      "ID": "B007CCA1-6CD1-4202-82A5-C9428BF87375"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Code CLI",
+      "Description": "Local Claude Code CLI subscription inference provider (claude)."
+    },
+    "primaryKey": {
+      "ID": "783C6274-4DBB-4648-94E3-65A946C073A4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Codex CLI",
+      "Description": "Local OpenAI Codex CLI subscription inference provider (codex)."
+    },
+    "primaryKey": {
+      "ID": "9240723D-ECC5-43FF-8A2D-518939DE6111"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Grok Build CLI",
+      "Description": "Local xAI Grok CLI subscription inference provider (grok)."
+    },
+    "primaryKey": {
+      "ID": "560FB82E-198C-43E3-80C6-2D545D916253"
+    }
+  }
+]

@@ -121,6 +121,7 @@ import {
     ClassifyPerMetricTimingStatus,
     ComputeCalibratedRatio,
     ComputeMedian,
+    MeasureDatestampsOnlySaves,
     MeasurePairedSpeedup,
     MeasureSuiteCalibration,
     PRIMITIVES_CALIBRATION_SPEC,
@@ -174,6 +175,7 @@ export interface PrimitiveBenchmarkMetrics {
     DatestampsOnlyEntityCount?: number;
     DatestampsOnlyEntitiesBySchema?: Record<string, number>;
     DatestampsOnly10SavesMs?: number;
+    DatestampsOnly10SavesSamplesMs?: number[];
     // Wave 4 (PB15–PB17) metrics:
     ApplyRowChanges50On5000RowsMs?: number;
     BaseEnginePKMap100DeltasMs?: number;
@@ -1592,15 +1594,15 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 );
             }
 
-            // Benchmark 10 consecutive saves of MJ: Error Logs carrying a ~32 KB Details payload
+            // Keep the historical stack payload identical across batches and baseline profiles.
             const largeDetails = JSON.stringify({
                 marker: fx.Marker,
                 stack: Array.from({ length: 120 }, (_, i) => `at Frame_${i} (module_${i}.ts:${i * 10}:15) — diagnostic payload text`).join('\n'),
             });
-            const createdIds: string[] = [];
+            const created: MJErrorLogEntity[] = [];
+            const failures: string[] = [];
             try {
-                const t0 = performance.now();
-                for (let i = 0; i < 10; i++) {
+                const timing = await MeasureDatestampsOnlySaves(async (i) => {
                     const errLog = await ctx.Provider.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', ctx.User);
                     errLog.NewRecord();
                     errLog.Code = `PB13-${i}`;
@@ -1610,22 +1612,35 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     errLog.Category = 'Benchmark';
                     const saved = await errLog.Save();
                     Assert(saved, `PB13: ErrorLog save #${i} failed: ${errLog.LatestResult?.CompleteMessage}`);
+                    created.push(errLog);
                     const id = errLog.ID;
                     Assert(!!id, `PB13: ErrorLog save #${i} populated ID`);
                     Assert(!!errLog.__mj_CreatedAt, `PB13: ErrorLog save #${i} populated __mj_CreatedAt`);
                     Assert(!!errLog.__mj_UpdatedAt, `PB13: ErrorLog save #${i} populated __mj_UpdatedAt`);
-                    createdIds.push(id);
-                }
-                const elapsedMs = Number((performance.now() - t0).toFixed(2));
-                fx.Primitives.DatestampsOnly10SavesMs = elapsedMs;
+                });
+                fx.Primitives.DatestampsOnly10SavesMs = timing.MedianMs;
+                fx.Primitives.DatestampsOnly10SavesSamplesMs = timing.SamplesMs;
                 console.log(
-                    `      → PB13 SaveReturnMode='datestamps_only' (${datestampsOnlyEntities.length} entities across ${Object.keys(bySchema).length} schemas; 10x 32KB ErrorLog saves): ${elapsedMs} ms`
+                    `      → PB13 datestamps_only (10 saves/batch, ${Buffer.byteLength(largeDetails)} UTF-8 bytes/Details): ` +
+                    `median=${timing.MedianMs} ms samples=${JSON.stringify(timing.SamplesMs)}`
                 );
             } finally {
-                for (const id of createdIds) {
-                    await DeleteById('MJ: Error Logs', id, ctx.Provider, ctx.User);
+                // Reuse the saved entities to avoid a reload per row. Attempt every delete.
+                for (const row of created) {
+                    try {
+                        if (!(await row.Delete())) {
+                            failures.push(`${row.ID}: ${row.LatestResult?.CompleteMessage}`);
+                        }
+                    } catch (err) {
+                        failures.push(`${row.ID}: ${String(err)}`);
+                    }
+                }
+                if (failures.length) {
+                    console.error('PB13 cleanup failed', failures);
                 }
             }
+            // Keep the original save exception when cleanup also failed.
+            Assert(failures.length === 0, `PB13 cleanup failed: ${failures.join(', ')}`);
         },
     },
     {
@@ -2709,7 +2724,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     Number(hw.PreWave4.PB6Ms)
                 ),
                 computeTimingRow(
-                    'PB13 datestamps_only 10x 32KB Saves',
+                    'PB13 datestamps_only 10x Saves (median)',
                     'ms',
                     p.DatestampsOnly10SavesMs,
                     Number(baseP.DatestampsOnly10SavesMs),
@@ -4186,7 +4201,7 @@ function formatBenchmarkMarkdown(report: PerformanceBenchmarkReport): string {
         `- **Database**: \`${report.Database}\``,
         `- **Primitives Total CPU Time (PB1–PB6)**: **${report.PrimitivesTotalMs} ms**`,
         `- **\`SaveReturnMode: 'datestamps_only'\` Entities Active (PB13)**: **${report.Primitives.DatestampsOnlyEntityCount ?? 'n/a'}** (\`${JSON.stringify(report.Primitives.DatestampsOnlyEntitiesBySchema ?? {})}\`)`,
-        `- **10x 32 KB \`ErrorLog\` Saves with \`datestamps_only\` (PB13)**: **${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms**`,
+        `- **Median of 10x \`ErrorLog\` Saves with \`datestamps_only\` (PB13)**: **${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms**`,
         ``,
         `## 1. Core, Cache & SQL Primitive Microbenchmarks (PB1–PB6, PB13, PB15–PB17)`,
         ``,
@@ -4198,7 +4213,7 @@ function formatBenchmarkMarkdown(report: PerformanceBenchmarkReport): string {
         `| **PB4** | \`TemplateEngineServer.RenderTemplateSimple\` + \`NunjucksSandbox\` (1,000 renders) | ${report.Primitives.TemplateRenderSimpleMs ?? 'n/a'} ms |`,
         `| **PB5** | \`RedactParamsToJSON\` + \`AIEngineBase\` permissions & catalog lookup (500 iters) | ${report.Primitives.ActionSnapshotAndEngineLookupMs ?? 'n/a'} ms |`,
         `| **PB6** | \`PayloadManager.applyAgentChangeRequest\` + \`DeepDiffer\` (50 turns) | ${report.Primitives.PayloadApplyAndDeepDiffMs ?? 'n/a'} ms |`,
-        `| **PB13** | \`SaveReturnMode: 'datestamps_only'\` 10x 32 KB \`MJ: Error Logs\` SQL roundtrips (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities configured) | ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms |`,
+        `| **PB13** | \`SaveReturnMode: 'datestamps_only'\` 10x \`MJ: Error Logs\` SQL roundtrips (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities configured) | ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms |`,
         `| **PB15** | \`LocalCacheManager.ApplyRowChanges\` CoW (50 updates on 5,000 rows) | ${report.Primitives.ApplyRowChanges50On5000RowsMs ?? 'n/a'} ms |`,
         `| **PB15** | \`BaseEngine\` \`PKMap\` O(1) row-delta merge (100 deltas on 2,000 rows) | ${report.Primitives.BaseEnginePKMap100DeltasMs ?? 'n/a'} ms (${report.Primitives.BaseEnginePKMapSpeedupRatio ?? 'n/a'}x vs linear) |`,
         `| **PB15** | \`GetEntityObjectWithOptions({ SkipNewRecord: true })\` (500 calls) | ${report.Primitives.GetEntityObjectSkipNewRecord500Ms ?? 'n/a'} ms (vs ${report.Primitives.GetEntityObjectDefault500Ms ?? 'n/a'} ms default) |`,
@@ -4287,7 +4302,7 @@ function printBenchmarkSummary(report: PerformanceBenchmarkReport): void {
     console.log(`    - PB4 TemplateEngineServer RenderSimple (1,000x):     ${report.Primitives.TemplateRenderSimpleMs ?? 'n/a'} ms`);
     console.log(`    - PB5 SnapshotActionParams & AIEngine Permissions:    ${report.Primitives.ActionSnapshotAndEngineLookupMs ?? 'n/a'} ms`);
     console.log(`    - PB6 PayloadManager.applyAgentChangeRequest (50x):   ${report.Primitives.PayloadApplyAndDeepDiffMs ?? 'n/a'} ms`);
-    console.log(`    - PB13 datestamps_only 10x 32KB ErrorLog saves:       ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities)`);
+    console.log(`    - PB13 datestamps_only 10x ErrorLog saves (median):       ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities)`);
     console.log(`    - PB15 ApplyRowChanges CoW (50 on 5k rows):           ${report.Primitives.ApplyRowChanges50On5000RowsMs ?? 'n/a'} ms`);
     console.log(`    - PB15 BaseEngine PKMap 100 Deltas:                   ${report.Primitives.BaseEnginePKMap100DeltasMs ?? 'n/a'} ms (${report.Primitives.BaseEnginePKMapSpeedupRatio ?? 'n/a'}x vs linear)`);
     console.log(`    - PB15 GetEntityObject SkipNewRecord (500):           ${report.Primitives.GetEntityObjectSkipNewRecord500Ms ?? 'n/a'} ms (vs ${report.Primitives.GetEntityObjectDefault500Ms ?? 'n/a'} ms default)`);

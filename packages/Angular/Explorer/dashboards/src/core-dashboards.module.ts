@@ -81,6 +81,7 @@ import {
   LoadSystemHealthWidget
 } from './SystemDiagnostics/system-health-widget.component';
 import { HealthObservatoryComponent } from './HealthObservatory/health-observatory.component';
+import { TelemetrySharingComponent } from './Admin/telemetry-sharing.component';
 import { AdminLimitsResourceComponent } from './AdminLimits/admin-limits-resource.component';
 import { AdminMetadataOverridesResourceComponent } from './AdminOverrides/admin-metadata-overrides-resource.component';
 import { ThemeStudioDashboardComponent } from './ThemeStudio/theme-studio-dashboard.component';
@@ -161,6 +162,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     ActionPinRunnerDialogComponent,
     SystemDiagnosticsComponent,
     HealthObservatoryComponent,
+    TelemetrySharingComponent,
     AdminLimitsResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,
@@ -288,6 +290,7 @@ import { VersionHistoryGraphResourceComponent } from './VersionHistory/component
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
     HealthObservatoryComponent,
+    TelemetrySharingComponent,
     AdminLimitsResourceComponent,
     AdminMetadataOverridesResourceComponent,
     AppStateInspectorComponent,

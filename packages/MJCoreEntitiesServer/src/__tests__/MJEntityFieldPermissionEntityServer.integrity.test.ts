@@ -23,6 +23,9 @@ const SYSTEM_USER_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
 const ROLE_DEVELOPER = 'deafccec-6a37-ef11-86d4-000d3a4e707e';
 const ROLE_UI = 'e0afccec-6a37-ef11-86d4-000d3a4e707e';
 const ROLE_CUSTOM = 'B0000000-0000-0000-0000-0000000000CC';
+/** A role with no entity permission on Employees. */
+const ROLE_WITHOUT_ENTITY_PERMISSION = 'B0000000-0000-0000-0000-0000000000DD';
+const EMPLOYEES_ENTITY_ID = 'E0000000-0000-0000-0000-000000000001';
 const SALARY_FIELD_ID = 'F0000000-0000-0000-0000-000000000001';
 const BONUS_FIELD_ID = 'F0000000-0000-0000-0000-000000000002';
 
@@ -137,6 +140,7 @@ vi.mock('@memberjunction/core-entities', () => {
 });
 
 import { MJEntityFieldPermissionEntityServer } from '../custom/MJEntityFieldPermissionEntityServer.server';
+import { ReservePendingEntityPermission } from '../custom/pendingEntityPermissions';
 
 /** The stub's extra members, which the production type does not declare. */
 type TestRow = MJEntityFieldPermissionEntityServer & {
@@ -167,6 +171,7 @@ function setup(): void {
     };
     state.entities = [
         {
+            ID: EMPLOYEES_ENTITY_ID,
             Name: 'Employees',
             Permissions: [{ RoleID: ROLE_DEVELOPER }, { RoleID: ROLE_UI }, { RoleID: ROLE_CUSTOM }],
             Fields: [field(SALARY_FIELD_ID, 'Salary'), field(BONUS_FIELD_ID, 'Bonus')],
@@ -348,5 +353,29 @@ describe('Owner-only writes', () => {
         row.ContextCurrentUser = DEVELOPER;
         expect(await row.Save({ ReplayOnly: true })).toBe(false);
         expect(row.SuperSaveCalled).toBe(false);
+    });
+});
+
+describe('a field rule in the same transaction group as its role\'s new entity permission', () => {
+    /** A new rule on Salary for a role that has no stored entity permission on Employees. */
+    function newRuleInGroup(group: object | null): TestRow {
+        const row = new MJEntityFieldPermissionEntityServer() as TestRow;
+        row.IsSaved = false;
+        Object.assign(row, { EntityFieldID: SALARY_FIELD_ID, RoleID: ROLE_WITHOUT_ENTITY_PERMISSION, TransactionGroup: group });
+        return row;
+    }
+
+    it('is refused on its own: the role has no entity permission to refine', () => {
+        const result = newRuleInGroup({}).Validate();
+        expect(result.Success).toBe(false);
+        expect(JSON.stringify(result.Errors)).toContain('no entity permission');
+    });
+
+    it('passes when an entity permission for that role enrolled earlier in its own group', () => {
+        const group = {};
+        ReservePendingEntityPermission(group, EMPLOYEES_ENTITY_ID, ROLE_WITHOUT_ENTITY_PERMISSION);
+        const result = newRuleInGroup(group).Validate();
+        expect(JSON.stringify(result.Errors)).not.toContain('no entity permission');
+        expect(result.Success).toBe(true);
     });
 });

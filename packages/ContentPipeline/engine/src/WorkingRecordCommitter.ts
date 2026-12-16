@@ -425,9 +425,21 @@ export class WorkingRecordCommitter {
         const isValidStoredHash = storedChecksum !== null && SHA256_HEX_PATTERN.test(storedChecksum);
         if (!isValidStoredHash) {
             written.push(...this.applyValues(entityObject, { Checksum: extractedChecksum }));
-            if (request === 'Reprocess') {
+            const statusFields = GetStatusFields(record.Entity);
+            const statusIndex = statusFields.indexOf(statusField);
+            const downstreamFields = statusIndex >= 0 ? statusFields.slice(statusIndex + 1) : [];
+            const noDownstreamRunYet =
+                downstreamFields.length > 0 &&
+                downstreamFields.every((f) => {
+                    if (!this.hasField(entityObject, f)) {
+                        return true;
+                    }
+                    const value = this.readColumn(entityObject, f);
+                    return value == null || value === 'Pending';
+                });
+            if (request === 'Reprocess' || (storedChecksum === null && noDownstreamRunYet)) {
                 written.push(...this.resetDownstream(record, entityObject, statusField));
-                return true;
+                return request === 'Reprocess';
             }
             if (metadataChanged || request === 'MetadataChanged') {
                 await this.settleMetadataChange(entityObject, written);

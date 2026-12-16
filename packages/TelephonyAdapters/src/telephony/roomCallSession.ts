@@ -91,6 +91,8 @@ export interface RoomCallStartArgs {
     ConversationID?: string;
     RealtimeModelID?: string;
     RealtimeVoice?: string;
+    /** The avatar the caller picked for this agent (overrides the agent's configured avatar). */
+    PreferredAvatarId?: string;
     /** Hangs up the phone leg(s) of the call. Called when the agent ends the call; absent for a web room. */
     HangUp?: () => Promise<void>;
     /** Called once when this agent's session has ended, for the caller's own bookkeeping. */
@@ -242,6 +244,7 @@ export class RoomCallSessionStarter {
             ConversationID: context?.ConversationID,
             RealtimeModelID: request.RealtimeModelID,
             RealtimeVoice: request.RealtimeVoice,
+            PreferredAvatarId: request.PreferredAvatarId,
             HangUp: context?.HangUp,
         });
         return { SessionBridgeID: started.SessionBridgeID };
@@ -269,6 +272,7 @@ export class RoomCallSessionStarter {
             TargetAgentID: args.Agent.AgentID,
             RealtimeModelID: args.RealtimeModelID,
             RealtimeVoice: args.RealtimeVoice,
+            PreferredAvatarId: args.PreferredAvatarId,
             // A call is a conversation the agent always answers, not a "passive" meeting seat.
             TurnMode: 'Active',
             ContextUser: args.ContextUser,

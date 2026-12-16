@@ -1,0 +1,395 @@
+{
+  "TestId": "2FAB7011-B75E-4FEB-B96C-EC6C951724DC",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "92a3bae7",
+  "RecordedAt": "2026-11-22T18:45:28.108Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [
+    "authUsername",
+    "authPassword"
+  ],
+  "Steps": [
+    {
+      "Instruction": "Opening the application switcher dropdown next to the logo to switch to the AI application.",
+      "UrlBefore": "http://localhost:4200/",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application \u2014 current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 168,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher dialog is open. I need to click on 'AI' app link. Looking at interactive elements, [30] link 'AI' or [87] button 'AI' exist. Let's click index 30.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "AI",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[26]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 881,
+            "XMax": 778,
+            "YMax": 959
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      }
+    },
+    {
+      "Instruction": "We have arrived at the AI Overview page, which is checkpoint (1) `ai-overview`. We need to report this checkpoint and then proceed to (2) `ai-agents` by clicking the 'Agents' link/card.",
+      "UrlBefore": "http://localhost:4200/app/ai/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Agents",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 322,
+            "YMin": 13,
+            "XMax": 430,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+      },
+      "CheckpointsSeen": [
+        "ai-overview"
+      ]
+    },
+    {
+      "Instruction": "We have navigated to the Agents section, which corresponds to checkpoint (2) 'ai-agents'. Now we need to click into an individual agent to view its detail form to reach checkpoint (3) 'ai-agent-detail",
+      "UrlBefore": "http://localhost:4200/app/ai/Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "View Details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-agent-configuration[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 394,
+            "YMin": 529,
+            "XMax": 504,
+            "YMax": 568
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+      },
+      "CheckpointsSeen": [
+        "ai-agents"
+      ]
+    },
+    {
+      "Instruction": "We clicked 'View Details' which opened the side panel preview for ActionSmith. The instruction specifies: 'click into an individual agent (use 'Open Full Record' if a preview appears) to view its conf",
+      "UrlBefore": "http://localhost:4200/app/ai/Agents",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Open Full Record",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/app-agent-configuration[1]/mj-page-layout[1]/mj-slide-panel[1]/div[2]/div[2]/div[1]/div[3]/button[2]",
+          "BoundingBox": {
+            "XMin": 1046,
+            "YMin": 652,
+            "XMax": 1256,
+            "YMax": 700
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Agents"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "We are now on the Agent Detail record page for 'ActionSmith'. This fulfills checkpoint 3 ('ai-agent-detail'). Next, we need to visit checkpoint 4 ('ai-prompts') by clicking on 'Prompts' in the navigat",
+      "UrlBefore": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 434,
+            "YMin": 13,
+            "XMax": 549,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      },
+      "CheckpointsSeen": [
+        "ai-agent-detail"
+      ]
+    },
+    {
+      "Instruction": "We are currently on the Agent Detail record page, confirming checkpoint (3) 'ai-agent-detail' was reached. The 'More' menu is open, showing 'Prompts'. I will click on 'Prompts' (element index 8) to na",
+      "UrlBefore": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Prompts",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 96,
+            "XMax": 633,
+            "YMax": 133
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/record/MJ:%20AI%20Agents/ID%7C{uuid}"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      }
+    },
+    {
+      "Instruction": "We are now on the Prompts page, which corresponds to checkpoint (4) 'ai-prompts'. After setting the checkpoint, we need to navigate to section (5) 'ai-models'. We can open the 'More' navigation menu t",
+      "UrlBefore": "http://localhost:4200/app/ai/Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 434,
+            "YMin": 13,
+            "XMax": 549,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      },
+      "CheckpointsSeen": [
+        "ai-prompts"
+      ]
+    },
+    {
+      "Instruction": "We are currently on the Prompts page, which satisfies checkpoint (4) 'ai-prompts'. I will set 'checkpointReached' to 'ai-prompts' and click on 'Models' (index 9) in the open More navigation menu to pr",
+      "UrlBefore": "http://localhost:4200/app/ai/Prompts",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Models",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 133,
+            "XMax": 633,
+            "YMax": 170
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Prompts"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Models"
+      }
+    },
+    {
+      "Instruction": "We have loaded the Models page, which corresponds to checkpoint (5) 'ai-models'. I will set 'checkpointReached' to 'ai-models' and open the 'More' navigation menu (element index 5) to proceed to secti",
+      "UrlBefore": "http://localhost:4200/app/ai/Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 434,
+            "YMin": 13,
+            "XMax": 549,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Models"
+      },
+      "CheckpointsSeen": [
+        "ai-models"
+      ]
+    },
+    {
+      "Instruction": "I am currently on the Models section. I need to report checkpoint 'ai-models' as instructed by feedback, and then click on 'Analytics' (element index 11) to navigate to checkpoint (6) 'ai-analytics'.",
+      "UrlBefore": "http://localhost:4200/app/ai/Models",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Analytics",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[5]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 207,
+            "XMax": 633,
+            "YMax": 244
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Models"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      }
+    },
+    {
+      "Instruction": "We have arrived at the AI Analytics view, which corresponds to checkpoint (6) 'ai-analytics'. Now I need to set 'checkpointReached' to 'ai-analytics' and navigate to section (7) 'ai-configuration' via",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 434,
+            "YMin": 13,
+            "XMax": 549,
+            "YMax": 46
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "CheckpointsSeen": [
+        "ai-analytics"
+      ]
+    },
+    {
+      "Instruction": "We are currently on the Analytics view. As instructed by feedback, setting checkpointReached to 'ai-analytics' for this frame and clicking on 'Configuration' (element index 12) in the open More naviga",
+      "UrlBefore": "http://localhost:4200/app/ai/Analytics",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Configuration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[6]",
+          "BoundingBox": {
+            "XMin": 435,
+            "YMin": 244,
+            "XMax": 633,
+            "YMax": 281
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/ai/Analytics"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/ai/Configuration"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/ai/Configuration",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "ai-configuration"
+  ]
+}

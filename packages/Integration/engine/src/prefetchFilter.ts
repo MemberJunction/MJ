@@ -58,13 +58,43 @@ export function BuildContentHashPrefetchFilter(pkNames: string[], ids: string[],
         const inList = ids.map(id => q.QuoteStringLiteral(String(id))).join(',');
         return `${q.QuoteIdentifier(pkNames[0])} IN (${inList})`;
     }
-    // Composite-PK: each MatchedMJRecordID is "v1|v2|..." in PrimaryKeys order. Build an OR of
-    // per-record (pk1 = 'v1' AND pk2 = 'v2') clauses — bounded by batch size upstream.
-    return ids.map(mid => {
-        const parts = String(mid).split('|');
-        return '(' + pkNames.map((name, i) =>
-            `${q.QuoteIdentifier(name)} = ${q.QuoteStringLiteral(String(parts[i] ?? ''))}`).join(' AND ') + ')';
-    }).join(' OR ');
+    // Composite-PK: each MatchedMJRecordID is "v1|v2|..." in PrimaryKeys order.
+    // When multiple rows share identical values on N-1 columns (e.g., __mj_integration_InstanceCode),
+    // factor into `fixedCol = 'v' AND varyingCol IN (...)` so the DB uses an index seek instead of
+    // an N-branch OR.
+    const splitRows = ids.map(mid => {
+        const raw = String(mid).split('|');
+        return pkNames.map((_, i) => String(raw[i] ?? ''));
+    });
+
+    if (splitRows.length >= 2) {
+        const varyingIndices: number[] = [];
+        for (let colIdx = 0; colIdx < pkNames.length; colIdx++) {
+            const first = splitRows[0][colIdx];
+            if (splitRows.some(row => row[colIdx] !== first)) {
+                varyingIndices.push(colIdx);
+            }
+        }
+        if (varyingIndices.length === 1) {
+            const varyingIdx = varyingIndices[0];
+            const fixedClauses: string[] = [];
+            for (let colIdx = 0; colIdx < pkNames.length; colIdx++) {
+                if (colIdx === varyingIdx) continue;
+                fixedClauses.push(
+                    `${q.QuoteIdentifier(pkNames[colIdx])} = ${q.QuoteStringLiteral(splitRows[0][colIdx])}`
+                );
+            }
+            const inList = splitRows
+                .map(row => q.QuoteStringLiteral(row[varyingIdx]))
+                .join(',');
+            return `${fixedClauses.join(' AND ')} AND ${q.QuoteIdentifier(pkNames[varyingIdx])} IN (${inList})`;
+        }
+    }
+
+    return splitRows.map(parts =>
+        '(' + pkNames.map((name, i) =>
+            `${q.QuoteIdentifier(name)} = ${q.QuoteStringLiteral(parts[i])}`).join(' AND ') + ')'
+    ).join(' OR ');
 }
 
 /** @deprecated Use {@link BuildContentHashPrefetchFilter}. */

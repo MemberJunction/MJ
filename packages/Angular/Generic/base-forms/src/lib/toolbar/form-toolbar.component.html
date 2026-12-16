@@ -293,7 +293,7 @@
                   }
                 </div>
               }
-              @if (ShowExpandCollapseAll || HasCustomSectionOrder || Config.ShowSectionManager) {
+              @if (ShowExpandCollapseAll || HasCustomSectionOrder || Config.ShowSectionManager || HideableEmptyCount > 0) {
                 <div class="mj-forms-menu-heading">Sections</div>
               }
               @if (ShowExpandCollapseAll) {
@@ -308,6 +308,20 @@
                   <span class="mj-forms-menu-label">Collapse all</span>
                 </button>
               }
+              @if (HideableEmptyCount > 0) {
+                <button class="mj-forms-menu-item"
+                  type="button"
+                  data-view-action="hide-empty-sections"
+                  [class.is-active]="HideEmptySections"
+                  [attr.aria-pressed]="HideEmptySections"
+                  (click)="OnToggleHideEmptySections()">
+                  <span class="mj-forms-menu-icon">
+                    <i [class]="HideEmptySections ? 'fa-solid fa-check' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
+                  </span>
+                  <span class="mj-forms-menu-label">Hide empty sections</span>
+                  <span class="mj-forms-menu-badge">{{ HideableEmptyCount }}</span>
+                </button>
+              }
               @if (Config.ShowSectionManager) {
                 <button class="mj-forms-menu-item" type="button" (click)="OnReorderSectionsFromView()">
                   <span class="mj-forms-menu-icon"><i class="fa-solid fa-bars-staggered"></i></span>
@@ -320,13 +334,20 @@
                   <span class="mj-forms-menu-label">Reset section order</span>
                 </button>
               }
-              @if (Config.ShowWidthToggle) {
+              @if (Config.ShowWidthToggle || ShowResetViewAction) {
                 <div class="mj-forms-menu-heading">Layout</div>
-                <button class="mj-forms-menu-item" type="button" (click)="OnToggleWidthMode()">
-                  <span class="mj-forms-menu-icon">
-                    <i [class]="WidthMode === 'centered' ? 'fa-solid fa-arrows-left-right-to-line' : 'fa-solid fa-compress'"></i>
-                  </span>
-                  <span class="mj-forms-menu-label">{{ WidthMode === 'centered' ? 'Use full width' : 'Center content' }}</span>
+                @if (Config.ShowWidthToggle) {
+                  <button class="mj-forms-menu-item" type="button" (click)="OnToggleWidthMode()">
+                    <span class="mj-forms-menu-icon">
+                      <i [class]="WidthMode === 'centered' ? 'fa-solid fa-arrows-left-right-to-line' : 'fa-solid fa-compress'"></i>
+                    </span>
+                    <span class="mj-forms-menu-label">{{ WidthMode === 'centered' ? 'Use full width' : 'Center content' }}</span>
+                  </button>
+                  <div class="mj-forms-menu-sep"></div>
+                }
+                <button class="mj-forms-menu-item" type="button" data-view-action="reset-view" (click)="OnResetView()">
+                  <span class="mj-forms-menu-icon"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></span>
+                  <span class="mj-forms-menu-label">Reset view to defaults</span>
                 </button>
               }
             }

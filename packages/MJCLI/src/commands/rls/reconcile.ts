@@ -9,15 +9,11 @@
  */
 import { Command, Flags } from '@oclif/core';
 import {
-  CheckDBLoginRLSExemption,
   CheckLivePolymorphicAttachmentTemplates,
-  ClosePGConnection,
   configInfo,
   DbPlatform,
   InitializeConfig,
   MjCoreSchema,
-  outputDir,
-  ReconcileRLSEnforcement,
   RunCodeGenBase,
   VerifyLiveAnchorCutover,
   type AnchorCutoverEntityRecord,
@@ -28,6 +24,7 @@ import {
   type RecordAccessDriftReport,
   type RecordAccessRebuildResult,
 } from '@memberjunction/core-entities-server';
+import { CloseCodeGenDataSource, ReconcileRLSPolicies } from '../../lib/derived-security.js';
 
 export default class RLSReconcile extends Command {
   static description =
@@ -125,7 +122,6 @@ export default class RLSReconcile extends Command {
 
     const effectiveMode = requestedMode ?? configuredMode;
     const bypassRoleName = flags['bypass-role'] ?? configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass';
-    const sqlOutputDir = outputDir('SQL', false) ?? null;
 
     const codeGen = new RunCodeGenBase();
     const dataSource = await codeGen.SetupDataSource();
@@ -133,31 +129,16 @@ export default class RLSReconcile extends Command {
       const activePlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
 
       if (runPolicyReconcile) {
-        if (effectiveMode !== 'off') {
-          const check = await CheckDBLoginRLSExemption(dataSource.connection, activePlatform, bypassRoleName, {
-            RequireExemptionEvenWithoutPolicies: true,
-          });
-          if (!check.IsLoginExempt) {
-            this.error(check.ErrorMessage ?? 'Database login is not exempt from Row-Level Security policies.');
-          }
+        const outcome = await ReconcileRLSPolicies(dataSource, {
+          Mode: effectiveMode,
+          BypassRoleName: bypassRoleName,
+          ClassifyFilters: !flags['skip-classify'],
+          AllowDropPolicies: requestedMode === 'off' || effectiveMode !== 'off',
+        });
+        if (outcome.Status === 'refused') {
+          this.error(outcome.Reason);
         }
-
-        const allowDropPolicies = requestedMode === 'off' || effectiveMode !== 'off';
-        const result = await ReconcileRLSEnforcement(
-          dataSource.provider,
-          dataSource.currentUser,
-          {
-            ...configInfo.rlsEnforcement,
-            mode: effectiveMode,
-            bypassRoleName,
-            classifyFilters: !flags['skip-classify'],
-          },
-          sqlOutputDir,
-          dataSource.connection,
-          {
-            AllowDropPolicies: allowDropPolicies,
-          }
-        );
+        const result = outcome.Result;
 
         const decl = result.DeclarativeTriggers;
         const declSummary = decl
@@ -257,18 +238,7 @@ export default class RLSReconcile extends Command {
         }
       }
     } finally {
-      const disposable = dataSource.provider as { Dispose?: () => Promise<void> };
-      if (typeof disposable.Dispose === 'function') {
-        await disposable.Dispose();
-      }
-      if (DbPlatform() === 'postgresql') {
-        await ClosePGConnection();
-      } else {
-        const conn = dataSource.connection as { Pool?: { close?: () => Promise<void> } } | undefined;
-        if (typeof conn?.Pool?.close === 'function') {
-          await conn.Pool.close();
-        }
-      }
+      await CloseCodeGenDataSource(dataSource);
     }
   }
 

@@ -49,6 +49,14 @@ import {
     CerebrasLLM,
 } from '@memberjunction/ai-cerebras';
 
+// @memberjunction/ai-cli-harnesses (4 classes)
+import {
+    AntigravityHarnessLLM,
+    ClaudeCodeHarnessLLM,
+    CodexHarnessLLM,
+    GrokHarnessLLM,
+} from '@memberjunction/ai-cli-harnesses';
+
 // @memberjunction/ai-cloudflare (1 classes)
 import {
     CloudflareDecision,
@@ -227,71 +235,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/data-context-server (1 classes)
-import {
-    DataContextItemServer,
-} from '@memberjunction/data-context-server';
-
-// @memberjunction/rubrics-base (1 classes)
-import {
-    RubricEngineBase,
-} from '@memberjunction/rubrics-base';
-
-// @memberjunction/tours-runtime (50 classes)
-import {
-    ActionStepType,
-    AgentConfirmedCompletionCheck,
-    AgentSuggestedTrigger,
-    AllCompletionCheck,
-    AnchorInteractionCompletionCheck,
-    AnyCompletionCheck,
-    AppSwitcherAnchorResolver,
-    AppUpgradedTrigger,
-    AskAgentStepType,
-    AudiencePolicy,
-    BannerStepType,
-    BeaconStepType,
-    CapabilityPolicy,
-    ChatComposerAnchorResolver,
-    ChoiceStepType,
-    DefaultTourDriver,
-    EmbeddedComponentStepType,
-    EntityEventCompletionCheck,
-    EntityFormOpenedTrigger,
-    FieldStateCompletionCheck,
-    FirstVisitTrigger,
-    FormFieldAnchorResolver,
-    FormRailGroupAnchorResolver,
-    FormSectionAnchorResolver,
-    FormToolbarActionAnchorResolver,
-    GridColumnAnchorResolver,
-    InterruptionBudgetPolicy,
-    MediaStepType,
-    ModalStepType,
-    NavItemAnchorResolver,
-    NavigationCompletionCheck,
-    NextButtonCompletionCheck,
-    OmnibarAnchorResolver,
-    OverridePolicy,
-    PermissionPolicy,
-    PrerequisitePolicy,
-    RailPageAnchorResolver,
-    RecorderTourDirector,
-    RegisteredAnchorResolver,
-    RoleAnchorResolver,
-    ScheduleTrigger,
-    SelectorAnchorResolver,
-    ServerPredicateCompletionCheck,
-    SignalCompletionCheck,
-    SignalTrigger,
-    SpotlightStepType,
-    StatusPolicy,
-    StruggleTrigger,
-    VerifyTourDirector,
-    VisualTourDirector,
-} from '@memberjunction/tours-runtime';
-
-// @memberjunction/core-entities (625 classes)
+// @memberjunction/core-entities (635 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -464,8 +408,10 @@ import {
     MJAuthenticationProviderEntity,
     MJAuthorizationEntity,
     MJAuthorizationRoleEntity,
+    MJBrandEntity,
     MJBrandKitAssetEntity,
     MJBrandKitEntity,
+    MJBrandKitVersionEntity,
     MJCalendarEventLinkEntity,
     MJCalendarSyncStateEntity,
     MJClusterAnalysisClusterEntity,
@@ -500,6 +446,7 @@ import {
     MJCommunicationSendingDomainEntity,
     MJCommunicationSubscriptionEntity,
     MJCommunicationSuppressionEntity,
+    MJCommunicationSuppressionListEntity,
     MJCommunicationSuppressionPolicyEntity,
     MJCompanyEntity,
     MJCompanyIntegrationEntity,
@@ -582,6 +529,7 @@ import {
     MJEncryptionAlgorithmEntity,
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
+    MJEngagementEventEntity,
     MJEntityAIActionEntity,
     MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
@@ -681,6 +629,7 @@ import {
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -712,10 +661,13 @@ import {
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -733,6 +685,9 @@ import {
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
+    MJPageDomainEntity,
+    MJPageEntity,
+    MJPageVersionEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -740,6 +695,7 @@ import {
     MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
     MJQueryDependencyEntity,
@@ -815,6 +771,12 @@ import {
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
+    MJSplitTestAssignmentEntity,
+    MJSplitTestEntity,
+    MJSplitTestGoalEntity,
+    MJSplitTestGroupEntity,
+    MJSplitTestSnapshotEntity,
+    MJSplitTestVariantEntity,
     MJStateProvinceEntity,
     MJTagAuditLogEntity,
     MJTagCoOccurrenceEntity,
@@ -826,6 +788,10 @@ import {
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -844,20 +810,6 @@ import {
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
-    MJTourEntity,
-    MJTourLearningPathEntity,
-    MJTourLearningPathTourLinkEntity,
-    MJTourOverrideEntity,
-    MJTourPrerequisiteEntity,
-    MJTourRunEntity,
-    MJTourRunStepEntity,
-    MJTourStepEntity,
-    MJTourStepPathEntity,
-    MJTourStepTypeEntity,
-    MJTourSurfaceEntity,
-    MJTourSurfaceTourEntity,
-    MJTourTriggerEntity,
-    MJTourVersionEntity,
     MJTranscriptEntity,
     MJTranscriptSegmentEntity,
     MJTranscriptionRunEntity,
@@ -892,6 +844,7 @@ import {
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
+    MJVisitorEntity,
     MJWebSearchProviderEntity,
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
@@ -901,6 +854,7 @@ import {
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
+    MJWorkflowEnrollmentEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
@@ -960,6 +914,11 @@ import {
 import {
     RexRecommendationsProvider,
 } from '@memberjunction/ai-recommendations-rex';
+
+// @memberjunction/data-context-server (1 classes)
+import {
+    DataContextItemServer,
+} from '@memberjunction/data-context-server';
 
 // @memberjunction/doc-utils (2 classes)
 import {
@@ -1154,8 +1113,30 @@ import {
     DatabaseWellKnownUserSource,
 } from '@memberjunction/generic-database-provider';
 
-// @memberjunction/integration-engine (1 classes)
+// @memberjunction/health (17 classes)
 import {
+    AiProviderReadinessProbe,
+    DbConnectivityProbe,
+    EventLoopLagProbe,
+    HealthLiveCrudVerificationOperation,
+    HealthObservatoryMinuteSeriesOperation,
+    HealthOtelStatusOperation,
+    HealthPreviewSharePackageOperation,
+    HealthRecentRingBufferEventsOperation,
+    HealthRunCheckOperation,
+    HealthTelemetryAggregatesOperation,
+    LiveEntityCrudProbe,
+    MetadataCacheParityProbe,
+    OpenAppFleetStatusProbe,
+    QueueWorkerHeartbeatProbe,
+    SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
+} from '@memberjunction/health';
+
+// @memberjunction/integration-engine (2 classes)
+import {
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
 } from '@memberjunction/integration-engine';
 
@@ -1184,10 +1165,12 @@ import {
     GetVendorBillsAction,
 } from '@memberjunction/actions-bizapps-accounting';
 
-// @memberjunction/meeting-providers (5 classes)
+// @memberjunction/meeting-providers (7 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -1212,6 +1195,11 @@ import {
 import {
     RecordComparisonCompareServerOperation,
 } from '@memberjunction/record-comparison';
+
+// @memberjunction/rubrics-base (1 classes)
+import {
+    RubricEngineBase,
+} from '@memberjunction/rubrics-base';
 
 // @memberjunction/scheduling-engine-base (1 classes)
 import {
@@ -1428,7 +1416,7 @@ import {
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
 
-// @memberjunction/scheduling-engine (14 classes)
+// @memberjunction/scheduling-engine (16 classes)
 import {
     ActionLogRetentionScheduledJobDriver,
     ActionScheduledJobDriver,
@@ -1441,12 +1429,14 @@ import {
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (158 classes)
+// @memberjunction/core-entities-server (162 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1586,6 +1576,10 @@ import {
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -1908,25 +1902,6 @@ import {
     ProfilePredictionTargetAction,
 } from '@memberjunction/predictive-studio';
 
-// @memberjunction/tours-server (15 classes)
-import {
-    AssignLearningPathAction,
-    AuthorizationHeldPredicate,
-    GetTourProgressAction,
-    HasRecordsPredicate,
-    MJTourEntityServer,
-    MJTourStepEntityServer,
-    MJTourVersionEntityServer,
-    QueryReturnsRowsPredicate,
-    StartTourForUserAction,
-    SuggestToursAction,
-    ToursClaimGuestRunsServerOperation,
-    ToursEvaluatePredicatesServerOperation,
-    ToursGetSurfaceToursServerOperation,
-    ToursPublishTourServerOperation,
-    ToursRecordEventsServerOperation,
-} from '@memberjunction/tours-server';
-
 // @memberjunction/video-studio (11 classes)
 import {
     DockerRenderDriver,
@@ -1984,6 +1959,10 @@ const CLASS_REGISTRATIONS_0: any[] = [
     FLUX3VideoGenerator,
     FLUXImageGenerator,
     CerebrasLLM,
+    AntigravityHarnessLLM,
+    ClaudeCodeHarnessLLM,
+    CodexHarnessLLM,
+    GrokHarnessLLM,
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
@@ -2042,58 +2021,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     PineconeDatabase,
     QdrantDatabase,
     SQLServerVectorDatabase,
-    DataContextItemServer,
-    RubricEngineBase,
-    ActionStepType,
-    AgentConfirmedCompletionCheck,
-    AgentSuggestedTrigger,
-    AllCompletionCheck,
-    AnchorInteractionCompletionCheck,
-    AnyCompletionCheck,
-    AppSwitcherAnchorResolver,
-    AppUpgradedTrigger,
-    AskAgentStepType,
-    AudiencePolicy,
-    BannerStepType,
-    BeaconStepType,
-    CapabilityPolicy,
-    ChatComposerAnchorResolver,
-    ChoiceStepType,
-    DefaultTourDriver,
-    EmbeddedComponentStepType,
-    EntityEventCompletionCheck,
-    EntityFormOpenedTrigger,
-    FieldStateCompletionCheck,
-    FirstVisitTrigger,
-    FormFieldAnchorResolver,
-    FormRailGroupAnchorResolver,
-    FormSectionAnchorResolver,
-    FormToolbarActionAnchorResolver,
-    GridColumnAnchorResolver,
-    InterruptionBudgetPolicy,
-    MediaStepType,
-    ModalStepType,
-    NavItemAnchorResolver,
-    NavigationCompletionCheck,
-    NextButtonCompletionCheck,
-    OmnibarAnchorResolver,
-    OverridePolicy,
-    PermissionPolicy,
-    PrerequisitePolicy,
-    RailPageAnchorResolver,
-    RecorderTourDirector,
-    RegisteredAnchorResolver,
-    RoleAnchorResolver,
-    ScheduleTrigger,
-    SelectorAnchorResolver,
-    ServerPredicateCompletionCheck,
-    SignalCompletionCheck,
-    SignalTrigger,
-    SpotlightStepType,
-    StatusPolicy,
-    StruggleTrigger,
-    VerifyTourDirector,
-    VisualTourDirector,
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
     AIAgentNoteCanonMemberAdapter,
@@ -2174,10 +2101,6 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentSessionBridgeParticipantEntity,
     MJAIAgentSessionChannelEntity,
     MJAIAgentSessionEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
     MJAIAgentSessionRecordingShardEntity,
     MJAIAgentSkillEntity,
     MJAIAgentStepEntity,
@@ -2226,6 +2149,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
     MJAPIApplicationEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
@@ -2269,8 +2196,10 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJAuthenticationProviderEntity,
     MJAuthorizationEntity,
     MJAuthorizationRoleEntity,
+    MJBrandEntity,
     MJBrandKitAssetEntity,
     MJBrandKitEntity,
+    MJBrandKitVersionEntity,
     MJCalendarEventLinkEntity,
     MJCalendarSyncStateEntity,
     MJClusterAnalysisClusterEntity,
@@ -2305,6 +2234,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJCommunicationSendingDomainEntity,
     MJCommunicationSubscriptionEntity,
     MJCommunicationSuppressionEntity,
+    MJCommunicationSuppressionListEntity,
     MJCommunicationSuppressionPolicyEntity,
     MJCompanyEntity,
     MJCompanyIntegrationEntity,
@@ -2378,10 +2308,6 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDiagnosticSessionEntity,
     MJDocumentSequenceCounterEntity,
     MJDuplicateRunDetailEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
     MJDuplicateRunDetailMatchEntity,
     MJDuplicateRunEntity,
     MJEmployeeCompanyIntegrationEntity,
@@ -2391,6 +2317,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJEncryptionAlgorithmEntity,
     MJEncryptionKeyEntity,
     MJEncryptionKeySourceEntity,
+    MJEngagementEventEntity,
     MJEntityAIActionEntity,
     MJEntityAccessPolicyEntity,
     MJEntityActionEntity,
@@ -2426,6 +2353,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
     MJErrorLogEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_2: any[] = [
     MJExperimentEntity,
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
@@ -2490,6 +2421,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJListEntityExtended,
     MJListInvitationEntity,
     MJListShareEntity,
+    MJLiveKitRoomRegistryEntity,
     MJMCPServerConnectionEntity,
     MJMCPServerConnectionPermissionEntity,
     MJMCPServerConnectionToolEntity,
@@ -2521,10 +2453,13 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMagicLinkRedemptionEntity,
     MJMaterializedResultEntity,
     MJMaterializedResultQueryEntity,
+    MJMeetingChatMessageEntity,
     MJMeetingEntity,
     MJMeetingParticipantEntity,
     MJMeetingProviderAccountEntity,
     MJMeetingProviderEntity,
+    MJMeetingRecordingSegmentEntity,
+    MJMeetingWaitingRoomEntryEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -2542,6 +2477,9 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJOpenAppInstallHistoryEntity,
     MJOutputDeliveryTypeEntity,
     MJOutputFormatTypeEntity,
+    MJPageDomainEntity,
+    MJPageEntity,
+    MJPageVersionEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -2549,6 +2487,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
+    MJPublicEndpointEntity,
     MJPublicLinkEntity,
     MJQueryCategoryEntity,
     MJQueryDependencyEntity,
@@ -2582,10 +2521,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJRecordProcessEntity,
     MJRecordProcessWatermarkEntity,
     MJRemoteOperationCategoryEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJRemoteOperationEntity,
     MJResourceLinkEntity,
     MJResourcePermissionEntity,
@@ -2622,12 +2557,22 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJSearchScopeStorageAccountEntity,
     MJSearchScopeTestQueryEntity,
     MJSignatureAccountEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJSignatureProviderEntity,
     MJSignatureRequestDocumentEntity,
     MJSignatureRequestEntity,
     MJSignatureRequestLogEntity,
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
+    MJSplitTestAssignmentEntity,
+    MJSplitTestEntity,
+    MJSplitTestGoalEntity,
+    MJSplitTestGroupEntity,
+    MJSplitTestSnapshotEntity,
+    MJSplitTestVariantEntity,
     MJStateProvinceEntity,
     MJTagAuditLogEntity,
     MJTagCoOccurrenceEntity,
@@ -2639,6 +2584,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTaskDependencyEntity,
     MJTaskEntity,
     MJTaskTypeEntity,
+    MJTelemetryAuditLogEntity,
+    MJTelemetryConfigEntity,
+    MJTelemetryOutboundQueueEntity,
+    MJTelemetryWatermarkEntity,
     MJTemplateCategoryEntity,
     MJTemplateContentEntity,
     MJTemplateContentTypeEntity,
@@ -2657,20 +2606,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTestTypeEntity,
     MJThemeEntity,
     MJThemeEntityExtended,
-    MJTourEntity,
-    MJTourLearningPathEntity,
-    MJTourLearningPathTourLinkEntity,
-    MJTourOverrideEntity,
-    MJTourPrerequisiteEntity,
-    MJTourRunEntity,
-    MJTourRunStepEntity,
-    MJTourStepEntity,
-    MJTourStepPathEntity,
-    MJTourStepTypeEntity,
-    MJTourSurfaceEntity,
-    MJTourSurfaceTourEntity,
-    MJTourTriggerEntity,
-    MJTourVersionEntity,
     MJTranscriptEntity,
     MJTranscriptSegmentEntity,
     MJTranscriptionRunEntity,
@@ -2705,6 +2640,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJVersionLabelRestoreEntity,
     MJVideoArchetypeEntity,
     MJViewTypeEntity,
+    MJVisitorEntity,
     MJWebSearchProviderEntity,
     MJWorkActivityEntity,
     MJWorkQueueDeduplicationEntity,
@@ -2714,6 +2650,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJWorkQueueTopicEntity,
     MJWorkQueueTransportEntity,
     MJWorkSurfaceTypeEntity,
+    MJWorkflowEnrollmentEntity,
     MJWorkspaceEntity,
     MJWorkspaceItemEntity,
     MJvwLatestFeatureValuesEntity,
@@ -2752,6 +2689,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     TimePerHourPriceUnitType,
     TimePerMinutePriceUnitType,
     RexRecommendationsProvider,
+    DataContextItemServer,
     MJLibraryEntityExtended,
     MJLibraryItemEntityExtended,
     EntityActionInvocationMultipleRecords,
@@ -2786,10 +2724,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetSingleJotFormSubmissionAction,
     GetSingleSurveyMonkeyResponseAction,
     GetSingleTypeformResponseAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     GetSurveyMonkeyDetailsAction,
     GetSurveyMonkeyResponsesAction,
     GetSurveyMonkeyStatisticsAction,
@@ -2827,6 +2761,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     BufferDeletePostAction,
     BufferGetAnalyticsAction,
     BufferGetChannelsAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     BufferGetPendingPostsAction,
     BufferGetSentPostsAction,
     BufferReorderQueueAction,
@@ -2901,6 +2839,24 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GoogleGeocodingProvider,
     HereGeocodingProvider,
     DatabaseWellKnownUserSource,
+    AiProviderReadinessProbe,
+    DbConnectivityProbe,
+    EventLoopLagProbe,
+    HealthLiveCrudVerificationOperation,
+    HealthObservatoryMinuteSeriesOperation,
+    HealthOtelStatusOperation,
+    HealthPreviewSharePackageOperation,
+    HealthRecentRingBufferEventsOperation,
+    HealthRunCheckOperation,
+    HealthTelemetryAggregatesOperation,
+    LiveEntityCrudProbe,
+    MetadataCacheParityProbe,
+    OpenAppFleetStatusProbe,
+    QueueWorkerHeartbeatProbe,
+    SchemaMigrationParityProbe,
+    TelemetryGetConsentServerOperation,
+    TelemetrySetConsentServerOperation,
+    ConnectorRunsTelemetryProvider,
     MemberJunctionConnector,
     CreateBusinessCentralJournalEntryAction,
     CreateJournalEntryAction,
@@ -2925,6 +2881,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetVendorBillsAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -2936,6 +2894,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RecordCloneGetLineageServerOperation,
     RecordClonePlanServerOperation,
     RecordComparisonCompareServerOperation,
+    RubricEngineBase,
     MJScheduledJobEntityExtended,
     TagEngineBase,
     AIPromptExtension,
@@ -2990,10 +2949,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentPayloadHelper,
     AgentPromptHelper,
     AgentRealtimeHelper,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     AgentRunSetupHelper,
     AgentSkillsHelper,
     AgentStepExecutionHelper,
@@ -3010,6 +2965,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     ExcelToolLibrary,
     FailedStepHandler,
     FlowAgentType,
@@ -3110,6 +3069,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+    ScheduledJobEngineTelemetryStatus,
+    TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
@@ -3194,10 +3155,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     MJFileEntityServer,
     MJGraphConceptEntityServer,
     MJGraphContradictionSweepVerdictEntityServer,
@@ -3212,6 +3169,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphMetricTriggerEntityServer,
     MJGraphMetricTriggerEventEntityServer,
     MJGraphPermissionEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
@@ -3255,6 +3216,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
     MJTaskEntityServer,
+    MJTelemetryAuditLogEntityServer,
+    MJTelemetryConfigEntityServer,
+    MJTelemetryOutboundQueueEntityServer,
+    MJTelemetryWatermarkEntityServer,
     MJTemplateContentEntityServer,
     MJTranscriptEntityServer,
     MJUserConnectedAccountBindingEntityServer,
@@ -3398,10 +3363,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GraphQLQueryAction,
@@ -3412,6 +3373,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     IntegrationActionExecutor,
     InviteToListAction,
     JSONTransformAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
     ListMCPToolsAction,
@@ -3559,21 +3524,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
     ProfilePredictionTargetAction,
-    AssignLearningPathAction,
-    AuthorizationHeldPredicate,
-    GetTourProgressAction,
-    HasRecordsPredicate,
-    MJTourEntityServer,
-    MJTourStepEntityServer,
-    MJTourVersionEntityServer,
-    QueryReturnsRowsPredicate,
-    StartTourForUserAction,
-    SuggestToursAction,
-    ToursClaimGuestRunsServerOperation,
-    ToursEvaluatePredicatesServerOperation,
-    ToursGetSurfaceToursServerOperation,
-    ToursPublishTourServerOperation,
-    ToursRecordEventsServerOperation,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
     ProduceVideoAction,
@@ -3618,7 +3568,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1598;
+export const CLASS_REGISTRATIONS_COUNT = 1573;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -3629,6 +3579,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-betty-bot',
     '@memberjunction/ai-blackforestlabs',
     '@memberjunction/ai-cerebras',
+    '@memberjunction/ai-cli-harnesses',
     '@memberjunction/ai-cloudflare',
     '@memberjunction/ai-cohere',
     '@memberjunction/ai-gemini',
@@ -3659,15 +3610,13 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/ai-vectors-pinecone',
     '@memberjunction/ai-vectors-qdrant',
     '@memberjunction/ai-vectors-sqlserver',
-    '@memberjunction/data-context-server',
-    '@memberjunction/rubrics-base',
-    '@memberjunction/tours-runtime',
     '@memberjunction/core-entities',
     '@memberjunction/actions-base',
     '@memberjunction/ai-bridge-server',
     '@memberjunction/ai-core-plus',
     '@memberjunction/ai-engine-base',
     '@memberjunction/ai-recommendations-rex',
+    '@memberjunction/data-context-server',
     '@memberjunction/doc-utils',
     '@memberjunction/actions',
     '@memberjunction/actions-apollo',
@@ -3680,12 +3629,14 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/feature-pipelines',
     '@memberjunction/geo-core',
     '@memberjunction/generic-database-provider',
+    '@memberjunction/health',
     '@memberjunction/integration-engine',
     '@memberjunction/actions-bizapps-accounting',
     '@memberjunction/meeting-providers',
     '@memberjunction/react-linter',
     '@memberjunction/record-cloning',
     '@memberjunction/record-comparison',
+    '@memberjunction/rubrics-base',
     '@memberjunction/scheduling-engine-base',
     '@memberjunction/tag-engine-base',
     '@memberjunction/templates',
@@ -3707,7 +3658,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/testing-engine',
     '@memberjunction/feature-pipelines-engine',
     '@memberjunction/predictive-studio',
-    '@memberjunction/tours-server',
     '@memberjunction/video-studio',
     '@memberjunction/work-queue-engine',
     '@memberjunction/work-queue-samples',

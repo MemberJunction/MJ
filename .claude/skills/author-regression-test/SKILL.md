@@ -30,13 +30,23 @@ Helper (run from the repo root): `node .claude/skills/author-regression-test/scr
      (edit its goal and criteria). **Add one** when the change adds a new flow.
 3. **Check the data.** The stack starts from MJ's migrations and metadata plus the seeds in
    `docker/regression/`: `test-metadata/`, `scripts/seed-conversations.cjs`,
-   `scripts/seed-sample-data.cjs` and `scripts/setup-test-user.cjs`. A goal may name only records
+   `scripts/seed-sample-data.cjs` and `scripts/setup-test-user.cjs`. Each test logs in as its own
+   user (`cu-t###@regression.test`), which has roles, applications and favorites but no lists,
+   views or conversations; add those for one test in `docker/regression/test-user-fixtures.json`.
+   A goal may name only records
    these create, or must create what it needs first (for example, "if the rail is empty, create
    and save a form, then duplicate it").
 4. **Propose 1–3 tests and ask** the developer to accept, edit or drop each one:
    - **Goal**: the path (app → screen → action) and the success state on screen. Add "Pages can
      take 10-30s to load — wait, don't navigate away." Never ask the agent to save data it cannot
      clean up unless the test is about saving.
+   - **Scriptable goal**: read "What makes a test hard to script" in
+     `metadata-optional/regression-test/README.md` before you write the goal. In short: name
+     controls that have a role and a label; no drag and no Shift/Ctrl+click; when one action
+     changes the page (opens a popover, clears an editor, creates a record), ask for it "as the
+     only action of that step" and the next action "on the next step"; reach items through a
+     search box or a list, not through their place on a canvas; one accepted result, not "A or B";
+     for a tour, set each checkpoint while its state shows.
    - **Criteria**: 2–4 facts a judge can see on screen, plus "No error messages, blank screens, or
      crash pages".
    - **Priority** (`P0` login/navigation/CRUD, `P1` core workflows, `P2` extended features, `P3`
@@ -104,6 +114,9 @@ approval; the rebased branch needs `git push --force-with-lease`, so ask first a
 
 | Mistake | Fix |
 |---|---|
+| A goal that needs a drag, a Shift/Ctrl+click, or a click on a control with no role | The run records no script, or one that does not replay. Use a button, a menu or a labelled checkbox |
+| "Open the popover and pick X" in one sentence | Two steps: open it as the only action of a step, then pick X on the next step |
+| "Success = the record saves OR a validation message shows" | One result that the screen shows each time |
 | A test for a server-only change | Integration coverage instead |
 | A goal that names data the stack does not seed | Create the data in the goal, or use a seeded record |
 | Criteria that need the database ("the row is saved") | State what the screen shows |

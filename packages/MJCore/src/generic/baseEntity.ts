@@ -14,6 +14,7 @@ import { IsPermittedImageFieldValue, IsValidCssColor, TryParseJsonText } from '.
 import { ComputeContentHashOptions, EntityDeleteOptions, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunQueryProvider, IRunViewProvider, ProviderType, SimpleEmbeddingResult } from './interfaces';
 import { Metadata } from './metadata';
 import { RunView, type RunViewParams } from '../views/runView';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { UserInfo } from './securityInfo';
 import { TransactionGroupBase } from './transactionGroup';
 import { LogDebug, LogError, LogStatus, LogStatusEx, LogWarning } from './logging';
@@ -4045,7 +4046,12 @@ export abstract class BaseEntity<T = unknown> {
      *
      * Collections declared `'never'` are skipped: that mode means write-only staging buffer.
      *
+     * Every collection gets ALL of its children; the child entity's `UserViewMaxRows` never truncates
+     * one.
+     *
      * @param names - Collection names to load. Omit to load every declared collection.
+     * @throws When a database read fails. No collection is changed then, so none is left partly
+     *         loaded or looking empty.
      *
      * @example
      * ```typescript
@@ -4088,30 +4094,11 @@ export abstract class BaseEntity<T = unknown> {
             return;
         }
 
-        // One `RunViews` for all remaining collections — N declared collections cost one round trip,
-        // not N. Params are built per collection so each keeps its own filter and ordering. The key
-        // is escaped exactly as RelatedRecordCollection.Load() and the batch loader escape it.
-        const parentKeyLiteral = String(this.FirstPrimaryKey?.Value).replace(/'/g, "''"); // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const rv = new RunView(this.ProviderToUse as unknown as IRunViewProvider);
-        const results = await rv.RunViews(
-            needsDatabase.map(c => ({
-                EntityName: c.RelatedEntityName,
-                ExtraFilter: `${c.RelatedEntityJoinField} = '${parentKeyLiteral}'`,
-                OrderBy: c.OrderByClause,
-                ResultType: 'entity_object' as const,
-            })),
-            this.ContextCurrentUser,
-        );
-        needsDatabase.forEach((collection, i) => {
-            const result = results?.[i];
-            if (result?.Success) {
-                collection.SetLoadedItems(result.Results ?? []);
-            } else {
-                LogError(
-                    `BaseEntity.LoadRelatedRecords: '${collection.Name}' failed — ${result?.ErrorMessage ?? 'no result'}`,
-                );
-            }
-        });
+        // One reader for every database load of related records: N collections cost one round trip,
+        // not N, and each keeps its own filter and ordering.
+        // A failed read throws, as Load() does: a collection left silently unloaded makes a populated
+        // record look childless to anything that reads it next.
+        await ReadRelatedRecords(needsDatabase, this.ProviderToUse as unknown as IRunViewProvider, this.ContextCurrentUser);
     }
 
     private _embedLoadVisited: Set<string> | undefined;

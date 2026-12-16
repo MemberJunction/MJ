@@ -2,23 +2,36 @@
   "TestId": "CE7A6A97-EAE6-4595-8908-BDF6BAE63A50",
   "AppBuildHash": "",
   "AppVersion": "",
-  "GoalHash": "54825485",
-  "RecordedAt": "2026-12-05T15:00:42.958Z",
+  "GoalHash": "5894a142",
+  "RecordedAt": "2026-12-02T00:23:48.216Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
   "Variables": [
     "authUsername",
-    "authPassword",
-    "baseUrl",
-    "apiUrl",
-    "authStateFile"
+    "authPassword"
   ],
   "Steps": [
     {
-      "Instruction": "The 'MJ: AI Prompts' entity grid is already loaded with 159 records. Next, I need to click 'Configure view settings' (element [19]) to open the Configure View panel.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Instruction": "I am on the Home page. I will navigate directly to the Employees entity grid in Data Explorer using the provided URL.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "navigate",
+        "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      }
+    },
+    {
+      "Instruction": "The Employees entity grid has loaded with 120 records. Now I will click 'Configure view settings' (element [18]) to open the Configure View panel.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -38,12 +51,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "The Configure View panel is open, showing the Columns tab. Next, I will click the 'Filters' tab (element [140]) to open the advanced filter builder.",
-      "UrlBefore": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "Instruction": "The Configure View panel is open, showing the Columns tab. I will click the 'Filters' tab (element [87]) to open the filter builder UI.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -63,14 +76,14 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts"
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "%baseUrl%/app/data-explorer/Data?entity=MJ: AI Prompts",
+      "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Description": "final URL of the passing run"
     }
   ]

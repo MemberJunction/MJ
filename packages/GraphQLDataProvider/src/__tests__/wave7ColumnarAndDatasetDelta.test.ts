@@ -29,6 +29,34 @@ describe('Wave 7 GraphQLDataProvider — Columnar Decoding & Dataset Item Delta'
     });
 
     describe('DeserializeColumnarRows', () => {
+        it('builds independent wide records, preserving omissions, short tuples and duplicate aliases', () => {
+            const keys = Array.from({ length: 40 }, (_, i) => 'Key' + i);
+            const values = Array.from({ length: 10 }, (_, row) => keys.map((_, i) => row * keys.length + i));
+            const tuples = [...values, [1], null, [...values[0], 99],
+                values[0].map((v, i) => i === 4 ? COLUMNAR_OMITTED_SENTINEL : v),
+                values[0].map((v, i) => i === 8 ? null : v)];
+            const mapKey = vi.fn((k: string) => k === 'Key3' ? 'Key2' : k);
+            const result = DeserializeColumnarRows(keys, JSON.stringify(tuples), mapKey);
+            expect(mapKey).toHaveBeenCalledTimes(keys.length);
+            expect(Object.keys(result[0])).toEqual(keys.filter(k => k !== 'Key3'));
+            expect(result[0].Key2).toBe(3);
+            result[0].Key1 = 'changed';
+            expect(result[1].Key1).toBe(41);
+            expect(result[10]).toEqual({ Key0: 1 });
+            expect(result[11]).toEqual({});
+            expect(result[12].Key39).toBe(39);
+            expect(Object.hasOwn(result[13], 'Key4')).toBe(false);
+            expect(result[14].Key8).toBeNull();
+        });
+
+        it('keeps normal assignment for headers with inherited names', () => {
+            const keys = ['__proto__', 'constructor', ...Array.from({ length: 20 }, (_, i) => 'Key' + i)];
+            const rows = DeserializeColumnarRows(keys, JSON.stringify(Array.from({ length: 10 }, () => keys)));
+            expect(Object.hasOwn(rows[0], '__proto__')).toBe(false);
+            expect(Object.hasOwn(rows[0], 'constructor')).toBe(true);
+            expect(Object.getPrototypeOf(rows[0])).toBe(Object.prototype);
+        });
+
         it('reconstructs row objects faithfully, preserves null vs FLS-omitted keys, and handles empty sets', () => {
             const columns = ['ID', 'Name', 'Age', 'Active', 'DeletedAt', 'SecretField'];
             const tuples = [

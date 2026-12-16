@@ -96,10 +96,12 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     this.FilteredEntities = value;
   }
 
-  /** Total unfiltered entity count — feeds the chrome's X-of-Y badge. */
-  public get TotalEntityCount(): number {
-    return this.ErdComposite?.entities?.length ?? 0;
-  }
+  /**
+   * Total unfiltered entity count — feeds the chrome's X-of-Y badge. A field updated from
+   * {@link OnStateChange}, not a getter over the view child: the header is checked before the
+   * composite exists, so a getter changed value within one change-detection pass.
+   */
+  public TotalEntityCount = 0;
 
   // State management
   private userStateChangeSubject = new Subject<ERDCompositeState>();
@@ -155,6 +157,7 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     // Update local state to keep header controls in sync
     this.FilterPanelVisible = state.filterPanelVisible;
     this.FilteredEntities = this.ErdComposite?.filteredEntities || [];
+    this.TotalEntityCount = this.ErdComposite?.entities?.length ?? 0;
 
     if (state.selectedEntityId && this.ErdComposite) {
       this.SelectedEntity = this.ErdComposite.entities.find(e => UUIDsEqual(e.ID, state.selectedEntityId)) || null;

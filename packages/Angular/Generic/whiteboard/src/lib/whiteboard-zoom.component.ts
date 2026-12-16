@@ -34,6 +34,8 @@ export class RealtimeWhiteboardZoomComponent implements OnDestroy {
   @Input() ZoomPercent = 100;
   /** Whether the minimap is currently shown (highlights the map button). */
   @Input() MinimapOpen = false;
+  /** Render the Mini-map toggle button. `false` removes it, leaving zoom out / % / zoom in / Fit. */
+  @Input() ShowMinimap = true;
 
   /** Single preset step out (a plain click on −). */
   @Output() ZoomOut = new EventEmitter<void>();

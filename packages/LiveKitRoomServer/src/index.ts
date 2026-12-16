@@ -16,7 +16,17 @@ import { LoadLiveKitBridge } from '@memberjunction/ai-bridge-livekit';
 // fails with "No bridge driver registered for DriverClass 'LiveKitBridge'".
 LoadLiveKitBridge();
 
-export { LiveKitTokenService, LiveKitUserIdentity, type LiveKitServerConfig, type LiveKitTokenRole, type MintTokenParams, type MintedToken } from './livekit-token-service';
+export {
+  LiveKitTokenService,
+  LiveKitUserIdentity,
+  GuestParticipantIdentity,
+  DirectGuestParticipantIdentity,
+  type LiveKitServerConfig,
+  type LiveKitTokenRole,
+  type MintTokenParams,
+  type MintBotTokenOptions,
+  type MintedToken,
+} from './livekit-token-service';
 
 export {
   LiveKitAgentRoomCoordinator,
@@ -31,9 +41,16 @@ export {
 
 export {
   LiveKitEgressService,
+  E2EERecordingUnsupportedError,
+  E2EE_RECORDING_UNSUPPORTED,
+  RECORDING_STORAGE_PROVIDER_ENV,
+  LIVEKIT_SUPPORTED_STORAGE_DRIVERS,
+  NormalizeRecordingMode,
+  RecordingMimeTypeForMode,
   BuildEgressUpload,
   WsToHttpUrl,
   wsToHttpUrl,
+  type MeetingRecordingMode,
   type EgressClientLike,
   type EgressStorageSink,
   type EgressS3Sink,
@@ -41,10 +58,26 @@ export {
   type EgressAzureSink,
   type EgressServerConfiguredSink,
   type StartRecordingParams,
+  type PauseRecordingParams,
+  type PausedRecordingInfo,
+  type ResumeRecordingParams,
+  type PausedRecordingSessionState,
+  type RecordingStorageAccountSummary,
+  type RecordingStorageStatusOptions,
+  type RecordingStorageStatus,
   type RecordingInfo,
+  type RoomE2EEStateResolver,
 } from './livekit-egress-service';
 
-export { LiveKitParticipantService, type ParticipantUpdateClientLike, type ParticipantUpdateResult } from './livekit-participant-service';
+export {
+  LiveKitParticipantService,
+  LIVEKIT_TURN_ATTRIBUTE_KEY,
+  BuildCompactTurnSnapshot,
+  SerializeCompactTurnSnapshot,
+  type CompactTurnStateSnapshot,
+  type ParticipantUpdateClientLike,
+  type ParticipantUpdateResult,
+} from './livekit-participant-service';
 
 export {
   LiveKitSipService,
@@ -61,13 +94,77 @@ export {
   type InboundRoutingResult,
 } from './livekit-sip-service';
 
-export { LiveKitWebhookParser, type LiveKitRoomWebhookEvent, type WebhookReceiverLike } from './livekit-webhook';
+export {
+  LiveKitWebhookParser,
+  type LiveKitRoomWebhookEvent,
+  type WebhookEgressInfo,
+  type WebhookEgressPayloadLike,
+  type WebhookReceiverLike,
+} from './livekit-webhook';
+
+export {
+  LiveKitWebhookDispatcher,
+  HandleLiveKitWebhookHttp,
+  CreateDefaultWebhookParser,
+  HTTP_STATUS_OK,
+  HTTP_STATUS_BAD_REQUEST,
+  HTTP_STATUS_UNAUTHORIZED,
+  HTTP_STATUS_SERVICE_UNAVAILABLE,
+  type LiveKitWebhookHttpRequest,
+  type LiveKitWebhookHttpResponse,
+  type LiveKitWebhookRawBody,
+  type LiveKitWebhookResponsePayload,
+  type LiveKitWebhookEventHandler,
+  type LiveKitEgressEndedHandler,
+  type LiveKitEgressDispatchOutcome,
+  type LiveKitWebhookDispatchResult,
+  type HandleLiveKitWebhookHttpOptions,
+} from './livekit-webhook-handler';
+
+export {
+  LiveKitRoomRegistryService,
+  DatabaseLiveKitRoomRegistryStore,
+  InMemoryLiveKitRoomRegistryStore,
+  LIVEKIT_ROOM_REGISTRY_ENTITY_NAME,
+  LIVEKIT_SIP_WATCHER_LEASE_KEY,
+  DEFAULT_SIP_CLAIM_TTL_MS,
+  DEFAULT_EXTENSION_LEASE_TTL_MS,
+  type LiveKitRoomRegistryRecord,
+  type SipClaimAttemptResult,
+  type EgressOutcomeRecord,
+  type LiveKitRoomStatePayload,
+  type UpsertRoomHostInput,
+  type RecordEgressOutcomeInput,
+  type LiveKitSqlCapableProvider,
+  type LiveKitSqlParam,
+  type LiveKitSqlRow,
+  type LiveKitTurnStateInput,
+  type ILiveKitRoomRegistryStore,
+} from './livekit-room-registry';
 
 export * from './room-handoff/handoff-types';
 export * from './room-handoff/handoff-offer-registry';
 export * from './room-handoff/room-handoff-engine';
 export * from './room-authorization';
 export * from './meeting-dial-in-service';
+
+export {
+  LiveKitCaptionsScribeService,
+  MJCaptionsScribePersistence,
+  DefaultCreateWebVTTFileRecord,
+  FormatWebVTT,
+  FormatWebVTTTimestamp,
+  LIVEKIT_TRANSCRIPTION_TOPIC,
+  type WebVTTCaptionSegment,
+  type PublishedCaptionEnvelope,
+  type CaptionsScribePublisher,
+  type CaptionsWebVTTSaver,
+  type ICaptionsScribePersistence,
+  type StartCaptionsScribeParams,
+  type ScribeAudioChunkInput,
+  type CaptionsScribeSessionState,
+  type StopCaptionsScribeResult,
+} from './livekit-captions-scribe';
 
 export { DEFAULT_LIVEKIT_NATIVE_MODULE, ResolveLiveKitNativeModuleSpecifier } from './livekit-native-module';
 

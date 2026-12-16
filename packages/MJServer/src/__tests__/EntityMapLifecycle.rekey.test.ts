@@ -36,6 +36,13 @@ describe('IdentityKeyFields', () => {
         IdentityKeyFields(input);
         expect(input[0].Name).toBe('z');
     });
+
+    it('excludes __mj_integration_InstanceCode so shared-table composite PKs never false-rekey against catalog keys', () => {
+        expect(IdentityKeyFields([
+            f('id', true, 1),
+            f('__mj_integration_InstanceCode', true, 2),
+        ])).toEqual(['id']);
+    });
 });
 
 describe('DecideRekeyed', () => {
@@ -248,5 +255,45 @@ describe('ClearRekeyedObjectData', () => {
 
         expect(cleared).toEqual([]);
         expect(log).toEqual([]);
+    });
+
+    it('adds a defensive __mj_integration_InstanceCode predicate on DELETE when instanceCode is provided and the entity carries it', async () => {
+        const executed: string[] = [];
+        const provider = {
+            Dialect: {
+                QuoteIdentifier: (n: string) => `[${n}]`,
+                QuoteStringLiteral: (v: string) => `'${v.replace(/'/g, "''")}'`,
+            },
+            EntityByName: () => ({ SchemaName: '__mj', BaseTable: 'CompanyIntegrationRecordMap' }),
+            EntityByID: () => ({
+                PrimaryKeys: [{ Name: 'id' }],
+                Fields: [{ Name: 'id', IsVirtual: false }, { Name: '__mj_integration_InstanceCode', IsVirtual: false }],
+            }),
+            BeginTransaction: vi.fn(async () => {}),
+            CommitTransaction: vi.fn(async () => {}),
+            RollbackTransaction: vi.fn(async () => {}),
+            ExecuteSQL: vi.fn(async (sql: string) => {
+                executed.push(sql);
+                return [];
+            }),
+        } as unknown as DatabaseProviderBase;
+
+        runView.mockResolvedValueOnce({
+            Success: true,
+            Results: [{ ID: 'rm-1', EntityRecordID: '144' }],
+        } as unknown as RunViewResult);
+
+        const cleared = await ClearRekeyedObjectData(
+            [{ ExternalObjectName: 'Blast', EntityMapID: 'em-1', EntityID: 'ent-blast', SchemaName: 'rasa', BaseTable: 'Blast' }],
+            'ci-sidecar',
+            USER,
+            provider,
+            500,
+            'sidecar'
+        );
+
+        expect(cleared).toEqual(['Blast']);
+        expect(executed[0]).toContain("AND [__mj_integration_InstanceCode]='sidecar'");
+        expect(executed.some(sql => sql === "DELETE FROM [rasa].[Blast] WHERE [__mj_integration_InstanceCode]='sidecar'")).toBe(true);
     });
 });

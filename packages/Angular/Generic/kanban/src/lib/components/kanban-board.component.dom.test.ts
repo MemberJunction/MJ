@@ -340,6 +340,77 @@ describe('MjKanbanBoardComponent (DOM)', () => {
 
     // --- Multi-select + Shift+click range selection ------------------------
 
+    it('rebuilds selection and lane cells after in-place edits and keeps flat column semantics', () => {
+        const cards: KanbanCardData[] = [
+            { ID: 'alpha', Title: 'A', ColumnKey: 'todo', SwimlaneKey: '' },
+            { ID: 'beta', Title: 'B', ColumnKey: 'todo', SwimlaneKey: 'East' },
+            { ID: 'other', Title: 'C', ColumnKey: 'todo', SwimlaneKey: 'east' },
+            { ID: 'omitted', Title: 'D', ColumnKey: 'missing', SwimlaneKey: 'East' },
+            { ID: 'outside', Title: 'E', ColumnKey: 'todo' },
+        ];
+        const selected = [' ALPHA ', 'unrelated'];
+        const f = render({
+            Columns: COLUMNS, Cards: cards, SelectedIDs: selected,
+            Swimlanes: [{ Key: '', Label: 'Empty' }, { Key: 'East', Label: 'Eastern' }],
+        });
+        const ids = (suffix = '') => queryAll(f, '.mj-kanban-card' + suffix).map(el => el.getAttribute('data-card-id'));
+        const counts = () => queryAll(f, '.mj-kanban-lane-count').map(el => el.textContent?.trim());
+        expect(ids()).toEqual(['alpha', 'beta']);
+        expect(ids('.is-selected')).toEqual(['alpha']);
+        expect(counts()).toEqual(['1', '2']);
+
+        selected[0] = ' BETA ';
+        cards[0].SwimlaneKey = 'East';
+        cards[0].ColumnKey = 'done';
+        f.componentRef.setInput('EnableSelection', true);
+        f.detectChanges();
+        expect(counts()).toEqual(['0', '3']);
+        expect(ids()).toEqual(['beta', 'alpha']);
+        expect(ids('.is-selected')).toEqual(['beta']);
+
+        f.componentRef.setInput('Swimlanes', []);
+        f.detectChanges();
+        expect(ids()).toEqual(['beta', 'other', 'outside', 'alpha']);
+    });
+
+    it('orders a shift range by visible lane and column, counting but skipping collapsed lanes', () => {
+        const cards: KanbanCardData[] = [
+            { ID: 'last', Title: 'Z', ColumnKey: 'done', SwimlaneKey: 'two' },
+            { ID: 'middle', Title: 'M', ColumnKey: 'done', SwimlaneKey: 'one' },
+            { ID: 'hidden', Title: 'H', ColumnKey: 'todo', SwimlaneKey: 'skip' },
+            { ID: 'first', Title: 'A', ColumnKey: 'todo', SwimlaneKey: 'one' },
+            { ID: 'also-hidden', Title: 'H2', ColumnKey: 'collapsed', SwimlaneKey: 'two' },
+        ];
+        const f = render({
+            Columns: [COLUMNS[0], { Key: 'collapsed', Label: 'Closed', Collapsed: true }, COLUMNS[1]],
+            Cards: cards, EnableSelection: true, CollapsedSwimlanes: ['SKIP'],
+            Swimlanes: ['one', 'skip', 'two'].map(Key => ({ Key, Label: Key })),
+        });
+        expect(queryAll(f, '.mj-kanban-lane-count').map(el => el.textContent?.trim())).toEqual(['2', '1', '2']);
+        const boxes = queryAll(f, '.mj-kanban-card-checkbox');
+        expect(boxes).toHaveLength(3);
+        boxes[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        f.detectChanges();
+        boxes[2].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+        f.detectChanges();
+        expect(f.componentInstance.SelectedIDs).toEqual(['first', 'middle', 'last']);
+        f.componentInstance.ToggleSwimlaneCollapsed('skip');
+        f.detectChanges();
+        expect(queryAll(f, '.mj-kanban-card-checkbox')).toHaveLength(4);
+    });
+
+    it('skips sparse card slots and supports IsCardSelected as a callback', () => {
+        const cards = new Array<KanbanCardData>(2);
+        cards[1] = { ID: 'c1', Title: 'First', ColumnKey: 'todo', SwimlaneKey: 'one' };
+        const f = render({
+            Columns: COLUMNS, Cards: cards, SelectedIDs: ['C1', 'other'],
+            Swimlanes: [{ Key: 'one', Label: 'One' }],
+        });
+        expect(queryAll(f, '.mj-kanban-card.is-selected')).toHaveLength(1);
+        const board = f.componentInstance;
+        expect(['c2', 'c1'].filter(board.IsCardSelected, board)).toEqual(['c1']);
+    });
+
     it('supports checkbox multi-select and Shift+click range selection', () => {
         const threeCards: KanbanCardData[] = [
             { ID: 'c1', Title: 'Card 1', ColumnKey: 'todo' },

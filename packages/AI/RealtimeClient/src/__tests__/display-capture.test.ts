@@ -11,6 +11,38 @@ function startedCapture(result: DisplayCaptureResult): DisplayCapture {
     return result.Capture;
 }
 
+class FakeDisplayAudioTrack extends EventTarget implements MediaStreamTrack {
+    public contentHint = '';
+    public enabled = true;
+    public readonly id = 'fake-display-audio-track';
+    public readonly kind = 'audio';
+    public label = 'Tab audio';
+    public readonly muted = false;
+    public onended: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+    public onmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+    public onunmute: ((this: MediaStreamTrack, ev: Event) => void) | null = null;
+    public readyState: MediaStreamTrackState = 'live';
+    public Stopped = false;
+
+    public async applyConstraints(): Promise<void> {}
+    public clone(): MediaStreamTrack {
+        return this;
+    }
+    public getCapabilities(): MediaTrackCapabilities {
+        return {};
+    }
+    public getConstraints(): MediaTrackConstraints {
+        return {};
+    }
+    public getSettings(): MediaTrackSettings {
+        return {};
+    }
+    public stop(): void {
+        this.Stopped = true;
+        this.readyState = 'ended';
+    }
+}
+
 describe('display capture', () => {
     let media: FakeDisplayMedia;
     let dom: FakeDom;
@@ -67,6 +99,31 @@ describe('display capture', () => {
         it('asks for the surface audio only when told to', async () => {
             await RequestDisplayCapture({ IncludeAudio: true });
             expect(media.Requests[0]).toMatchObject({ audio: true, systemAudio: 'include' });
+        });
+
+        it('exposes AudioTrack only when IncludeAudio is true and stops both video and audio on Stop()', async () => {
+            const audioTrack = new FakeDisplayAudioTrack();
+            media.Stream.addTrack(audioTrack);
+
+            const withoutAudio = startedCapture(await RequestDisplayCapture({ IncludeAudio: false }));
+            expect(withoutAudio.AudioTrack).toBeUndefined();
+
+            const withAudio = startedCapture(await RequestDisplayCapture({ IncludeAudio: true }));
+            expect(withAudio.AudioTrack).toBe(audioTrack);
+
+            withAudio.Stop();
+            expect(media.Track.Stopped).toBe(true);
+            expect(audioTrack.Stopped).toBe(true);
+        });
+
+        it('applies video track contentHint for detail (slides/code) and motion (video)', async () => {
+            const detailCapture = startedCapture(await RequestDisplayCapture({ ContentHint: 'detail' }));
+            expect(detailCapture.ContentHint).toBe('detail');
+            expect(media.Track.contentHint).toBe('detail');
+
+            const motionCapture = startedCapture(await RequestDisplayCapture({ ContentHint: 'motion' }));
+            expect(motionCapture.ContentHint).toBe('motion');
+            expect(media.Track.contentHint).toBe('motion');
         });
 
         it('reports what was shared, as it changes', async () => {

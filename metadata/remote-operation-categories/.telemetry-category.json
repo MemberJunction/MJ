@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "Name": "Telemetry",
+      "Description": "Telemetry consent and the share layer.",
+      "ParentID": null
+    },
+    "primaryKey": {
+      "ID": "00F277FD-7AF5-4D7D-8DD6-DB5D4F5BFF50"
+    }
+  }
+]
