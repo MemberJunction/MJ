@@ -60,6 +60,7 @@ import {
     WorkflowEnrollmentTaskGraphObserver,
 } from '../../TaskGraph/dist/index.js';
 import { WorkflowEnrollmentGoalExitListener, WorkflowEnrollmentWorkHandler } from '../../MJServer/dist/services/WorkflowEnrollmentWorkHandler.js';
+import { EngagementEventService } from '../../MJServer/dist/visitors/EngagementEventService.js';
 import { RegisterTaskGraphWorkQueueBridge, WorkQueueTaskGraphPublisherAdapter } from '../../MJServer/dist/services/TaskGraphWorkQueueService.js';
 import { WorkQueueEngine } from '../../WorkQueue/Engine/dist/index.js';
 
@@ -498,11 +499,50 @@ async function checkGoalExit(ctx, enrollmentRow) {
         const listener = new WorkflowEnrollmentGoalExitListener({ CreateProvider: async () => provider }, user);
         listener.Start();
         try {
-            const event = await newEntity(provider, user, 'MJ: Engagement Events', {
-                EventType: 'Form Submit', Channel: 'Web', PrincipalEntityID: world.subjectEntityID, PrincipalRecordID: enrollmentRow.SubjectRecordID,
-                IsMachineEvent: false,
-            });
-            track('MJ: Engagement Events', event.ID);
+            const eventEntityInfo = provider.EntityByName?.('MJ: Engagement Events');
+            if (eventEntityInfo?.AllowCreateAPI === false) {
+                const eventId = randomUUID();
+                const ingestRes = await EngagementEventService.Instance.ProcessIngestBatch(
+                    [{
+                        EventID: eventId,
+                        EventType: 'Form Submit',
+                        Channel: 'Web',
+                        VisitorID: null,
+                        VisitorKeyHash: null,
+                        PrincipalEntityID: world.subjectEntityID,
+                        PrincipalRecordID: enrollmentRow.SubjectRecordID,
+                        SourceEntityID: null,
+                        SourceRecordID: null,
+                        SplitTestID: null,
+                        SplitTestVariantID: null,
+                        CampaignCode: null,
+                        UTMSource: null,
+                        UTMMedium: null,
+                        UTMCampaign: null,
+                        UTMTerm: null,
+                        UTMContent: null,
+                        ClickID: null,
+                        ReferrerHost: null,
+                        PageURL: null,
+                        SessionID: null,
+                        IsMachineEvent: false,
+                        Properties: null,
+                        OccurredAt: new Date().toISOString(),
+                        JurisdictionCode: null,
+                        GlobalPrivacyControl: false,
+                    }],
+                    user,
+                    provider,
+                );
+                assert.equal(ingestRes.PersistedCount, 1, `EngagementEventService.ProcessIngestBatch failed: ${JSON.stringify(ingestRes)}`);
+                track('MJ: Engagement Events', eventId);
+            } else {
+                const event = await newEntity(provider, user, 'MJ: Engagement Events', {
+                    EventType: 'Form Submit', Channel: 'Web', PrincipalEntityID: world.subjectEntityID, PrincipalRecordID: enrollmentRow.SubjectRecordID,
+                    IsMachineEvent: false,
+                });
+                track('MJ: Engagement Events', event.ID);
+            }
             const deadline = Date.now() + LISTENER_TIMEOUT_MS;
             while (results.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
             await listener.Drain();

@@ -5,7 +5,7 @@
  * @module @memberjunction/server/pages
  */
 import { randomUUID } from 'node:crypto';
-import { LogError, RunView, type EntityTransactionScope, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, LogError, RunView, type EntityTransactionScope, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
 import type {
     MJEngagementEventEntity,
     MJPageDomainEntity,
@@ -13,7 +13,7 @@ import type {
     MJPageVersionEntity,
     MJSplitTestVariantEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import type { PublicEndpointRowProjection } from '../publicEdge/PublicEndpointResolver.js';
 import { ClampEngagementColumn } from './pagesRequest.js';
 
@@ -251,6 +251,15 @@ export class PagesDataAccess {
             const params = columns.map(([, value]) => value);
             try {
                 await this.Provider.ExecuteSQL(`INSERT INTO ${tableRef} (${colSql}) VALUES (${placeholders})`, params, { isMutation: true }, this.ContextUser);
+                if (!event.ID?.trim()) {
+                    event.ID = eventID;
+                }
+                MJGlobal.Instance.RaiseEvent({
+                    component: event,
+                    event: MJEventType.ComponentEvent,
+                    eventCode: BaseEntity.BaseEventCode,
+                    args: { type: 'save', saveSubType: 'create', baseEntity: event },
+                });
                 return true;
             } catch (err) {
                 LogError(`[Pages] Engagement event direct insert failed: ${err instanceof Error ? err.message : String(err)}`);

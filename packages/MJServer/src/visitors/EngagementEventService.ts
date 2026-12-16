@@ -17,6 +17,7 @@
 
 import crypto from 'node:crypto';
 import {
+    BaseEntity,
     LogError,
     RunView,
     type IMetadataProvider,
@@ -31,6 +32,8 @@ import type {
 import {
     BaseSingleton,
     EscapeSQLString,
+    MJEventType,
+    MJGlobal,
     IsValidUUID,
     NormalizeUUID,
     ShutdownRegistry,
@@ -1722,6 +1725,15 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             return { Status: 'transient_error', Message: details.Message };
         }
         await InvalidateDirectSqlEntityCaches(ENGAGEMENT_EVENTS_ENTITY, provider);
+        if (!entity.ID?.trim()) {
+            entity.ID = recordId;
+        }
+        MJGlobal.Instance.RaiseEvent({
+            component: entity,
+            event: MJEventType.ComponentEvent,
+            eventCode: BaseEntity.BaseEventCode,
+            args: { type: 'save', saveSubType: 'create', baseEntity: entity },
+        });
         return { Status: 'persisted', EventID: recordId };
     }
 
