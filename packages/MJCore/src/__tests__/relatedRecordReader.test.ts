@@ -21,6 +21,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { BaseEntity } from '../generic/baseEntity';
 import { LoadRelatedRecordsBatched } from '../generic/relatedRecordBatchLoader';
+import { ReadRelatedRecords } from '../generic/relatedRecordReader';
 import { EntityInfo } from '../generic/entityInfo';
 import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
@@ -248,5 +249,29 @@ describe('loading through one reader', () => {
         await parent.Lines.Load();
 
         expect(viewsRun).toHaveLength(0);
+    });
+
+    it('a failed batch names a few parent keys and counts the rest, never every key', async () => {
+        const provider = makeProvider();
+        const parents = Array.from({ length: 12 }, (_, i) => makeSavedParent(provider, `key-${i + 1}`));
+        failReadsWith = 'database is down';
+
+        const error = await LoadRelatedRecordsBatched(parents, ['Lines'], provider as unknown as IRunViewProvider, undefined).then(
+            () => null,
+            (e: Error) => e,
+        );
+
+        expect(error?.message).toMatch(/key-1, key-2, key-3, key-4, key-5 \(\+7 more\)/);
+        expect(error?.message).not.toContain('key-12');
+        expect(error?.message).toContain('database is down');
+    });
+
+    it('refuses with a clear error when there is no provider to read with', async () => {
+        const provider = makeProvider();
+        const parent = makeSavedParent(provider, 'p1');
+
+        await expect(ReadRelatedRecords([parent.Lines], undefined as unknown as IRunViewProvider)).rejects.toThrow(
+            /Lines[\s\S]*no provider/,
+        );
     });
 });

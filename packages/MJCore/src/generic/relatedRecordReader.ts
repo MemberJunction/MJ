@@ -17,9 +17,9 @@
  * @module @memberjunction/core
  */
 
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
 import type { RelatedRecordCollection } from './relatedRecordCollection';
-import type { IRunViewProvider, RunViewResult } from './interfaces';
+import type { IMetadataProvider, IRunViewProvider, RunViewResult } from './interfaces';
 import type { UserInfo } from './securityInfo';
 import type { RunViewParams } from '../views/runView';
 import type { BaseEntity } from './baseEntity';
@@ -32,7 +32,25 @@ interface CollectionQuery {
     Members: { Collection: RelatedRecordCollection; ParentKey: string }[];
     /** The distinct parent key values, as the database holds them. */
     ParentKeys: string[];
+    /** The normalised keys already in {@link ParentKeys}, so de-duplication stays linear. */
+    SeenKeys: Set<string>;
 }
+
+/** One collection and the children it is about to adopt. */
+interface Assignment {
+    Collection: RelatedRecordCollection;
+    Children: BaseEntity[];
+}
+
+/**
+ * How many parent keys a failure message quotes before it only counts the rest. A batch can hold
+ * thousands of parents; a handful is enough to find the failing read, and the full list would turn
+ * one error line into hundreds of kilobytes.
+ */
+const ERROR_KEY_PREVIEW = 5;
+
+/** A canonical UUID, the only key shape whose letter case carries no meaning. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Fills the given collections with their children from the database.
@@ -57,11 +75,19 @@ export async function ReadRelatedRecords(
     if (queries.length === 0) {
         return;
     }
+    if (!provider) {
+        const names = queries.map(q => `'${q.Template.Name}'`).join(', ');
+        throw new Error(`RelatedRecordCollection: cannot load ${names} — there is no provider to read with.`);
+    }
 
     const results = await provider.RunViews<BaseEntity>(queries.map(buildChildrenParams), contextUser);
     throwOnAnyFailure(queries, results);
 
-    queries.forEach((query, i) => distributeChildren(query, results[i].Results ?? []));
+    // Every copy is made before any collection changes, so a failed copy leaves them all as they were.
+    const plans = await Promise.all(queries.map((query, i) => planAssignments(query, results[i].Results ?? [], contextUser)));
+    for (const { Collection, Children } of plans.flat()) {
+        Collection.SetLoadedItems(Children);
+    }
 }
 
 /**
@@ -87,11 +113,12 @@ function groupIntoQueries(collections: readonly RelatedRecordCollection[]): Coll
 
         let query = byDeclaration.get(declaration);
         if (!query) {
-            query = { Template: collection, Members: [], ParentKeys: [] };
+            query = { Template: collection, Members: [], ParentKeys: [], SeenKeys: new Set<string>() };
             byDeclaration.set(declaration, query);
         }
         const parentKey = normalizeKey(rawKey);
-        if (!query.Members.some(m => m.ParentKey === parentKey)) {
+        if (!query.SeenKeys.has(parentKey)) {
+            query.SeenKeys.add(parentKey);
             query.ParentKeys.push(String(rawKey));
         }
         query.Members.push({ Collection: collection, ParentKey: parentKey });
@@ -113,6 +140,12 @@ function buildChildrenParams(query: CollectionQuery): RunViewParams {
         // and a bigger parent silently comes back short; across a batch the cap even counts every
         // parent's children together (MJ#7823).
         IgnoreMaxRows: true,
+        // A database-sourced collection promises a fresh read (`Source: 'database'`), and its caller
+        // may change the children it gets. `ProviderBase.RunViews` would otherwise replay an identical
+        // read from the last few seconds with the SAME child instances: `Load(true)` would hand back
+        // the very objects it was asked to discard, and two loads of one parent would share children.
+        // Cached reads are what `Source: 'cache'` is for.
+        BypassCache: true,
     };
 }
 
@@ -124,7 +157,7 @@ function throwOnAnyFailure(queries: CollectionQuery[], results: RunViewResult<Ba
         .map(({ query, result }) => {
             const t = query.Template;
             return (
-                `'${t.Name}' (${t.RelatedEntityName} for ${t.Owner.EntityInfo?.Name} ${query.ParentKeys.join(', ')}): ` +
+                `'${t.Name}' (${t.RelatedEntityName} for ${t.Owner.EntityInfo?.Name} ${previewKeys(query.ParentKeys)}): ` +
                 `${result?.ErrorMessage ?? 'no result returned'}`
             );
         });
@@ -133,13 +166,22 @@ function throwOnAnyFailure(queries: CollectionQuery[], results: RunViewResult<Ba
     }
 }
 
+/** The first few keys, then a count of the rest. */
+function previewKeys(keys: string[]): string {
+    const shown = keys.slice(0, ERROR_KEY_PREVIEW).join(', ');
+    const hidden = keys.length - ERROR_KEY_PREVIEW;
+    return hidden > 0 ? `${shown} (+${hidden} more)` : shown;
+}
+
 /**
- * Hands each collection the children of its own parent, in query order.
+ * Works out which children each collection adopts, in query order.
  *
- * Every member is assigned a slice, an empty one included: that marks the collection loaded, so a
- * later read is known-empty rather than not-yet-loaded.
+ * Every member is given a slice, an empty one included: that marks the collection loaded, so a
+ * later read is known-empty rather than not-yet-loaded. When two members are the same parent record
+ * (two instances of one row in a result set), the second and later get detached copies: each
+ * collection is free to change its children, so two of them must never hold the same instances.
  */
-function distributeChildren(query: CollectionQuery, children: BaseEntity[]): void {
+async function planAssignments(query: CollectionQuery, children: BaseEntity[], contextUser?: UserInfo): Promise<Assignment[]> {
     const foreignKey = query.Template.RelatedEntityJoinField;
     const byParent = new Map<string, BaseEntity[]>();
     for (const child of children) {
@@ -151,15 +193,57 @@ function distributeChildren(query: CollectionQuery, children: BaseEntity[]): voi
             byParent.set(key, [child]);
         }
     }
+
+    const handedOut = new Set<string>();
+    const plan: Assignment[] = [];
     for (const member of query.Members) {
-        member.Collection.SetLoadedItems(byParent.get(member.ParentKey) ?? []);
+        const mine = byParent.get(member.ParentKey) ?? [];
+        const firstClaim = !handedOut.has(member.ParentKey);
+        handedOut.add(member.ParentKey);
+        plan.push({
+            Collection: member.Collection,
+            Children: firstClaim ? mine : await copyChildren(member.Collection, mine, contextUser),
+        });
     }
+    return plan;
 }
 
 /**
- * Normalises a key value for matching: string form, trimmed, lower-cased. MJ keys are usually UUIDs,
- * and their casing does not survive every platform's round trip (SQL Server upper, PostgreSQL lower).
+ * Makes detached copies of children for a second collection of the same parent record. Same values,
+ * new instances: the copy takes the source's values as its saved baseline, and `Date` values are
+ * cloned because `GetAll()` hands them over by reference. `RelatedRecordCollection.copyRecords` follows
+ * the same rule for cache-sourced collections.
+ */
+async function copyChildren(collection: RelatedRecordCollection, children: BaseEntity[], contextUser?: UserInfo): Promise<BaseEntity[]> {
+    const provider = collection.Owner.ProviderToUse as unknown as IMetadataProvider | undefined;
+    const copies: BaseEntity[] = [];
+    for (const source of children) {
+        const copy = await provider?.GetEntityObject<BaseEntity>(collection.RelatedEntityName, contextUser);
+        if (!copy) {
+            throw new Error(
+                `RelatedRecordCollection '${collection.Name}': cannot give a second instance of the same parent its own ` +
+                    `'${collection.RelatedEntityName}' records, because no entity factory is available on the provider.`,
+            );
+        }
+        const data = source.GetAll();
+        for (const key of Object.keys(data)) {
+            if (data[key] instanceof Date) {
+                data[key] = new Date(data[key].getTime());
+            }
+        }
+        await copy.LoadFromData(data, true);
+        copies.push(copy);
+    }
+    return copies;
+}
+
+/**
+ * Normalises a key value for matching. A UUID is case-folded, because its casing does not survive
+ * every platform's round trip (SQL Server upper, PostgreSQL lower) and carries no meaning. Any other
+ * key keeps its case: an external schema's key such as `001xx000003DGbY` and `001xx000003DGby` names
+ * two different records.
  */
 function normalizeKey(value: unknown): string {
-    return String(value ?? '').trim().toLowerCase();
+    const key = String(value ?? '').trim();
+    return UUID_PATTERN.test(key) ? NormalizeUUID(key) : key;
 }

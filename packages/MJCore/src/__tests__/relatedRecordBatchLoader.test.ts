@@ -209,8 +209,9 @@ describe('LoadRelatedRecordsBatched — distribution', () => {
 
     it('matches parent keys case-insensitively, since UUID casing is not round-trip stable', async () => {
         const provider = makeProvider();
-        const parent = makeParent(provider, 'ABC-123');
-        childRows = [makeChild(provider, 'abc-123', 7)];
+        // A real UUID: only UUIDs are matched case-insensitively — any other key keeps its case.
+        const parent = makeParent(provider, 'A1B2C3D4-0000-4000-8000-00000000ABCD');
+        childRows = [makeChild(provider, 'a1b2c3d4-0000-4000-8000-00000000abcd', 7)];
 
         await LoadRelatedRecordsBatched([parent], ['Lines'], provider as unknown as IRunViewProvider);
 
