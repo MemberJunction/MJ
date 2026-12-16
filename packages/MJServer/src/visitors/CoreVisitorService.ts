@@ -439,6 +439,28 @@ export function IsOptInTrackingJurisdiction(jurisdictionCode: string | null | un
 }
 
 /**
+ * Fails closed for any defined own consent category whose value is not strict boolean `true`
+ * (or for a malformed non-object `ConsentCategories` container), while leaving omitted/`undefined`
+ * categories governed by `TrackingConsentState`.
+ */
+function isConsentCategoryDenied(
+    categories: Record<string, boolean> | null,
+    categoryKey: 'analytics' | 'enrichment',
+): boolean {
+    if (categories === null) {
+        return false;
+    }
+    if (typeof categories !== 'object' || Array.isArray(categories)) {
+        return true;
+    }
+    if (!Object.prototype.hasOwnProperty.call(categories, categoryKey)) {
+        return false;
+    }
+    const value: unknown = categories[categoryKey];
+    return value !== undefined && value !== true;
+}
+
+/**
  * Pure policy evaluator determining whether behavioral tracking and 3P enrichment are allowed
  * given consent state, jurisdiction opt-in rules, `Sec-GPC`, granular categories, and erasure status.
  */
@@ -462,8 +484,8 @@ export function EvaluateVisitorConsent(input: VisitorConsentEvaluationInput): Vi
         };
     }
     const categories = input.ConsentCategories ?? null;
-    const analyticsDenied = categories?.analytics === false;
-    const enrichmentDenied = categories?.enrichment === false;
+    const analyticsDenied = isConsentCategoryDenied(categories, 'analytics');
+    const enrichmentDenied = isConsentCategoryDenied(categories, 'enrichment');
     if (analyticsDenied && enrichmentDenied) {
         return { TrackingAllowed: false, EnrichmentAllowed: false, Reason: 'category_denied' };
     }
@@ -641,7 +663,7 @@ function mergeConsentCategoriesConservatively(
     }
     const merged: Record<string, boolean> = { ...(incoming ?? {}) };
     for (const [category, allowed] of Object.entries(persisted ?? {})) {
-        merged[category] = allowed === false ? false : merged[category] ?? allowed;
+        merged[category] = allowed !== undefined && allowed !== true ? false : merged[category] ?? allowed;
     }
     return merged;
 }
@@ -820,11 +842,11 @@ function getSharedInFlightVisitorMutations(): UUIDMap<InFlightMutationState> {
 }
 
 function collectDeniedCategoryKeys(categories?: Record<string, boolean> | null): string[] {
-    if (!categories) {
+    if (!categories || typeof categories !== 'object' || Array.isArray(categories)) {
         return [];
     }
     return Object.entries(categories)
-        .filter(([, allowed]) => allowed === false)
+        .filter(([, allowed]) => allowed !== undefined && allowed !== true)
         .map(([category]) => category);
 }
 
@@ -1694,11 +1716,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             ? `AND ${consentPredicate} ` +
               `AND (${q('Configuration')} IS NULL OR (` +
               `COALESCE(${q('Configuration')}::jsonb->>'GlobalPrivacyControl', 'false') <> 'true' ` +
-              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'enrichment', 'true') <> 'false'))`
+              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'enrichment', 'true') = 'true'))`
             : `AND ${consentPredicate} ` +
               `AND (${q('Configuration')} IS NULL OR (` +
               `COALESCE(JSON_VALUE(${q('Configuration')}, '$.GlobalPrivacyControl'), 'false') <> 'true' ` +
-              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.enrichment'), 'true') <> 'false'))`;
+              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.enrichment'), 'true') = 'true'))`;
         const whereClause = `WHERE ${q('ID')} = ${p(3)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ${privacyPredicate}`;
         const sql = isPg
             ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
@@ -3295,11 +3317,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             ? `AND ${consentPredicate} ` +
               `AND (${q('Configuration')} IS NULL OR (` +
               `COALESCE(${q('Configuration')}::jsonb->>'GlobalPrivacyControl', 'false') <> 'true' ` +
-              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'analytics', 'true') <> 'false'))`
+              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'analytics', 'true') = 'true'))`
             : `AND ${consentPredicate} ` +
               `AND (${q('Configuration')} IS NULL OR (` +
               `COALESCE(JSON_VALUE(${q('Configuration')}, '$.GlobalPrivacyControl'), 'false') <> 'true' ` +
-              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.analytics'), 'true') <> 'false'))`;
+              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.analytics'), 'true') = 'true'))`;
         const whereClause = `WHERE ${q('ID')} = ${p(4)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ${privacyPredicate}`;
         const sql = isPg
             ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`

@@ -102,6 +102,14 @@ export const DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS = 60_000;
 /** Default 120 requests per minute per (publicKey, clientIp) when endpoint config omits RateLimit.MaxRequests. */
 export const DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS = 120;
 
+/** Maximum number of distinct consent category keys accepted in a single `/consent` request payload. */
+const MAX_CONSENT_CATEGORY_KEYS = 32;
+
+/** Maximum character length of a single consent category key name in a `/consent` request payload. */
+const MAX_CONSENT_CATEGORY_KEY_LENGTH = 64;
+
+const FORBIDDEN_CONSENT_CATEGORY_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Minimal projection of an `MJ: Public Endpoints` row needed by PublicEdgeGuard. */
 export interface PublicEdgePolicyRecord {
     ID: string;
@@ -1278,11 +1286,43 @@ interface ParsedConsentRequest {
     Categories: Record<string, boolean> | undefined;
 }
 
-function readConsentCategories(body: ConsentRequestBody): Record<string, boolean> | undefined {
+function parseConsentCategories(
+    body: ConsentRequestBody,
+): { Valid: true; Categories: Record<string, boolean> | undefined } | { Valid: false } {
     const rawCategories = body.ConsentCategories ?? body.consentCategories;
-    return typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
-        ? (rawCategories as Record<string, boolean>)
-        : undefined;
+    if (rawCategories === undefined || rawCategories === null) {
+        return { Valid: true, Categories: undefined };
+    }
+    if (typeof rawCategories !== 'object' || Array.isArray(rawCategories)) {
+        return { Valid: false };
+    }
+    const proto = Object.getPrototypeOf(rawCategories);
+    if (proto !== Object.prototype && proto !== null) {
+        return { Valid: false };
+    }
+    const keys = Object.keys(rawCategories);
+    if (keys.length > MAX_CONSENT_CATEGORY_KEYS) {
+        return { Valid: false };
+    }
+    const source = rawCategories as Record<string, unknown>;
+    const validated: Record<string, boolean> = {};
+    for (const key of keys) {
+        const trimmed = key.trim();
+        if (
+            !trimmed ||
+            trimmed !== key ||
+            key.length > MAX_CONSENT_CATEGORY_KEY_LENGTH ||
+            FORBIDDEN_CONSENT_CATEGORY_KEYS.has(key)
+        ) {
+            return { Valid: false };
+        }
+        const value = source[key];
+        if (typeof value !== 'boolean') {
+            return { Valid: false };
+        }
+        validated[key] = value;
+    }
+    return { Valid: true, Categories: validated };
 }
 
 /** Validates the `/consent` body; sends the 400 response itself and returns `null` when invalid. */
@@ -1312,12 +1352,21 @@ function parseConsentRequest(req: Request, res: Response): ParsedConsentRequest 
         });
         return null;
     }
+    const parsedCategories = parseConsentCategories(body);
+    if (!parsedCategories.Valid) {
+        res.status(400).json({
+            success: false,
+            errorCode: 'invalid_consent_categories',
+            error: 'ConsentCategories must be an object mapping category names to boolean values.',
+        });
+        return null;
+    }
     return {
         ConsentState: consentState,
         RawVisitorKey: key.RawVisitorKey,
         BodyJurisdictionID: parsedJurisdictionID.Value,
         BodyJurisdictionCode: readStringField(body.JurisdictionCode, body.jurisdictionCode),
-        Categories: readConsentCategories(body),
+        Categories: parsedCategories.Categories,
     };
 }
 

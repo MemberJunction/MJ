@@ -25,6 +25,7 @@ import { IsValidUUID } from '@memberjunction/global';
 import type { MJVisitorEntity } from '@memberjunction/core-entities';
 import {
     CoreVisitorService,
+    EvaluateVisitorConsent,
     HashVisitorKey,
     VISITOR_COOKIE_NAME,
 } from '../../visitors/CoreVisitorService.js';
@@ -2531,5 +2532,174 @@ describe('UUID boundary validation on /engagement/consent, /engagement/forget, a
         const directForget = await CoreVisitorService.Instance.ForgetVisitor({ RawVisitorKey: 'bad-app-key', ApplicationID: 'not-a-uuid' }, user, provider);
         expect(directForget.Success).toBe(false);
         expect(beginTx).not.toHaveBeenCalled();
+    });
+});
+
+describe('ConsentCategories schema -> validator -> consumer round-trip (TestRatchet)', () => {
+    it('rejects non-boolean and non-object ConsentCategories on /engagement/consent with 400 without minting mj_vid and fails closed in EvaluateVisitorConsent', async () => {
+        const savedVisitors: Array<Record<string, unknown>> = [];
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>() => {
+                const state: Record<string, unknown> = {};
+                return new Proxy(
+                    {
+                        LatestResult: { CompleteMessage: '' },
+                        NewRecord: () => {
+                            state.ID = '20000000-0000-4000-8000-000000000099';
+                        },
+                        Save: async () => {
+                            savedVisitors.push({ ...state });
+                            return true;
+                        },
+                    },
+                    {
+                        get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                        set: (t, p: string, v: unknown) => {
+                            if (p in t) (t as Record<string, unknown>)[p] = v;
+                            else state[p] = v;
+                            return true;
+                        },
+                    },
+                ) as unknown as T;
+            },
+            RunView: async <T>(): Promise<RunViewResult<T>> => ({
+                Success: true,
+                Results: [],
+                UserViewRunID: '',
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }),
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+
+        const app = express();
+        app.use('/engagement', CreateEngagementBeaconRouter({
+            PublicEdgeGuard: (_req, _res, next) => next(),
+            ResolveProvider: () => provider,
+            ResolveContextUser: () => user,
+        }));
+
+        await withServer(app, async (baseUrl) => {
+            const stringBoolRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: { analytics: 'false', enrichment: 'false' },
+                }),
+            });
+            expect(stringBoolRes.status).toBe(400);
+            expect(stringBoolRes.headers.get('set-cookie')).toBeNull();
+            expect(await stringBoolRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const nonObjectRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: 'none',
+                }),
+            });
+            expect(nonObjectRes.status).toBe(400);
+            expect(nonObjectRes.headers.get('set-cookie')).toBeNull();
+            expect(await nonObjectRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const arrayRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: [true, false],
+                }),
+            });
+            expect(arrayRes.status).toBe(400);
+            expect(arrayRes.headers.get('set-cookie')).toBeNull();
+            expect(await arrayRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const protoKeyRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: '{"TrackingConsentState":"Granted","ConsentCategories":{"__proto__":true}}',
+            });
+            expect(protoKeyRes.status).toBe(400);
+            expect(protoKeyRes.headers.get('set-cookie')).toBeNull();
+            expect(await protoKeyRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const constructorKeyRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: { constructor: true },
+                }),
+            });
+            expect(constructorKeyRes.status).toBe(400);
+            expect(await constructorKeyRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const emptyKeyRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: { '': true },
+                }),
+            });
+            expect(emptyKeyRes.status).toBe(400);
+            expect(await emptyKeyRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const longKeyRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: { ['a'.repeat(65)]: true },
+                }),
+            });
+            expect(longKeyRes.status).toBe(400);
+            expect(await longKeyRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+
+            const tooManyKeys: Record<string, boolean> = {};
+            for (let i = 0; i < 33; i++) {
+                tooManyKeys[`cat_${i}`] = true;
+            }
+            const tooManyKeysRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: tooManyKeys,
+                }),
+            });
+            expect(tooManyKeysRes.status).toBe(400);
+            expect(await tooManyKeysRes.json()).toMatchObject({ success: false, errorCode: 'invalid_consent_categories' });
+            expect(savedVisitors).toHaveLength(0);
+        });
+
+        const decision = EvaluateVisitorConsent({
+            TrackingConsentState: 'Granted',
+            JurisdictionCode: 'DE',
+            ConsentCategories: { analytics: 'false' as unknown as boolean, enrichment: 0 as unknown as boolean },
+        });
+        expect(decision.TrackingAllowed).toBe(false);
+        expect(decision.EnrichmentAllowed).toBe(false);
+
+        const omittedDecision = EvaluateVisitorConsent({
+            TrackingConsentState: 'Granted',
+            JurisdictionCode: 'DE',
+            ConsentCategories: { marketing: true },
+        });
+        expect(omittedDecision.TrackingAllowed).toBe(true);
+        expect(omittedDecision.EnrichmentAllowed).toBe(true);
+
+        const malformedContainerDecision = EvaluateVisitorConsent({
+            TrackingConsentState: 'Granted',
+            JurisdictionCode: 'US',
+            ConsentCategories: 'none' as unknown as Record<string, boolean>,
+        });
+        expect(malformedContainerDecision.TrackingAllowed).toBe(false);
+        expect(malformedContainerDecision.EnrichmentAllowed).toBe(false);
     });
 });
