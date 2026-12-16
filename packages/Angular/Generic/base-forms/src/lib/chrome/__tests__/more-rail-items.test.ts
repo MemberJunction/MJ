@@ -57,6 +57,12 @@ describe('HumanizeSectionKey', () => {
     it('strips schema prefixes before humanizing', () => {
         expect(HumanizeSectionKey('MJ_BizApps_Tasks: Task Check Ins')).toBe('Task Check Ins');
     });
+
+    it('handles repeated uppercase runs in linear time without backtracking', () => {
+        const longUpper = 'A'.repeat(5000);
+        expect(HumanizeSectionKey(longUpper)).toBe(longUpper);
+        expect(HumanizeSectionKey(`${longUpper}a`)).toBe(`${'A'.repeat(4999)} Aa`);
+    });
 });
 
 describe('ExtractDomainLabel & ResolveEntityDomain', () => {

@@ -137,18 +137,9 @@ export interface OrganizeMoreRailInput {
 export function HumanizeSectionKey(key: string): string {
     const stripped = HumanizeEntityTitle((key ?? '').trim());
     if (!stripped) return '';
-    const normalized = stripped
-        .replace(/^mJ(?=[A-Z])/, 'MJ')
-        .replace(/[-_:]+/g, ' ')
-        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!normalized) return stripped;
-    return normalized
-        .split(' ')
-        .map((word) => formatHumanWord(word))
-        .join(' ');
+    const words = splitSectionKeyWords(stripped);
+    if (words.length === 0) return stripped;
+    return words.map((word) => formatHumanWord(word)).join(' ');
 }
 
 /**
@@ -357,6 +348,61 @@ export function OrganizeMoreRailItems(input: OrganizeMoreRailInput): OrganizedMo
 }
 
 // ---- internal helpers ------------------------------------------------------
+
+function splitSectionKeyWords(input: string): string[] {
+    // Normalize CodeGen's camelCased `mJ` prefix (`mJBizApps...` -> `MJBizApps...`) in O(1)
+    const normalized = input.length >= 3 && input.startsWith('mJ') && isAsciiUpper(input[2])
+        ? 'MJ' + input.slice(2)
+        : input;
+
+    // Single linear-time scan (avoids backtracking regexes like /([A-Z]+)([A-Z][a-z])/)
+    const words: string[] = [];
+    let current = '';
+
+    for (let i = 0; i < normalized.length; i++) {
+        const ch = normalized[i];
+        if (isSectionSeparator(ch)) {
+            if (current.length > 0) {
+                words.push(current);
+                current = '';
+            }
+            continue;
+        }
+        if (current.length > 0 && isCamelBoundary(current[current.length - 1], ch, normalized[i + 1])) {
+            words.push(current);
+            current = ch;
+            continue;
+        }
+        current += ch;
+    }
+
+    if (current.length > 0) {
+        words.push(current);
+    }
+    return words;
+}
+
+function isSectionSeparator(ch: string): boolean {
+    return ch === '-' || ch === '_' || ch === ':' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function isCamelBoundary(prev: string, current: string, next: string | undefined): boolean {
+    if (!isAsciiUpper(current)) return false;
+    if (isAsciiLower(prev) || isAsciiDigit(prev)) return true;
+    return isAsciiUpper(prev) && next !== undefined && isAsciiLower(next);
+}
+
+function isAsciiUpper(ch: string): boolean {
+    return ch >= 'A' && ch <= 'Z';
+}
+
+function isAsciiLower(ch: string): boolean {
+    return ch >= 'a' && ch <= 'z';
+}
+
+function isAsciiDigit(ch: string): boolean {
+    return ch >= '0' && ch <= '9';
+}
 
 function formatHumanWord(word: string): string {
     if (!word) return '';
