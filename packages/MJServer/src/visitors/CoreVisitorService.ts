@@ -22,6 +22,7 @@ import {
     LocalCacheManager,
     LogError,
     LogStatus,
+    ProviderBase,
     RunInEntityTransaction,
     RunView,
     type EntityTransactionScope,
@@ -628,6 +629,52 @@ interface IndependentInstanceCapableProvider {
 const ownedIsolatedProviders = new WeakSet<IMetadataProvider>();
 const isolatedParentProviders = new WeakMap<IMetadataProvider, IMetadataProvider>();
 
+/**
+ * Registers a caller-owned isolated provider (e.g. a per-request provider created by
+ * {@link EngagementBeaconRouter}) so transactional `CoreVisitorService` methods reuse it without
+ * double-cloning and {@link InvalidateDirectSqlEntityCaches} walks any `parentProvider` link to
+ * invalidate shared-provider `RunView` dedup caches after direct-SQL mutations.
+ */
+export function RegisterOwnedIsolatedProvider(
+    isolated: IMetadataProvider,
+    parentProvider?: IMetadataProvider | null,
+): void {
+    ownedIsolatedProviders.add(isolated);
+    if (parentProvider && parentProvider !== isolated) {
+        isolatedParentProviders.set(isolated, parentProvider);
+    }
+}
+
+/**
+ * Unregisters a caller-owned isolated provider previously registered via
+ * {@link RegisterOwnedIsolatedProvider}.
+ */
+export function UnregisterOwnedIsolatedProvider(isolated: IMetadataProvider): void {
+    ownedIsolatedProviders.delete(isolated);
+    isolatedParentProviders.delete(isolated);
+}
+
+/**
+ * Unregisters and tears down a caller-owned isolated provider by invoking
+ * `ReleaseIndependentInstance()` and `DetachInvalidationListeners()` (when present).
+ */
+export async function ReleaseOwnedIsolatedProvider(isolated: IMetadataProvider): Promise<void> {
+    UnregisterOwnedIsolatedProvider(isolated);
+    await releaseIsolatedProvider(isolated);
+}
+
+function collectProviderAndAncestors(provider: IMetadataProvider): IMetadataProvider[] {
+    const chain: IMetadataProvider[] = [];
+    const visited = new Set<IMetadataProvider>();
+    let current: IMetadataProvider | undefined = provider;
+    while (current && !visited.has(current)) {
+        visited.add(current);
+        chain.push(current);
+        current = isolatedParentProviders.get(current);
+    }
+    return chain;
+}
+
 function invalidateProviderRunViewDedupCache(
     provider: IMetadataProvider,
     entityNames: readonly string[],
@@ -645,20 +692,22 @@ function invalidateProviderRunViewDedupCache(
  * Invalidates server-side `RunView` dedup-linger caches and `LocalCacheManager` entity slots after a
  * successful direct `ExecuteSQL(..., { isMutation: true })` write that bypasses `BaseEntity.Save()`.
  *
- * When invoked inside an open transaction (`CapturePostCommitToken()?.Epoch != null`), also registers a
- * post-commit `RunAfterCommit` invalidation so any slot re-warmed from the pool before the outer `COMMIT`
- * lands is invalidated again once the mutation commits.
+ * Walks any registered `isolatedParentProviders` ancestor chain so shared parent providers also drop
+ * stale `RunView` dedup-linger entries. When invoked inside an open transaction
+ * (`CapturePostCommitToken()?.Epoch != null`), also registers a post-commit `RunAfterCommit`
+ * invalidation so any slot re-warmed from the pool before the outer `COMMIT` lands is invalidated
+ * again once the mutation commits.
  */
 export async function InvalidateDirectSqlEntityCaches(
     entityName: string,
     provider: IMetadataProvider,
 ): Promise<void> {
     const postCommitToken = captureActivePostCommitToken(provider);
-    const parentProvider = isolatedParentProviders.get(provider);
+    const providersToInvalidate = collectProviderAndAncestors(provider);
+    const rootProvider = providersToInvalidate[providersToInvalidate.length - 1] ?? provider;
 
-    invalidateProviderRunViewDedupCache(provider, [entityName]);
-    if (parentProvider) {
-        invalidateProviderRunViewDedupCache(parentProvider, [entityName]);
+    for (const target of providersToInvalidate) {
+        invalidateProviderRunViewDedupCache(target, [entityName]);
     }
 
     if (LocalCacheManager.Instance.IsInitialized) {
@@ -670,12 +719,11 @@ export async function InvalidateDirectSqlEntityCaches(
         if (typeof txProvider.RunAfterCommit === 'function') {
             txProvider.RunAfterCommit(
                 async () => {
-                    invalidateProviderRunViewDedupCache(provider, [entityName]);
-                    if (parentProvider) {
-                        invalidateProviderRunViewDedupCache(parentProvider, [entityName]);
+                    for (const target of providersToInvalidate) {
+                        invalidateProviderRunViewDedupCache(target, [entityName]);
                     }
                     if (LocalCacheManager.Instance.IsInitialized) {
-                        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, parentProvider ?? provider);
+                        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, rootProvider);
                     }
                 },
                 `Invalidate direct-SQL caches for ${entityName}`,
@@ -738,12 +786,20 @@ async function releaseIsolatedProvider(isolated: IMetadataProvider): Promise<voi
 }
 
 function isEntityTransactionCapable(provider: IMetadataProvider): provider is IMetadataProvider & EntityTransactionCapableProvider {
-    return (
-        typeof provider === 'object' &&
-        provider !== null &&
-        'BeginEntityTransaction' in provider &&
-        typeof (provider as { BeginEntityTransaction?: unknown }).BeginEntityTransaction === 'function'
-    );
+    if (typeof provider !== 'object' || provider === null || !('BeginEntityTransaction' in provider)) {
+        return false;
+    }
+    const candidate = provider as {
+        BeginEntityTransaction?: unknown;
+        BeginTransaction?: unknown;
+    };
+    if (typeof candidate.BeginEntityTransaction !== 'function') {
+        return false;
+    }
+    if (candidate.BeginEntityTransaction === DatabaseProviderBase.prototype.BeginEntityTransaction) {
+        return typeof candidate.BeginTransaction === 'function';
+    }
+    return true;
 }
 
 /** Builds a zero-count {@link ForgetVisitorResult} (no-op success or failure with `errors`). */
@@ -3635,6 +3691,12 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      */
     private resolveErasureTombstoneHash(input: ForgetVisitorInput, provider: IMetadataProvider): string | null {
         if (typeof provider.GetEntityObject !== 'function') {
+            return null;
+        }
+        if (
+            provider.GetEntityObject === ProviderBase.prototype.GetEntityObject &&
+            !provider.EntityByName(VISITORS_ENTITY)
+        ) {
             return null;
         }
         if (input.VisitorKeyHash?.trim()) {

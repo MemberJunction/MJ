@@ -121,6 +121,12 @@ export interface PublicEdgeGuardRequestOptions {
     HoneypotSecret?: string;
     /** Optional metadata provider forwarded to endpoint resolution and principal lookup. */
     Provider?: IMetadataProvider;
+    /**
+     * Optional lazy metadata provider factory invoked only on `PublicEndpointResolver` cache miss
+     * or when resolving a public session token principal (never on cached requests or `OPTIONS`
+     * preflights that do not need a provider).
+     */
+    ResolveProvider?: () => Promise<IMetadataProvider | null | undefined> | IMetadataProvider | null | undefined;
     /** Override clock (epoch ms) for deterministic tests. */
     NowMs?: number;
 }
@@ -460,8 +466,11 @@ export class PublicEdgeGuard {
                     ErrorMessage: 'Valid scope-confined public session token is required.',
                 };
             }
+            const sessionProvider =
+                options.Provider ??
+                (options.ResolveProvider ? ((await options.ResolveProvider()) ?? undefined) : undefined);
             const principal = this.sessionTokenService.ResolveScopedPrincipal(verified, {
-                Provider: options.Provider,
+                Provider: sessionProvider,
             });
             if (!principal) {
                 return {
@@ -567,6 +576,7 @@ export class PublicEdgeGuard {
         }
         return this.endpointResolver.ResolveByPublicKey(endpointKey, {
             Provider: options.Provider,
+            ResolveProvider: options.ResolveProvider,
         });
     }
 

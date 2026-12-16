@@ -146,6 +146,11 @@ export interface ResolvePublicEndpointOptions {
     BypassCache?: boolean;
     /** Request metadata provider (falls back to global default when omitted). */
     Provider?: IMetadataProvider;
+    /**
+     * Lazy metadata provider factory invoked only on cache miss when `Provider` is omitted.
+     * Prevents allocating per-request isolated providers on warm endpoint cache hits.
+     */
+    ResolveProvider?: () => Promise<IMetadataProvider | null | undefined> | IMetadataProvider | null | undefined;
     /** Internal server read-only lookup principal when invoked outside an authenticated context. */
     ContextUser?: UserInfo;
 }
@@ -461,9 +466,10 @@ export class PublicEndpointResolver {
             }
         }
 
+        const effectiveOptions = await this.resolveLookupOptionsProvider(options);
         const row = this.customLoadByPublicKey
-            ? await this.customLoadByPublicKey(normalizedKey, options)
-            : await this.querySingleEndpoint(`PublicKey = '${EscapeSQLString(normalizedKey)}'`, options);
+            ? await this.customLoadByPublicKey(normalizedKey, effectiveOptions)
+            : await this.querySingleEndpoint(`PublicKey = '${EscapeSQLString(normalizedKey)}'`, effectiveOptions);
 
         const resolved = row ? ParsePublicEndpointRecord(row) : null;
         this.setCached(cacheKey, resolved);
@@ -499,11 +505,12 @@ export class PublicEndpointResolver {
         if (this.customLoadBySlug) {
             row = await this.customLoadBySlug(normalizedSlug, resourceType);
         } else {
+            const effectiveOptions = await this.resolveLookupOptionsProvider(options);
             const slugFilter = `Slug = '${EscapeSQLString(normalizedSlug)}'`;
             const filter = resourceType
                 ? `${slugFilter} AND ResourceType = '${EscapeSQLString(resourceType)}'`
                 : slugFilter;
-            row = await this.querySingleEndpoint(filter, options);
+            row = await this.querySingleEndpoint(filter, effectiveOptions);
         }
 
         const resolved = row ? ParsePublicEndpointRecord(row) : null;
@@ -610,6 +617,19 @@ export class PublicEndpointResolver {
             }
             map.delete(oldestKey);
         }
+    }
+
+    private async resolveLookupOptionsProvider(
+        options?: ResolvePublicEndpointOptions,
+    ): Promise<ResolvePublicEndpointOptions | undefined> {
+        if (!options || options.Provider !== undefined || !options.ResolveProvider) {
+            return options;
+        }
+        const resolvedProvider = (await options.ResolveProvider()) ?? undefined;
+        return {
+            ...options,
+            Provider: resolvedProvider,
+        };
     }
 
     private async querySingleEndpoint(

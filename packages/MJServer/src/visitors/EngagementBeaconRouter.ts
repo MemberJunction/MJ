@@ -28,6 +28,7 @@ import express, {
     type Router,
 } from 'express';
 import {
+    DatabaseProviderBase,
     LogError,
     RunView,
     type IMetadataProvider,
@@ -70,6 +71,8 @@ import {
     GenerateVisitorKey,
     IsOptInTrackingJurisdiction,
     MAX_VISITOR_KEY_LENGTH,
+    RegisterOwnedIsolatedProvider,
+    ReleaseOwnedIsolatedProvider,
     VISITOR_COOKIE_NAME,
     type ForgetVisitorResult,
     type VisitorConsentDecision,
@@ -382,14 +385,158 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
 function supportsIndependentInstance(
     provider: IMetadataProvider,
 ): provider is IMetadataProvider & IndependentInstanceCapableProvider {
+    if (typeof provider !== 'object' || provider === null || !('CreateIndependentInstance' in provider)) {
+        return false;
+    }
+    const candidate = provider as IMetadataProvider & Partial<IndependentInstanceCapableProvider>;
     return (
-        'CreateIndependentInstance' in provider &&
-        typeof (provider as Partial<IndependentInstanceCapableProvider>).CreateIndependentInstance === 'function'
+        typeof candidate.CreateIndependentInstance === 'function' &&
+        candidate.CreateIndependentInstance !== DatabaseProviderBase.prototype.CreateIndependentInstance
     );
 }
 
 /** Resolves the `ResolveProvider` provider for one HTTP request (memoized: at most one factory call per request). */
 export type BeaconRequestProviderResolver = (req: Request) => Promise<IMetadataProvider | null>;
+
+interface RequestProviderState {
+    RequestProviderPromise?: Promise<IMetadataProvider | null>;
+    TransactionalProviderPromise?: Promise<IMetadataProvider | null>;
+    OwnedIsolatedProviders: Set<IMetadataProvider>;
+    TeardownHookAttached: boolean;
+    ActiveHandlerDepth: number;
+    ReleasePending: boolean;
+    Released: boolean;
+}
+
+/**
+ * Coordinates lazy per-request provider resolution, memoized single-clone transactional provider
+ * isolation, `CoreVisitorService` isolated-provider registration (preventing double-cloning and
+ * forwarding parent-provider dedup-cache invalidation), and idempotent teardown.
+ */
+class BeaconRequestProviderManager {
+    private readonly stateByRequest = new WeakMap<Request, RequestProviderState>();
+    private readonly resolveProviderFn: EngagementBeaconGuardOptions['ResolveProvider'];
+    private readonly providerAlreadyIsolated: boolean;
+
+    public constructor(options: EngagementBeaconGuardOptions) {
+        this.resolveProviderFn = options.ResolveProvider;
+        this.providerAlreadyIsolated = options.ProviderAlreadyIsolated ?? false;
+    }
+
+    public ResolveRequestProvider(req: Request): Promise<IMetadataProvider | null> {
+        const state = this.getOrCreateState(req);
+        if (!state.RequestProviderPromise) {
+            state.RequestProviderPromise = this.materializeRequestProvider(state);
+        }
+        return state.RequestProviderPromise;
+    }
+
+    public ResolveTransactionalProvider(req: Request): Promise<IMetadataProvider | null> {
+        const state = this.getOrCreateState(req);
+        if (!state.TransactionalProviderPromise) {
+            state.TransactionalProviderPromise = this.materializeTransactionalProvider(req, state);
+        }
+        return state.TransactionalProviderPromise;
+    }
+
+    public AttachResponseTeardown(req: Request, res: Response): void {
+        const state = this.getOrCreateState(req);
+        if (state.TeardownHookAttached) {
+            return;
+        }
+        state.TeardownHookAttached = true;
+        res.once('close', () => {
+            if (state.ActiveHandlerDepth > 0) {
+                state.ReleasePending = true;
+                return;
+            }
+            void this.ReleaseRequestProviders(req);
+        });
+    }
+
+    public BeginHandlerScope(req: Request): void {
+        const state = this.getOrCreateState(req);
+        state.ActiveHandlerDepth++;
+    }
+
+    public EndHandlerScope(req: Request): void {
+        const state = this.stateByRequest.get(req);
+        if (!state) {
+            return;
+        }
+        state.ActiveHandlerDepth = Math.max(0, state.ActiveHandlerDepth - 1);
+        if (state.ActiveHandlerDepth === 0 && state.ReleasePending) {
+            void this.ReleaseRequestProviders(req);
+        }
+    }
+
+    /**
+     * Releases every router-owned isolated provider materialized during `req`. Returns `undefined`
+     * synchronously when no isolated provider was created (zero async overhead on warm-cache paths).
+     */
+    public ReleaseRequestProviders(req: Request): Promise<void> | undefined {
+        const state = this.stateByRequest.get(req);
+        if (!state) {
+            return undefined;
+        }
+        state.Released = true;
+        state.ReleasePending = false;
+        if (state.OwnedIsolatedProviders.size === 0) {
+            return undefined;
+        }
+        const toRelease = Array.from(state.OwnedIsolatedProviders);
+        state.OwnedIsolatedProviders.clear();
+        return Promise.all(toRelease.map((isolated) => ReleaseOwnedIsolatedProvider(isolated))).then(() => undefined);
+    }
+
+    private getOrCreateState(req: Request): RequestProviderState {
+        let state = this.stateByRequest.get(req);
+        if (!state) {
+            state = {
+                OwnedIsolatedProviders: new Set<IMetadataProvider>(),
+                TeardownHookAttached: false,
+                ActiveHandlerDepth: 0,
+                ReleasePending: false,
+                Released: false,
+            };
+            this.stateByRequest.set(req, state);
+        }
+        return state;
+    }
+
+    private async materializeRequestProvider(state: RequestProviderState): Promise<IMetadataProvider | null> {
+        const provider = (await this.resolveProviderFn?.()) ?? null;
+        if (provider && this.providerAlreadyIsolated) {
+            if (state.Released) {
+                await ReleaseOwnedIsolatedProvider(provider);
+                return null;
+            }
+            RegisterOwnedIsolatedProvider(provider);
+            state.OwnedIsolatedProviders.add(provider);
+        }
+        return provider;
+    }
+
+    private async materializeTransactionalProvider(
+        req: Request,
+        state: RequestProviderState,
+    ): Promise<IMetadataProvider | null> {
+        const provider = await this.ResolveRequestProvider(req);
+        if (!provider || this.providerAlreadyIsolated || !supportsIndependentInstance(provider)) {
+            return provider;
+        }
+        const isolated = await provider.CreateIndependentInstance();
+        if (state.Released) {
+            await ReleaseOwnedIsolatedProvider(isolated);
+            return null;
+        }
+        RegisterOwnedIsolatedProvider(isolated, provider);
+        state.OwnedIsolatedProviders.add(isolated);
+        return isolated;
+    }
+}
+
+const providerManagersByResolver = new WeakMap<BeaconRequestProviderResolver, BeaconRequestProviderManager>();
 
 /**
  * Creates the request-scoped provider resolver shared by PublicEdgeGuard (endpoint lookup) and the route
@@ -398,33 +545,17 @@ export type BeaconRequestProviderResolver = (req: Request) => Promise<IMetadataP
  * garbage-collected together with the request.
  */
 export function CreateBeaconRequestProviderResolver(options: EngagementBeaconGuardOptions): BeaconRequestProviderResolver {
-    const providersByRequest = new WeakMap<Request, Promise<IMetadataProvider | null>>();
-    return (req: Request): Promise<IMetadataProvider | null> => {
-        let pending = providersByRequest.get(req);
-        if (!pending) {
-            pending = (async () => (await options.ResolveProvider?.()) ?? null)();
-            providersByRequest.set(req, pending);
-        }
-        return pending;
-    };
+    const manager = new BeaconRequestProviderManager(options);
+    const resolver: BeaconRequestProviderResolver = (req: Request) => manager.ResolveRequestProvider(req);
+    providerManagersByResolver.set(resolver, manager);
+    return resolver;
 }
 
-/**
- * Returns the provider `/consent` and `/forget` run their transactional work on. A factory that already yields a
- * fresh per-request instance (`ProviderAlreadyIsolated`) is used as-is; otherwise a provider supporting
- * `CreateIndependentInstance()` is cloned exactly once so entity transactions never nest into (or swallow writes
- * from) a provider shared with other requests (MJ#2140).
- */
-async function resolveTransactionalProvider(
-    req: Request,
+function getOrCreateProviderManager(
+    options: EngagementBeaconGuardOptions,
     resolveRequestProvider: BeaconRequestProviderResolver,
-    providerAlreadyIsolated: boolean,
-): Promise<IMetadataProvider | null> {
-    const provider = await resolveRequestProvider(req);
-    if (!provider || providerAlreadyIsolated || !supportsIndependentInstance(provider)) {
-        return provider;
-    }
-    return provider.CreateIndependentInstance();
+): BeaconRequestProviderManager {
+    return providerManagersByResolver.get(resolveRequestProvider) ?? new BeaconRequestProviderManager(options);
 }
 
 function isCanonicalRateLimiter(
@@ -621,8 +752,12 @@ export function CreatePublicEdgeGuardMiddleware(
     resolveRequestProvider: BeaconRequestProviderResolver = CreateBeaconRequestProviderResolver(options),
 ): RequestHandler {
     const guard = buildBeaconPublicEdgeGuard(options);
+    const providerManager = getOrCreateProviderManager(options, resolveRequestProvider);
 
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+        providerManager.AttachResponseTeardown(req, res);
+        providerManager.BeginHandlerScope(req);
+        let admitted = false;
         try {
             const result = await guard.EvaluateRequest(req as PublicHttpRequestLike, {
                 AllowedMethods: ['POST', 'OPTIONS'],
@@ -630,19 +765,27 @@ export function CreatePublicEdgeGuardMiddleware(
                 ...(options.PreflightAllowedOrigins !== undefined
                     ? { PreflightAllowedOrigins: options.PreflightAllowedOrigins }
                     : {}),
-                Provider: (await resolveRequestProvider(req)) ?? undefined,
+                ResolveProvider: () => resolveRequestProvider(req),
             });
             applyGuardResultHeaders(res, result);
-            if (!(await admitGuardedRequest(req, res, guard, result, options))) {
+            admitted = await admitGuardedRequest(req, res, guard, result, options, providerManager);
+            if (!admitted) {
                 return;
             }
             (req as PublicEdgeGuardedRequest).publicEdgeContext = result;
             edgeContextByResponse.set(res, buildEdgeGuardContext(req, result));
-            next();
         } catch (err) {
             LogError(`[PublicEdgeGuard] Failed evaluating edge policy: ${err instanceof Error ? err.message : String(err)}`);
+            providerManager.EndHandlerScope(req);
+            await providerManager.ReleaseRequestProviders(req);
             res.status(500).json({ success: false, errorCode: 'edge_guard_error', error: 'Edge guard evaluation failed.' });
+            return;
+        } finally {
+            if (admitted) {
+                providerManager.EndHandlerScope(req);
+            }
         }
+        next();
     };
 }
 
@@ -667,17 +810,24 @@ async function admitGuardedRequest(
     guard: PublicEdgeGuard,
     result: PublicEdgeGuardResult,
     options: EngagementBeaconGuardOptions,
+    providerManager: BeaconRequestProviderManager,
 ): Promise<boolean> {
     if (result.PreflightHandled) {
+        providerManager.EndHandlerScope(req);
+        await providerManager.ReleaseRequestProviders(req);
         res.status(204).end();
         return false;
     }
     if (!result.Allowed) {
+        providerManager.EndHandlerScope(req);
+        await providerManager.ReleaseRequestProviders(req);
         res.status(result.StatusCode).json({ success: false, errorCode: result.ErrorCode, error: result.ErrorMessage });
         return false;
     }
     const maxBodyBytes = resolveEffectiveMaxBodyBytes(result.Endpoint?.Configuration.MaxBodyBytes);
     if (!(await runBeaconBodyParser(req, res, maxBodyBytes))) {
+        providerManager.EndHandlerScope(req);
+        await providerManager.ReleaseRequestProviders(req);
         return false;
     }
     const writeBotCheck = await guard.EvaluatePostBodyWriteBotChecks(req as PublicHttpRequestLike, result, {
@@ -686,6 +836,8 @@ async function admitGuardedRequest(
         AllowUnsignedTrapOnlyWhenSecretUnset: true,
     });
     if (!writeBotCheck.Allowed) {
+        providerManager.EndHandlerScope(req);
+        await providerManager.ReleaseRequestProviders(req);
         res.status(writeBotCheck.StatusCode).json({
             success: false,
             errorCode: writeBotCheck.ErrorCode,
@@ -1030,8 +1182,8 @@ interface BeaconRouteContext {
     ReturnVisitorKeyInResponse: boolean;
     CookieOptions: VisitorCookieOptions;
     ResolveContextUser: EngagementBeaconGuardOptions['ResolveContextUser'];
-    /** Request-scoped provider for transactional `/consent` / `/forget` work (isolated at most once per request). */
-    ResolveTransactionalProvider: (req: Request) => Promise<IMetadataProvider | null>;
+    /** Per-request provider manager coordinating memoized isolation and deterministic teardown. */
+    ProviderManager: BeaconRequestProviderManager;
 }
 
 /** Visitor-key sources read from a beacon request before any event mapping. */
@@ -1221,31 +1373,49 @@ function validateBeaconBatchSize(
  * unknown-edge-jurisdiction `RequireOptIn` policy to the worker. A newly minted key is echoed as `visitorKey`
  * only when `ReturnVisitorKeyInResponse` is enabled (cross-site deployments whose cookies are blocked).
  */
+function finishBeaconIngestResponse(
+    req: Request,
+    res: Response,
+    ctx: BeaconRouteContext,
+    sendResponse: () => void,
+): void {
+    const releasePromise = ctx.ProviderManager.ReleaseRequestProviders(req);
+    if (releasePromise) {
+        void releasePromise.finally(sendResponse);
+        return;
+    }
+    sendResponse();
+}
+
 function createBeaconIngestHandler(ctx: BeaconRouteContext): (req: Request, res: Response) => void {
     return (req: Request, res: Response): void => {
         const edgeContext = GetPublicEdgeGuardContext(res);
         const rawItems = extractRawEventsFromBody(req.body);
         const batchError = validateBeaconBatchSize(rawItems, ctx.MaxEventsPerRequest);
         if (batchError) {
-            res.status(400).json({ success: false, ...batchError });
+            finishBeaconIngestResponse(req, res, ctx, () => {
+                res.status(400).json({ success: false, ...batchError });
+            });
             return;
         }
         const keys = readBeaconRequestVisitorKeys(req, rawItems);
         if (keys.KeyTooLong) {
-            sendInvalidVisitorKey(res);
+            finishBeaconIngestResponse(req, res, ctx, () => sendInvalidVisitorKey(res));
             return;
         }
         const requireOptIn = isUnknownJurisdictionOptInRequired(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown);
         const { Inputs: inputs, InvalidCount: invalidCount } = mapRawBeaconItems(rawItems, req, edgeContext, keys.RawVisitorKey, requireOptIn);
         const mintedVisitorKey = mintBeaconVisitorKeyIfPermitted(res, inputs, keys, edgeContext, ctx);
         const batchResult = ctx.EventService.EnqueueBatch(inputs);
-        res.status(202).json({
-            success: true,
-            accepted: batchResult.AcceptedCount,
-            rejected: batchResult.RejectedCount + invalidCount,
-            machineEvents: batchResult.MachineEventCount,
-            overflowDropped: batchResult.OverflowDroppedCount,
-            ...buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
+        finishBeaconIngestResponse(req, res, ctx, () => {
+            res.status(202).json({
+                success: true,
+                accepted: batchResult.AcceptedCount,
+                rejected: batchResult.RejectedCount + invalidCount,
+                machineEvents: batchResult.MachineEventCount,
+                overflowDropped: batchResult.OverflowDroppedCount,
+                ...buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
+            });
         });
     };
 }
@@ -1257,7 +1427,7 @@ interface BeaconHandlerDependencies {
 }
 
 async function resolveHandlerDependencies(req: Request, ctx: BeaconRouteContext): Promise<BeaconHandlerDependencies | null> {
-    const provider = await ctx.ResolveTransactionalProvider(req);
+    const provider = await ctx.ProviderManager.ResolveTransactionalProvider(req);
     const contextUser = await ctx.ResolveContextUser?.();
     return provider && contextUser ? { Provider: provider, ContextUser: contextUser } : null;
 }
@@ -1559,64 +1729,94 @@ function resolveConsentVisitorKey(consent: ConsentRequestContext): { RawVisitorK
     return { RawVisitorKey: GenerateVisitorKey(), Minted: true };
 }
 
-/** Persists consent, evaluates the effective decision against the saved row, and emits the bootstrap cookie for a minted key. */
-async function completeConsent(res: Response, consent: ConsentRequestContext, ctx: BeaconRouteContext): Promise<void> {
+interface CompletedConsentOutcome {
+    ConsentState: VisitorTrackingConsentState;
+    Decision: VisitorConsentDecision;
+    MintedVisitorKey?: string;
+}
+
+/** Persists consent and evaluates the effective decision against the saved row without writing the HTTP response. */
+async function executeConsent(consent: ConsentRequestContext, ctx: BeaconRouteContext): Promise<CompletedConsentOutcome> {
     const key = resolveConsentVisitorKey(consent);
     if (!key.RawVisitorKey) {
-        sendConsentDecision(res, consent.Request.ConsentState, evaluateRequestedConsent(consent));
-        return;
+        return { ConsentState: consent.Request.ConsentState, Decision: evaluateRequestedConsent(consent) };
     }
     const persisted = await persistVisitorConsent(key.RawVisitorKey, consent, ctx.VisitorService);
     const evaluated = await evaluateEffectiveConsent(persisted, consent, ctx.VisitorService);
     const mintedVisitorKey = key.Minted && evaluated.Decision.TrackingAllowed ? key.RawVisitorKey : undefined;
-    if (mintedVisitorKey) {
-        res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader(mintedVisitorKey, ctx.CookieOptions));
-    }
-    sendConsentDecision(
-        res,
-        evaluated.ConsentState,
-        evaluated.Decision,
-        buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
-    );
+    return {
+        ConsentState: evaluated.ConsentState,
+        Decision: evaluated.Decision,
+        MintedVisitorKey: mintedVisitorKey,
+    };
 }
 
 /**
  * Builds the `/consent` handler: validates the request, decides the unknown-edge opt-in policy from the EDGE
- * country BEFORE any jurisdiction fallback, resolves the persisted jurisdiction, then persists and answers.
+ * country BEFORE any jurisdiction fallback, resolves the persisted jurisdiction, persists, releases any
+ * router-owned isolated provider, and then writes the HTTP response.
  */
 function createConsentHandler(ctx: BeaconRouteContext): (req: Request, res: Response) => Promise<void> {
     return async (req: Request, res: Response): Promise<void> => {
         try {
             const request = parseConsentRequest(req, res);
             if (!request) {
+                await ctx.ProviderManager.ReleaseRequestProviders(req);
                 return;
             }
-            const deps = await resolveHandlerDependencies(req, ctx);
-            if (!deps) {
+            const outcome = await runConsentTransactionalWork(req, res, request, ctx);
+            if (!outcome) {
                 sendServiceUnavailable(res);
                 return;
             }
-            const edgeContext = GetPublicEdgeGuardContext(res);
-            const requireOptIn = isUnknownJurisdictionOptInRequired(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown);
-            const jurisdiction = await resolveConsentJurisdiction(
-                edgeContext?.CountryCode,
-                request.BodyJurisdictionID,
-                request.BodyJurisdictionCode,
-                ctx.VisitorService,
-                deps.ContextUser,
-                deps.Provider,
-            );
-            const globalPrivacyControl = edgeContext?.GlobalPrivacyControl ?? false;
-            await completeConsent(
+            if (outcome.MintedVisitorKey) {
+                res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader(outcome.MintedVisitorKey, ctx.CookieOptions));
+            }
+            sendConsentDecision(
                 res,
-                { Request: request, Jurisdiction: jurisdiction, RequireOptIn: requireOptIn, GlobalPrivacyControl: globalPrivacyControl, Dependencies: deps },
-                ctx,
+                outcome.ConsentState,
+                outcome.Decision,
+                buildVisitorKeyResponseField(outcome.MintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
             );
         } catch (err) {
             LogError(`[EngagementBeaconRouter] /consent failed: ${err instanceof Error ? err.message : String(err)}`);
+            await ctx.ProviderManager.ReleaseRequestProviders(req);
             res.status(500).json({ success: false, errorCode: 'consent_update_failed', error: 'Failed updating consent state.' });
         }
     };
+}
+
+async function runConsentTransactionalWork(
+    req: Request,
+    res: Response,
+    request: ParsedConsentRequest,
+    ctx: BeaconRouteContext,
+): Promise<CompletedConsentOutcome | null> {
+    ctx.ProviderManager.BeginHandlerScope(req);
+    try {
+        const deps = await resolveHandlerDependencies(req, ctx);
+        if (!deps) {
+            return null;
+        }
+        const edgeContext = GetPublicEdgeGuardContext(res);
+        const requireOptIn = isUnknownJurisdictionOptInRequired(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown);
+        const jurisdiction = await resolveConsentJurisdiction(
+            edgeContext?.CountryCode,
+            request.BodyJurisdictionID,
+            request.BodyJurisdictionCode,
+            ctx.VisitorService,
+            deps.ContextUser,
+            deps.Provider,
+        );
+        const globalPrivacyControl = edgeContext?.GlobalPrivacyControl ?? false;
+        return await executeConsent(
+            { Request: request, Jurisdiction: jurisdiction, RequireOptIn: requireOptIn, GlobalPrivacyControl: globalPrivacyControl, Dependencies: deps },
+            ctx,
+        );
+    } finally {
+        ctx.ProviderManager.EndHandlerScope(req);
+        await ctx.ProviderManager.ReleaseRequestProviders(req);
+    }
 }
 
 function sendForgetFailure(res: Response): void {
@@ -1647,15 +1847,18 @@ function createForgetHandler(ctx: BeaconRouteContext): (req: Request, res: Respo
             const body = (req.body ?? {}) as ForgetRequestBody;
             const key = readCookieOrBodyVisitorKey(req, body);
             if (key.TooLong) {
+                await ctx.ProviderManager.ReleaseRequestProviders(req);
                 sendInvalidVisitorKey(res);
                 return;
             }
             if (!key.RawVisitorKey) {
+                await ctx.ProviderManager.ReleaseRequestProviders(req);
                 sendMissingVisitorKey(res);
                 return;
             }
             const parsedApplicationID = parseOptionalUuidField(body.ApplicationID, body.applicationId);
             if (!parsedApplicationID.Valid) {
+                await ctx.ProviderManager.ReleaseRequestProviders(req);
                 res.status(400).json({
                     success: false,
                     errorCode: 'invalid_application_id',
@@ -1663,27 +1866,45 @@ function createForgetHandler(ctx: BeaconRouteContext): (req: Request, res: Respo
                 });
                 return;
             }
-            const deps = await resolveHandlerDependencies(req, ctx);
-            if (!deps) {
+            const result = await runForgetTransactionalWork(req, key.RawVisitorKey, parsedApplicationID.Value ?? undefined, ctx);
+            if (!result) {
                 sendServiceUnavailable(res);
                 return;
             }
-            const applicationID = parsedApplicationID.Value ?? undefined;
-            const result = await ctx.VisitorService.ForgetVisitor(
-                { RawVisitorKey: key.RawVisitorKey, ApplicationID: applicationID },
-                deps.ContextUser,
-                deps.Provider,
-            );
             sendForgetResult(res, result, ctx.CookieOptions);
         } catch (err) {
             LogError(`[EngagementBeaconRouter] /forget failed: ${err instanceof Error ? err.message : String(err)}`);
+            await ctx.ProviderManager.ReleaseRequestProviders(req);
             sendForgetFailure(res);
         }
     };
 }
 
+async function runForgetTransactionalWork(
+    req: Request,
+    rawVisitorKey: string,
+    applicationID: string | undefined,
+    ctx: BeaconRouteContext,
+): Promise<ForgetVisitorResult | null> {
+    ctx.ProviderManager.BeginHandlerScope(req);
+    try {
+        const deps = await resolveHandlerDependencies(req, ctx);
+        if (!deps) {
+            return null;
+        }
+        return await ctx.VisitorService.ForgetVisitor(
+            { RawVisitorKey: rawVisitorKey, ApplicationID: applicationID },
+            deps.ContextUser,
+            deps.Provider,
+        );
+    } finally {
+        ctx.ProviderManager.EndHandlerScope(req);
+        await ctx.ProviderManager.ReleaseRequestProviders(req);
+    }
+}
+
 /** Parses the body (within the endpoint's MaxBodyBytes) when an externally supplied guard did not. */
-function createDeferredBodyParserMiddleware(): RequestHandler {
+function createDeferredBodyParserMiddleware(providerManager: BeaconRequestProviderManager): RequestHandler {
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
         if (req.body !== undefined) {
             next();
@@ -1693,15 +1914,16 @@ function createDeferredBodyParserMiddleware(): RequestHandler {
         const maxBodyBytes = resolveEffectiveMaxBodyBytes(edgeContext?.Endpoint.Configuration?.MaxBodyBytes);
         if (await runBeaconBodyParser(req, res, maxBodyBytes)) {
             next();
+            return;
         }
+        await providerManager.ReleaseRequestProviders(req);
     };
 }
 
 function buildBeaconRouteContext(
     options: EngagementBeaconRouterOptions,
-    resolveRequestProvider: BeaconRequestProviderResolver,
+    providerManager: BeaconRequestProviderManager,
 ): BeaconRouteContext {
-    const providerAlreadyIsolated = options.ProviderAlreadyIsolated ?? false;
     return {
         EventService: options.EventService ?? EngagementEventService.Instance,
         VisitorService: options.VisitorService ?? CoreVisitorService.Instance,
@@ -1710,27 +1932,34 @@ function buildBeaconRouteContext(
         ReturnVisitorKeyInResponse: options.ReturnVisitorKeyInResponse ?? false,
         CookieOptions: buildBeaconCookieOptions(options),
         ResolveContextUser: options.ResolveContextUser,
-        ResolveTransactionalProvider: (req: Request) =>
-            resolveTransactionalProvider(req, resolveRequestProvider, providerAlreadyIsolated),
+        ProviderManager: providerManager,
     };
 }
 
 /**
  * Creates the public engagement beacon Express router protected by {@link PublicEdgeGuard}.
  * Mount exclusively through {@link MountEngagementBeaconRoute} (or `app.use(ApiRoute(...), ...)`).
- * One request-scoped provider (at most one `ResolveProvider()` call per request) is shared by the guard's
- * endpoint lookup and the `/consent` / `/forget` handlers.
+ * One request-scoped provider (at most one `ResolveProvider()` call per request, allocated lazily only
+ * on endpoint cache miss, session token resolution, or `/consent` / `/forget`) is shared by the guard
+ * and route handlers, registered with {@link CoreVisitorService} to prevent double-cloning and preserve
+ * parent-provider dedup invalidation, and deterministically torn down when the request finishes.
  */
 export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOptions = {}): Router {
     const router = express.Router();
     const resolveRequestProvider = CreateBeaconRequestProviderResolver(options);
-    const ctx = buildBeaconRouteContext(options, resolveRequestProvider);
+    const providerManager = getOrCreateProviderManager(options, resolveRequestProvider);
+    const ctx = buildBeaconRouteContext(options, providerManager);
+
+    router.use((req: Request, res: Response, next: NextFunction) => {
+        providerManager.AttachResponseTeardown(req, res);
+        next();
+    });
 
     // Evaluate PublicEdgeGuard BEFORE parsing the request body so missing/unknown keys,
     // inactive endpoints, disallowed origins, oversized Content-Length headers, and rate-limited
     // callers are rejected without reading or JSON-parsing untrusted payloads.
     router.use(options.PublicEdgeGuard ?? CreatePublicEdgeGuardMiddleware(options, resolveRequestProvider));
-    router.use(createDeferredBodyParserMiddleware());
+    router.use(createDeferredBodyParserMiddleware(providerManager));
 
     const handleBeaconIngest = createBeaconIngestHandler(ctx);
     router.post('/events', handleBeaconIngest);
