@@ -82,6 +82,7 @@ import {
     SetupProductionSensitiveRLSForTest,
     type ProductionRLSReconcileSession,
 } from './rls-test-reconcile-helper.js';
+import { AssertFixtureLoginCapability } from './rls-fixture-login.js';
 import {
     AssertCallerSQLRefusal,
     AssertRLSBlockOrTriggerRejection,
@@ -385,6 +386,9 @@ async function lookupFirstId(
 
 async function setupPhase1bFixture(ctx: IntegrationCheckContext): Promise<Phase1bFixture> {
     const adminProvider = ctx.Provider as GenericDatabaseProvider;
+    if (isSQLServer(adminProvider)) {
+        await AssertFixtureLoginCapability(adminProvider.ConfigData.ConnectionPool, 'IT218');
+    }
     const systemUser =
         (await WellKnownUserSource.Instance.GetSystemUser(adminProvider)) ?? ctx.User;
     Assert(Boolean(systemUser?.ID), 'IT218 requires a resolved System user');

@@ -1,0 +1,63 @@
+[
+  {
+    "fields": {
+      "Name": "Local Dev (CLI Subscriptions)",
+      "Description": "Opt-in local development configuration routing supported models through local CLI subscription harnesses (Antigravity CLI, Claude Code CLI, Codex CLI, Grok Build CLI) before falling back to direct cloud API vendors.",
+      "IsDefault": false,
+      "Status": "Inactive"
+    },
+    "relatedEntities": {
+      "MJ: AI Configuration Params": [
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceOrder",
+            "Type": "object",
+            "Value": [
+              "Antigravity CLI",
+              "Claude Code CLI",
+              "Codex CLI",
+              "Grok Build CLI",
+              "Google",
+              "Vertex AI",
+              "Anthropic",
+              "OpenAI",
+              "x.ai"
+            ],
+            "Description": "Ranked vendor preference order favoring local CLI subscription harnesses before direct cloud API vendors."
+          },
+          "primaryKey": {
+            "ID": "88538582-5979-485D-8BE3-30D0991D0413"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "VendorPreferenceMode",
+            "Type": "string",
+            "Value": "Prefer",
+            "Description": "Prefer listed CLI harnesses first while allowing automatic failover to unlisted active cloud vendors."
+          },
+          "primaryKey": {
+            "ID": "E61A2F30-FC0B-4E0B-B4E0-50193318FA49"
+          }
+        },
+        {
+          "fields": {
+            "ConfigurationID": "@parent:ID",
+            "Name": "OverridePinnedVendors",
+            "Type": "boolean",
+            "Value": "true",
+            "Description": "Allows ranked vendor preference to expand prompts with an explicit pinned AIPromptModel.VendorID."
+          },
+          "primaryKey": {
+            "ID": "87F2809C-D463-4290-986D-68879D0D14A2"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7E6481A1-1BAC-473D-8461-ED02FBAE55D6"
+    }
+  }
+]

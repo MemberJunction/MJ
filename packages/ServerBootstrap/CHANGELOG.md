@@ -1,5 +1,235 @@
 # @memberjunction/server-bootstrap
 
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- 7bb2acf: Implement MemberJunction framework-side Content Pipeline and Work Queue substrate fixes:
+  - **RecordSetProcessor & Work Queue bridge (`S0`–`S2`, `S4`–`S6`, `N4`):** Enforce `MaxRecords` before calling `IRecordSetSource.NextBatch`, forward per-record `Signal`/`Attempt`/`MaxAttempts`/`DeliveryID`/`ReportProgress` and `IRecordSetSource.Close()`, refuse `DryRun` on queue-backed runs, settle per-record lease aborts immediately without tripping the run circuit breaker, add an open scope registry seam on `RecordProcessorRegistry` and `RecordProcessExecutor` (with `MaxRecords` on `RunRecordProcessOptions`), and implement `QueueRecordSetSource`, `QueueAwareProcessRunTracker`, and module-load `RegisterQueueScope()` in `@memberjunction/work-queue-engine`.
+  - **Multimodal duration caps, streaming clip slicing, and model-aware fallback (`W1`):** Add `MaxVideoDurationSeconds` / `MaxAudioDurationSeconds` to `FileCapabilities` and optional `modelName` support on `BaseEmbeddings.GetFileCapabilities(modelName?)` (`GeminiEmbedding`: 120s / 80s for `gemini-embedding-2*`, text-only `null` for `gemini-embedding-001` / `text-embedding-004`); add bounded `ContentMediaLoader.DownloadFileToTempFile()` and pluggable `BaseMediaClipProcessor` / `FfmpegMediaClipProcessor` (with container/MIME transcode fallback and duration overshoot verification); probe and window textless audio/video via `FixedWindowSegmenter` (and clamp `TranscriptSegmenter` `MaxChapterMs`) in `SegmentStage`; slice `[StartMs, EndMs]` clips from a single per-`Finalize` temp file with inline byte clamping and capability-gated text fallback in `EmbedStage`.
+  - **Item title in embedded text (`W3`):** Include the owning item's title in `protected EmbedStage.FormatEmbedText()`, deduplicated on whole-phrase boundaries against `Decorator` and `SegmentTitle`.
+  - **Additional extractors & content file type metadata (`N5`):** Add OOXML `.pptx` (with `<p:sldIdLst>` slide ordering, `.rels` notes mapping, and pre-inflate entry filtering) and hardened legacy OLE2 `.doc` / `.ppt` support in `@memberjunction/document-parsing`; extend `WordExtractor` (`docx`, `doc`), register `PresentationExtractor` (`pptx`, `ppt`) and `XmlExtractor` (`xml` — namespace-aware JATS, NISO BITS, and generic XML fallback with `protected` extension points); wire `XML` (`Xml`), `DOC` (`Word`), `PPT` (`Presentation`), and `PPTX` (`Presentation`) in `metadata/content-file-types/.content-file-types.json`; and update `@memberjunction/server-bootstrap`'s class registration manifest.
+  - **Pipeline stage & committer fixes (`#9`, `#10`, `#11`):** Promote `DiscoverStage.ResolveWalkSource` to `protected`, guard all persistence calls against aborted per-record leases, persist children and sweep orphans in `PipelineProcessor.finalizeBatch()`, thread per-record queue context through unique-`RecordID` batch waves in `ProcessBatch` and `finalizeBatch`, propagate `FailureKind` and final-attempt `Failed` commits in `PipelineProcessor`, preserve `DeliveryID` in `PipelineProcessRunTracker`, and set downstream statuses to `Pending` on first extraction in `WorkingRecordCommitter` only when all downstream statuses are null or `'Pending'`.
+
+- 8bd7a1d: Deliver the platform-wide User Views, Data Explorer, cross-stack viewing, and Explorer consolidation capabilities (with zero SQL migrations and declarative `metadata/` additions for view types, viewing components, User Views actions, Query Builder agent integration, and consolidated Explorer applications):
+  - Extract the framework-agnostic L0 `@memberjunction/viewing-core` runtime (`ViewerQueryPlanner`, `FilterPillAdapter`, `GridEditSessionCore`, `WorkspaceDraftState`, `DataExplorerLayoutPrefsV1`, `ViewTypeRegistryCore`, `KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`, and field/column/card formatters).
+  - Upgrade `<mj-view-workspace>`, `DataExplorerDashboardComponent`, `UserViewResource`, and `<mj-entity-data-grid>` with `<mj-split-pane>`, `UserInfoEngine` preference persistence, FLS/RLS/concurrency-gated inline editing, FK lookup editor, context menus, `TransactionGroup` bulk edits, visual filter pills, `<mj-ai-filter-bar>` + `SmartFilterPreviewResolver` (`PreviewSmartFilter`), Alternate Base View selector, and the zero-cycle tabbed `RichRecordInspectorDrawerComponent`.
+  - Add pluggable Kanban, Chart, and Pivot view types, `<mj-view-sharing-panel>` (`MJ: Resource Permissions` + `IsShared` sync), User View Categories, Pin to Home, Add to Dashboard, and columnar/keyset (`AfterKey`) query planning.
+  - Support pure-TS utility parts (`language: "ts"`, `type: "utility"`), host `utilities.views` + `callbacks.OpenUserView` with default-deny `dataRequirements.views` allowlist and host FLS scrubbing, reusable viewing TSX/TS `ComponentSpec`s (`UserViewViewer`, `EntityDataGrid`, `FilterPillBar`, `KanbanBoard`, `PivotMatrix`, `RecordCardGrid`, `ViewingQueryHelpers`, `ViewingFilterHelpers`), Query Builder `Create User View` / `Update User View` / `List User Views` actions, and consolidated Explorer application routing (`MOVED_NAV_ITEMS`).
+
+- b2d3c8e: Only an Owner may now create, change or delete the records that define access: Entity Permissions, Entity Field Permissions, Row Level Security Filters, Authorizations, Authorization Roles, Action Authorizations and Application Roles, plus an entity's EnableFieldLevelSecurity flag. On a stock install the Developer (and for most of these, Integration) role could write all of them, so a non-Owner holding Developer could grant a role they hold access they were never given. The rule is enforced in the server entity classes, so it covers every entity-object write path and cannot be skipped with ReplayOnly; metadata sync, CodeGen, runtime schema updates, Open App installs and magic-link provisioning run as the system user and are unaffected. Cloning an Application (which copies its Application Roles) or an Action (which copies its Action Authorizations) now requires an Owner, as cloning a Role already did.
+
+  MJ: Users gains two rules: no save or delete may leave the platform without an active Owner other than the system user (Owners included), and a non-Owner may no longer change the EmployeeID / LinkedRecordType / LinkedEntityID / LinkedEntityRecordID links on their own record, which row-level security filters can scope through. Upgrade note: deployments where people who are not Owners manage permissions, apps or authorizations need to make those people Owners.
+
+- c61bb75: Add `Create User View`, `Update User View`, and `List User Views` actions in `@memberjunction/core-actions` with caller `ContextUser` and `MJ: User Views` RLS enforcement, owner-only `CustomWhereClause` gating, field-level security (`GetDeniedReadFields`) scrubbing/blocking across columns/filter/sort/display state, mandatory dry-run `RunView` validation prior to save, read-only agent policy ceiling handling with `DraftViewSpec` emission, Data Explorer deep-link/`OpenResourceCommand` outputs, and declarative action, Query Builder agent, and prompt decision-matrix metadata.
+- 8894a30: World-class User Views v2 across all 10 built-in ViewTypes, unified L0/L1 Kanban, Next-Gen Pivot & Chart Studio, Universal Live/Frozen Embeds in MJ Docs/Sheets/Slides, strongly-typed Agent Actions, Just Ask multi-view intelligence, and general-purpose ComponentSpec API documentation:
+  - **L0 `@memberjunction/viewing-core`**: Added strongly-typed `ViewDisplayState` config contracts (`*ViewConfigSpec`), `VIEW_TYPE_CONFIG_SCHEMAS`, `ValidateTypedViewConfig()`, `EmbedContractSpec`, Kanban swimlanes/summaries/optimistic move state machine, Pivot multi-level hierarchies/subtotals/`% of Row|Col|Total`/heatmap bounds/matrix export, Chart dual-axis Combo Bar+Line + Scatter OLS trendlines, Calendar continuous multi-day span-bar lane packing & Agenda mode, Timeline Gantt engine, Grid conditional formatting & footer summaries, TagCloud aggregator, Cluster 2D convex hull & k-NN geometry, and Map spatial lasso utilities.
+  - **Unified Kanban (`@memberjunction/ng-kanban` + `KanbanViewRenderer`)**: Upgraded `<mj-kanban-board>` with `ng-template` slots, calm-surface stage dots, WIP limits, column summaries, 44px collapsed rails, horizontal collapsible swimlanes, hover multi-select + Shift+click range, keyboard moves, inline quick-add, and cancelable `BeforeCardMove`/`AfterCardMove` (paired with `bizapps-tasks` migration).
+  - **Next-Gen Pivot & Chart Studio (`@memberjunction/ng-charts` + `ng-entity-viewer`)**: Added L1 `<mj-combo-chart>` and `<mj-scatter-chart>`, 9-type visual Chart Gallery, floating Studio popover, interactive legend series toggling, PNG/SVG export, Pivot multi-level collapsible hierarchies, Heatmap/Data Bars, Excel/CSV matrix export, collapsible Field Wells drawer, and compact Home Dashboard card mode.
+  - **Universal Live & Frozen Embeds (`DocumentLiveBlockEngine` + `@memberjunction/ng-artifacts`)**: Built `<mj-artifact-embed-frame>` and `<mj-universal-embed-picker>` wired into MJ Docs (`/embed` + live blocks), MJ Sheets (floating widgets + Saved View live tables), and MJ Slides (16:9 canvas + auto-freeze in Presentation Mode) with HMAC-signed `ViewTypeID + DisplayState` snapshots, viewer-scoped FLS scrubbing, and cycle protection.
+  - **All 7 Remaining ViewTypes (10/10 Registry Coverage) & Unified Gantt**: Registered new `TagCloudViewType` (`<mj-word-cloud>` + drill-down), enabled `Cards` configuration (`SupportsConfiguration: 1`, Magazine/Masonry/Compact + field-role mapping), upgraded Map (floating mode bar, spatial lasso drill-down, geocoding health), Grid (sticky totals footer, conditional formatting, inline quick-add, column pinning, TSV copy), Timeline (unified onto `@memberjunction/ng-gantt` `<mj-gantt-chart>` shared with `bizapps-tasks`, DST-safe drag reschedule, `cursor: pointer`), Calendar (Agenda mode, multi-day spanning bars, `+N more` popover, mini-month, DST-safe drag), and Cluster (convex hulls, semantic labels, 2-sigma outliers, Save Cluster as List).
+  - **Metadata-Driven `MJ: View Types.Configuration` Studio & Overview Previews**: Added `ViewType.Configuration` (`NVARCHAR(MAX) NULL`, `JSONType: ViewTypeConfiguration`, SQL Server + PostgreSQL migrations), upgraded `<mj-view-config-panel>` to support unified metadata-driven tab lists, per-tab pluggable `DriverClass` components, full custom prop-sheet takeover (`PropertySheetMode: 'custom'`), non-destructive ViewType switching, and `RequiresVisibleColumns` validation, and replaced hardcoded Data Explorer Overview card motifs with metadata-driven tokenized SVGs sanitized via strict allowlist `SanitizePreviewSvg`.
+  - **Actions, Just Ask, Query Builder & Docs**: Added `ViewTypeConfigJson` validation to `Create/Update User View`, added `Get View Type Schema` action, extended `PreviewSmartFilter` Just Ask + Query Builder prompts across all 10 ViewTypes, and published `guides/VIEWING_COMPONENTS_API_GUIDE.md` + updated `guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`.
+
+### Patch Changes
+
+- 182a0a0: Regenerate the two server class-registration manifests. The class list is unchanged: 16 entries in each file move to the chunk the generator puts them in, after a text merge left one chunk four entries too long. This clears the manifest freshness gate, which has failed every full build on `next` since #7331 merged.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [eab6c5c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [fda9063]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [a5ca48e]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [055ec6c]
+- Updated dependencies [e72222d]
+- Updated dependencies [47d7adf]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [d0917fe]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [77b63fc]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [95a8dfe]
+- Updated dependencies [e8ca954]
+- Updated dependencies [abc42f2]
+- Updated dependencies [83d9aea]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [3efcd0c]
+- Updated dependencies [a49f966]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [0d6674c]
+- Updated dependencies [69ab07b]
+- Updated dependencies [9fd8f6e]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/integration-engine@6.3.0-edge.5
+  - @memberjunction/archiving-engine@6.3.0-edge.5
+  - @memberjunction/content-pipeline@6.3.0-edge.5
+  - @memberjunction/server@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/communication-types@6.3.0-edge.5
+  - @memberjunction/communication-engine@6.3.0-edge.5
+  - @memberjunction/communication-sendgrid@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/entity-communications-base@6.3.0-edge.5
+  - @memberjunction/core-actions@6.3.0-edge.5
+  - @memberjunction/ai-gemini@6.3.0-edge.5
+  - @memberjunction/record-set-processor@6.3.0-edge.5
+  - @memberjunction/work-queue-engine@6.3.0-edge.5
+  - @memberjunction/core-entities-server@6.3.0-edge.5
+  - @memberjunction/react-linter@6.3.0-edge.5
+  - @memberjunction/ai-agent-harness@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/encryption@6.3.0-edge.5
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.5
+  - @memberjunction/codegen-lib@6.3.0-edge.5
+  - @memberjunction/storage@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/ai-prompts@6.3.0-edge.5
+  - @memberjunction/computer-use-engine@6.3.0-edge.5
+  - @memberjunction/messaging-adapters@6.3.0-edge.5
+  - @memberjunction/scheduling-actions@6.3.0-edge.5
+  - @memberjunction/content-autotagging@6.3.0-edge.5
+  - @memberjunction/predictive-studio@6.3.0-edge.5
+  - @memberjunction/ai-assemblyai@6.3.0-edge.5
+  - @memberjunction/doc-utils@6.3.0-edge.5
+  - @memberjunction/actions@6.3.0-edge.5
+  - @memberjunction/task-graph@6.3.0-edge.5
+  - @memberjunction/templates@6.3.0-edge.5
+  - @memberjunction/record-comparison@6.3.0-edge.5
+  - @memberjunction/record-cloning@6.3.0-edge.5
+  - @memberjunction/ai-agent-manager@6.3.0-edge.5
+  - @memberjunction/scheduling-engine@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/database-designer-actions@6.3.0-edge.5
+  - @memberjunction/database-designer-core@6.3.0-edge.5
+  - @memberjunction/ai-form-builder@6.3.0-edge.5
+  - @memberjunction/feature-pipelines@6.3.0-edge.5
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.5
+  - @memberjunction/tag-engine-base@6.3.0-edge.5
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.5
+  - @memberjunction/ai-bridge-livekit@6.3.0-edge.5
+  - @memberjunction/ai-bridge-ringcentral@6.3.0-edge.5
+  - @memberjunction/ai-bridge-teams@6.3.0-edge.5
+  - @memberjunction/ai-bridge-twilio@6.3.0-edge.5
+  - @memberjunction/ai-bridge-vonage@6.3.0-edge.5
+  - @memberjunction/ai-bridge-server@6.3.0-edge.5
+  - @memberjunction/remote-browser-selfhost@6.3.0-edge.5
+  - @memberjunction/remote-browser-server@6.3.0-edge.5
+  - @memberjunction/ai-reranker@6.3.0-edge.5
+  - @memberjunction/ai-segmentation@6.3.0-edge.5
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.5
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.5
+  - @memberjunction/ai-vectors-memory-server@6.3.0-edge.5
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.5
+  - @memberjunction/ai-vectors-qdrant@6.3.0-edge.5
+  - @memberjunction/ai-vectors-sqlserver@6.3.0-edge.5
+  - @memberjunction/ai-vectors-pgvector@6.3.0-edge.5
+  - @memberjunction/video-studio@6.3.0-edge.5
+  - @memberjunction/actions-apollo@6.3.0-edge.5
+  - @memberjunction/actions-bizapps-accounting@6.3.0-edge.5
+  - @memberjunction/actions-bizapps-crm@6.3.0-edge.5
+  - @memberjunction/actions-bizapps-formbuilders@6.3.0-edge.5
+  - @memberjunction/actions-bizapps-lms@6.3.0-edge.5
+  - @memberjunction/actions-bizapps-social@6.3.0-edge.5
+  - @memberjunction/actions-content-autotag@6.3.0-edge.5
+  - @memberjunction/actions-peopledatalabs@6.3.0-edge.5
+  - @memberjunction/action-runtime-host@6.3.0-edge.5
+  - @memberjunction/archiving-action@6.3.0-edge.5
+  - @memberjunction/auth-providers@6.3.0-edge.5
+  - @memberjunction/communication-ms-graph@6.3.0-edge.5
+  - @memberjunction/diagnostics-server@6.3.0-edge.5
+  - @memberjunction/external-data-sources@6.3.0-edge.5
+  - @memberjunction/external-data-source-databricks@6.3.0-edge.5
+  - @memberjunction/external-data-source-mongodb@6.3.0-edge.5
+  - @memberjunction/external-data-source-mysql@6.3.0-edge.5
+  - @memberjunction/external-data-source-oracle@6.3.0-edge.5
+  - @memberjunction/external-data-source-postgres@6.3.0-edge.5
+  - @memberjunction/external-data-source-sqlserver@6.3.0-edge.5
+  - @memberjunction/external-data-source-snowflake@6.3.0-edge.5
+  - @memberjunction/health@6.3.0-edge.5
+  - @memberjunction/integration-actions@6.3.0-edge.5
+  - @memberjunction/data-context-server@6.3.0-edge.5
+  - @memberjunction/queue@6.3.0-edge.5
+  - @memberjunction/meeting-providers@6.3.0-edge.5
+  - @memberjunction/excel-addin-server@6.3.0-edge.5
+  - @memberjunction/record-cloning-base@6.3.0-edge.5
+  - @memberjunction/rubrics-base@6.3.0-edge.5
+  - @memberjunction/rubrics@6.3.0-edge.5
+  - @memberjunction/scheduling-engine-base@6.3.0-edge.5
+  - @memberjunction/search-engine@6.3.0-edge.5
+  - @memberjunction/server-extensions-core@6.3.0-edge.5
+  - @memberjunction/testing-engine@6.3.0-edge.5
+  - @memberjunction/testing-integration@6.3.0-edge.5
+  - @memberjunction/web-search-engine@6.3.0-edge.5
+  - @memberjunction/work-queue-samples@6.3.0-edge.5
+  - @memberjunction/work-queue-server@6.3.0-edge.5
+  - @memberjunction/esignature@6.3.0-edge.5
+  - @memberjunction/geo-core@6.3.0-edge.5
+  - @memberjunction/ai-anthropic@6.3.0-edge.5
+  - @memberjunction/ai-azure@6.3.0-edge.5
+  - @memberjunction/ai-bedrock@6.3.0-edge.5
+  - @memberjunction/ai-betty@6.3.0-edge.5
+  - @memberjunction/ai-betty-bot@6.3.0-edge.5
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.5
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.5
+  - @memberjunction/ai-cerebras@6.3.0-edge.5
+  - @memberjunction/ai-cloudflare@6.3.0-edge.5
+  - @memberjunction/ai-cohere@6.3.0-edge.5
+  - @memberjunction/ai-deepinfra@6.3.0-edge.5
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.5
+  - @memberjunction/ai-fireworks@6.3.0-edge.5
+  - @memberjunction/ai-groq@6.3.0-edge.5
+  - @memberjunction/ai-heygen@6.3.0-edge.5
+  - @memberjunction/ai-huggingface@6.3.0-edge.5
+  - @memberjunction/ai-inception@6.3.0-edge.5
+  - @memberjunction/ai-inworld@6.3.0-edge.5
+  - @memberjunction/ai-lmstudio@6.3.0-edge.5
+  - @memberjunction/ai-llamacpp@6.3.0-edge.5
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.5
+  - @memberjunction/ai-minimax@6.3.0-edge.5
+  - @memberjunction/ai-mistral@6.3.0-edge.5
+  - @memberjunction/ai-ollama@6.3.0-edge.5
+  - @memberjunction/ai-openai@6.3.0-edge.5
+  - @memberjunction/ai-openrouter@6.3.0-edge.5
+  - @memberjunction/ai-siliconflow@6.3.0-edge.5
+  - @memberjunction/ai-systemone@6.3.0-edge.5
+  - @memberjunction/ai-vertex@6.3.0-edge.5
+  - @memberjunction/ai-zhipu@6.3.0-edge.5
+  - @memberjunction/ai-xai@6.3.0-edge.5
+  - @memberjunction/diagnostics@6.3.0-edge.5
+  - @memberjunction/esignature-docusign@6.3.0-edge.5
+  - @memberjunction/esignature-dropboxsign@6.3.0-edge.5
+  - @memberjunction/esignature-pandadoc@6.3.0-edge.5
+  - @memberjunction/dynamic-packages@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Minor Changes

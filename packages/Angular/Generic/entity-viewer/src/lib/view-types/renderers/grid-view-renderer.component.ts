@@ -133,7 +133,7 @@ export interface GridViewConfig {
  *
  *   2. **Navigation (the ONLY legitimate upward signals — routing lives in the outer app):**
  *      - Row double-click → {@link recordOpened}.
- *      - Foreign-key cell click `(ForeignKeyClick)` → {@link openRelatedRecordRequested}.
+ *      - Foreign-key cell click `(ForeignKeyClick)` → {@link OpenRelatedRecordRequested}.
  *      - New button `(NewButtonClick)` → {@link createRecordRequested}.
  *
  *   3. **Container ↔ plug-in generic coordination (NOT outer-app signals):**
@@ -995,7 +995,16 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
    * NAVIGATION: open a related record on a (possibly different) entity from a foreign-key cell click.
    * Routing lives in the outer app, so this is one of the few signals that legitimately bubbles up.
    */
-  @Output() openRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+  @Output() OpenRelatedRecordRequested = new EventEmitter<ViewRelatedRecordNavigation>();
+
+  /**
+   * @deprecated Use {@link OpenRelatedRecordRequested}.
+   *
+   * The same emitter under the old binding name, so a template still binding
+   * (openRelatedRecordRequested) keeps working. Must stay AFTER OpenRelatedRecordRequested: class
+   * fields initialise in order, and the other way round this captures undefined.
+   */
+  @Output() openRelatedRecordRequested = this.OpenRelatedRecordRequested;
 
   /** NAVIGATION: create a new record of the current entity (grid "New" button). Bubbles up for routing. */
   @Output() createRecordRequested = new EventEmitter<void>();
@@ -2003,7 +2012,7 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
   }
 
   /**
-   * Foreign-key link click → {@link openRelatedRecordRequested} (NAVIGATION). Maps the grid's
+   * Foreign-key link click → {@link OpenRelatedRecordRequested} (NAVIGATION). Maps the grid's
    * {@link ForeignKeyClickEvent} (which carries the related entity + the FK value) onto the generic
    * {@link ViewRelatedRecordNavigation} the container forwards to the outer app for routing. The
    * related entity name is taken from the event when present, else resolved from the metadata by ID.
@@ -2013,7 +2022,7 @@ export class GridViewRendererComponent extends BaseAngularComponent implements I
     if (!entityName) {
       return;
     }
-    this.openRelatedRecordRequested.emit({ entityName, recordKey: event.recordId });
+    this.OpenRelatedRecordRequested.emit({ entityName, recordKey: event.recordId });
   }
 
   /** @deprecated Use {@link OnForeignKeyClick}. */

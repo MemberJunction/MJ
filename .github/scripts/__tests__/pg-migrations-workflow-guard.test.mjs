@@ -140,4 +140,16 @@ describe('pg-migrations.yml — idempotency isolation & virtual-field parity', (
         expect(idempotencyIdx).toBeGreaterThan(-1);
         expect(parityIdx).toBeGreaterThan(idempotencyIdx);
     });
+
+    it('runs pure static PG migration file and content checks before mj-setup and Build MJ CLI + SQLConverter', () => {
+        const text = readFileSync(WORKFLOW_PATH, 'utf8');
+        const committedIdx = text.indexOf('- name: Verify committed PG migration files');
+        const contentIdx = text.indexOf('- name: Verify PG migration content');
+        const setupIdx = text.indexOf('uses: ./.github/actions/mj-setup');
+        const buildIdx = text.indexOf('- name: Build MJ CLI + SQLConverter');
+        expect(committedIdx).toBeGreaterThan(-1);
+        expect(contentIdx).toBeGreaterThan(committedIdx);
+        expect(setupIdx).toBeGreaterThan(contentIdx);
+        expect(buildIdx).toBeGreaterThan(setupIdx);
+    });
 });
