@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { EntityInfo, RunView, SetProvider, UserInfo } from '../../MJCore/dist/index.js';
@@ -1133,7 +1134,19 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.ok(attributed.every((e) => e.IsMachineEvent === false));
             recordAssertion('db-retroactive-attribution-and-bot-filtering');
 
-            // 8. GDPR ForgetVisitor via HTTP /engagement/forget erases merged cluster in live DB
+            // 8. Warm RunView cache on MJ: Visitors & MJ: Engagement Events, then run GDPR ForgetVisitor via HTTP /engagement/forget
+            const dbVerifyRv = RunView.FromMetadataProvider(provider);
+            const preForgetEvents = await dbVerifyRv.RunView(
+                {
+                    EntityName: 'MJ: Engagement Events',
+                    ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
+                    ResultType: 'simple',
+                },
+                systemUser,
+            );
+            assert.equal(preForgetEvents.Success, true);
+            assert.equal(preForgetEvents.Results.length, 4);
+
             const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
                 method: 'POST',
                 headers: {
@@ -1158,7 +1171,6 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(erasedMobile.IsErased, true);
             assert.equal(erasedMobile.PrincipalRecordID, null);
 
-            const dbVerifyRv = RunView.FromMetadataProvider(provider);
             const dbAnonEvents = await dbVerifyRv.RunView(
                 {
                     EntityName: 'MJ: Engagement Events',
@@ -1177,6 +1189,39 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 assert.equal(evRow.ClickID, null);
                 assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
             }
+
+            // 9. Shared-provider transaction isolation: a concurrent ForgetVisitor outside an overlapping outer transaction
+            //    must commit on its own CreateIndependentInstance() and survive the outer transaction's rollback.
+            const txIsoCookie = `db-tx-iso-${tag}`;
+            const txIsoCreated = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: txIsoCookie, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                systemUser,
+                provider,
+            );
+            createdVisitorIds.push(txIsoCreated.Visitor.ID);
+            const runOutsideOuterTx = AsyncLocalStorage.snapshot();
+            const outerTx = await provider.BeginEntityTransaction();
+            try {
+                const isolatedForget = await runOutsideOuterTx(() =>
+                    CoreVisitorService.Instance.ForgetVisitor(
+                        { VisitorID: txIsoCreated.Visitor.ID },
+                        systemUser,
+                        provider,
+                    ),
+                );
+                assert.equal(isolatedForget.Success, true);
+                assert.equal(isolatedForget.VisitorsErased, 1);
+            } finally {
+                await outerTx.Rollback();
+            }
+            const afterOuterRollback = await CoreVisitorService.Instance.FindVisitorByID(
+                txIsoCreated.Visitor.ID,
+                systemUser,
+                provider,
+                { BypassCache: true },
+            );
+            assert.equal(afterOuterRollback?.IsErased, true);
+            recordAssertion('db-shared-provider-tx-isolation');
 
             const postForgetAttributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
                 {
