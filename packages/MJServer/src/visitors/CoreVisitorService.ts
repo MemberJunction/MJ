@@ -1289,7 +1289,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 reloaded,
                 mergedInput,
                 jurisdiction,
-                expectedConsentState !== prevConsentState,
+                Boolean(mergedInput.PreserveConcurrentOptOut) || expectedConsentState !== prevConsentState,
             );
         }
         throw new Error(
@@ -1357,7 +1357,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
     }
 
-    /** Ensures a concurrent `Denied`, `GlobalPrivacyControl`, or denied category is never overwritten by a stale consent write. */
+    /** Ensures a concurrent `Denied`, `Unknown` reset, `GlobalPrivacyControl`, or denied category is never overwritten by a stale write. */
     private async reconcileConcurrentConsentOptOut(
         visitor: MJVisitorEntity,
         state: InFlightMutationState,
@@ -1365,23 +1365,29 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const cfg = readVisitorConfiguration(visitor) ?? {};
         const needsGpc = state.GpcSetConcurrently && cfg.GlobalPrivacyControl !== true;
         const needsDenied = state.ConsentDeniedConcurrently && visitor.TrackingConsentState !== 'Denied';
+        const needsUnknownReset =
+            !needsDenied && state.ConsentResetToUnknownConcurrently && visitor.TrackingConsentState === 'Granted';
         const missingDeniedCategories = Array.from(state.DeniedCategories).filter(
             (cat) => cfg.ConsentCategories?.[cat] !== false,
         );
-        if (!needsGpc && !needsDenied && missingDeniedCategories.length === 0) {
+        if (!needsGpc && !needsDenied && !needsUnknownReset && missingDeniedCategories.length === 0) {
             return;
         }
         const nextCategories = { ...(cfg.ConsentCategories ?? {}) };
         for (const cat of missingDeniedCategories) {
             nextCategories[cat] = false;
         }
-        this.assignConfiguration(visitor, {
-            ...cfg,
-            ...(missingDeniedCategories.length > 0 ? { ConsentCategories: nextCategories } : {}),
-            ...(needsGpc ? { GlobalPrivacyControl: true } : {}),
-        });
+        if (needsGpc || missingDeniedCategories.length > 0) {
+            this.assignConfiguration(visitor, {
+                ...cfg,
+                ...(missingDeniedCategories.length > 0 ? { ConsentCategories: nextCategories } : {}),
+                ...(needsGpc ? { GlobalPrivacyControl: true } : {}),
+            });
+        }
         if (needsDenied) {
             visitor.TrackingConsentState = 'Denied';
+        } else if (needsUnknownReset) {
+            visitor.TrackingConsentState = 'Unknown';
         }
         if (!(await visitor.Save())) {
             throw new Error(
@@ -1919,10 +1925,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const existingConfig = readVisitorConfiguration(target);
             const mergedConsentCategories = mergeConsentCategories(existingConfig, input.Configuration);
             const effectiveGpc = existingConfig?.GlobalPrivacyControl === true || input.GlobalPrivacyControl === true;
+            const downgradedDuringLookup =
+                (existing.TrackingConsentState === 'Granted' && target.TrackingConsentState === 'Unknown') ||
+                (existing.TrackingConsentState !== 'Denied' && target.TrackingConsentState === 'Denied');
             const effectiveConsentState: VisitorTrackingConsentState =
-                target.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted'
-                    ? 'Denied'
-                    : (input.TrackingConsentState ?? target.TrackingConsentState);
+                downgradedDuringLookup && input.TrackingConsentState === 'Granted'
+                    ? target.TrackingConsentState
+                    : target.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted'
+                      ? 'Denied'
+                      : (input.TrackingConsentState ?? target.TrackingConsentState);
             const decision = EvaluateVisitorConsent({
                 TrackingConsentState: effectiveConsentState,
                 JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
@@ -1936,12 +1947,14 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 return { Visitor: target, Created: false, VisitorKeyHash: hash, IsErased: true, ConsentDecision: decision };
             }
             const deniedCats = collectDeniedCategoryKeys(mergedConsentCategories);
-            if (effectiveGpc || effectiveConsentState === 'Denied' || deniedCats.length > 0) {
-                this.notifyVisitorPrivacyInFlight(target.ID, {
-                    Gpc: effectiveGpc,
-                    Denied: effectiveConsentState === 'Denied',
-                    DeniedCategories: deniedCats,
-                });
+            const privacyNotify = {
+                Gpc: effectiveGpc,
+                Denied: effectiveConsentState === 'Denied',
+                ResetToUnknown: input.TrackingConsentState === 'Unknown',
+                DeniedCategories: deniedCats,
+            };
+            if (privacyNotify.Gpc || privacyNotify.Denied || privacyNotify.ResetToUnknown || deniedCats.length > 0) {
+                this.notifyVisitorPrivacyInFlight(target.ID, privacyNotify);
             }
             const prevFirstTouch = target.FirstTouchAttribution;
             const prevLastTouch = target.LastTouchAttribution;
@@ -1949,7 +1962,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const prevLastSeen = target.LastSeenAt;
             const prevConsentState = target.TrackingConsentState;
             const prevConfigRaw = target.Configuration;
-            const stateChanged = this.applyVisitStateUpdates(target, input, jurisdiction, existingConfig, mergedConsentCategories, effectiveGpc);
+            const stateChanged = this.applyVisitStateUpdates(
+                target,
+                input,
+                jurisdiction,
+                existingConfig,
+                mergedConsentCategories,
+                effectiveGpc,
+                downgradedDuringLookup,
+            );
             const touched = decision.TrackingAllowed && this.applyVisitTouch(target, input.Attribution ?? null, seenAt);
             if (stateChanged || touched) {
                 if (contextUser && provider && hasDirectSqlUpdateProvider(provider)) {
@@ -1971,12 +1992,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                     );
                 }
             }
-            if (effectiveGpc || effectiveConsentState === 'Denied' || deniedCats.length > 0) {
-                this.notifyVisitorPrivacyInFlight(target.ID, {
-                    Gpc: effectiveGpc,
-                    Denied: effectiveConsentState === 'Denied',
-                    DeniedCategories: deniedCats,
-                });
+            if (privacyNotify.Gpc || privacyNotify.Denied || privacyNotify.ResetToUnknown || deniedCats.length > 0) {
+                this.notifyVisitorPrivacyInFlight(target.ID, privacyNotify);
             }
             if (await this.reapplyConcurrentErasureIfNeeded(target, tracker.State)) {
                 return {
@@ -1990,6 +2007,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             if (
                 tracker.State.GpcSetConcurrently ||
                 tracker.State.ConsentDeniedConcurrently ||
+                (tracker.State.ConsentResetToUnknownConcurrently && target.TrackingConsentState === 'Granted') ||
                 tracker.State.DeniedCategories.size > 0
             ) {
                 return await this.reconcileConcurrentPrivacySignal(
@@ -2168,6 +2186,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         }
         if (state.ConsentDeniedConcurrently) {
             target.TrackingConsentState = 'Denied';
+        } else if (state.ConsentResetToUnknownConcurrently && target.TrackingConsentState === 'Granted') {
+            target.TrackingConsentState = 'Unknown';
         }
         if (priorAttribution) {
             target.FirstTouchAttribution = priorAttribution.FirstTouch;
@@ -2211,11 +2231,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         existingConfig: VisitorConfiguration | null,
         mergedConsentCategories: Record<string, boolean> | null,
         effectiveGpc: boolean,
+        preserveConcurrentReset: boolean = false,
     ): boolean {
         let dirty = false;
         const canUpdateConsent =
             input.TrackingConsentState &&
             input.TrackingConsentState !== existing.TrackingConsentState &&
+            !(preserveConcurrentReset && input.TrackingConsentState === 'Granted') &&
             !(existing.TrackingConsentState === 'Denied' && input.TrackingConsentState !== 'Granted');
         if (canUpdateConsent && input.TrackingConsentState) {
             existing.TrackingConsentState = input.TrackingConsentState;
