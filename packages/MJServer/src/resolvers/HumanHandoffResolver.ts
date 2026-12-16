@@ -191,6 +191,14 @@ interface ReplicatedFanOutWire {
   SourceServerId?: string;
 }
 
+const VALID_HANDOFF_OFFER_STATUSES: ReadonlySet<HandoffOfferStatus> = new Set<HandoffOfferStatus>([
+  'Pending',
+  'Accepted',
+  'Declined',
+  'Expired',
+  'Cancelled',
+]);
+
 export function ParseReplicatedHandoffOfferUpdate(raw: string, localServerId: string): HandoffOfferFanOutPayload | null {
   let parsed: ReplicatedFanOutWire | null = null;
   try {
@@ -209,7 +217,12 @@ export function ParseReplicatedHandoffOfferUpdate(raw: string, localServerId: st
     return null;
   }
   const rawOffer = parsed.Offer;
-  if (typeof rawOffer.OfferID !== 'string' || typeof rawOffer.RoomName !== 'string' || typeof rawOffer.Status !== 'string') {
+  if (
+    typeof rawOffer.OfferID !== 'string' ||
+    typeof rawOffer.RoomName !== 'string' ||
+    typeof rawOffer.Status !== 'string' ||
+    !VALID_HANDOFF_OFFER_STATUSES.has(rawOffer.Status as HandoffOfferStatus)
+  ) {
     return null;
   }
   let validatedContext: EngineHandoffContext | undefined;

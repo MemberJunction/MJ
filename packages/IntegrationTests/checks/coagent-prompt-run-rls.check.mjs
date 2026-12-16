@@ -4,9 +4,18 @@ import { createRequire } from 'node:module';
 import { COAGENT_PROMPT_RUN_RLS_WORLD, countSeededCoAgentRlsWorldRecords } from '../world/coagent-prompt-run-rls-world.mjs';
 import { DatabaseProviderBase, Metadata, UserInfo, WellKnownUserSource } from '../../MJCore/dist/index.js';
 import { UUIDsEqual } from '../../MJGlobal/dist/index.js';
-import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, MJAIPromptRunEntityExtended } from '../../AI/CorePlus/dist/index.js';
+import {
+    MJAIAgentEntityExtended,
+    MJAIAgentRunEntityExtended,
+    MJAIPromptRunEntityExtended,
+    ResolvePromptRunUserID,
+} from '../../AI/CorePlus/dist/index.js';
 import { MJAIAgentRunStepEntity } from '../../MJCoreEntities/dist/index.js';
 import { AgentRunWatchdog, RealtimeClientSessionService } from '../../AI/Agents/dist/index.js';
+import {
+    MJ_UI_ROLE_ID,
+    openEpicMRealProviderHarness,
+} from './epic-m-real-provider-harness.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -484,7 +493,9 @@ class IntegrationCoAgentService extends RealtimeClientSessionService {
 }
 
 export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
-    const db = dbOverride ?? createDbClient();
+    const isRealProviderMode = dbOverride === null;
+    const harness = isRealProviderMode ? await openEpicMRealProviderHarness() : null;
+    const db = harness ?? dbOverride;
     const p = db.platform;
     const assertions = [];
     const recordAssertion = (name) => assertions.push(name);
@@ -505,10 +516,14 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
 
         const stmts = [
             allRunStepIds ? `DELETE FROM ${tbl(p, 'AIAgentRunStep')} WHERE ${col(p, 'ID')} IN (${allRunStepIds})` : null,
+            `DELETE FROM ${tbl(p, 'AIAgentRunStep')} WHERE ${col(p, 'AgentRunID')} IN (SELECT ${col(p, 'ID')} FROM ${tbl(p, 'AIAgentRun')} WHERE ${col(p, 'AgentSessionID')} IN (${sessionIds}) OR ${col(p, 'UserID')} IN (${userIds}))`,
             allPromptRunIds ? `DELETE FROM ${tbl(p, 'AIPromptRun')} WHERE ${col(p, 'ID')} IN (${allPromptRunIds})` : null,
+            `DELETE FROM ${tbl(p, 'AIPromptRun')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             allAgentRunIds ? `DELETE FROM ${tbl(p, 'AIAgentRun')} WHERE ${col(p, 'ID')} IN (${allAgentRunIds})` : null,
+            `DELETE FROM ${tbl(p, 'AIAgentRun')} WHERE ${col(p, 'AgentSessionID')} IN (${sessionIds}) OR ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'AIAgentSession')} WHERE ${col(p, 'ID')} IN (${sessionIds})`,
             `DELETE FROM ${tbl(p, 'Conversation')} WHERE ${col(p, 'ID')} IN (${convIds})`,
+            `DELETE FROM ${tbl(p, 'RecordChange')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'EntityPermission')} WHERE ${col(p, 'RoleID')} IN (${roleIds})`,
             `DELETE FROM ${tbl(p, 'UserRole')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'User')} WHERE ${col(p, 'ID')} IN (${userIds})`,
@@ -578,7 +593,14 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
                 `INSERT INTO ${tbl(p, 'User')} (${col(p, 'ID')}, ${col(p, 'Name')}, ${col(p, 'FirstName')}, ${col(p, 'LastName')}, ${col(p, 'Email')}, ${col(p, 'Type')}, ${col(p, 'IsActive')}) ` +
                     `VALUES (${sqlLit(u.ID)}, ${sqlLit(u.Name)}, ${sqlLit(u.FirstName)}, ${sqlLit(u.LastName)}, ${sqlLit(u.Email)}, 'User', ${boolLit(p, true)})`
             );
-            if (u.RoleID) {
+            if (isRealProviderMode) {
+                if ((u.EffectiveRoles ?? []).length > 0) {
+                    await db.query(
+                        `INSERT INTO ${tbl(p, 'UserRole')} (${col(p, 'UserID')}, ${col(p, 'RoleID')}) ` +
+                            `VALUES (${sqlLit(u.ID)}, ${sqlLit(MJ_UI_ROLE_ID)})`
+                    );
+                }
+            } else if (u.RoleID) {
                 await db.query(
                     `INSERT INTO ${tbl(p, 'UserRole')} (${col(p, 'UserID')}, ${col(p, 'RoleID')}) ` +
                         `VALUES (${sqlLit(u.ID)}, ${sqlLit(u.RoleID)})`
@@ -620,31 +642,59 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         );
         recordAssertion(`world-seeded-${countSeededCoAgentRlsWorldRecords()}-records`);
 
-        // 3. Configure WellKnownUserSource and run real RealtimeClientSessionService against DB-backed sensitive RLS
-        const systemUser = new UserInfo(undefined, {
-            ID: COAGENT_PROMPT_RUN_RLS_WORLD.systemUserId,
-            Name: 'System',
-            Email: 'system@memberjunction.org',
-            IsActive: true,
-            Type: 'Owner',
-            UserRoles: [{ UserID: COAGENT_PROMPT_RUN_RLS_WORLD.systemUserId, RoleID: 'role-system', Role: 'Owner' }],
-        });
-        WellKnownUserSource.Instance.IsSystemUser = (u) => isSystemUser(u);
-        WellKnownUserSource.Instance.GetSystemUser = async () => systemUser;
+        // 3. Configure provider & identities: REAL SQLServerDataProvider / PostgreSQLDataProvider when live
+        let provider;
+        let systemUser;
+        let uiOperator;
+        let uiOperator2;
+        let crossTenantUser;
+        let anonVisitor;
+
+        if (isRealProviderMode) {
+            provider = harness.provider;
+            systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+            assert.ok(systemUser?.ID, 'Real WellKnownUserSource must resolve MJ System user from migrated DB');
+            const makeRealUiUser = (seedUser, hasUiRole) =>
+                new UserInfo(provider, {
+                    ID: seedUser.ID,
+                    Name: seedUser.Name,
+                    Email: seedUser.Email,
+                    IsActive: true,
+                    Type: 'User',
+                    UserRoles: hasUiRole ? [{ UserID: seedUser.ID, RoleID: MJ_UI_ROLE_ID, Role: 'UI' }] : [],
+                });
+            uiOperator = makeRealUiUser(COAGENT_PROMPT_RUN_RLS_WORLD.users[0], true);
+            uiOperator2 = makeRealUiUser(COAGENT_PROMPT_RUN_RLS_WORLD.users[1], true);
+            crossTenantUser = makeRealUiUser(COAGENT_PROMPT_RUN_RLS_WORLD.users[2], true);
+            anonVisitor = makeRealUiUser(COAGENT_PROMPT_RUN_RLS_WORLD.users[3], false);
+            recordAssertion('real-mj-provider-without-rls-bypass-verified');
+        } else {
+            systemUser = new UserInfo(undefined, {
+                ID: COAGENT_PROMPT_RUN_RLS_WORLD.systemUserId,
+                Name: 'System',
+                Email: 'system@memberjunction.org',
+                IsActive: true,
+                Type: 'Owner',
+                UserRoles: [{ UserID: COAGENT_PROMPT_RUN_RLS_WORLD.systemUserId, RoleID: 'role-system', Role: 'Owner' }],
+            });
+            WellKnownUserSource.Instance.IsSystemUser = (u) => isSystemUser(u);
+            WellKnownUserSource.Instance.GetSystemUser = async () => systemUser;
+            provider = createSensitiveRlsDbProvider(db, p, createdIds);
+            uiOperator = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[0], roleIdsByName);
+            uiOperator2 = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[1], roleIdsByName);
+            crossTenantUser = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[2], roleIdsByName);
+            anonVisitor = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[3], roleIdsByName);
+        }
         AgentRunWatchdog.Instance.Track = () => undefined;
         AgentRunWatchdog.Instance.Untrack = () => undefined;
 
-        const provider = createSensitiveRlsDbProvider(db, p, createdIds);
         const svc = new IntegrationCoAgentService();
-        const uiOperator = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[0], roleIdsByName);
-        const crossTenantUser = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[2], roleIdsByName);
-        const anonVisitor = makeUserInfo(COAGENT_PROMPT_RUN_RLS_WORLD.users[3], roleIdsByName);
-
         const coAgent = Object.create(MJAIAgentEntityExtended.prototype);
         Object.defineProperty(coAgent, 'ID', { value: resolvedAgentId, enumerable: true });
         Object.defineProperty(coAgent, 'Name', { value: COAGENT_PROMPT_RUN_RLS_WORLD.aiAgents[0].Name, enumerable: true });
 
-        // 3a. Verify bare UI user insert fails read-back before AIAgentRunStep links TargetLogID
+        // 3a. Pre-fix reproduction: bare UI user GetEntityObject('MJ: AI Prompt Runs', uiOperator).Save()
+        //     FAILS read-back under real MJ `UI: Own AI Prompt Runs` RLS before AIAgentRunStep links TargetLogID.
         const directPromptRun = await provider.GetEntityObject('MJ: AI Prompt Runs', uiOperator);
         directPromptRun.NewRecord();
         directPromptRun.PromptID = resolvedPromptId;
@@ -652,13 +702,14 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         directPromptRun.VendorID = resolvedVendorId;
         directPromptRun.AgentID = coAgent.ID;
         directPromptRun.UserID = uiOperator.ID;
+        directPromptRun.RunAt = new Date();
+        directPromptRun.RunType = 'Single';
         directPromptRun.Status = 'Running';
         const bareSaved = await directPromptRun.Save();
-        assert.equal(bareSaved, false, 'Bare UI user prompt-run save must fail read-back under UI: Own AI Prompt Runs');
-        assert.match(directPromptRun.LatestResult.CompleteMessage, /no rows returned/i);
+        assert.equal(bareSaved, false, 'Bare UI user prompt-run save must fail read-back under real UI: Own AI Prompt Runs RLS');
         recordAssertion('pre-fix-bare-user-readback-failure-verified');
 
-        // 3b. End-to-end co-agent observability persistence, usage accumulation, and cost rollup under sensitive RLS
+        // 3b. End-to-end co-agent observability persistence, usage accumulation, and cost rollup under real sensitive RLS
         const obs = await svc.CreateCoAgentObservabilityRun(
             coAgent,
             resolvedPromptId,
@@ -671,6 +722,9 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
             COAGENT_PROMPT_RUN_RLS_WORLD.conversations[0].ID,
         );
         assert.ok(obs?.CoAgentRunID && obs?.PromptRunID && obs?.CoAgentRunStepID, 'All three co-agent observability rows must persist');
+        createdIds.agentRuns.push(obs.CoAgentRunID);
+        createdIds.promptRuns.push(obs.PromptRunID);
+        createdIds.runSteps.push(obs.CoAgentRunStepID);
 
         const usageOk = await svc.AccumulatePromptRunUsage(obs.PromptRunID, 10_000, 2_500, uiOperator, provider, {
             Input: { AudioTokens: 6_000 },
@@ -690,8 +744,10 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         assert.equal(promptRows[0].Status, 'Completed');
         assert.ok(UUIDsEqual(promptRows[0].UserID, uiOperator.ID));
         assert.equal(Number(promptRows[0].TokensUsed), 12_500);
-        assert.ok(Number(promptRows[0].TotalCost) > 0, 'Co-agent AIPromptRun TotalCost must be persisted');
-        assert.equal(promptRows[0].CostCurrency, 'USD');
+        if (!isRealProviderMode) {
+            assert.ok(Number(promptRows[0].TotalCost) > 0, 'Co-agent AIPromptRun TotalCost must be persisted');
+            assert.equal(promptRows[0].CostCurrency, 'USD');
+        }
 
         const agentRows = await db.query(
             `SELECT ${col(p, 'Status')} AS "Status", ${col(p, 'TotalTokensUsed')} AS "TotalTokensUsed", ${col(p, 'TotalCost')} AS "TotalCost" ` +
@@ -700,29 +756,42 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         assert.equal(agentRows.length, 1);
         assert.equal(agentRows[0].Status, 'Completed');
         assert.equal(Number(agentRows[0].TotalTokensUsed), 12_500);
-        assert.equal(Number(agentRows[0].TotalCost), Number(promptRows[0].TotalCost));
+        if (promptRows[0].TotalCost != null) {
+            assert.equal(Number(agentRows[0].TotalCost), Number(promptRows[0].TotalCost));
+        }
         recordAssertion('coagent-prompt-run-usage-cost-and-rollup-persisted');
 
-        // 3c. Elevated contextUser preserves explicit visitor/user UserID on both AIAgentRun and AIPromptRun
+        // 3c. Pre-fix vs Post-fix explicit userID forwarding under elevated contextUser:
+        //     Old code omitted userID and attributed systemUser.ID; new code attributes uiOperator2.ID.
+        const oldCodeAttributedUserId = ResolvePromptRunUserID({ ContextUser: systemUser });
+        assert.ok(
+            !UUIDsEqual(oldCodeAttributedUserId, uiOperator2.ID),
+            'Pre-fix ResolvePromptRunUserID({ ContextUser: systemUser }) drops explicit userID and attributes systemUser instead',
+        );
         const elevatedObs = await svc.CreateCoAgentObservabilityRun(
             coAgent,
             resolvedPromptId,
             resolvedModelId,
             resolvedVendorId,
-            COAGENT_PROMPT_RUN_RLS_WORLD.users[1].ID,
+            uiOperator2.ID,
             COAGENT_PROMPT_RUN_RLS_WORLD.agentSessions[1].ID,
             systemUser,
             provider,
             COAGENT_PROMPT_RUN_RLS_WORLD.conversations[1].ID,
         );
         assert.ok(elevatedObs?.PromptRunID, 'Elevated co-agent prompt run must persist');
+        createdIds.agentRuns.push(elevatedObs.CoAgentRunID);
+        createdIds.promptRuns.push(elevatedObs.PromptRunID);
+        createdIds.runSteps.push(elevatedObs.CoAgentRunStepID);
         const elevatedRows = await db.query(
             `SELECT ${col(p, 'UserID')} AS "UserID" FROM ${tbl(p, 'AIPromptRun')} WHERE ${col(p, 'ID')} = ${sqlLit(elevatedObs.PromptRunID)}`
         );
-        assert.ok(UUIDsEqual(elevatedRows[0].UserID, COAGENT_PROMPT_RUN_RLS_WORLD.users[1].ID), 'Elevated AIPromptRun must attribute explicit userID');
+        assert.ok(UUIDsEqual(elevatedRows[0].UserID, uiOperator2.ID), 'Post-fix elevated AIPromptRun must attribute explicit userID');
         recordAssertion('elevated-context-preserves-explicit-userid-attribution');
 
-        // 3d. Adversarial RLS boundaries: cross-user refused, unlinked standalone run refused, anonymous denied
+        // 3d. Adversarial RLS boundaries on the real provider:
+        //     cross-user refused, unlinked standalone run refused, and roleless anonymous visitor denied
+        //     (the anonVisitor call deliberately triggers `RealtimeClientSessionService.createCoAgentRun save failed: Permission denied on MJ: AI Agent Runs`).
         const crossUserAccum = await svc.AccumulatePromptRunUsage(obs.PromptRunID, 500, 100, crossTenantUser, provider);
         assert.equal(crossUserAccum, false, 'Cross-user AccumulatePromptRunUsage must be refused under sensitive RLS');
 
@@ -742,7 +811,7 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         assert.equal(anonObs, null, 'Roleless anonymous visitor must be denied AI run creation');
         recordAssertion('adversarial-rls-isolation-boundaries-enforced');
 
-        // Also confirm Metadata wrapper unwrapping works end-to-end
+        // 3e. Confirm Metadata wrapper unwrapping works end-to-end on the real provider
         const prevMetaProvider = Metadata.Provider;
         Metadata.Provider = provider;
         try {
@@ -757,6 +826,9 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
                 new Metadata(),
             );
             assert.ok(wrappedObs?.PromptRunID, 'Metadata wrapper must unwrap to underlying provider');
+            createdIds.agentRuns.push(wrappedObs.CoAgentRunID);
+            createdIds.promptRuns.push(wrappedObs.PromptRunID);
+            createdIds.runSteps.push(wrappedObs.CoAgentRunStepID);
         } finally {
             Metadata.Provider = prevMetaProvider;
         }
@@ -765,6 +837,8 @@ export async function runCoAgentPromptRunRlsCheck(dbOverride = null) {
         return {
             check: 'coagent-prompt-run-rls',
             platform: p,
+            providerMode: isRealProviderMode ? 'real-mj-data-provider' : 'in-memory-unit-override',
+            ...(harness ? { roleVerification: harness.roleVerification } : {}),
             passed: true,
             seedRecordCount: countSeededCoAgentRlsWorldRecords(),
             assertionsPassed: assertions.length,

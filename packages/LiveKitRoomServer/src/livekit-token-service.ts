@@ -228,6 +228,10 @@ export class LiveKitTokenService {
    * Mints a token for a room OBSERVER (`observer` role metadata, `Hidden: true` and subscribe-only by default so
    * the observer neither appears in participant rosters nor publishes media/data unless explicitly promoted).
    *
+   * **Authorization precondition:** This is a low-level server primitive that performs no authorization checks
+   * itself. Callers MUST authorize the requesting user via {@link RoomAuthorizationService.AuthorizeRoomObservation}
+   * before calling `MintObserverToken`.
+   *
    * @param roomName The room to observe.
    * @param identity The observer participant identity.
    * @param displayName Optional display name.

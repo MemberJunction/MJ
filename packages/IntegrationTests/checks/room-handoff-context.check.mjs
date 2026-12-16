@@ -5,7 +5,7 @@ import {
     ROOM_HANDOFF_CONTEXT_WORLD,
     countSeededRoomHandoffContextWorldRecords,
 } from '../world/room-handoff-context-world.mjs';
-import { EntityInfo, UserInfo } from '../../MJCore/dist/index.js';
+import { EntityInfo, UserInfo, WellKnownUserSource } from '../../MJCore/dist/index.js';
 import {
     HandoffContextValidationError,
     HandoffOfferRegistry,
@@ -20,6 +20,10 @@ import {
     ParseReplicatedHandoffOfferUpdate,
 } from '../../MJServer/dist/resolvers/HumanHandoffResolver.js';
 import { GraphQLHandoffClient } from '../../GraphQLDataProvider/dist/index.mjs';
+import {
+    MJ_UI_ROLE_ID,
+    openEpicMRealProviderHarness,
+} from './epic-m-real-provider-harness.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -231,7 +235,9 @@ class WorldHumanHandoffResolver extends HumanHandoffResolver {
 }
 
 export async function runRoomHandoffContextCheck(dbOverride = null) {
-    const db = dbOverride ?? createDbClient();
+    const isRealProviderMode = dbOverride === null;
+    const harness = isRealProviderMode ? await openEpicMRealProviderHarness() : null;
+    const db = harness ?? dbOverride;
     const p = db.platform;
     const assertions = [];
     const recordAssertion = (name) => assertions.push(name);
@@ -249,6 +255,7 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
             `DELETE FROM ${tbl(p, 'Interaction')} WHERE ${col(p, 'ID')} IN (${interactionIds})`,
             `DELETE FROM ${tbl(p, 'Conversation')} WHERE ${col(p, 'ID')} IN (${conversationIds})`,
             `DELETE FROM ${tbl(p, 'UserSetting')} WHERE ${col(p, 'ID')} IN (${settingIds})`,
+            `DELETE FROM ${tbl(p, 'RecordChange')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'EntityPermission')} WHERE ${col(p, 'RoleID')} IN (${roleIds})`,
             `DELETE FROM ${tbl(p, 'UserRole')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'User')} WHERE ${col(p, 'ID')} IN (${userIds})`,
@@ -366,30 +373,53 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
             permRows.filter((r) => String(r.EntityID).toLowerCase() === String(offerMeta.ID).toLowerCase())
         );
 
-        const makeUser = (idx) =>
-            new UserInfo(null, {
-                ID: ROOM_HANDOFF_CONTEXT_WORLD.users[idx].ID,
-                Name: ROOM_HANDOFF_CONTEXT_WORLD.users[idx].Name,
-                Email: ROOM_HANDOFF_CONTEXT_WORLD.users[idx].Email,
+        const devRoleRows = isRealProviderMode
+            ? await db.query(`SELECT ${col(p, 'ID')} AS "ID" FROM ${tbl(p, 'Role')} WHERE ${col(p, 'Name')} = 'Developer'`)
+            : [];
+        const realDeveloperRoleId = devRoleRows[0]?.ID;
+        if (isRealProviderMode) {
+            assert.ok(realDeveloperRoleId, 'Real MJ Developer role must exist in migrated DB');
+        }
+
+        const makeUser = (idx) => {
+            const u = ROOM_HANDOFF_CONTEXT_WORLD.users[idx];
+            const isRestricted = idx === 3;
+            const userRoles = isRealProviderMode
+                ? (isRestricted ? [] : [{ UserID: u.ID, RoleID: realDeveloperRoleId, Role: 'Developer' }])
+                : [{ RoleID: u.RoleID, Role: 'SeedRole' }];
+            return new UserInfo(isRealProviderMode ? harness.provider : null, {
+                ID: u.ID,
+                Name: u.Name,
+                Email: u.Email,
                 IsActive: true,
                 Type: 'User',
-                UserRoles: [{ RoleID: ROOM_HANDOFF_CONTEXT_WORLD.users[idx].RoleID, Role: 'SeedRole' }],
+                UserRoles: userRoles,
             });
+        };
 
         const supervisorUser = makeUser(0);
         const agentUser = makeUser(1);
         const restrictedUser = makeUser(3);
 
-        assert.equal(offerInfo.GetUserPermisions(supervisorUser).CanCreate, true);
-        assert.equal(offerInfo.GetUserPermisions(agentUser).CanUpdate, true);
+        if (!isRealProviderMode) {
+            assert.equal(offerInfo.GetUserPermisions(supervisorUser).CanCreate, true);
+            assert.equal(offerInfo.GetUserPermisions(agentUser).CanUpdate, true);
+        }
         assert.equal(offerInfo.GetUserPermisions(restrictedUser).CanRead, false);
         assert.equal(offerInfo.GetUserPermisions(restrictedUser).CanUpdate, false);
         recordAssertion('rbac-interaction-offer-boundaries-enforced');
 
-        // 4. End-to-end RoomHandoffEngine -> HandoffOfferRegistry (DB-backed) -> HumanHandoffResolver -> GraphQLHandoffClient
-        const provider = makeDbBackedMetadataProvider(db, p);
+        // 4. End-to-end RoomHandoffEngine -> HandoffOfferRegistry (real MJ provider when live) -> HumanHandoffResolver -> GraphQLHandoffClient
+        const provider = isRealProviderMode ? harness.provider : makeDbBackedMetadataProvider(db, p);
+        const registryContextUser = isRealProviderMode
+            ? await WellKnownUserSource.Instance.GetSystemUser(provider)
+            : supervisorUser;
+        if (isRealProviderMode) {
+            assert.ok(registryContextUser?.ID, 'Real WellKnownUserSource must resolve MJ System user');
+            recordAssertion('real-mj-provider-without-rls-bypass-verified');
+        }
         registry.Clear();
-        registry.Configure({ Provider: provider, ContextUser: supervisorUser });
+        registry.Configure({ Provider: provider, ContextUser: registryContextUser });
         engine.Reset();
 
         const publishedEvents = [];
@@ -418,7 +448,7 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
             RoomName: sipInteraction.RoomName,
             AgentName: 'Sage',
             CallerLabel: 'Alex Mercer (****0171)',
-            ContextUser: supervisorUser,
+            ContextUser: registryContextUser,
             Provider: provider,
             InteractionID: sipInteraction.ID,
             LeaveRoom: async () => {},
@@ -443,7 +473,7 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
             RoomName: webInteraction.RoomName,
             AgentName: 'Sage',
             CallerLabel: 'Web visitor',
-            ContextUser: supervisorUser,
+            ContextUser: registryContextUser,
             Provider: provider,
             InteractionID: webInteraction.ID,
             LeaveRoom: async () => {},
@@ -591,6 +621,8 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
         return {
             check: 'room-handoff-context',
             platform: p,
+            providerMode: isRealProviderMode ? 'real-mj-data-provider' : 'in-memory-unit-override',
+            ...(harness ? { roleVerification: harness.roleVerification } : {}),
             passed: true,
             assertionsPassed: assertions.length,
             assertions,

@@ -324,6 +324,10 @@ export class LiveKitParticipantService {
    * Updates a live participant's room permissions (for example, promoting an observer to publish audio for barge
    * or revoking publish permission when returning to silent observation). Never grants `canUpdateMetadata`.
    *
+   * **Authorization precondition:** This is a low-level server primitive that performs no authorization checks
+   * itself. Callers MUST authorize the requesting user via {@link RoomAuthorizationService.AuthorizeRoomObservation}
+   * before calling `UpdateParticipantPermissions`.
+   *
    * @param params Target room, participant identity, and permission fields to update.
    * @returns Whether LiveKit applied the permission update; never throws.
    */
@@ -678,6 +682,10 @@ export class LiveKitParticipantService {
    * Updates selective per-track subscriptions for a participant (used for whisper track isolation).
    * Feature-gated and fail-closed by default whenever the target is a SIP participant or cannot be
    * verified as a non-SIP (`'standard'`) participant.
+   *
+   * **Authorization precondition:** This is a low-level server primitive that performs no authorization checks
+   * itself. Callers MUST authorize the requesting user via {@link RoomAuthorizationService.AuthorizeRoomObservation}
+   * before calling `UpdateTrackSubscriptions`.
    *
    * @param params Target room, participant identity, track SIDs, and subscribe flag.
    * @returns Whether LiveKit applied the subscription change; never throws.

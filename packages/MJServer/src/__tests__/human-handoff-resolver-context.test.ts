@@ -202,5 +202,18 @@ describe('HumanHandoffResolver HandoffContext propagation', () => {
         'local',
       ),
     ).toBeNull();
+
+    // Unknown Status values must be rejected rather than cast unchecked
+    expect(
+      ParseReplicatedHandoffOfferUpdate(
+        JSON.stringify({
+          UserID: 'U1',
+          Kind: 'updated',
+          Offer: { ...BASE_VIEW, Status: 'BogusStatus' },
+          SourceServerId: 'other',
+        }),
+        'local',
+      ),
+    ).toBeNull();
   });
 });

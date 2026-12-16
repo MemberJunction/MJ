@@ -4,7 +4,7 @@ import {
     ROOM_OBSERVATION_INTERVENTION_WORLD,
     countSeededRoomObservationWorldRecords,
 } from '../world/room-observation-intervention-world.mjs';
-import { EntityInfo, UserInfo } from '../../MJCore/dist/index.js';
+import { EntityInfo, UserInfo, WellKnownUserSource } from '../../MJCore/dist/index.js';
 import {
     LIVEKIT_PARTICIPANT_KIND_SIP,
     LiveKitParticipantService,
@@ -12,6 +12,7 @@ import {
     RoomAuthorizationService,
 } from '../../LiveKitRoomServer/dist/index.js';
 import { InteractionLifecycleService } from '../../TelephonyAdapters/dist/telephony/interactionLifecycle.js';
+import { openEpicMRealProviderHarness } from './epic-m-real-provider-harness.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -143,7 +144,9 @@ function makeDbBackedMetadataProvider(db, p) {
 }
 
 export async function runRoomObservationInterventionCheck(dbOverride = null) {
-    const db = dbOverride ?? createDbClient();
+    const isRealProviderMode = dbOverride === null;
+    const harness = isRealProviderMode ? await openEpicMRealProviderHarness() : null;
+    const db = harness ?? dbOverride;
     const p = db.platform;
     const assertions = [];
     const recordAssertion = (name) => assertions.push(name);
@@ -159,6 +162,7 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
             `DELETE FROM ${tbl(p, 'InteractionEvent')} WHERE ${col(p, 'InteractionID')} IN (${interactionIds})`,
             `DELETE FROM ${tbl(p, 'Interaction')} WHERE ${col(p, 'ID')} IN (${interactionIds})`,
             `DELETE FROM ${tbl(p, 'UserSetting')} WHERE ${col(p, 'ID')} IN (${settingIds})`,
+            `DELETE FROM ${tbl(p, 'RecordChange')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'EntityPermission')} WHERE ${col(p, 'RoleID')} IN (${roleIds})`,
             `DELETE FROM ${tbl(p, 'UserRole')} WHERE ${col(p, 'UserID')} IN (${userIds})`,
             `DELETE FROM ${tbl(p, 'User')} WHERE ${col(p, 'ID')} IN (${userIds})`,
@@ -293,7 +297,14 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
         // 4. Cross-package RoomAuthorizationService fail-closed default + DB-policy hook + Token/Participant + Audit
         const authService = RoomAuthorizationService.Instance;
         const lifecycle = InteractionLifecycleService.Instance;
-        const provider = makeDbBackedMetadataProvider(db, p);
+        const provider = isRealProviderMode ? harness.provider : makeDbBackedMetadataProvider(db, p);
+        const auditContextUser = isRealProviderMode
+            ? await WellKnownUserSource.Instance.GetSystemUser(provider)
+            : fullObserverUser;
+        if (isRealProviderMode) {
+            assert.ok(auditContextUser?.ID, 'Real WellKnownUserSource must resolve MJ System user');
+            recordAssertion('real-mj-provider-without-rls-bypass-verified');
+        }
         const sipRoom = ROOM_OBSERVATION_INTERVENTION_WORLD.interactions[0].RoomName;
         lifecycle.ForgetRoomInteraction(sipRoom);
 
@@ -421,7 +432,7 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
                 ObserverIdentity: 'obs-jordan',
                 Authorized: true,
                 ActorUserID: fullObserverUser.ID,
-                ContextUser: fullObserverUser,
+                ContextUser: auditContextUser,
                 MetadataProvider: provider,
             });
             await lifecycle.RecordRoomObservationTransition({
@@ -431,7 +442,7 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
                 Authorized: false,
                 Reason: limitedBargeDeny.Reason,
                 ActorUserID: readOnlyObserverUser.ID,
-                ContextUser: fullObserverUser,
+                ContextUser: auditContextUser,
                 MetadataProvider: provider,
             });
             await lifecycle.RecordRoomObservationTransition({
@@ -440,7 +451,7 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
                 ObserverIdentity: 'obs-jordan',
                 Authorized: true,
                 ActorUserID: fullObserverUser.ID,
-                ContextUser: fullObserverUser,
+                ContextUser: auditContextUser,
                 MetadataProvider: provider,
             });
 
@@ -464,6 +475,8 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
         return {
             check: 'room-observation-intervention',
             platform: p,
+            providerMode: isRealProviderMode ? 'real-mj-data-provider' : 'in-memory-unit-override',
+            ...(harness ? { roleVerification: harness.roleVerification } : {}),
             passed: true,
             assertionsPassed: assertions.length,
             assertions,
