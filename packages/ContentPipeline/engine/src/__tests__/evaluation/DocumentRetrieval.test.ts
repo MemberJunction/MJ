@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     BuildDocumentRetrievalCorpus,
     FormatDocumentRetrievalReport,
+    NormalizeHeadingPath,
     OutlineRetriever,
     PassageSearchRetriever,
     RetrievalTerms,
@@ -102,5 +103,13 @@ describe('RunDocumentRetrievalBenchmark', () => {
         expect(byName.Outline.Summary.SectionHitAt1).toBeCloseTo(2 / 3);
         expect(byName.Search.Summary.AnswerFoundAtK).toBe(1);
         expect(FormatDocumentRetrievalReport(report)).toContain('Outline');
+    });
+
+    it('NormalizeHeadingPath collapses whitespace around separators in linear time without backtracking', () => {
+        expect(NormalizeHeadingPath('  Safety\t>\t\tPower   Outage  ')).toBe('safety > power outage');
+        expect(NormalizeHeadingPath('A>B>C')).toBe('a > b > c');
+        expect(NormalizeHeadingPath(null)).toBe('');
+        const pathological = `${'\t'.repeat(50_000)}Section`;
+        expect(NormalizeHeadingPath(pathological)).toBe('section');
     });
 });

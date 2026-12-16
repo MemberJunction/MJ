@@ -14,9 +14,14 @@ import type {
     RetrievalHit,
 } from './DocumentRetrievalTypes.js';
 
-/** Heading paths compared case- and spacing-insensitively. */
+/** Heading paths compared case- and spacing-insensitively (linear-time, no regex backtracking). */
 export function NormalizeHeadingPath(path: string | null | undefined): string {
-    return (path ?? '').toLowerCase().replace(/\s*>\s*/g, ' > ').replace(/\s+/g, ' ').trim();
+    return (path ?? '')
+        .toLowerCase()
+        .split('>')
+        .map((segment) => segment.trim().split(/\s+/).filter(Boolean).join(' '))
+        .join(' > ')
+        .trim();
 }
 
 /** Score one question's hits. */
