@@ -30,6 +30,7 @@ import {
   EvaluationProtocolRules,
   GUARD_FIELDS,
   InnerScoreSelection,
+  JsonParse,
   UtcDay,
   PredictionUnit,
   TrainingRunResultsParser,
@@ -209,7 +210,7 @@ export interface BuildPredictionResult {
 }
 
 /** One training of the build's pipeline: the engine's result, the leaderboard it produced and its stored gate decision. */
-interface BuildTraining {
+export interface BuildTraining {
   readonly Train: TrainModelResult;
   readonly Leaderboard: MLLeaderboardEntryPayload[];
   /** Null when the completed run stores no gate record. */
@@ -275,6 +276,10 @@ export class PredictiveStudioPipelineBuilder {
     warnings.push(...PredictiveStudioPipelineBuilder.DistinctWarnings(config.warnings));
     const { Pipeline: pipeline, Candidates: candidates } = await this.createBoundPipeline(spec, config, provider, user);
     const training = await this.trainSearch(pipeline, candidates, sidecarVersion, { Draft: spec.ProtocolDraft, Promotion: protocolPromotion }, provider, user);
+    const winnerWarning = await this.RecordSearchWinner(pipeline.ID, training, candidates, provider, user);
+    if (winnerWarning !== null) {
+      warnings.push({ FeatureName: 'Pipeline', Kind: 'search-winner', Reason: winnerWarning });
+    }
     const model = training.Train.model;
     if (model === null) {
       const runOutcome = autoPublish ? await this.publishRun(training.Train.run.ID, initiator, provider, user) : null;
@@ -531,6 +536,58 @@ export class PredictiveStudioPipelineBuilder {
       optimistic: row.Optimistic, modelId: row.IsFinalist ? finalistModelId : undefined, isWinner: row.IsFinalist,
     }));
     return { Leaderboard: leaderboard, Gate: gate === null ? null : { Outcome: gate.decision.outcome, Reason: gate.reason.text } };
+  }
+
+  /**
+   * Records the search winner (`AlgorithmID` and `Hyperparameters`) onto a freshly loaded pipeline row so future
+   * retrains run the winning candidate rather than the plan's primary algorithm. Writes only when the gate decision
+   * outcome is `model` and the finalist matches a candidate by `name`; skips `Save()` when both already match.
+   *
+   * @returns a warning message if the pipeline could not be loaded or saved, otherwise `null`
+   */
+  protected async RecordSearchWinner(
+    pipelineId: string,
+    training: BuildTraining,
+    candidates: readonly CandidateSpec[],
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<string | null> {
+    const results = TrainingRunResultsParser.ParseTrainingRunResults(training.Train.run.ValidationResults);
+    if (!results.Ok || results.Value.status !== 'completed' || results.Value.trainer === null || results.Value.gate === null) {
+      return null;
+    }
+    if (results.Value.gate.decision.outcome !== 'model') {
+      return null;
+    }
+    const finalist = results.Value.trainer.finalist;
+    const winner = candidates.find((c) => c.name === finalist);
+    if (!winner) {
+      return null;
+    }
+    const pipeline = await provider.GetEntityObject<MJMLTrainingPipelineEntity>('MJ: ML Training Pipelines', user);
+    if (!(await pipeline.Load(pipelineId))) {
+      return pipeline.LatestResult?.CompleteMessage || `Failed to load pipeline ${pipelineId} to record search winner.`;
+    }
+    if (UUIDsEqual(pipeline.AlgorithmID, winner.algorithmId) && PredictiveStudioPipelineBuilder.hyperparametersEqual(pipeline.Hyperparameters, winner.hyperparameters)) {
+      return null;
+    }
+    pipeline.AlgorithmID = winner.algorithmId;
+    pipeline.Hyperparameters = JSON.stringify(winner.hyperparameters);
+    if (await pipeline.Save()) {
+      return null;
+    }
+    return pipeline.LatestResult?.CompleteMessage || `Failed to save search winner on pipeline ${pipelineId}.`;
+  }
+
+  /** True when the pipeline's stored Hyperparameters JSON represents the exact same key-value entries as `target`. */
+  private static hyperparametersEqual(storedJson: string | null, target: Readonly<Record<string, HyperparameterValue>>): boolean {
+    const raw = storedJson && storedJson.trim().length > 0 ? storedJson : '{}';
+    const parsed = JsonParse.ParseJsonText(raw, 'Hyperparameters');
+    if (!parsed.Ok || !JsonParse.IsJsonObject(parsed.Value)) return false;
+    const stored = parsed.Value;
+    const targetKeys = Object.keys(target);
+    if (Object.keys(stored).length !== targetKeys.length) return false;
+    return targetKeys.every((key) => Object.prototype.hasOwnProperty.call(stored, key) && stored[key] === target[key]);
   }
 
   /**
