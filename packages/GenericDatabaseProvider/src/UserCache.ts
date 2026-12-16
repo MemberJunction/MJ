@@ -1,6 +1,6 @@
 import {
     BaseEntity, CacheCategory, CacheChangedEvent, LocalCacheManager, LogError, LogStatusEx, LogWarning, UserInfo,
-    type BaseEntityEvent, type DatabaseProviderBase, type ILocalStorageProvider,
+    type BaseEntityEvent, type DatabaseProviderBase, type ILocalStorageProvider, type PostCommitToken,
 } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString, GroupByUUID, MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IsSystemUser, SystemUserID } from './systemUser.js';
@@ -209,12 +209,23 @@ export class UserCache extends BaseSingleton<UserCache> {
     private _transactionWaitGaveUp: boolean = false;
     /**
      * Users reloaded while their writer's transaction was still open (the wait gave up). The write
-     * may commit later, so they are re-read once on the next staleness tick. Kept only where that
-     * tick runs ({@link stalenessCheckWarranted}).
+     * may commit later, so they are re-read once, after every writer in {@link _timedOutWriters}
+     * has settled ({@link renoteDeferredUsers}).
      */
     private readonly _deferredAfterTimeout = new Set<string>();
     /** Users being re-read from {@link _deferredAfterTimeout}; if that wait gives up too, they are dropped. */
     private readonly _retriedAfterTimeout = new Set<string>();
+    /** A full reload let through by a wait that gave up; rerun once, like {@link _deferredAfterTimeout}. */
+    private _fullReloadDeferredAfterTimeout: boolean = false;
+    /** Set while the deferred full reload is being rerun; if that wait gives up too, it is dropped. */
+    private _fullReloadRetriedAfterTimeout: boolean = false;
+    /**
+     * The writers whose transactions the wait gave up on. The deferred re-read waits for all of them
+     * to settle, so it is not spent while the write is still uncommitted. Reading a depth costs no SQL.
+     */
+    private readonly _timedOutWriters = new Set<DatabaseProviderBase>();
+    /** Polls {@link _timedOutWriters} (no SQL) and runs the deferred re-read once they settle. */
+    private _deferredRetryTimer: ReturnType<typeof setTimeout> | null = null;
     /** When the last successful full reload started reading (epoch ms); undefined before the first. */
     private _lastFullReloadAt: number | undefined = undefined;
     /** The staleness tick's interval, which also bounds the reconcile's random offset. */
@@ -223,6 +234,12 @@ export class UserCache extends BaseSingleton<UserCache> {
     private _reconcileIntervalMs: number = 0;
     /** Fraction of one staleness interval added to the reconcile interval, drawn once so replicas spread out. */
     private readonly _reconcileOffsetFraction: number = Math.random();
+    /**
+     * Fires the reconcile at its own due time ({@link scheduleReconcile}). The staleness tick alone would
+     * round every offset shorter than one tick up to the same tick, so replicas started together would
+     * all reload at once; the tick still checks {@link reconcileDue} as the retry after a failed run.
+     */
+    private _reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 
     /** Keyed hint index over {@link _users} and change counter incremented on non-append mutations. */
     private readonly _index = new UserCacheIndex();
@@ -846,9 +863,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (!entityName || !key || !USER_ENTITY_NAMES.has(key)) {
         return;
       }
-      this.notePendingWriter(event);
-      this._pending.Note(ChangedUserIDsFromEvent(event, entityName), true, `${entityName} ${event.type} names no single user`);
-      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+      this.noteLocalChange(event, ChangedUserIDsFromEvent(event, entityName), `${entityName} ${event.type} names no single user`);
     }
 
     /**
@@ -860,9 +875,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (!this.roleRenamedOrDeleted(event)) {
         return;
       }
-      this.notePendingWriter(event);
-      this._pending.Note(null, true, `role ${this.roleIDOf(event)} was renamed or deleted`);
-      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+      this.noteLocalChange(event, null, `role ${this.roleIDOf(event)} was renamed or deleted`);
     }
 
     /**
@@ -885,12 +898,44 @@ export class UserCache extends BaseSingleton<UserCache> {
       return event.baseEntity?.PrimaryKey?.ToString() || '(unknown)';
     }
 
-    /** Remembers the provider an event's write ran on, so the reload waits for its transaction. */
-    private notePendingWriter(event: BaseEntityEvent): void {
+    /**
+     * Records a change made in THIS process. `ids` are taken while the event is still synchronous
+     * (null: reload everyone).
+     *
+     * A save raises its event while its transaction is still open. A writer that can run work after
+     * its commit gets the reload queued there ({@link DatabaseProviderBase.RunAfterCommit} with a
+     * token captured now): the reload reads only committed rows, a rollback costs no read at all,
+     * and a long transaction cannot outlast any wait. Other writers (no commit hook, or no token
+     * because the caller is outside that transaction) fall back to the bounded wait in
+     * {@link scheduleRefresh}.
+     */
+    private noteLocalChange(event: BaseEntityEvent, ids: readonly string[] | null, reason: string): void {
       const writer = this.writerOf(event);
-      if (writer) {
-        this._pendingWriters.add(writer);
+      const token = writer && (writer.TransactionDepth ?? 0) > 0 ? this.postCommitTokenOf(writer) : undefined;
+      if (writer && token) {
+        writer.RunAfterCommit(async () => {
+          this._pending.Note(ids, true, reason);
+          this.scheduleRefresh(UserCache.ChangeDebounceMs);
+        }, 'UserCache reload after a user or role write', token);
+        return;
       }
+      if (writer) {
+        this._pendingWriters.add(writer); // the reload waits for its transaction
+      }
+      this._pending.Note(ids, true, reason);
+      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+    }
+
+    /**
+     * The writer's token for the transaction open now, when it can follow one. `undefined` when the
+     * writer has no commit hook or the caller holds no transaction on it.
+     */
+    private postCommitTokenOf(writer: DatabaseProviderBase): PostCommitToken | undefined {
+      if (typeof writer.CapturePostCommitToken !== 'function' || typeof writer.RunAfterCommit !== 'function') {
+        return undefined;
+      }
+      const token = writer.CapturePostCommitToken();
+      return token && token.Epoch !== null ? token : undefined;
     }
 
     /**
@@ -969,6 +1014,7 @@ export class UserCache extends BaseSingleton<UserCache> {
      * its changes back and retries on a doubling delay.
      */
     private runPendingChanges(waitGaveUp: boolean = false): void {
+      this.renoteDeferredUsers(false); // a deferred re-read whose writers settled rides this run
       const batch = this._pending.Take(UserCache.MaxUsersPerPartialRefresh);
       this.trackTimedOutUsers(batch, waitGaveUp);
       this.applyPendingBatch(batch)
@@ -995,38 +1041,105 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     /**
-     * A batch let through by a wait that gave up reads its users before their writer committed. Its
-     * user IDs are kept for one more read on the next staleness tick ({@link renoteDeferredUsers}) —
-     * only where that tick runs; a single-process trusted cache applies them once, and
-     * {@link FindUser} reading the database is its fallback. Users that were already that retry are
-     * dropped and left to the periodic reconcile, so a write is retried at most twice in all.
+     * A batch let through by a wait that gave up reads before its writer committed. Its user IDs (or,
+     * for a full reload, the reload itself) are kept for one more read once every writer the wait
+     * gave up on has settled ({@link renoteDeferredUsers}), with or without peers or a staleness
+     * tick. Work that was already that retry is dropped and left to the periodic reconcile, so a
+     * write is read at most twice in all.
      */
     private trackTimedOutUsers(batch: PendingUserChangeBatch, waitGaveUp: boolean): void {
       if (batch.Reload === null) {
         this._retriedAfterTimeout.clear(); // every user is being read
-        return;
-      }
-      const keep = waitGaveUp && this.stalenessCheckWarranted();
-      for (const id of batch.Reload ?? []) {
-        const wasRetry = this._retriedAfterTimeout.delete(id);
-        if (keep && !wasRetry) {
-          this._deferredAfterTimeout.add(id);
+        const wasRetry = this._fullReloadRetriedAfterTimeout;
+        this._fullReloadRetriedAfterTimeout = false;
+        if (waitGaveUp && !wasRetry) {
+          this._fullReloadDeferredAfterTimeout = true;
         }
+      } else {
+        for (const id of batch.Reload ?? []) {
+          const wasRetry = this._retriedAfterTimeout.delete(id);
+          if (waitGaveUp && !wasRetry) {
+            this._deferredAfterTimeout.add(id);
+          }
+        }
+      }
+      if (this.hasDeferredWork()) {
+        this.armDeferredRetry();
+      } else {
+        this._timedOutWriters.clear();
       }
     }
 
-    /** Re-notes the users {@link trackTimedOutUsers} kept, once; they are announced again, as peers read early too. */
-    private renoteDeferredUsers(): void {
-      if (this._deferredAfterTimeout.size === 0) {
+    private hasDeferredWork(): boolean {
+      return this._deferredAfterTimeout.size > 0 || this._fullReloadDeferredAfterTimeout;
+    }
+
+    /**
+     * Re-notes the work {@link trackTimedOutUsers} kept, once every writer it waited on has settled;
+     * it is announced again, as peers read early too. While a writer is still open nothing is read.
+     * @param schedule - start a run for it (false when the caller is about to take the pending changes itself).
+     * @returns true when the work was re-noted.
+     */
+    private renoteDeferredUsers(schedule: boolean = true): boolean {
+      if (!this.hasDeferredWork()) {
+        return false;
+      }
+      for (const writer of this._timedOutWriters) {
+        if ((writer.TransactionDepth ?? 0) <= 0) {
+          this._timedOutWriters.delete(writer);
+        }
+      }
+      if (this._timedOutWriters.size > 0) {
+        return false; // still uncommitted: a read now would be spent before the commit
+      }
+      if (this._deferredAfterTimeout.size > 0) {
+        const ids = [...this._deferredAfterTimeout];
+        this._deferredAfterTimeout.clear();
+        for (const id of ids) {
+          this._retriedAfterTimeout.add(id);
+        }
+        this._pending.Note(ids, true, 'users whose writer transaction outlived the wait');
+      }
+      if (this._fullReloadDeferredAfterTimeout) {
+        this._fullReloadDeferredAfterTimeout = false;
+        this._fullReloadRetriedAfterTimeout = true;
+        this._pending.Note(null, true, 'a change whose writer transaction outlived the wait');
+      }
+      this.clearDeferredRetry();
+      if (schedule) {
+        this.scheduleRefresh(UserCache.ChangeDebounceMs);
+      }
+      return true;
+    }
+
+    /**
+     * Checks the timed-out writers once per full transaction wait ({@link MaxTransactionWaits} ×
+     * {@link TransactionWaitMs}) and
+     * runs the deferred re-read once they settle. Only reads transaction depths, so it issues no SQL;
+     * a writer that never settles (a leaked handle) keeps it polling depth until a full reload or
+     * {@link Dispose} clears the deferred work.
+     */
+    private armDeferredRetry(): void {
+      if (this._deferredRetryTimer) {
         return;
       }
-      const ids = [...this._deferredAfterTimeout];
-      this._deferredAfterTimeout.clear();
-      for (const id of ids) {
-        this._retriedAfterTimeout.add(id);
+      const timer = setTimeout(() => {
+        this._deferredRetryTimer = null;
+        if (!this.renoteDeferredUsers() && this.hasDeferredWork()) {
+          this.armDeferredRetry();
+        }
+      }, Math.max(1, UserCache.MaxTransactionWaits * UserCache.TransactionWaitMs));
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+        (timer as { unref(): void }).unref();
       }
-      this._pending.Note(ids, true, 'users whose writer transaction outlived the wait');
-      this.scheduleRefresh(UserCache.ChangeDebounceMs);
+      this._deferredRetryTimer = timer;
+    }
+
+    private clearDeferredRetry(): void {
+      if (this._deferredRetryTimer) {
+        clearTimeout(this._deferredRetryTimer);
+        this._deferredRetryTimer = null;
+      }
     }
 
     /**
@@ -1086,6 +1199,9 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (this._transactionWaits >= UserCache.MaxTransactionWaits) {
         LogWarning(`UserCache waited ${this._transactionWaits} windows for an open transaction before reloading anyway; the writing unit of work has not settled`, 'Cache');
         this._transactionWaits = 0;
+        for (const writer of this._pendingWriters) {
+          this._timedOutWriters.add(writer); // the deferred re-read waits for these
+        }
         this._pendingWriters.clear();
         this._transactionWaitGaveUp = true;
         return false;
@@ -1157,6 +1273,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       this._recentMisses.clear();
       this._lastStamp = stamp;
       this._lastFullReloadAt = started;
+      this.scheduleReconcile();
       LogStatusEx({ message: `UserCache: reloaded all ${this._users.length} users in ${Date.now() - started} ms (${caller})`, verboseOnly: false });
       return true;
     }
@@ -1749,7 +1866,8 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     /**
-     * Whether `MJ: Users` or `MJ: User Roles` has **declared** that its rows can change without
+     * Whether `MJ: Users`, `MJ: User Roles` or `MJ: Roles` (whose names a cached user's roles carry) has
+     * **declared** that its rows can change without
      * firing an event — the only thing a periodic database check can discover.
      *
      * `Entity.TrustServerCacheCompletely` is that declaration: true (the default) means every
@@ -1769,7 +1887,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (!provider) {
         return false;
       }
-      return [USERS_ENTITY, USER_ROLES_ENTITY]
+      return [USERS_ENTITY, USER_ROLES_ENTITY, ROLES_ENTITY]
         .some(name => provider.EntityByName(name)?.TrustServerCacheCompletely === false);
     }
 
@@ -1791,6 +1909,37 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     /**
+     * Arms a one-shot timer for the moment {@link reconcileDue} turns true: the last full reload's start,
+     * plus the reconcile interval, plus this process's offset (up to one staleness interval). When it
+     * fires it runs the staleness check, which applies the usual gate and runs the reconcile. Re-armed
+     * after every successful full reload; a failed reconcile is retried by the next staleness tick.
+     */
+    private scheduleReconcile(): void {
+      this.clearReconcileTimer();
+      if (this._reconcileIntervalMs <= 0 || this._stalenessTimer === null || this._lastFullReloadAt === undefined) {
+        return; // off, not started, or due at once (the next tick runs it)
+      }
+      const offset = Math.floor(this._reconcileOffsetFraction * this._stalenessIntervalMs);
+      // +1: reconcileDue compares with `>`, so the timer fires just past the due instant.
+      const delayMs = Math.max(0, this._lastFullReloadAt + this._reconcileIntervalMs + offset - Date.now() + 1);
+      const timer = setTimeout(() => {
+        this._reconcileTimer = null;
+        this.RefreshIfChangedInDatabase().catch(() => undefined); // already logged
+      }, delayMs);
+      if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+        (timer as { unref(): void }).unref();
+      }
+      this._reconcileTimer = timer;
+    }
+
+    private clearReconcileTimer(): void {
+      if (this._reconcileTimer) {
+        clearTimeout(this._reconcileTimer);
+        this._reconcileTimer = null;
+      }
+    }
+
+    /**
      * Runs the periodic full reload through the instance's {@link RefreshNow}, so a host that
      * replaced it with a queued wrapper is honoured. A failure is logged; the next tick tries again,
      * as only a successful reload moves {@link _lastFullReloadAt}.
@@ -1808,8 +1957,10 @@ export class UserCache extends BaseSingleton<UserCache> {
 
     /**
      * Runs {@link RefreshIfChangedInDatabase} on an interval. `intervalMs <= 0` stops it.
-     * @param reconcileIntervalMs - optional; a full reload at most this often, on one of those ticks
-     *        (see {@link reconcileDue}). Omitted or `0`: none.
+     * @param reconcileIntervalMs - optional; a full reload at most this often (see {@link reconcileDue}),
+     *        started by its own timer at this process's offset, so it begins between `reconcileIntervalMs`
+     *        and `reconcileIntervalMs + intervalMs` after the last full reload (plus timer slack), and
+     *        retried on the next tick if it fails. Omitted or `0`: none.
      */
     public StartStalenessChecks(intervalMs: number, reconcileIntervalMs?: number): void {
       this.StopStalenessChecks();
@@ -1824,6 +1975,19 @@ export class UserCache extends BaseSingleton<UserCache> {
       if (typeof this._stalenessTimer === 'object' && this._stalenessTimer !== null && 'unref' in this._stalenessTimer) {
         (this._stalenessTimer as { unref(): void }).unref();
       }
+      this.scheduleReconcile();
+    }
+
+    /**
+     * Sets the reconcile age without a timer: a host that runs {@link RefreshIfChangedInDatabase}
+     * on demand (the MCP server, which hears nothing from MJAPI's writes) gets the full reload on the
+     * first such call after the last full reload is this old. Issues no query by itself, so an idle
+     * host sends none. `0` turns it off. {@link StartStalenessChecks} sets the same value for hosts
+     * that run the tick.
+     */
+    public SetReconcileInterval(reconcileIntervalMs: number): void {
+      this._reconcileIntervalMs = reconcileIntervalMs > 0 ? reconcileIntervalMs : 0;
+      this.scheduleReconcile(); // re-armed for a ticking host; a no-op without the tick
     }
 
     public StopStalenessChecks(): void {
@@ -1831,6 +1995,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         clearInterval(this._stalenessTimer);
         this._stalenessTimer = null;
       }
+      this.clearReconcileTimer();
       this._stalenessIntervalMs = 0;
       this._reconcileIntervalMs = 0;
     }
@@ -1912,6 +2077,10 @@ export class UserCache extends BaseSingleton<UserCache> {
       this._transactionWaitGaveUp = false;
       this._deferredAfterTimeout.clear();
       this._retriedAfterTimeout.clear();
+      this._fullReloadDeferredAfterTimeout = false;
+      this._fullReloadRetriedAfterTimeout = false;
+      this._timedOutWriters.clear();
+      this.clearDeferredRetry();
       this._wired = false;
     }
 }
