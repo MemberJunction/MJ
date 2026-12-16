@@ -1444,49 +1444,225 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!visitor) {
             return { Success: false, Visitor: null, Reason: 'visitor_not_found' };
         }
-        const jurisdictionCode = await this.resolveJurisdictionCodeForVisitor(
-            visitor,
-            input.JurisdictionCode ?? null,
-            contextUser,
-            provider,
+        // Track BEFORE resolveJurisdictionCodeForVisitor so concurrent ForgetVisitor / opt-out during lookup is observed.
+        const tracker = this.trackInFlightMutation(visitor.ID);
+        try {
+            const jurisdictionCode = await this.resolveJurisdictionCodeForVisitor(
+                visitor,
+                input.JurisdictionCode ?? null,
+                contextUser,
+                provider,
+            );
+            return await this.commitEnrichmentUpdate(visitor, input, jurisdictionCode, tracker.State, contextUser, provider);
+        } finally {
+            tracker.Release();
+        }
+    }
+
+    private hasConcurrentEnrichmentOptOut(state: InFlightMutationState, requireOptIn: boolean): boolean {
+        return (
+            state.ConsentDeniedConcurrently ||
+            state.GpcSetConcurrently ||
+            (requireOptIn && state.ConsentResetToUnknownConcurrently) ||
+            state.DeniedCategories.has('enrichment')
         );
-        const config = readVisitorConfiguration(visitor);
+    }
+
+    private async commitEnrichmentUpdate(
+        initialVisitor: MJVisitorEntity,
+        input: RecordVisitorEnrichmentInput,
+        jurisdictionCode: string | null,
+        state: InFlightMutationState,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<RecordVisitorEnrichmentResult> {
+        const current =
+            (await this.FindVisitorByID(initialVisitor.ID, contextUser, provider, { BypassCache: true })) ??
+            initialVisitor;
+        const requireOptIn = IsOptInTrackingJurisdiction(jurisdictionCode);
+        const config = readVisitorConfiguration(current);
         const decision = EvaluateVisitorConsent({
-            TrackingConsentState: visitor.TrackingConsentState,
+            TrackingConsentState: current.TrackingConsentState,
             JurisdictionCode: jurisdictionCode,
             GlobalPrivacyControl: config?.GlobalPrivacyControl === true,
-            IsErased: visitor.IsErased,
+            IsErased: current.IsErased || state.ErasedConcurrently,
             ConsentCategories: config?.ConsentCategories ?? null,
         });
-        if (!decision.EnrichmentAllowed) {
-            return {
-                Success: false,
-                Visitor: visitor,
-                Reason: decision.Reason,
-                ConsentDecision: decision,
-            };
+        if (!decision.EnrichmentAllowed || this.hasConcurrentEnrichmentOptOut(state, requireOptIn)) {
+            const reason = !decision.EnrichmentAllowed ? decision.Reason : 'enrichment_opt_out';
+            return { Success: false, Visitor: current, Reason: reason, ConsentDecision: decision };
         }
 
+        const prevConfidence = current.IdentityConfidence;
+        const prevResolutionSource = current.ResolutionSource;
         // Third-party enrichment is strictly isolated inside Visitor.EnrichmentProfile;
         // PrincipalEntityID / PrincipalRecordID remain untouched until explicitly verified.
-        this.assignEnrichmentProfile(visitor, input.EnrichmentProfile);
-        if (visitor.IdentityConfidence === 'Anonymous') {
-            visitor.IdentityConfidence = 'Enrichment Inferred';
-            if (!visitor.ResolutionSource) {
-                visitor.ResolutionSource = 'Enrichment Webhook';
+        this.assignEnrichmentProfile(current, input.EnrichmentProfile);
+        if (current.IdentityConfidence === 'Anonymous') {
+            current.IdentityConfidence = 'Enrichment Inferred';
+            if (!current.ResolutionSource) {
+                current.ResolutionSource = 'Enrichment Webhook';
             }
         }
 
-        const saved = await visitor.Save();
-        if (!saved) {
+        if (hasDirectSqlUpdateProvider(provider)) {
+            return await this.commitEnrichmentViaConditionalSql(current, requireOptIn, decision, contextUser, provider);
+        }
+        return await this.commitEnrichmentViaEntitySave(
+            current,
+            state,
+            requireOptIn,
+            prevConfidence,
+            prevResolutionSource,
+            decision,
+        );
+    }
+
+    private async commitEnrichmentViaConditionalSql(
+        current: MJVisitorEntity,
+        requireOptIn: boolean,
+        decision: VisitorConsentDecision,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<RecordVisitorEnrichmentResult> {
+        const updated = await this.updateVisitorEnrichmentConditionalSql(current, requireOptIn, contextUser, provider);
+        if (updated) {
+            return { Success: true, Visitor: current, ConsentDecision: decision };
+        }
+        current.EnrichmentProfile = null;
+        const latest = await this.FindVisitorByID(current.ID, contextUser, provider, { BypassCache: true });
+        const reason = latest?.IsErased ? 'visitor_erased' : 'enrichment_opt_out';
+        return { Success: false, Visitor: latest ?? current, Reason: reason, ConsentDecision: decision };
+    }
+
+    private async commitEnrichmentViaEntitySave(
+        current: MJVisitorEntity,
+        state: InFlightMutationState,
+        requireOptIn: boolean,
+        prevConfidence: VisitorIdentityConfidence,
+        prevResolutionSource: MJVisitorEntity['ResolutionSource'],
+        decision: VisitorConsentDecision,
+    ): Promise<RecordVisitorEnrichmentResult> {
+        if (!(await current.Save())) {
             return {
                 Success: false,
-                Visitor: visitor,
-                Reason: visitor.LatestResult?.CompleteMessage ?? 'save_failed',
+                Visitor: current,
+                Reason: current.LatestResult?.CompleteMessage ?? 'save_failed',
                 ConsentDecision: decision,
             };
         }
-        return { Success: true, Visitor: visitor, ConsentDecision: decision };
+        if (await this.reapplyConcurrentErasureIfNeeded(current, state)) {
+            return {
+                Success: false,
+                Visitor: current,
+                Reason: 'visitor_erased',
+                ConsentDecision: buildErasedConsentDecision(),
+            };
+        }
+        if (this.hasConcurrentEnrichmentOptOut(state, requireOptIn)) {
+            const erased = await this.reconcileConcurrentEnrichmentOptOut(
+                current,
+                state,
+                prevConfidence,
+                prevResolutionSource,
+                requireOptIn,
+            );
+            return {
+                Success: false,
+                Visitor: current,
+                Reason: erased ? 'visitor_erased' : 'enrichment_opt_out',
+                ConsentDecision: erased ? buildErasedConsentDecision() : decision,
+            };
+        }
+        if (state.DeniedCategories.size > 0 || state.ConsentResetToUnknownConcurrently) {
+            await this.reconcileConcurrentConsentOptOut(current, state);
+            if (state.ErasedConcurrently) {
+                return {
+                    Success: false,
+                    Visitor: current,
+                    Reason: 'visitor_erased',
+                    ConsentDecision: buildErasedConsentDecision(),
+                };
+            }
+        }
+        return { Success: true, Visitor: current, ConsentDecision: decision };
+    }
+
+    private async reconcileConcurrentEnrichmentOptOut(
+        visitor: MJVisitorEntity,
+        state: InFlightMutationState,
+        prevConfidence: VisitorIdentityConfidence,
+        prevResolutionSource: MJVisitorEntity['ResolutionSource'],
+        requireOptIn: boolean,
+    ): Promise<boolean> {
+        const cfg = readVisitorConfiguration(visitor) ?? {};
+        const nextCategories = { ...(cfg.ConsentCategories ?? {}) };
+        for (const cat of state.DeniedCategories) {
+            nextCategories[cat] = false;
+        }
+        if (state.GpcSetConcurrently || state.DeniedCategories.size > 0) {
+            this.assignConfiguration(visitor, {
+                ...cfg,
+                ...(state.DeniedCategories.size > 0 ? { ConsentCategories: nextCategories } : {}),
+                ...(state.GpcSetConcurrently ? { GlobalPrivacyControl: true } : {}),
+            });
+        }
+        if (state.ConsentDeniedConcurrently) {
+            visitor.TrackingConsentState = 'Denied';
+        } else if (requireOptIn && state.ConsentResetToUnknownConcurrently && visitor.TrackingConsentState === 'Granted') {
+            visitor.TrackingConsentState = 'Unknown';
+        }
+        visitor.EnrichmentProfile = null;
+        visitor.IdentityConfidence = prevConfidence;
+        visitor.ResolutionSource = prevResolutionSource;
+        if (!(await visitor.Save())) {
+            throw new Error(
+                `Failed reconciling concurrent enrichment opt-out on visitor ${visitor.ID}: ${
+                    visitor.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+        }
+        return await this.reapplyConcurrentErasureIfNeeded(visitor, state);
+    }
+
+    private async updateVisitorEnrichmentConditionalSql(
+        visitor: MJVisitorEntity,
+        requireOptIn: boolean,
+        contextUser: UserInfo,
+        provider: IMetadataProvider & DirectSqlUpdateProvider,
+    ): Promise<boolean> {
+        const entityInfo = provider.EntityByName(VISITORS_ENTITY);
+        const schema = entityInfo?.SchemaName ?? provider.ConfigData?.MJCoreSchemaName ?? '__mj';
+        const tableRef = provider.QuoteSchemaAndView(schema, entityInfo?.BaseTable ?? 'Visitor');
+        const q = (col: string): string => provider.QuoteIdentifier(col);
+        const p = (idx: number): string => provider.BuildParameterPlaceholder(idx);
+        const isPg = provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
+        const setClause =
+            `SET ${q('EnrichmentProfile')} = ${p(0)}, ${q('IdentityConfidence')} = ${p(1)}, ` +
+            `${q('ResolutionSource')} = ${p(2)}`;
+        const consentPredicate = requireOptIn
+            ? `${q('TrackingConsentState')} = 'Granted'`
+            : `${q('TrackingConsentState')} <> 'Denied'`;
+        const privacyPredicate = isPg
+            ? `AND ${consentPredicate} ` +
+              `AND (${q('Configuration')} IS NULL OR (` +
+              `COALESCE(${q('Configuration')}::jsonb->>'GlobalPrivacyControl', 'false') <> 'true' ` +
+              `AND COALESCE(${q('Configuration')}::jsonb->'ConsentCategories'->>'enrichment', 'true') <> 'false'))`
+            : `AND ${consentPredicate} ` +
+              `AND (${q('Configuration')} IS NULL OR (` +
+              `COALESCE(JSON_VALUE(${q('Configuration')}, '$.GlobalPrivacyControl'), 'false') <> 'true' ` +
+              `AND COALESCE(JSON_VALUE(${q('Configuration')}, '$.ConsentCategories.enrichment'), 'true') <> 'false'))`;
+        const whereClause = `WHERE ${q('ID')} = ${p(3)} AND ${q('IsErased')} = ${isPg ? 'FALSE' : '0'} ${privacyPredicate}`;
+        const sql = isPg
+            ? `WITH updated AS (UPDATE ${tableRef} ${setClause} ${whereClause} RETURNING 1) SELECT COUNT(*)::int AS ${q('UpdatedCount')} FROM updated`
+            : `UPDATE ${tableRef} ${setClause} ${whereClause}; SELECT @@ROWCOUNT AS ${q('UpdatedCount')};`;
+        const rows = await provider.ExecuteSQL<{ UpdatedCount?: number }>(
+            sql,
+            [visitor.EnrichmentProfile, visitor.IdentityConfidence, visitor.ResolutionSource, visitor.ID],
+            { isMutation: true },
+            contextUser,
+        );
+        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
     }
 
     /**
@@ -1592,8 +1768,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MergeVisitorRecordsResult> {
-        const source = await this.FindVisitorByID(input.SourceVisitorID, contextUser, provider);
-        const rawTarget = await this.FindVisitorByID(input.TargetVisitorID, contextUser, provider);
+        const source = await this.FindVisitorByID(input.SourceVisitorID, contextUser, provider, { BypassCache: true });
+        const rawTarget = await this.FindVisitorByID(input.TargetVisitorID, contextUser, provider, { BypassCache: true });
         if (!source || !rawTarget) {
             return {
                 Success: false,
@@ -1604,7 +1780,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             };
         }
 
-        const canonicalTarget = await this.ResolveCanonicalVisitor(rawTarget, contextUser, provider);
+        const canonicalTarget = await this.ResolveCanonicalVisitor(rawTarget, contextUser, provider, { BypassCache: true });
         if (source.IsErased || canonicalTarget.IsErased) {
             return {
                 Success: false,
@@ -2436,16 +2612,19 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (locator.VisitorID?.trim()) {
             return this.FindVisitorByID(locator.VisitorID, contextUser, provider, {
                 FollowMergeChain: followMergeChain,
+                BypassCache: true,
             });
         }
         if (locator.RawVisitorKey?.trim()) {
             return this.FindVisitorByRawKey(locator.RawVisitorKey, contextUser, provider, {
                 FollowMergeChain: followMergeChain,
+                BypassCache: true,
             });
         }
         if (locator.VisitorKeyHash?.trim()) {
             return this.FindVisitorByHash(locator.VisitorKeyHash, contextUser, provider, {
                 FollowMergeChain: followMergeChain,
+                BypassCache: true,
             });
         }
         return null;
@@ -2511,6 +2690,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
             contextUser,
         );
@@ -2531,6 +2711,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 EntityName: VISITORS_ENTITY,
                 ExtraFilter: `MergedIntoVisitorID = '${EscapeSQLString(parentVisitorID)}'`,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
             contextUser,
         );
@@ -2556,7 +2737,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 return true;
             }
             seen.Add(cursorID);
-            const node = await this.FindVisitorByID(cursorID, contextUser, provider);
+            const node = await this.FindVisitorByID(cursorID, contextUser, provider, { BypassCache: true });
             cursorID = node?.MergedIntoVisitorID ?? null;
         }
         return false;
@@ -2665,6 +2846,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 ExtraFilter: extraFilter,
                 ...(maxRows !== undefined ? { MaxRows: maxRows, SkipTotalRowCount: true } : {}),
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
             contextUser,
         );

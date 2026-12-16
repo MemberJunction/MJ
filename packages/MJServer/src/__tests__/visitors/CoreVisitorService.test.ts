@@ -2,11 +2,11 @@ import crypto from 'node:crypto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
+    UserInfo,
     type IMetadataProvider,
     type IRunViewProvider,
     type RunViewParams,
     type RunViewResult,
-    type UserInfo,
 } from '@memberjunction/core';
 import {
     BuildVisitorSetCookieHeader,
@@ -2383,5 +2383,262 @@ describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', ()
         );
         expect(saveCount).toBeGreaterThanOrEqual(3);
         expect(updated?.TrackingConsentState).toBe('Unknown');
+    });
+});
+
+describe('CoreVisitorService.RecordEnrichment — concurrent ForgetVisitor race & BypassCache (TestRatchet)', () => {
+    it('does not revive an erased visitor or persist 3P EnrichmentProfile when ForgetVisitor commits concurrently', async () => {
+        const rows: Array<Record<string, unknown>> = [];
+        const jurisdictions = [{ ID: '10000000-0000-0000-0000-000000000002', Code: 'US', Status: 'Active' }];
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+        const makeVisitorProxy = (initial: Record<string, unknown>): Record<string, unknown> => {
+            const state: Record<string, unknown> = { ...initial };
+            return new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        state.ID = state.ID ?? '11111111-1111-4111-8111-111111111111';
+                    },
+                    Save: async () => {
+                        const idx = rows.findIndex((r) => UUIDsEqual(String(r.ID), String(state.ID)));
+                        if (idx >= 0) rows[idx] = { ...state };
+                        else rows.push({ ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) (t as Record<string, unknown>)[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        };
+        const baseProvider = {
+            Entities: [
+                new EntityInfo({
+                    ID: 'e-vis',
+                    Name: 'MJ: Visitors',
+                    EntityFields: [{ ID: 'pk', EntityID: 'e-vis', Name: 'ID', IsPrimaryKey: true }],
+                }),
+            ],
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeVisitorProxy({}),
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Jurisdictions') {
+                    return {
+                        Success: true,
+                        Results: jurisdictions as unknown as T[],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                    };
+                }
+                if (params.EntityName === 'MJ: Visitors') {
+                    const matched = rows
+                        .filter((r) => {
+                            const f = params.ExtraFilter ?? '';
+                            if (f.includes('VisitorKeyHash =')) return f.includes(String(r.VisitorKeyHash));
+                            if (f.includes('ID =')) return f.includes(String(r.ID));
+                            if (f.includes('MergedIntoVisitorID IN')) return false;
+                            return true;
+                        })
+                        .map((r) => makeVisitorProxy(r) as unknown as T);
+                    return {
+                        Success: true,
+                        Results: matched,
+                        UserViewRunID: '',
+                        RowCount: matched.length,
+                        TotalRowCount: matched.length,
+                        ExecutionTime: 0,
+                        ErrorMessage: '',
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [],
+                    UserViewRunID: '',
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider & IRunViewProvider;
+
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'enrich-erase-race-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            user,
+            baseProvider,
+        );
+        let erasedDuringLookup = false;
+        const raceProvider = {
+            ...baseProvider,
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const res = await baseProvider.RunView<T>(params);
+                if (!erasedDuringLookup && params.EntityName === 'MJ: Jurisdictions') {
+                    erasedDuringLookup = true;
+                    await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: created.Visitor.ID }, user, baseProvider);
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const enrichRes = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: created.Visitor.ID,
+                EnrichmentProfile: { Provider: 'Acme3P', MatchedAt: '2026-12-15T00:00:00.000Z', Email: 'leaked@example.com' },
+            },
+            user,
+            raceProvider,
+        );
+
+        expect(enrichRes.Success).toBe(false);
+        const stored = rows.find((r) => r.VisitorKeyHash === HashVisitorKey('enrich-erase-race-key'));
+        expect(stored?.IsErased).toBe(true);
+        expect(stored?.TrackingConsentState).toBe('Denied');
+        expect(stored?.EnrichmentProfile).toBeNull();
+    });
+
+    it('reconciles concurrent Denied / GPC / enrichment:false opt-outs during RecordEnrichment Save() and clears EnrichmentProfile', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'enrich-optout-race-key', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        let optOutTriggered = false;
+        const raceProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                const res = await harness.Provider.RunView<T>(params);
+                if (params.EntityName === 'MJ: Visitors' && res.Results) {
+                    for (const item of res.Results) {
+                        const host = item as T & { Save: () => Promise<boolean> };
+                        const realSave = host.Save;
+                        host.Save = async () => {
+                            if (!optOutTriggered) {
+                                optOutTriggered = true;
+                                await CoreVisitorService.Instance.UpdateConsentState(
+                                    { VisitorID: Visitor.ID, ConsentCategories: { enrichment: false }, GlobalPrivacyControl: true },
+                                    harness.User,
+                                    harness.Provider,
+                                );
+                            }
+                            return realSave();
+                        };
+                    }
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: Visitor.ID,
+                EnrichmentProfile: { Provider: 'Acme3P', MatchedAt: '2026-12-15T00:00:00.000Z', Email: 'race@example.com' },
+            },
+            harness.User,
+            raceProvider,
+        );
+
+        expect(res.Success).toBe(false);
+        const stored = harness.Tables.get('MJ: Visitors')?.find((r) => UUIDsEqual(r.ID, Visitor.ID));
+        expect(stored?.EnrichmentProfile).toBeNull();
+        expect(JSON.parse(String(stored?.Configuration ?? '{}'))).toMatchObject({
+            GlobalPrivacyControl: true,
+            ConsentCategories: { enrichment: false },
+        });
+    });
+
+    it('uses conditional SQL UPDATE with IsErased and enrichment consent predicates on SQL providers in RecordEnrichment', async () => {
+        const harness = createVisitorTestHarness();
+        const { Visitor } = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'enrich-sql-cond-key', JurisdictionCode: 'DE', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        const executedSql: string[] = [];
+        const sqlProvider = {
+            ...harness.Provider,
+            PlatformKey: 'postgresql',
+            QuoteSchemaAndView: (s: string, o: string) => `"${s}"."${o}"`,
+            QuoteIdentifier: (n: string) => `"${n}"`,
+            BuildParameterPlaceholder: (i: number) => `$${i + 1}`,
+            ExecuteSQL: async (sql: string) => {
+                executedSql.push(sql);
+                // Simulate concurrent erasure or opt-out: conditional UPDATE matched 0 rows
+                return [{ UpdatedCount: 0 }];
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.RecordEnrichment(
+            {
+                VisitorID: Visitor.ID,
+                EnrichmentProfile: { Provider: 'Acme3P', MatchedAt: '2026-12-15T00:00:00.000Z', Email: 'sql@example.com' },
+            },
+            harness.User,
+            sqlProvider,
+        );
+
+        expect(res.Success).toBe(false);
+        expect(executedSql).toHaveLength(1);
+        expect(executedSql[0]).toContain('"IsErased" = FALSE');
+        expect(executedSql[0]).toContain(`"TrackingConsentState" = 'Granted'`);
+        expect(executedSql[0]).toContain(`'enrichment'`);
+    });
+
+    it('passes BypassCache: true in visitor lookups used by RecordEnrichment, MergeVisitorIdentity, PromoteVerifiedIdentity, and ForgetVisitor', async () => {
+        const harness = createVisitorTestHarness();
+        const v1 = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'bypass-cache-v1', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        const v2 = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'bypass-cache-v2', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+
+        const visitorRunViews: RunViewParams[] = [];
+        const spyProvider = {
+            ...harness.Provider,
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Visitors') {
+                    visitorRunViews.push({ ...params });
+                }
+                return harness.Provider.RunView<T>(params);
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await CoreVisitorService.Instance.RecordEnrichment(
+            { VisitorID: v1.Visitor.ID, EnrichmentProfile: { Provider: 'Acme3P', MatchedAt: '2026-12-15T00:00:00.000Z' } },
+            harness.User,
+            spyProvider,
+        );
+        await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: v2.Visitor.ID, TargetVisitorID: v1.Visitor.ID },
+            harness.User,
+            spyProvider,
+        );
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            {
+                VisitorID: v1.Visitor.ID,
+                Principal: { EntityID: '30000000-0000-0000-0000-000000000001', RecordID: 'rec-bypass-1' },
+                ResolutionSource: 'Login',
+            },
+            harness.User,
+            spyProvider,
+        );
+        await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: v1.Visitor.ID }, harness.User, spyProvider);
+
+        expect(visitorRunViews.length).toBeGreaterThan(0);
+        const nonBypassed = visitorRunViews.filter((p) => p.BypassCache !== true);
+        expect(nonBypassed).toEqual([]);
     });
 });
