@@ -1,0 +1,651 @@
+# Split Tests Guide
+
+MemberJunction Split Tests run controlled experiments across every surface MJ renders — public pages, emails, AI prompts, AI agents, checkout offers and guided tours — with one engine, one data model and one statistics pipeline. A split test assigns each subject (an anonymous visitor, a signed-in user, or any entity record) to a variant **stickily**, measures exposures and conversions from engagement events and communication activity, computes Bayesian and frequentist statistics, optionally shifts traffic with a multi-armed bandit, and kills a variant automatically when a guardrail metric is breached.
+
+This guide covers the data model, `SplitTestEngine`, stratified audience partitioning with `MJ: Lists` write-back, signed cross-channel carryover (`?mj_stg=`), the statistics and bandit modules, flicker-free server-side rendering on public pages, the four Core Actions, and a production checklist. Package-level API detail lives in the [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and the [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md).
+
+![Summit 2027 Hero CTA split test: Control A vs Treatment B with Bayesian win probability, sample counts and guardrail status](./assets/marketing-core/split-tests-dashboard.png)
+
+*Illustrative results view for the synthetic split test `Summit 2027 Hero CTA` — Control `A` vs Treatment `B`, per-arm sample counts, Bayesian probability to beat best, and a `Healthy` guardrail — rendered from the fields `SplitTestEngine.GetResults` returns.*
+
+---
+
+## Contents
+
+1. [Packages](#packages)
+2. [Data model](#data-model)
+3. [Lifecycle](#lifecycle)
+4. [`SplitTestEngine`](#splittestengine)
+5. [Creating a test and partitioning an audience](#creating-a-test-and-partitioning-an-audience)
+6. [Sticky assignment](#sticky-assignment)
+7. [Exposure, conversions and machine-event exclusion](#exposure-conversions-and-machine-event-exclusion)
+8. [Cross-channel carryover with `?mj_stg=`](#cross-channel-carryover-with-mj_stg)
+9. [Statistics: Bayesian and frequentist](#statistics-bayesian-and-frequentist)
+10. [Bandits, burn-in floors and guardrail kill-switches](#bandits-burn-in-floors-and-guardrail-kill-switches)
+11. [Flicker-free server-side rendering](#flicker-free-server-side-rendering)
+12. [Surface adapters](#surface-adapters)
+13. [Core Actions](#core-actions)
+14. [Worked example: Summit 2027 Hero CTA](#worked-example-summit-2027-hero-cta)
+15. [Production security & privacy checklist](#production-security--privacy-checklist)
+16. [Related reading](#related-reading)
+
+---
+
+## Packages
+
+| Package | Path | Runs on | Contents |
+|---|---|---|---|
+| `@memberjunction/split-tests` | [`packages/SplitTests`](../packages/SplitTests/README.md) | Server | `SplitTestEngine`, the `StratifiedPartitioner`, `StatisticsEngine`, `BanditAllocator` and `CarryoverToken` modules, `PredictiveStudioHook`, and the four Core Actions. |
+| `@memberjunction/split-tests-client` | [`packages/SplitTestsClient`](../packages/SplitTestsClient/README.md) | Browser, edge, server | Zero-dependency contracts (`SplitTestSubjectRef`, `SplitTestAssignmentSummary`), carryover URL helpers (`SPLIT_TEST_CARRYOVER_QUERY_PARAM = 'mj_stg'`, `AppendCarryoverTokenToURL`, `ExtractCarryoverTokenFromURL`, `ParseCarryoverTokenParts`, `FormatCanonicalSubjectKey`), and six surface adapters. |
+
+`StratifiedPartitioner`, `StatisticsEngine`, `BanditAllocator` and `CarryoverToken` are **modules of pure functions** (no classes), which keeps them deterministic and unit-testable:
+
+| Module | Key exports |
+|---|---|
+| `StratifiedPartitioner` | `PartitionAudienceRecords`, `PickVariantByHash`, `HashSubjectToUnitInterval`, `BuildStratumKey` |
+| `StatisticsEngine` | `ComputeGoalStatistics`, `ComputeTwoProportionZTestPValue`, `SampleBetaDistribution`, `EvaluateGuardrailBreaches`, `FormatGuardrailKillReason`, `CreateSeededRandom` |
+| `BanditAllocator` | `ComputeBanditWeights`, `SelectBanditArm`, `IsBanditInBurnIn`, `ComputeUcbScores` |
+| `CarryoverToken` | `GenerateCarryoverToken`, `VerifyCarryoverToken`, `BuildCarryoverURL`, `VerifyCarryoverURL`, `SetCarryoverTokenSecret`, `ResolveCarryoverTokenSecret` |
+| `PredictiveStudioHook` | `DeriveBetaPriorsFromPredictedScore`, `ApplyPredictiveScoreToVariant` |
+
+Browser code must import only from `@memberjunction/split-tests-client`. Signature verification (`VerifyCarryoverToken`) is server-only because it needs the HMAC secret.
+
+---
+
+## Data model
+
+```mermaid
+erDiagram
+    SPLIT_TEST_GROUP ||--o{ SPLIT_TEST : "SplitTestGroupID"
+    SPLIT_TEST ||--|{ SPLIT_TEST_VARIANT : "SplitTestID"
+    SPLIT_TEST ||--o{ SPLIT_TEST_GOAL : "SplitTestID"
+    SPLIT_TEST ||--o{ SPLIT_TEST_ASSIGNMENT : "SplitTestID"
+    SPLIT_TEST_VARIANT ||--o{ SPLIT_TEST_ASSIGNMENT : "SplitTestVariantID"
+    SPLIT_TEST_GROUP ||--o{ SPLIT_TEST_ASSIGNMENT : "SplitTestGroupID (denormalized)"
+    SPLIT_TEST_VARIANT ||--o{ SPLIT_TEST_SNAPSHOT : "SplitTestVariantID"
+    SPLIT_TEST_GOAL ||--o{ SPLIT_TEST_SNAPSHOT : "SplitTestGoalID"
+    SPLIT_TEST_VARIANT |o--o| LIST : "TargetListID"
+    SPLIT_TEST |o--o| LIST : "HoldoutListID"
+    SPLIT_TEST |o--o| SPLIT_TEST_VARIANT : "WinnerVariantID"
+    VISITOR ||--o{ SPLIT_TEST_ASSIGNMENT : "VisitorID"
+    SPLIT_TEST_VARIANT ||--o{ ENGAGEMENT_EVENT : "SplitTestVariantID"
+    PAGE }o--o| SPLIT_TEST : "SplitTestID"
+
+    SPLIT_TEST_GROUP {
+        uuid ID PK
+        string Name
+        string CohesionKey
+        json Configuration
+        string Status
+    }
+    SPLIT_TEST {
+        uuid ID PK
+        string Name
+        string Slug
+        string TargetKind
+        string PartitionStrategy
+        string AllocationMode
+        decimal HoldoutPct
+        int MinSampleSizePerVariant
+        decimal ConfidenceThreshold
+        int AttributionWindowHours
+        string Status
+        uuid WinnerVariantID FK
+        string KillReason
+    }
+    SPLIT_TEST_VARIANT {
+        uuid ID PK
+        string VariantKey
+        bool IsControl
+        bool IsHoldout
+        decimal TrafficWeight
+        uuid TargetListID FK
+        decimal PredictedScore
+    }
+    SPLIT_TEST_GOAL {
+        uuid ID PK
+        string Name
+        string GoalRole
+        string GoalKind
+        string Direction
+        decimal GuardrailKillThreshold
+    }
+    SPLIT_TEST_ASSIGNMENT {
+        uuid ID PK
+        string SubjectKind
+        string SubjectKey
+        string AssignmentSource
+        uuid PromotedFromVisitorID FK
+        int ExposureCount
+    }
+    SPLIT_TEST_SNAPSHOT {
+        uuid ID PK
+        int AssignedCount
+        int ExposedCount
+        int ConversionsCount
+        decimal BayesianProbBeatBest
+        decimal FrequentistPValue
+        datetime SnapshotAt
+    }
+```
+
+| Entity | Purpose and key fields |
+|---|---|
+| `MJ: Split Test Groups` | Ties tests on different channels together so a subject sees the same arm everywhere. `CohesionKey` is the identifier written into carryover tokens. `Configuration`: `CarryoverTokenTTLHours`, `MissingVariantFallback` (`'control' \| 'reassign' \| 'none'`). `Status`: `'Active' \| 'Archived' \| 'Completed'`. |
+| `MJ: Split Tests` | One experiment. `TargetKind` (`'Page' \| 'Email' \| 'Prompt' \| 'Agent' \| 'Checkout' \| 'Tour' \| 'Custom'`), polymorphic owner (`OwnerEntityID` / `OwnerRecordID`), `AudienceSourceJSON`, `PartitionStrategy` (`'Random' \| 'Stratified' \| 'Thompson Sampling' \| 'Upper Confidence Bound'`), `StratifyByFields`, `AllocationMode` (`'Percentage' \| 'Fixed Count'`), `HoldoutPct` / `HoldoutCount` / `HoldoutListID`, `AttributionWindowHours`, `MinSampleSizePerVariant`, `ConfidenceThreshold`, `Configuration` (`BanditMinWeightFloor`, `SnapshotIntervalMinutes`, `PredictiveModelID`, `HashSalt`, `AutoPromoteWinner`, `AutoKillOnGuardrailBreach`), `Status`, `WinnerVariantID`, `KillReason`, `StartedAt`, `EndedAt`. |
+| `MJ: Split Test Variants` | Arms. `VariantKey` (unique per test, no `:`), `IsControl`, `IsHoldout`, `TrafficWeight`, `FixedCount`, `Configuration` (surface payload), `TargetListID` (materialized list), `PredictedScore`, `AlphaPrior` / `BetaPrior`. |
+| `MJ: Split Test Goals` | What "better" means. `GoalRole` (`'Primary' \| 'Secondary' \| 'Guardrail'`), `GoalKind` (`'Engagement Event' \| 'Comms Activity' \| 'Entity Condition' \| 'Manual'`), `Direction` (`'Maximize' \| 'Minimize'`), `GuardrailKillThreshold`, `Configuration` (`EventType`, `Channel`, `SourceEntityID`, `SourceRecordID`, `CommsEventType`, `EntityName`, `EntityFilter`, `ValuePropertyPath`, `Custom`). |
+| `MJ: Split Test Assignments` | One sticky row per `(SplitTestID, SubjectKey)`. `SubjectKind` (`'Visitor' \| 'User' \| 'Principal'`), `EntityID` / `RecordID` / `VisitorID`, canonical `SubjectKey`, `AssignmentSource` (`'Hash' \| 'Bandit' \| 'Audience Partition' \| 'Group Carryover'`), `PromotedFromVisitorID`, `AssignedAt`, `FirstExposedAt`, `LastExposedAt`, `ExposureCount`, denormalized `SplitTestGroupID`. |
+| `MJ: Split Test Snapshots` | Point-in-time statistics per `(Variant, Goal)`: counts, `ConversionRate`, `BayesianProbBeatBest`, `FrequentistPValue`, `CredibleIntervalLow` / `CredibleIntervalHigh`, `SnapshotAt`. |
+| `MJ: Lists` / `MJ: List Details` | Materialized audiences for each arm and for the holdout, written by `CreateAndPartition`. |
+
+Related: `MJ: Engagement Events` carries `SplitTestID` and `SplitTestVariantID`, and its `EventType` includes `'Split Test Expose'` and `'Split Test Goal'` (see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)); `MJ: Pages` carries `SplitTestID` (see the [MJ Pages Guide](./MJ_PAGES_GUIDE.md)).
+
+**Canonical subject keys.** `FormatCanonicalSubjectKey` produces lowercase, collation-independent keys (for example `v:<visitorId>` for visitors, `u:<usersEntityId>:<recordId>` for users). Non-UUID record keys with upper-case characters get a deterministic exact-case suffix, so case-differing primary keys never collide under a case-insensitive unique index on SQL Server and never split on PostgreSQL.
+
+---
+
+## Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> Scheduled : operator schedules
+    Draft --> Running : CreateAndPartition final chunk commits
+    Scheduled --> Running : operator starts
+    Running --> Paused : operator pauses
+    Paused --> Running : operator resumes
+    Running --> Killed : guardrail breach (AutoKillOnGuardrailBreach not false)
+    Running --> Promoted : AutoPromoteWinner and unique winner above ConfidenceThreshold
+    Running --> Completed : operator completes
+    Killed --> [*]
+    Promoted --> [*]
+    Completed --> [*]
+```
+
+Status changes other than the automatic ones shown (activation after partitioning, guardrail kill, auto-promotion) are made by operators by updating `Status` and `WinnerVariantID`; the engine does not enforce a transition graph. Only `Running` tests create new assignments or record exposures. Every other status is handled explicitly and **fails safe**:
+
+| Status | New subjects are served | Existing subjects are served | Holdout subjects |
+|---|---|---|---|
+| `Running` | Fresh assignment (persisted) | Their sticky arm | Stay in holdout |
+| `Draft`, `Scheduled`, `Paused`, `Killed`, unknown | Control (not persisted) | Control | Stay in holdout |
+| `Completed` | Winner if set, else control | Winner if set, else control | Stay in holdout |
+| `Promoted` | Winner if set, else control | Winner if set, else control | Released to the winner only when `WinnerVariantID` is set |
+
+When a lifecycle status overrides the stored arm, `Assign` returns `LifecycleOverridden: true` and still reports the stored arm in `PersistedVariantID` / `PersistedVariantKey`, so analysis is never rewritten.
+
+---
+
+## `SplitTestEngine`
+
+`SplitTestEngine` is a `BaseSingleton` (`SplitTestEngine.Instance`). Every method takes a `SplitTestExecutionOptions`:
+
+| Option | Purpose |
+|---|---|
+| `ContextUser` | **Required.** All reads and writes run as this user. |
+| `Provider` | The request's `IMetadataProvider`; defaults to the global provider only when omitted. |
+| `Now` | Deterministic clock for tests and replays. |
+| `Seed` | Deterministic PRNG seed for Monte Carlo statistics and Thompson draws. |
+| `CarryoverSecret` | HMAC secret override (prefer the server-configured secret). |
+| `PredictiveScorer` | Per-call Predictive Studio scorer. |
+
+| Method | Returns | Purpose |
+|---|---|---|
+| `CreateAndPartition(input, options)` | `CreateAndPartitionResult` | Create test, variants, goals; optionally resolve, stratify and materialize an audience into `MJ: Lists`. |
+| `Assign(input, options)` | `AssignSubjectResult` | Sticky assignment with promotion, carryover and lifecycle handling. |
+| `RecordExposure(input, options)` | `RecordExposureResult` | Count a confirmed human exposure and emit `'Split Test Expose'`. |
+| `PromoteVisitorAssignments(input, options)` | `PromoteVisitorResult` | Bulk-promote an anonymous visitor's assignments to a known principal. |
+| `ComputeSnapshots(input, options)` | `ComputeSnapshotsResult` | Statistics, guardrails, bandit weights, auto-promotion. |
+| `GetResults(input, options)` | `SplitTestResultsDTO` | Read-model rollup, optionally recomputing. |
+| `EvaluateWithSurfaceAdapter(adapter, context, testRef, options)` | `{ Assignment, Applied, ExposureMetadata }` | Resolve subject, assign and apply a variant through a surface adapter. |
+| `RegisterPredictiveScorer(scorer)` | `void` | Default scorer for `PredictedScore` and Beta priors. |
+
+All read paths batch independent loads with `RunViews`, use narrow `ResultType: 'simple'` projections, and set `IgnoreMaxRows: true` so an entity's `UserViewMaxRows` cap can never silently truncate metrics or lifecycle decisions.
+
+---
+
+## Creating a test and partitioning an audience
+
+`CreateAndPartition` validates everything up front (one control at most, one holdout at most, unique token-safe `VariantKey`s, integer counts, paired owner fields), then:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Caller
+    participant Engine as SplitTestEngine
+    participant Scorer as Predictive scorer
+    participant Lists as AudienceResolver and ListOperations
+    participant DB as Database
+    Caller->>Engine: CreateAndPartition(input, options)
+    Engine->>Engine: Validate input
+    Engine->>Scorer: Score variants (only when PredictiveModelID is set)
+    Engine->>Lists: Resolve AudienceSource (list, view or adhoc) and hydrate StratifyByFields
+    Engine->>Engine: PartitionAudienceRecords (deterministic, balanced per stratum)
+    Note over Engine,DB: No transaction is open during external I/O
+    Engine->>DB: Transaction 1 - test (Draft), variants, goals, variant and holdout MJ: Lists
+    loop Bounded chunks
+        Engine->>DB: Transaction per chunk - pre-partitioned assignments (Audience Partition)
+    end
+    Engine->>DB: Final chunk flips Status to requested status (default Running)
+    Engine-->>Caller: SplitTestID, VariantListIDs, HoldoutListID, PartitionCounts, StrataBreakdown
+```
+
+**Stratification.** `PartitionAudienceRecords` groups records by `StratifyByFields` (only when `PartitionStrategy` is `'Stratified'`), permutes each stratum deterministically with SHA-256 keyed by `HashSalt` (default: the test's `Slug`), and allocates by running deficit. Per-stratum balance *and* global proportions stay within ±1 record of target, independent of input order — re-running the same partition yields the same lists.
+
+**`MJ: Lists` write-back.** Each non-holdout arm gets a materialized list (`SplitTestVariant.TargetListID`, returned in `VariantListIDs` keyed by `VariantKey`) and the holdout gets `SplitTest.HoldoutListID`. Those lists are ordinary MJ lists: a communications send, a workflow enrollment, or an export can target "everyone in arm B" without knowing anything about split tests. Pre-partitioned members also get sticky assignment rows (`AssignmentSource: 'Audience Partition'`), so when they later click through to a page they land on the arm they were emailed.
+
+**Failure behaviour.** If any assignment chunk fails, the test is left in non-serving `Draft` with partial counts surfaced, never half-`Running`.
+
+---
+
+## Sticky assignment
+
+```mermaid
+flowchart TD
+    a["Assign(input, options)"] --> key["Normalize subject and build canonical SubjectKey"]
+    key --> load["RunViews: test, variants, existing assignment, group"]
+    load --> existing{"Sticky assignment exists?"}
+    existing -->|yes| merge["Merge orphaned visitor row if a principal brought AnonymousVisitorID"]
+    merge --> serveExisting["Serve stored arm (lifecycle override applies, token reports IgnoredSticky)"]
+    existing -->|no| running{"Status = Running?"}
+    running -->|no| lifecycle["Serve control or winner, nothing persisted"]
+    running -->|yes| carry{"Carryover available? (verified token, or same SubjectKey in group)"}
+    carry -->|yes| carried["Use carried arm (Group Carryover)"]
+    carry -->|no| strategy{"Bandit strategy?"}
+    strategy -->|yes| holdoutRoll["Hash holdout roll on HoldoutPct"]
+    holdoutRoll -->|not holdout| bandit["SelectBanditArm (Bandit)"]
+    holdoutRoll -->|holdout| holdoutArm["Holdout arm (Hash)"]
+    strategy -->|no| hash["PickVariantByHash with normalized weights (Hash)"]
+    carried --> persist["Persist assignment, optionally RecordExposure, mint carryover token when grouped"]
+    bandit --> persist
+    holdoutArm --> persist
+    hash --> persist
+```
+
+- **Deterministic hashing.** Fresh `Random`/`Stratified` assignments use `PickVariantByHash(HashSalt, SubjectKey, weights)`; the same subject always hashes to the same arm for a given salt, even before the row is written.
+- **Concurrency.** Two simultaneous first requests for one subject race on the unique `(SplitTestID, SubjectKey)` key; the loser re-reads and returns the winner's row with `WasExisting: true`.
+- **Visitor promotion.** When an anonymous visitor signs in, call `Assign` with the principal `Subject` and `AnonymousVisitorID` (or `PromoteVisitorAssignments` in bulk). The visitor's arm is kept; the row is promoted in place (`PromotedFromVisitorID`) or merged into an existing principal row inside an entity transaction. Exposures transfer only when both rows share the same arm. Historic `'Split Test Expose'` events keep their original `SplitTestVariantID`, preserving an immutable audit trail.
+- **`User` subjects** without an explicit `EntityID` are normalized to the `MJ: Users` entity, so every persisted row carries a paired `(EntityID, RecordID)`.
+
+```typescript
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { AssignSubjectResult, SplitTestEngine } from '@memberjunction/split-tests';
+
+/** Assigns an anonymous visitor to the Summit 2027 hero test, honouring any inbound ?mj_stg= token. */
+export async function AssignHeroVariant(
+    visitorId: string,
+    carryoverToken: string | null,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<AssignSubjectResult> {
+    return SplitTestEngine.Instance.Assign(
+        {
+            Slug: 'summit-2027-hero-cta',
+            Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
+            CarryoverToken: carryoverToken,
+            RecordExposureImmediately: true,
+            ExposureChannel: 'Web',
+            IsMachineEvent: false,
+        },
+        { ContextUser: contextUser, Provider: provider },
+    );
+}
+```
+
+---
+
+## Exposure, conversions and machine-event exclusion
+
+**Assignment is not exposure.** A subject may be assigned (for example, partitioned into an email list) without ever seeing the variant. `RecordExposure` — or `Assign` with `RecordExposureImmediately: true` — marks the moment the subject actually saw it:
+
+| Situation | Result |
+|---|---|
+| Test not `Running` | `Recorded: false`, `SkipReason: 'LifecycleNotRunning'` |
+| Holdout assignment | `Recorded: false`, `SkipReason: 'Holdout'` (holdouts are never exposed) |
+| `IsMachineEvent: true` | `Recorded: false`, `SkipReason: 'MachineEvent'` |
+| Human exposure on a running test | `ExposureCount` incremented (after reloading the row), `FirstExposedAt` / `LastExposedAt` set, `'Split Test Expose'` engagement event written (unless `EmitEngagementEvent: false`) |
+
+**Conversions** are counted per goal kind within `[exposure, exposure + AttributionWindowHours]`:
+
+| `GoalKind` | Source | Notes |
+|---|---|---|
+| `Engagement Event` | `MJ: Engagement Events` | `Configuration.EventType` defaults to `'Split Test Goal'` when omitted; `'Split Test Expose'` never counts as a conversion unless named explicitly. `Channel`, `SourceEntityID`, `SourceRecordID` narrow the match; `ValuePropertyPath` extracts a numeric value (for example revenue) into `ValueSum`. |
+| `Comms Activity` | Communication logs and activities | Scoped to the test's linked run, sender, provider or logs. **Fails closed:** with no linkage configured, only logs explicitly tagged with a matching `CorrelationData.SplitTestID` count. |
+| `Entity Condition` | Any entity | `EntityName` + `EntityFilter`. |
+| `Manual` | Supplied counts | `ComputeSnapshots({ ManualGoalMetrics })` keyed by `` `${VariantID}:${GoalID}` ``; `ConversionsCount` must be a non-negative integer and `ValueSum` finite. |
+
+**Machine events are excluded twice**: at the query layer (`IsMachineEvent = 0`) and again in memory. Bots, link scanners and mail-security prefetchers therefore never inflate exposures or conversions. Holdout arms measure conversions over all *assigned* subjects (they are never exposed), so they act as a true "no treatment" baseline.
+
+---
+
+## Cross-channel carryover with `?mj_stg=`
+
+A **split test group** keeps a person on one arm across channels — the email they received, the landing page they click through to, the checkout offer they see. Two mechanisms provide it:
+
+1. **Database carryover.** When a subject already has an assignment in any test in the same group (matched by the denormalized `SplitTestGroupID` + `SubjectKey`), a new test in the group reuses that `VariantKey`.
+2. **Signed token carryover.** When identity does not survive the hop (an email recipient arriving as an anonymous browser), the outbound link carries `?mj_stg=<groupKey>:<variantKey>:<signature>`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Email as Email test (group summit-2027-launch)
+    participant Engine as SplitTestEngine
+    participant Browser
+    participant Edge as Page edge (server)
+    Email->>Engine: Assign(recipient) on Running grouped test
+    Engine-->>Email: VariantKey B and CarryoverToken (HMAC-SHA256)
+    Email->>Browser: Link decorated with ?mj_stg=summit-2027-launch:B:sig
+    Browser->>Edge: GET /summit-2027?mj_stg=...
+    Edge->>Engine: Assign(visitor, CarryoverToken)
+    Engine->>Engine: VerifyCarryoverToken (constant-time, expiry)
+    Engine->>Engine: Group matches test's group ID or CohesionKey
+    Engine-->>Edge: Variant B, CarryoverTokenStatus Applied, AssignmentSource Group Carryover
+    Edge-->>Browser: HTML rendered with arm B only
+```
+
+Token rules:
+
+- **Format.** `<groupKey>:<variantKey>:<sig>`, where `groupKey` is the group's `CohesionKey` (or its ID when no key is set). With `CarryoverTokenTTLHours` set, the signature segment becomes `<expiryHex>.<hmac>`, so expiry is authenticated without changing the three-part grammar.
+- **Signing.** HMAC-SHA256 over a domain-prefixed input, compared with `timingSafeEqual`. The secret comes from `SetCarryoverTokenSecret(...)` or `MJ_SPLIT_TEST_CARRYOVER_SECRET`; there is **no default secret** — without one, tokens are neither issued nor accepted.
+- **Outcomes** (`CarryoverTokenStatus`): `NotProvided`, `Applied`, `GroupMismatch`, `VariantFallback`, `InvalidSignature`, `Expired`, `IgnoredLifecycle`, `IgnoredSticky`. Invalid tokens are ignored (the subject is assigned normally) unless `ThrowOnInvalidCarryoverToken: true`.
+- **Missing variant.** If the carried key does not exist in the new test, the group's `MissingVariantFallback` decides: `'control'` serves control; `'reassign'` (default) and `'none'` assign fresh.
+- **Stickiness wins.** A token never moves a subject who already has an assignment on the test (`IgnoredSticky`).
+
+```typescript
+import { AppendCarryoverTokenToURL, ExtractCarryoverTokenFromURL } from '@memberjunction/split-tests-client';
+import { VerifyCarryoverToken } from '@memberjunction/split-tests';
+
+// Anywhere (browser, edge, server): decorate or read links. Non-HTTP schemes, #anchors and {{placeholders}} are left untouched.
+const decorated = AppendCarryoverTokenToURL('https://summit.northstar-demo.example/register', 'summit-2027-launch:B:sig');
+const inbound = ExtractCarryoverTokenFromURL(decorated);
+
+// Server only: verify before trusting a carried arm. SplitTestEngine.Assign does this for you.
+if (inbound) {
+    const verified = VerifyCarryoverToken(inbound);
+    if (!verified.Valid) {
+        // verified.ErrorCode: 'MALFORMED_TOKEN' | 'INVALID_SIGNATURE' | 'EXPIRED_TOKEN' | 'MISSING_SECRET'
+    }
+}
+```
+
+`ParseCarryoverTokenParts` (client package) is structural parsing only — never treat its output as trusted.
+
+---
+
+## Statistics: Bayesian and frequentist
+
+`ComputeSnapshots` aggregates assignments, exposures and attributed conversions per `(Variant, Goal)` and calls `ComputeGoalStatistics` from the `StatisticsEngine` module:
+
+| Statistic | Method |
+|---|---|
+| `ConversionRate` | `ConversionsCount / ExposedCount` (holdout: `/ AssignedCount`). |
+| `BayesianProbBeatBest` | Beta-Binomial posterior per arm (`Beta(AlphaPrior + conversions, BetaPrior + non-conversions)`, uniform `Beta(1, 1)` when no prior), Monte Carlo with a **seeded** PRNG (10,000 draws by default) — the probability each active arm is best, honouring `Direction`. Deterministic for a given seed, so re-running a snapshot reproduces it. |
+| `CredibleIntervalLow` / `CredibleIntervalHigh` | 95% equal-tailed credible interval. |
+| `FrequentistPValue` | Two-tailed two-proportion z-test against control (`ComputeTwoProportionZTestPValue`). |
+
+Holdout arms always report `ExposedCount = 0` and `null` for `BayesianProbBeatBest` and `FrequentistPValue`: they are a baseline, not a contender.
+
+**Winner selection.** `GetResults().RecommendedWinnerVariantID` (and auto-promotion) pick the **unique** active arm whose `BayesianProbBeatBest` is strictly highest *and* at least `ConfidenceThreshold` (default `0.95`), and only after every active arm reaches `MinSampleSizePerVariant`. An exact tie at the top returns no winner.
+
+**Predictive priors.** When `Configuration.PredictiveModelID` is set and a scorer is registered, `CreateAndPartition` stores each arm's `PredictedScore` and derives weak `AlphaPrior` / `BetaPrior` (`DeriveBetaPriorsFromPredictedScore`, default strength of 10 pseudo-observations) so live traffic overrides the forecast quickly.
+
+```typescript
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { SplitTestEngine, SplitTestResultsDTO } from '@memberjunction/split-tests';
+
+/** Recomputes snapshots (for example from a scheduled job) and returns the results read-model. */
+export async function RefreshHeroResults(contextUser: UserInfo, provider: IMetadataProvider): Promise<SplitTestResultsDTO | null> {
+    const engine = SplitTestEngine.Instance;
+    const options = { ContextUser: contextUser, Provider: provider };
+    try {
+        const snap = await engine.ComputeSnapshots({ Slug: 'summit-2027-hero-cta' }, options);
+        if (snap.Killed) {
+            LogError(`Summit 2027 Hero CTA was killed: ${snap.KillReason ?? 'guardrail breach'}`);
+        }
+        return await engine.GetResults({ Slug: 'summit-2027-hero-cta' }, options);
+    } catch (error) {
+        LogError(`Snapshot refresh failed: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+    }
+}
+```
+
+`SnapshotIntervalMinutes` is advisory metadata for the scheduler you use; the engine does not schedule itself. Run `ComputeSnapshots` (or the `Split Tests: Compute Snapshots` action) from a scheduled job.
+
+---
+
+## Bandits, burn-in floors and guardrail kill-switches
+
+With `PartitionStrategy` set to `'Thompson Sampling'` or `'Upper Confidence Bound'`, the `BanditAllocator` module shifts traffic toward the better arm while it learns.
+
+```mermaid
+flowchart TD
+    req["Fresh subject on a bandit test"] --> holdout{"Hash roll below HoldoutPct?"}
+    holdout -->|yes| hold["Holdout arm"]
+    holdout -->|no| primary{"Primary goal and latest snapshot per arm?"}
+    primary -->|no| weights["Fall back to configured TrafficWeight"]
+    primary -->|yes| burn{"Any active arm below MinSampleSizePerVariant?"}
+    burn -->|yes| burnIn["Serve an under-sampled arm (burn-in)"]
+    burn -->|no| floor{"Exploration floor draw (BanditMinWeightFloor, default 0.05)?"}
+    floor -->|yes| explore["Uniform exploration arm"]
+    floor -->|no| strat{"Strategy"}
+    strat -->|Thompson Sampling| ts["Fresh Beta posterior draw per subject, pick best"]
+    strat -->|Upper Confidence Bound| ucb["Deterministic UCB1 argmax"]
+```
+
+- **Only the `Primary` goal is optimized.** Guardrail and secondary goals never steer traffic. Without a `Primary` goal, configured `TrafficWeight` is used.
+- **Burn-in floor.** Until every active arm has `MinSampleSizePerVariant` exposures, under-sampled arms are served so no arm is starved before evidence exists. Live exposure counts are only queried during burn-in.
+- **Exploration floor.** `BanditMinWeightFloor` guarantees each active arm a minimum share after burn-in, so a temporarily unlucky arm can recover.
+- **Persisted weights are advisory.** `ComputeSnapshots` writes `ComputeBanditWeights` results to `SplitTestVariant.TrafficWeight` for dashboards; live serving draws from the latest snapshot counts directly.
+- **Assignments stay sticky.** A bandit only changes where *new* subjects go.
+
+**Guardrail kill-switch.** For each `Guardrail` goal with `GuardrailKillThreshold`, `EvaluateGuardrailBreaches` flags any non-holdout arm with enough exposures (`Configuration.Custom.MinSampleSize`, else `MinSampleSizePerVariant`) whose rate is above the threshold (`Direction: 'Minimize'`) or below it (`'Maximize'`). Set `Configuration.Custom.UseCredibleIntervalBound: true` to require the conservative credible bound to breach instead of the point estimate. Unless `AutoKillOnGuardrailBreach` is `false`, a breach on a `Running` test sets `Status = 'Killed'` and a readable `KillReason`; every subject is then served control. Lifecycle mutations (kill, weight updates, auto-promotion) re-read the test first and are skipped if an operator changed its status concurrently.
+
+---
+
+## Flicker-free server-side rendering
+
+Client-side experimentation scripts flash the original content before swapping in the variant, leak every arm's markup to the browser, and let bots skew results. MJ assigns **before any HTML exists**.
+
+On the public page edge (`PagesEdgeRouter` in `@memberjunction/server`, `packages/MJServer/src/pages/`, documented in the [MJ Pages Guide](./MJ_PAGES_GUIDE.md)), a page whose `MJ: Pages.SplitTestID` is set is rendered like this:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Browser
+    participant Edge as PagesEdgeRouter
+    participant Engine as SplitTestEngine
+    participant Renderer as RenderPageDocument
+    Browser->>Edge: GET page (cookies mj_vk and mj_stv, optional ?mj_stg=)
+    Edge->>Edge: Guard, consent, bot check (LooksLikeBot)
+    alt Bot
+        Edge->>Edge: Control, never assigned
+    else HEAD request or no visitor
+        Edge->>Edge: Reuse mj_stv assignment cookie, else control
+    else Human GET with visitor
+        Edge->>Engine: Assign(Visitor, CarryoverToken from mj_stg, RecordExposureImmediately)
+        Engine-->>Edge: VariantKey, VariantID
+        Edge->>Edge: Set mj_stv cookie (only with functional-cookie consent)
+    end
+    Edge->>Renderer: RenderPageDocument(spec, VariantKey, brand, nonce)
+    Renderer->>Renderer: ApplyVariantOverrides before HTML generation
+    Renderer-->>Edge: HTML containing only the assigned arm
+    Edge-->>Browser: 200 HTML, Cache-Control private no-store, Vary Cookie Origin
+```
+
+Behaviour that matters in production:
+
+- **Variant applied before rendering.** `ApplyVariantOverrides` (in `@memberjunction/public-pages-core`) merges `IPageSpec.VariantOverrides[variantKey]` — `ReplaceBlocks`, then `HiddenBlockIDs`, then `BlockPropOverrides`, plus `Title` / `MetaDescription` — and strips `VariantOverrides` from the spec. The browser receives one arm, with no flash and no leaked alternatives.
+- **Bots always see control and are never assigned**, so crawlers neither pollute exposures nor index a random arm.
+- **`HEAD` requests are read-only**: no assignment, exposure, visitor, cookie or engagement event.
+- **Engine failure is graceful**: an existing `mj_stv` cookie (`<SplitTestID>:<VariantKey>`) keeps the visitor on their arm; otherwise control is served and the error is logged.
+- **Consent-aware cookies.** The assignment cookie is only set when functional cookies are allowed.
+- **Never shared-cached.** Any page with a split test is treated as personalized: `Cache-Control: private, no-store` and `Vary: Cookie, Origin`. CDN caching of split-tested HTML would serve one visitor's arm to everyone.
+- **Every arm is attributed.** `Page View` and beacon events carry `SplitTestID` and `SplitTestVariantID` — control included.
+
+Example page spec fragment for the `Summit 2027 Hero CTA` treatment (control `A` has no overrides):
+
+```json
+{
+  "SchemaVersion": 1,
+  "Blocks": [
+    { "ID": "hero", "Type": "hero", "Props": { "Headline": "Summit 2027", "CtaLabel": "Register now", "CtaHref": "/summit-2027/register" } }
+  ],
+  "VariantOverrides": {
+    "B": {
+      "BlockPropOverrides": { "hero": { "CtaLabel": "Save my seat" } }
+    }
+  }
+}
+```
+
+Variant keys used in page specs must start with a letter or digit and contain only letters, digits, `_` and `-` (the renderer ignores anything else and renders control); `A` and `B` qualify.
+
+---
+
+## Surface adapters
+
+`@memberjunction/split-tests-client` ships one adapter per surface (`ISplitTestSurfaceAdapter`), registered by `CreateDefaultSurfaceAdapterRegistry()`. Each adapter resolves a subject from the surface's context, applies the assigned variant in surface-native terms and describes the exposure. Run them through `SplitTestEngine.Instance.EvaluateWithSurfaceAdapter(adapter, context, testRef, options)`.
+
+| Adapter | `SurfaceKind` | Applies |
+|---|---|---|
+| `PagesSurfaceAdapter` | `'Page'` | `PageVersionID`, block overrides; reads `?mj_stg=` from the request URL |
+| `CommsSurfaceAdapter` | `'Email'` | `TemplateID`, `SubjectOverride`; decorates outbound links with `?mj_stg=`; `SuppressSend` for holdout |
+| `PromptsSurfaceAdapter` | `'Prompt'` | `PromptID` and merged prompt parameters |
+| `AgentsSurfaceAdapter` | `'Agent'` | `AgentID`, `ConfigurationID`, runtime options |
+| `CheckoutSurfaceAdapter` | `'Checkout'` | Pricing and offer overrides (`OfferCode`); reads `?mj_stg=` |
+| `GuidedToursSurfaceAdapter` | `'Tour'` | `TourID` and step overrides; suppresses tours for holdout; builds `Tour Step` / `Tour Complete` events |
+
+---
+
+## Core Actions
+
+The package registers four actions (`@RegisterClass(BaseAction, ...)`) so agents, workflows and integrations can drive experiments without code. Hosts call `LoadSplitTestActions()` at server bootstrap so bundlers keep the registrations, and seed the matching `MJ: Actions` / `MJ: Action Params` metadata.
+
+| Action name | Class | Key inputs | Outputs |
+|---|---|---|---|
+| `Split Tests: Create And Partition` | `CreateAndPartitionSplitTestAction` | `Name`, `Slug`, `TargetKind`, `Variants`, `Goals`, `AudienceSource`, `PartitionStrategy`, `StratifyByFields`, `AllocationMode`, `HoldoutPct`, `HoldoutCount`, `MinSampleSizePerVariant`, `ConfidenceThreshold`, `AttributionWindowHours`, `Configuration`, `SplitTestGroupID`, `OwnerEntityID`, `OwnerRecordID`, `ListCategoryID`, `Status`, `Description` | `SplitTestID`, `VariantListIDs`, `HoldoutListID`, `Result` |
+| `Split Tests: Assign Subject` | `AssignSplitTestSubjectAction` | `SplitTestID` or `Slug`, `Subject` or `SubjectKind` + `EntityID` / `RecordID` / `VisitorID`, `AnonymousVisitorID`, `CarryoverToken`, `ThrowOnInvalidCarryoverToken`, `RecordExposureImmediately`, `ExposureChannel`, `IsMachineEvent` | `AssignmentID`, `VariantID`, `VariantKey`, `CarryoverToken`, `SplitTestStatus`, `LifecycleOverridden`, `Result` |
+| `Split Tests: Compute Snapshots` | `ComputeSplitTestSnapshotsAction` | `SplitTestID` or `Slug`, `ManualGoalMetrics` | `Status`, `Killed`, `KillReason`, `Snapshots`, `Result` |
+| `Split Tests: Get Results` | `GetSplitTestResultsAction` | `SplitTestID` or `Slug`, `RecomputeIfMissing`, `ForceRecompute` | `Status`, `WinnerVariantID`, `KillReason`, `Result` |
+
+All four accept an optional numeric `Seed`. Inputs are validated strictly — an unparseable value returns `ResultCode: 'INVALID_PARAMETER'` instead of silently falling back to a default — and the actions never accept a caller-supplied carryover secret.
+
+---
+
+## Worked example: Summit 2027 Hero CTA
+
+`Northstar Labs` tests the hero call-to-action on the `Summit 2027` landing page: Control `A` ("Register now") against Treatment `B` ("Save my seat"), with registration as the primary goal and a guardrail that kills a variant if checkout starts collapse. A split test group links it to the launch email so recipients see the same arm on the page. All data is synthetic.
+
+```typescript
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import { MJSplitTestGroupEntity } from '@memberjunction/core-entities';
+import { CreateAndPartitionResult, SplitTestEngine } from '@memberjunction/split-tests';
+
+async function createLaunchGroup(contextUser: UserInfo, provider: IMetadataProvider): Promise<string | null> {
+    const group = await provider.GetEntityObject<MJSplitTestGroupEntity>('MJ: Split Test Groups', contextUser);
+    group.NewRecord();
+    group.Name = 'Summit 2027 Launch';
+    group.CohesionKey = 'summit-2027-launch';
+    group.Status = 'Active';
+    group.ConfigurationObject = { CarryoverTokenTTLHours: 336, MissingVariantFallback: 'control' };
+    if (!(await group.Save())) {
+        LogError(`Group save failed: ${group.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        return null;
+    }
+    return group.ID;
+}
+
+/** Creates the Summit 2027 Hero CTA page test inside the launch group. */
+export async function CreateSummitHeroCtaTest(
+    pageId: string,
+    pagesEntityId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<CreateAndPartitionResult | null> {
+    const groupId = await createLaunchGroup(contextUser, provider);
+    if (!groupId) return null;
+
+    try {
+        return await SplitTestEngine.Instance.CreateAndPartition(
+            {
+                Name: 'Summit 2027 Hero CTA',
+                Slug: 'summit-2027-hero-cta',
+                Description: 'Does "Save my seat" lift registrations over "Register now"?',
+                SplitTestGroupID: groupId,
+                TargetKind: 'Page',
+                OwnerEntityID: pagesEntityId,
+                OwnerRecordID: pageId,
+                PartitionStrategy: 'Random',
+                MinSampleSizePerVariant: 200,
+                ConfidenceThreshold: 0.95,
+                AttributionWindowHours: 72,
+                Configuration: { AutoKillOnGuardrailBreach: true, AutoPromoteWinner: false },
+                Variants: [
+                    { VariantKey: 'A', Name: 'Control - Register now', IsControl: true, TrafficWeight: 50 },
+                    { VariantKey: 'B', Name: 'Treatment - Save my seat', TrafficWeight: 50 },
+                ],
+                Goals: [
+                    {
+                        Name: 'Registration Submitted',
+                        GoalRole: 'Primary',
+                        GoalKind: 'Engagement Event',
+                        Direction: 'Maximize',
+                        Configuration: { EventType: 'Form Submit', Channel: 'Web' },
+                    },
+                    {
+                        Name: 'Hero CTA Click',
+                        GoalRole: 'Secondary',
+                        GoalKind: 'Engagement Event',
+                        Direction: 'Maximize',
+                        Configuration: { EventType: 'Page CTA' },
+                    },
+                    {
+                        Name: 'Checkout Start Floor',
+                        GoalRole: 'Guardrail',
+                        GoalKind: 'Engagement Event',
+                        Direction: 'Maximize',
+                        GuardrailKillThreshold: 0.02,
+                        Configuration: { EventType: 'Checkout Start', Custom: { UseCredibleIntervalBound: true } },
+                    },
+                ],
+            },
+            { ContextUser: contextUser, Provider: provider },
+        );
+    } catch (error) {
+        LogError(`Split test creation failed: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+    }
+}
+```
+
+Then set `MJ: Pages.SplitTestID` on the `Summit 2027` page and add `VariantOverrides.B` to its published spec (see [Flicker-free server-side rendering](#flicker-free-server-side-rendering)). The launch email test joins the same group; its `CommsSurfaceAdapter` decorates links with the carryover token so recipients land on the arm they were emailed. A scheduled job calls `ComputeSnapshots`; once both arms pass 200 exposures and one arm's `BayesianProbBeatBest` exceeds `0.95`, `GetResults` returns it as `RecommendedWinnerVariantID` for an operator to promote.
+
+---
+
+## Production security & privacy checklist
+
+- [ ] **Configure the carryover secret** (`MJ_SPLIT_TEST_CARRYOVER_SECRET` or `SetCarryoverTokenSecret` at boot) from your secret store; rotate it deliberately — rotation invalidates outstanding tokens, which then fall back to normal assignment. Never expose it to browsers, and never accept it as an action parameter.
+- [ ] **Set `CarryoverTokenTTLHours`** on groups so forwarded links stop carrying an arm after the campaign window.
+- [ ] **Verify tokens server-side only.** `ParseCarryoverTokenParts` is structural; trust only `VerifyCarryoverToken` (which `Assign` calls).
+- [ ] **Never CDN-cache split-tested HTML.** Keep `Cache-Control: private, no-store` and `Vary: Cookie, Origin` intact through every proxy and CDN layer.
+- [ ] **Honour consent.** Only set the `mj_stv` assignment cookie when functional cookies are allowed; analytics events follow the visitor's consent mode and DNT/GPC signals (see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)).
+- [ ] **Flag machine traffic.** Pass `IsMachineEvent: true` for bots, scanners and prefetchers; never let them create assignments or exposures.
+- [ ] **No personal data in keys, variants or properties.** Subject keys are derived from IDs, not emails; keep `Variant.Configuration`, exposure `Properties` and `KillReason` free of names, emails and free text from visitors.
+- [ ] **Pass the request's `ContextUser` and `Provider`** to every engine call; public edges use a scoped public principal, never a privileged system user.
+- [ ] **Restrict write permissions** on `MJ: Split Tests`, `MJ: Split Test Variants`, `MJ: Split Test Goals` and `MJ: Split Test Groups` to experiment owners; status changes (kill, promote) should be auditable through Record Changes.
+- [ ] **Keep holdouts clean.** Do not send communications to the `HoldoutListID` audience; `CommsSurfaceAdapter` sets `SuppressSend` for holdout subjects — respect it in custom senders.
+- [ ] **Leave `AutoKillOnGuardrailBreach` on** for anything customer-facing, with guardrail goals on the metrics you cannot afford to regress.
+- [ ] **Delete with the visitor.** Right-to-forget workflows must remove or anonymize the visitor's `MJ: Split Test Assignments` along with their engagement events.
+- [ ] **Compare IDs with `UUIDsEqual`** (see [UUID Comparison](./UUID_COMPARISON_GUIDE.md)); variant keys compare case-insensitively.
+
+---
+
+## Related reading
+
+- [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md)
+- [MJ Pages Guide](./MJ_PAGES_GUIDE.md) — page specs, `VariantOverrides`, and the edge renderer.
+- [Public-Facing Architecture Guide](./PUBLIC_FACING_ARCHITECTURE_GUIDE.md) — where assignment sits in the public request lifecycle and how to deploy it behind CDNs.
+- [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md) — visitors, consent, `IsMachineEvent`, and the events goals count.
+- [Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md) — pinned brand tokens that every arm renders with.
+- [Communications Guide](./COMMUNICATIONS_GUIDE.md) — sending to variant lists and attributing `Comms Activity` goals.

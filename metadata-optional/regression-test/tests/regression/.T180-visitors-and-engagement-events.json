@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T180 - Visitors And Engagement Events",
+    "Description": "Opens the Data Explorer grid of 'MJ: Visitors' to check that it renders, then records one synthetic web 'Page View' engagement event for the 'SUMMIT2027' campaign through the 'MJ: Engagement Events' generated form and checks the saved values.",
+    "InputDefinition": "{\n  \"goal\": \"You start on the Data Explorer grid of the 'Visitors' entity (if it does not show, navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Visitors). Wait until the Visitors grid renders with its column headers; it may hold no rows. Do not create a visitor. Then navigate to http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Engagement%20Events and wait for its grid. Click the New Record button as the only action of that step. A new Engagement Events form opens. Set Event Type to 'Page View' and Channel to 'Web' (each is a dropdown: open it in one step and pick the value on the next step). Fill Campaign Code = 'SUMMIT2027', UTM Source = 'newsletter' and Page URL = 'https://summit2027.northstar-demo.example/'. Leave Visitor empty and leave 'Is Machine Event' unchecked. Click 'Save Changes' as the only action of that step. SUCCESS is this state: the saved Engagement Events form shows Event Type 'Page View', Channel 'Web', Campaign Code 'SUMMIT2027', Page URL 'https://summit2027.northstar-demo.example/' and an unchecked 'Is Machine Event', with no error. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/data-explorer/Data?entity=MJ:%20Visitors\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t180@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 35,\n  \"judgeValidationCriteria\": [\n    \"The Visitors grid of Data Explorer rendered with its column headers (an empty grid is fine)\",\n    \"The Engagement Events form shows Event Type 'Page View', Channel 'Web' and Campaign Code 'SUMMIT2027' as a saved record\",\n    \"The saved event shows Page URL 'https://summit2027.northstar-demo.example/' and an unchecked 'Is Machine Event'\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 35,
+      "maxExecutionTime": 420000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 35
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P2,regression,crud,marketing,engagement",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "379A0E8B-B295-4925-AEC8-357703F63CDC"
+  }
+}

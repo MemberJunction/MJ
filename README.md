@@ -86,6 +86,10 @@ const result = await ai.ChatCompletion({
 - **Multi-channel messaging** — Email (SendGrid, Gmail, MSGraph), SMS (Twilio)
 - **Actions framework** — Metadata-driven business logic for workflows and agents
 - **Durable work queues & isolated workflows** — [TaskGraph](./packages/TaskGraph/README.md) (`InProcess`/`Worker`/`Process`/`Container` isolation, queued dispatch, `Enqueue` fan-out) and [WorkQueue](./packages/WorkQueue/README.md) across Database, AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub
+- **Public-facing marketing & engagement** — Server-rendered public pages, Brand Kits, cross-channel split tests, visitor identity and engagement events, audience sends, and workflow enrollment, all on the same entities and permissions. Start with the [Public-Facing Architecture Guide](./guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md), then the [MJ Pages](./guides/MJ_PAGES_GUIDE.md), [Brand Kits](./guides/BRAND_KITS_AND_BRANDS_GUIDE.md), [Split Tests](./guides/SPLIT_TESTS_GUIDE.md), [Visitors & Engagement Events](./guides/VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md), [Communications](./guides/COMMUNICATIONS_GUIDE.md) and [Workflows](./guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md) guides
+  <!-- Maintainer note: the Full Package Directory rows for @memberjunction/public-pages-core and
+       @memberjunction/ng-pages are added in the same change that adds those packages, so this README
+       never links to a package path that does not exist on the branch. -->
 - **Scheduled jobs** — Cron-based scheduling with distributed locking
 - **Template engine** — Nunjucks templates with AI-powered content generation
 
