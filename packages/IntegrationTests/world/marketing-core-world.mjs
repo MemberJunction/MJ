@@ -8,10 +8,18 @@
  *   -> Visitors + Engagement Events (human + machine traffic) -> Comms audience (carryover links,
  *   holdout suppression, consent opt-outs) -> Workflow enrollment (`Northstar Onboarding`).
  *
+ * The same team also runs a second brand, `Harborline Events`, on its own verified domain; the
+ * cross-pillar summary at the end of this file (`secondaryBrand`, `secondaryBrandKit`,
+ * `secondaryDomain`, `multiLifecycleSplitTests`, `personas`, `gdprTombstone`) is derived from the
+ * Web Studio world so both fixtures describe one world. None of it is seeded by the slice-8 check,
+ * so `marketingCoreWorldSeedTables()` and its counts are unchanged.
+ *
  * Every person, email address and domain is invented. Email addresses use the reserved
  * `.example` top-level domain (RFC 2606) so no fixture value can ever resolve to a real
  * mailbox or organization.
  */
+
+import { BuildBrandKitVersionConfiguration, ListWebStudioSplitTests, WEB_STUDIO_WORLD } from './web-studio-seed.mjs';
 
 /** Reserved, non-routable domain used for every synthetic address in this world. */
 export const MARKETING_CORE_DEMO_DOMAIN = 'northstar-demo.example';
@@ -249,6 +257,114 @@ export function marketingCoreWorldSeedTables() {
 export function countSeededMarketingCoreWorldRecords() {
   return Object.values(marketingCoreWorldSeedTables()).reduce((sum, rows) => sum + rows.length, 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Cross-pillar Web Studio / multi-brand metadata (pure data — never seeded by the slice-8 check)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Summary of one Web Studio split test for cross-pillar readers: lifecycle, arms (with the holdout
+ * flag), winner and guardrails. Derived from the Web Studio world so both fixtures agree.
+ */
+function summarizeSplitTest(entry) {
+  const t = entry.Test;
+  return {
+    Key: entry.Key,
+    ID: t.ID,
+    Name: t.Name,
+    Slug: t.Slug,
+    Status: t.Status,
+    PartitionStrategy: t.PartitionStrategy,
+    HoldoutPct: t.HoldoutPct ?? 0,
+    PageKey: entry.PageKey,
+    WinnerVariantKey: t.WinnerVariantKey ?? null,
+    Arms: entry.Variants.map((v) => ({ VariantKey: v.VariantKey, Name: v.Name, IsControl: v.IsControl, IsHoldout: v.IsHoldout === true, TrafficWeight: v.TrafficWeight })),
+    Guardrails: entry.Goals.filter((g) => g.GoalRole === 'Guardrail').map((g) => ({
+      Name: g.Name,
+      KillThreshold: g.GuardrailKillThreshold,
+      WarningThreshold: g.Configuration?.Custom?.GuardrailWarningThreshold ?? null,
+    })),
+  };
+}
+
+const webStudioPrimary = (palette) => palette.find((c) => c.Name === 'Primary')?.Value ?? null;
+
+/**
+ * Second brand of the same world: `Harborline Events`, run by the same marketing team. Its kit
+ * has a Published v1 (what every Harborline page pins) and a Draft v2 (the live working copy).
+ */
+MARKETING_CORE_WORLD.secondaryBrand = {
+  ID: WEB_STUDIO_WORLD.secondaryBrand.ID,
+  Name: WEB_STUDIO_WORLD.secondaryBrand.Name,
+  Slug: WEB_STUDIO_WORLD.secondaryBrand.Slug,
+  Status: WEB_STUDIO_WORLD.secondaryBrand.Status,
+  ParentBrandID: null,
+};
+
+MARKETING_CORE_WORLD.secondaryBrandKit = {
+  ID: WEB_STUDIO_WORLD.secondaryBrandKit.ID,
+  Name: WEB_STUDIO_WORLD.secondaryBrandKit.Name,
+  BrandID: WEB_STUDIO_WORLD.secondaryBrand.ID,
+  IsDefault: false,
+  Status: WEB_STUDIO_WORLD.secondaryBrandKit.Status,
+  /** Live (Draft v2) style — never rendered by a published page. */
+  Style: WEB_STUDIO_WORLD.secondaryBrandKit.Style,
+  DarkModePalette: WEB_STUDIO_WORLD.secondaryBrandKit.DarkModePalette,
+  NeverInvent: WEB_STUDIO_WORLD.secondaryBrandKit.NeverInvent,
+  GenerationPolicy: WEB_STUDIO_WORLD.secondaryBrandKit.GenerationPolicy,
+  Configuration: WEB_STUDIO_WORLD.secondaryBrandKit.Configuration,
+  Versions: WEB_STUDIO_WORLD.secondaryBrandKitVersions.map((v) => ({
+    ID: v.ID,
+    VersionNumber: v.VersionNumber,
+    Status: v.Status,
+    Primary: webStudioPrimary(BuildBrandKitVersionConfiguration('harborline', v.VersionNumber).Style.Palette),
+  })),
+};
+
+/** The Northstar kit as Web Studio publishes it (v3), for multi-brand comparisons. */
+MARKETING_CORE_WORLD.primaryWebBrandKit = {
+  ID: WEB_STUDIO_WORLD.brandKit.ID,
+  Name: WEB_STUDIO_WORLD.brandKit.Name,
+  BrandID: WEB_STUDIO_WORLD.brand.ID,
+  Versions: WEB_STUDIO_WORLD.brandKitVersions.map((v) => ({
+    ID: v.ID,
+    VersionNumber: v.VersionNumber,
+    Status: v.Status,
+    Primary: webStudioPrimary(BuildBrandKitVersionConfiguration('northstar', v.VersionNumber).Style.Palette),
+  })),
+};
+
+/** Harborline's verified domain (hostname only — redirects and response headers live in Web Studio). */
+MARKETING_CORE_WORLD.secondaryDomain = {
+  ID: WEB_STUDIO_WORLD.secondaryDomain.ID,
+  Hostname: WEB_STUDIO_WORLD.secondaryDomain.Hostname,
+  BrandID: WEB_STUDIO_WORLD.secondaryBrand.ID,
+  Status: WEB_STUDIO_WORLD.secondaryDomain.Status,
+  RedirectCount: WEB_STUDIO_WORLD.secondaryDomain.Configuration.Redirects.length,
+};
+
+/** The three Web Studio split tests in three lifecycles (Running 3-arm with holdout · Completed · Paused). */
+MARKETING_CORE_WORLD.multiLifecycleSplitTests = ListWebStudioSplitTests().map(summarizeSplitTest);
+
+/** Every named persona across both brands (Web Studio journeys), all on the reserved demo domain. */
+MARKETING_CORE_WORLD.personas = WEB_STUDIO_WORLD.namedVisitors.map((n) => ({
+  Key: n.Key,
+  Name: n.FullName,
+  Email: `${n.FullName.toLowerCase().replace(/\s+/g, '.')}@${MARKETING_CORE_DEMO_DOMAIN}`,
+  IdentityConfidence: n.IdentityConfidence,
+  IdentityProgression: [...n.Identity],
+  Jurisdiction: n.Jurisdiction,
+  FullFunnel: n.FullFunnel === true,
+}));
+
+/** The anonymized GDPR `/forget` tombstone (no name, no email, no attribution — by design). */
+MARKETING_CORE_WORLD.gdprTombstone = {
+  VisitorKey: WEB_STUDIO_WORLD.gdprTombstone.Key,
+  ErasureRequestKey: WEB_STUDIO_WORLD.gdprTombstone.ErasureRequestKey,
+  ErasureBasis: WEB_STUDIO_WORLD.gdprTombstone.ErasureBasis,
+  /** Exactly the columns `CoreVisitorService.ForgetVisitor` clears (`Configuration` included); the key hash is NOT rotated. */
+  ExpectedVisitor: { IsErased: true, TrackingConsentState: 'Denied', IdentityConfidence: 'Anonymous', EnrichmentProfile: null, FirstTouchAttribution: null, LastTouchAttribution: null, Configuration: null, PrincipalEntityID: null, PrincipalRecordID: null, ResolutionSource: null, ResolvedAt: null },
+};
 
 /**
  * The Web Studio world (Pages · Brand Kits · Split Tests · Visitors) for the same `Northstar Labs`
