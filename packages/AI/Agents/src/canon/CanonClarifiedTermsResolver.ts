@@ -367,6 +367,33 @@ function isDisambiguationSiblingText(normalizedCandidate: string, surfaceKey: st
 }
 
 /**
+ * Parses `MJ: Graph Concepts.Synonyms`, which is canonically stored as a JSON array string
+ * (matching `CanonGraphEngine.ts` `parseSynonyms`), falling back to delimiter-splitting for legacy values.
+ */
+function parseConceptSynonyms(raw: string | null | undefined): string[] {
+    if (!raw) return [];
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            if (Array.isArray(parsed)) {
+                return parsed
+                    .filter((item): item is string => typeof item === 'string')
+                    .map((s) => NormalizeClarifiedTermKey(s))
+                    .filter((s) => s.length > 0);
+            }
+        } catch {
+            // Fall through to legacy delimiter split for malformed JSON strings
+        }
+    }
+    return trimmed
+        .split(/[,;\n]+/)
+        .map((s) => NormalizeClarifiedTermKey(s))
+        .filter((s) => s.length > 0);
+}
+
+/**
  * True when a semantic match represents a competing disambiguation sibling of a clarified surface term
  * (different `ConceptID`, and its label, name, or an individual synonym equals `surfaceKey` or begins
  * with `${surfaceKey} (`). Distinct compound concepts (e.g., `"Pipe Renewal Rules"`, `"Member Dues"`)
@@ -383,11 +410,7 @@ function isCompetingMeaningForClarified(
     const cached = GraphEngine.Instance.ConceptsByID.Get(match.Node.RecordID);
     const labelNorm = NormalizeClarifiedTermKey(match.Node.Label);
     const nameNorm = cached ? NormalizeClarifiedTermKey(cached.Name) : '';
-    const synonymList = cached?.Synonyms
-        ? cached.Synonyms.split(/[,;\n]+/)
-              .map((s) => NormalizeClarifiedTermKey(s))
-              .filter((s) => s.length > 0)
-        : [];
+    const synonymList = parseConceptSynonyms(cached?.Synonyms);
     for (const v of clarifiedList) {
         const surfaceKey = NormalizeClarifiedTermKey(v.Entry.Term);
         if (!surfaceKey) continue;

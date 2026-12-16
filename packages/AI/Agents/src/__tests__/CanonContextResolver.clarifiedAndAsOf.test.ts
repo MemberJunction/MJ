@@ -60,6 +60,7 @@ function makeConcept(fields: {
     GraphID?: string;
     Name: string;
     Description?: string;
+    Synonyms?: string | null;
     EffectiveFrom?: Date | null;
     EffectiveTo?: Date | null;
 }): MJGraphConceptEntity {
@@ -70,7 +71,7 @@ function makeConcept(fields: {
         ConceptType: 'Term',
         Description: fields.Description ?? `${fields.Name} authoritative definition.`,
         Specification: null,
-        Synonyms: null,
+        Synonyms: fields.Synonyms ?? null,
         AuthorityTierID: null,
         AuthorityTier: 'Board Policy',
         Status: 'Approved',
@@ -961,6 +962,58 @@ describe('CanonContextResolver — ClarifiedTerms & AutoParseAsOfDate', () => {
             expect(ids).toContain(PIPE_PLUMBING_ID);
             expect(ids).not.toContain(PIPE_DATA_ID);
             expect(res.Answerability.ResolvedTerms.map((t) => t.ConceptID)).toContain(PIPE_RENEWAL_RULES_ID);
+        });
+
+        it('PR review regression fix: parses JSON-encoded Synonyms arrays (and legacy comma lists) when suppressing competing disambiguation siblings', async () => {
+            const amsPipeline = makeConcept({
+                ID: 'FB63E4AB-2297-4263-992D-8AE1C906FE03',
+                Name: 'AMS Data Pipeline',
+                Description: 'Internal AMS ETL ingestion pipeline.',
+                Synonyms: '["Pipe", "Data Pipeline"]',
+            });
+            const legacyPipe = makeConcept({
+                ID: '295DC89B-A064-4069-B131-EBAD44CA3DB3',
+                Name: 'Legacy Conduit Feed',
+                Description: 'Legacy comma-delimited pipe feed.',
+                Synonyms: 'Pipe, Conduit',
+            });
+            const pipeRenewal = conceptsById.Get(PIPE_RENEWAL_RULES_ID)!;
+            pipeRenewal.Synonyms = '["Pipe Renewal Policy"]';
+            conceptsById.Set(amsPipeline.ID, amsPipeline);
+            conceptsById.Set(legacyPipe.ID, legacyPipe);
+
+            const clarified = SetClarifiedTerm(undefined, {
+                Term: 'Pipe',
+                ConceptID: PIPE_PLUMBING_ID,
+                GraphID: GRAPH_USABLE_ID,
+                ClarifiedAt: '2026-12-14T12:00:00.000Z',
+            });
+
+            vi.spyOn(CanonGraphEngine.Instance, 'ResolveConceptsSemantic').mockResolvedValueOnce({
+                Status: 'Matched',
+                Matches: [
+                    { Node: makeNodeView(pipeRenewal), Score: 0.93, Kind: 'Semantic', GraphID: GRAPH_USABLE_ID, GraphName: 'Association Canon', Status: 'Approved' },
+                    { Node: makeNodeView(amsPipeline), Score: 0.89, Kind: 'Semantic', GraphID: GRAPH_USABLE_ID, GraphName: 'Association Canon', Status: 'Approved' },
+                    { Node: makeNodeView(legacyPipe), Score: 0.84, Kind: 'Semantic', GraphID: GRAPH_USABLE_ID, GraphName: 'Association Canon', Status: 'Approved' },
+                ],
+                Candidates: [],
+                CoverageScore: 0.93,
+            });
+
+            const resolver = new CanonContextResolver();
+            const res = await resolver.Resolve({
+                Question: 'What are the Pipe Renewal Rules?',
+                ClarifiedTerms: clarified,
+                EmitGapAlerts: false,
+                ContextUser: caller,
+                Provider: mockProvider,
+            });
+
+            const ids = res.Concepts.map((c) => c.ConceptID);
+            expect(ids).toContain(PIPE_PLUMBING_ID);
+            expect(ids).toContain(PIPE_RENEWAL_RULES_ID);
+            expect(ids).not.toContain(amsPipeline.ID);
+            expect(ids).not.toContain(legacyPipe.ID);
         });
 
         it('PR review P2/P3: records all matched clarified terms in ResolvedTerms when a single clause contains 2+ clarified terms', async () => {
