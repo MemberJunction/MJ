@@ -217,6 +217,16 @@ type SubmittingRunReadiness = {
 export const HUMAN_TASK_NOTIFIED_MARKER = '__human-notified__';
 
 /**
+ * Whether `WaitingStepRunner.Reach` actually PARKED the step — the only case a `TaskWaiting` frame
+ * may announce. `Reach` returns `true` when the step's status changed at once (it failed, or a held
+ * signal completed it: not a wait), and returns `false` WITHOUT setting the marker when another
+ * instance won the claim (that instance announces it). Exported for tests.
+ */
+export function IsConfirmedWaitingPark(reachChangedStatus: boolean, claimedByAfterReach: string | null | undefined): boolean {
+    return !reachChangedStatus && claimedByAfterReach === WAITING_STEP_MARKER;
+}
+
+/**
  * The run-query capability of a provider, when it has one.
  *
  * `IMetadataProvider` does not extend `IRunQueryProvider`, but every provider that ships implements
@@ -3440,10 +3450,15 @@ export class TaskGraphDispatcher implements IShutdownable {
             upstreamTasks: this.upstreamTasksInGraph(entity.ID, graph),
             upstreamOf: this.upstreamLookupInGraph(graph),
         });
-        await this.waitingSteps.Reach(
+        const statusChanged = await this.waitingSteps.Reach(
             { Task: entity, Payload: payload, OwnerUserID: owner, InputTainted: this.inputTaintOf(envelope) },
             provider,
         );
+        // Announced only when THIS reach actually parked the step: `Reach` returns false without
+        // setting the marker when another instance won the claim (that instance announces it), and
+        // returns true when the step failed or a held signal completed it at once — neither is a
+        // wait. Emitting unconditionally showed enrollments Waiting on steps that never parked.
+        if (!IsConfirmedWaitingPark(statusChanged, entity.ClaimedBy)) return;
         // Announced once per reach (the marker guard above stops repeats), so a viewer — and an
         // enrollment funnel — sees the run park on a clock or a system instead of appearing to stall.
         this.emit({

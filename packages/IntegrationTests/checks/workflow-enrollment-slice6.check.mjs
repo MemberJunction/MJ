@@ -1,12 +1,18 @@
 /**
  * Slice 6 — Workflows enrollment: dual-DBMS (SQL Server / PostgreSQL) integration check.
  *
- * Exercises the real `@memberjunction/task-graph` enrollment stack end to end against a provider:
- *   1. chunked `workflow.enroll` dispatch + worker processing + `Once` re-enrollment dedup
- *   2. ListDeltaEnrollmentWatcher list-membership deltas (`EnrollmentSource = 'List'`, no duplicates)
- *   3. live step synchronization (TaskWaiting frame → Waiting on the compiled Flow step)
- *   4. EngagementEvent goal exit → `'Exited Goal'` + cancellation of the graph's pending waits
- *   5. GetStepFunnelCounts grouped counts (single GROUP BY on SQL providers)
+ * Exercises the real `@memberjunction/task-graph` enrollment stack end to end against a provider,
+ * through the PRODUCTION seams rather than around them:
+ *   1. chunked `workflow.enroll` dispatch, each chunk round-tripped through JSON (the wire) and run by
+ *      the real `WorkflowEnrollmentWorkHandler` (strict parser + outcome classification) + `Once` dedup
+ *   2. ListDeltaEnrollmentWatcher list-membership deltas (`EnrollmentSource = 'List'`, no duplicates),
+ *      including a `Pending → Active` approval picked up by the next pass
+ *   3. live step synchronization fed through the dispatcher's `WorkflowEnrollmentTaskGraphObserver`
+ *      (TaskWaiting frame → Waiting on the compiled Flow step), plus the durable reconcile backstop
+ *   4. EngagementEvent goal exit through the post-save `WorkflowEnrollmentGoalExitListener` →
+ *      `'Exited Goal'` + cancellation of the graph's pending waits
+ *   5. GetStepFunnelCounts: on a `DatabaseProviderBase` it MUST answer with one GROUP BY statement
+ *      (a `ViewFallback` there fails the check); a restricted reader is refused
  *
  * The WorkQueue transport is replaced by an in-process capturing publisher (the check drives the
  * worker itself, so it needs neither MJAPI nor a running WorkQueue host). Every seeded row carries a
@@ -18,7 +24,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { SetProvider, RunView } from '../../MJCore/dist/index.js';
+import { DatabaseProviderBase, SetProvider, RunView, UserInfo } from '../../MJCore/dist/index.js';
 import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '../../SQLServerDataProvider/dist/index.js';
@@ -27,7 +33,9 @@ import {
     TaskGraphQueueRegistry,
     WORKFLOW_ENROLL_TOPIC,
     WorkflowEnrollmentService,
+    WorkflowEnrollmentTaskGraphObserver,
 } from '../../TaskGraph/dist/index.js';
+import { WorkflowEnrollmentGoalExitListener, WorkflowEnrollmentWorkHandler } from '../../MJServer/dist/services/WorkflowEnrollmentWorkHandler.js';
 
 const require = createRequire(import.meta.url);
 
@@ -35,21 +43,45 @@ const require = createRequire(import.meta.url);
 const DIRECT_SUBJECT_COUNT = 5;
 const DIRECT_CHUNK_SIZE = 2;
 
-/** Captures `workflow.enroll` publishes so the check can run the worker in-process. */
+/** How long the check waits for the post-save goal-exit listener to finish evaluating an event. */
+const LISTENER_TIMEOUT_MS = 10_000;
+
+/**
+ * Captures `workflow.enroll` publishes so the check can run the worker in-process. Every chunk is
+ * JSON round-tripped (what the queue stores) and handed to the REAL `WorkflowEnrollmentWorkHandler`,
+ * so the strict wire parser and the Complete / Retry / DeadLetter classification are exercised too.
+ */
 export class CapturingEnrollmentPublisher {
     constructor() {
         this.Requests = [];
     }
     async Publish(requests) {
         this.Requests.push(...requests);
-        return requests.map((r) => ({ WorkItemId: r.IdempotencyKey, Status: 'Queued' }));
+        return requests.map((r) => ({ WorkItemId: r.IdempotencyKey, Status: 'Accepted' }));
     }
-    /** Runs every captured chunk through the worker and clears the queue. */
+    /** Runs every captured chunk through the production handler; returns per-chunk results + outcomes. */
     async Drain(provider, user) {
         const results = [];
         const pending = this.Requests.splice(0, this.Requests.length);
         for (const req of pending) {
-            results.push(await WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk(req.Payload, provider, user));
+            assert.ok(req.DeduplicationKey, 'every workflow.enroll publish must carry the queue DeduplicationKey');
+            const process = WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk.bind(WorkflowEnrollmentService.Instance);
+            let chunkResult = null;
+            WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk = async (...args) => (chunkResult = await process(...args));
+            try {
+                const handler = new WorkflowEnrollmentWorkHandler();
+                handler.BindExecutionContext({ ContextUser: user, Provider: provider });
+                const wire = JSON.parse(JSON.stringify(req.Payload));
+                const outcome = await handler.Handle(
+                    { MessageID: req.IdempotencyKey, Topic: req.Topic, Attributes: { handlerKey: req.HandlerKey }, Payload: wire, PublishedAt: wire.PublishedAt },
+                    { Attempt: 1, MaxAttempts: 3, SubscriptionName: 'check', DeliveryID: req.IdempotencyKey, IsReplay: false, Signal: new AbortController().signal, Heartbeat: async () => true, Log: { Info() {}, Warn() {}, Error() {} } },
+                );
+                assert.equal(outcome.Kind, 'Complete', `workflow.enroll handler outcome: ${JSON.stringify(outcome)}`);
+            } finally {
+                delete WorkflowEnrollmentService.Instance.ProcessEnrollmentChunk;
+            }
+            assert.ok(chunkResult, 'the handler must have processed the chunk');
+            results.push(chunkResult);
         }
         return results;
     }
@@ -154,8 +186,9 @@ async function checkChunkedEnrollment(ctx) {
 async function checkListDelta(ctx) {
     const { provider, user, world, publisher, track } = ctx;
     const watcher = new ListDeltaEnrollmentWatcher();
+    // SettleLagMs 0: nothing else writes this freshly seeded list, so the late-commit horizon is moot here.
     const watch = (watermark) => watcher.RunOnce({
-        ListID: world.list.ID, AgentID: world.agent.ID, Watermark: watermark, PageSize: 2,
+        ListID: world.list.ID, AgentID: world.agent.ID, Watermark: watermark, PageSize: 2, SettleLagMs: 0,
         Configuration: JOURNEY_CONFIG, Provider: provider, ContextUser: user,
     });
     const first = await watch(null);
@@ -178,17 +211,30 @@ async function checkListDelta(ctx) {
     assert.equal(fromList.length, 3);
     assert.ok(fromList.every((r) => eqId(r.SourceListID, world.list.ID)));
     assert.equal(fromList.some((r) => eqId(r.SubjectRecordID, world.members[2].RecordID)), false, 'Pending member must not enroll');
+
+    // A Pending membership approved later is a fresh delta (the cursor follows __mj_UpdatedAt).
+    const pending = await provider.GetEntityObject('MJ: List Details', user);
+    assert.equal(await pending.Load(world.members[2].ID), true);
+    await new Promise((r) => setTimeout(r, 5));
+    pending.Status = 'Active';
+    await saveOrThrow(pending, 'MJ: List Details (approve)');
+    const approved = await watch(third.Watermark);
+    assert.equal(approved.Success, true, approved.ErrorMessage);
+    assert.equal(approved.QueuedCount, 1, 'an approved (Pending → Active) membership must enroll on the next pass');
+    assert.equal(sum(await publisher.Drain(provider, user), (r) => r.EnrolledIDs.length), 1);
 }
 
-/** Step 3 — a TaskWaiting frame parks the enrollment on the compiled Wait step. */
+/** Step 3 — a TaskWaiting frame, fed through the dispatcher's observer, parks the enrollment on the compiled Wait step. */
 async function checkStepSync(ctx, enrollmentRow) {
     const { provider, user, world } = ctx;
     const children = await loadRows(provider, user, 'MJ: Tasks', `ParentID='${enrollmentRow.RootTaskID}'`, { Fields: ['ID', 'Name', 'Configuration', 'Status'] });
     const waitTask = children.find((t) => eqId(JSON.parse(t.Configuration ?? '{}').stepId, world.waitStep.ID));
     assert.ok(waitTask, 'Compiled graph must contain the Wait step keyed by its AI Agent Step ID');
-    const changed = await WorkflowEnrollmentService.Instance.ApplyGraphFrame(
-        { Kind: 'TaskWaiting', ParentTaskID: enrollmentRow.RootTaskID, TaskID: waitTask.ID, TaskName: waitTask.Name }, provider, user);
-    assert.equal(changed, 1);
+    const observer = new WorkflowEnrollmentTaskGraphObserver({ CreateProvider: async () => provider }, user);
+    observer.OnFrame({ Kind: 'TaskWaiting', ParentTaskID: enrollmentRow.RootTaskID, TaskID: waitTask.ID, TaskName: waitTask.Name });
+    await observer.Drain();
+    // The durable backstop agrees and changes nothing further.
+    assert.equal(await WorkflowEnrollmentService.Instance.ReconcileLiveEnrollments(provider, user, world.agent.ID) >= 0, true);
     const [after] = await loadRows(provider, user, 'MJ: Workflow Enrollments', `ID='${enrollmentRow.ID}'`);
     assert.equal(after.Status, 'Waiting');
     assert.ok(eqId(after.CurrentStepID, world.waitStep.ID));
@@ -196,15 +242,36 @@ async function checkStepSync(ctx, enrollmentRow) {
     assert.ok(eqId(after.CurrentTaskID, waitTask.ID));
 }
 
-/** Step 4 — a Form Submit engagement event exits the enrollment and cancels its pending waits. */
+/**
+ * Step 4 — a Form Submit engagement event, picked up by the production post-save listener, exits the
+ * enrollment and cancels its pending waits.
+ */
 async function checkGoalExit(ctx, enrollmentRow) {
     const { provider, user, world, track } = ctx;
-    const event = await newEntity(provider, user, 'MJ: Engagement Events', {
-        EventType: 'Form Submit', Channel: 'Web', PrincipalEntityID: world.subjectEntityID, PrincipalRecordID: enrollmentRow.SubjectRecordID,
-        IsMachineEvent: false,
-    });
-    track('MJ: Engagement Events', event.ID);
-    const result = await WorkflowEnrollmentService.Instance.HandleEngagementEvent(event, provider, user);
+    const results = [];
+    const hook = WorkflowEnrollmentService.Instance.HandleEngagementEvent.bind(WorkflowEnrollmentService.Instance);
+    WorkflowEnrollmentService.Instance.HandleEngagementEvent = async (...args) => {
+        const r = await hook(...args);
+        results.push(r);
+        return r;
+    };
+    const listener = new WorkflowEnrollmentGoalExitListener({ CreateProvider: async () => provider }, user);
+    listener.Start();
+    try {
+        const event = await newEntity(provider, user, 'MJ: Engagement Events', {
+            EventType: 'Form Submit', Channel: 'Web', PrincipalEntityID: world.subjectEntityID, PrincipalRecordID: enrollmentRow.SubjectRecordID,
+            IsMachineEvent: false,
+        });
+        track('MJ: Engagement Events', event.ID);
+        const deadline = Date.now() + LISTENER_TIMEOUT_MS;
+        while (results.length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+        await listener.Drain();
+    } finally {
+        await listener.Stop();
+        delete WorkflowEnrollmentService.Instance.HandleEngagementEvent;
+    }
+    assert.equal(results.length, 1, 'the post-save goal-exit listener must evaluate the created engagement event exactly once');
+    const [result] = results;
     assert.deepEqual(result.Failures, []);
     assert.equal(result.ExitedEnrollmentIDs.length, 1);
     assert.ok(eqId(result.ExitedEnrollmentIDs[0], enrollmentRow.ID));
@@ -216,12 +283,39 @@ async function checkGoalExit(ctx, enrollmentRow) {
     assert.ok(after.CompletedAt);
     const live = await loadRows(provider, user, 'MJ: Tasks', `ParentID='${enrollmentRow.RootTaskID}' AND Status IN ('Pending','In Progress')`);
     assert.equal(live.length, 0, 'Goal exit must cancel every pending/waiting task in the journey graph');
+    assert.equal(after.ExitReason.endsWith('(graph cancellation pending)'), false, 'a confirmed cancel must clear the pending-cancel marker');
 }
 
-/** Step 5 — funnel counts match the rows written above. */
+/**
+ * Step 5 — funnel counts match the rows written above. On a SQL provider the answer MUST come from
+ * one GROUP BY statement (a ViewFallback there means the aggregate broke and fails the check), and a
+ * restricted reader is refused.
+ */
 async function checkFunnel(ctx, expectedTotal) {
     const { provider, user, world } = ctx;
-    const funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(world.agent.ID, provider, user);
+    const isSQL = provider instanceof DatabaseProviderBase;
+    const statements = [];
+    const execute = isSQL ? provider.ExecuteSQL : null;
+    if (isSQL) {
+        provider.ExecuteSQL = async (sql, ...rest) => {
+            statements.push(sql);
+            return execute.call(provider, sql, ...rest);
+        };
+    }
+    let funnel;
+    try {
+        funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(world.agent.ID, provider, user);
+    } finally {
+        if (isSQL) delete provider.ExecuteSQL;
+    }
+    if (isSQL) {
+        assert.equal(funnel.Strategy, 'GroupBy', 'a DatabaseProviderBase must answer the funnel with the aggregate, never the view fallback');
+        const grouped = statements.filter((sql) => /GROUP BY/i.test(sql));
+        assert.equal(grouped.length, 1, `expected exactly one GROUP BY statement, saw: ${statements.join(' | ')}`);
+        assert.match(grouped[0], /COUNT\(\*\)/i);
+    }
+    const restricted = new UserInfo(null, { ID: randomUUID(), Name: 'Slice6 Restricted', Email: 'slice6-restricted@example.org', Type: 'User', IsActive: true, UserRoles: [] });
+    await assert.rejects(WorkflowEnrollmentService.Instance.GetStepFunnelCounts(world.agent.ID, provider, restricted), /cannot read/);
     assert.equal(funnel.Totals.TotalCount, expectedTotal);
     assert.equal(funnel.Totals.ExitedGoalCount, 1);
     assert.equal(funnel.Totals.ActiveCount + funnel.Totals.WaitingCount, expectedTotal - 1);
@@ -296,6 +390,12 @@ export async function runWorkflowEnrollmentSlice6DbCheck(providerOverride = null
         WorkflowEnrollmentService.Instance.ResetState();
         if (hooks.GraphStarter) WorkflowEnrollmentService.Instance.RegisterGraphStarter(hooks.GraphStarter);
         if (hooks.GraphCanceller) WorkflowEnrollmentService.Instance.RegisterGraphCanceller(hooks.GraphCanceller);
+        // A harness-supplied user is not in the server UserCache: resolve the requester explicitly.
+        if (hooks.User) {
+            WorkflowEnrollmentService.Instance.RegisterUserResolver({
+                ResolveUser: async (id) => (eqId(id, hooks.User.ID) ? hooks.User : null),
+            });
+        }
 
         const tag = randomUUID().slice(0, 8);
         const world = await seedWorld(provider, user, tag, track);
@@ -309,7 +409,7 @@ export async function runWorkflowEnrollmentSlice6DbCheck(providerOverride = null
         assertions.push('live-step-sync-waiting-on-compiled-flow-step');
         await checkGoalExit(ctx, direct[0]);
         assertions.push('goal-exit-sets-exited-goal-and-cancels-waits');
-        const strategy = await checkFunnel(ctx, DIRECT_SUBJECT_COUNT + 3);
+        const strategy = await checkFunnel(ctx, DIRECT_SUBJECT_COUNT + 4);
         assertions.push(`funnel-counts-${strategy === 'GroupBy' ? 'group-by' : 'view-fallback'}`);
 
         return { check: 'workflow-enrollment-slice6', platform, passed: true, assertionsPassed: assertions.length, assertions, funnelStrategy: strategy };

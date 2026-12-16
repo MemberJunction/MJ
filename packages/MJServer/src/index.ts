@@ -149,6 +149,7 @@ import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkfl
 import { InitializeConversationDetailWritePermissionProviders } from './services/ConversationDetailWritePermissionWiring.js';
 import { RegisterSemanticGraphExpansionService } from './services/RegisterSemanticGraphExpansion.js';
 import { MJServerWorkQueueProviderSource, StartWorkQueueHost } from './services/WorkQueueHostService.js';
+import { StartWorkflowEnrollmentLifecycle } from './services/WorkflowEnrollmentLifecycle.js';
 import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
@@ -2447,6 +2448,24 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
 
   const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
+
+  // Workflow enrollment on EVERY node — API-only replicas and PostgreSQL hosts included, not only
+  // where the SQL-Server-only task-graph dispatcher boots: the WorkQueue publisher bridge (so
+  // EnrollAudience can publish here), the `workflow.enroll` handler, and the EngagementEvent
+  // goal-exit listener (events are saved on whichever node took the request). Background-worker
+  // nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
+  if (resumeUser && workQueueProvider instanceof DatabaseProviderBase) {
+    const enrollmentPool = dataSources[0]?.dataSource;
+    StartWorkflowEnrollmentLifecycle(
+      new MJServerWorkQueueProviderSource(enrollmentPool instanceof sql.ConnectionPool ? enrollmentPool : null, workQueueProvider),
+      resumeUser,
+      {
+        RunReconciler: runBackgroundWorkers && !taskGraphDispatcherDisabled,
+        DispatcherSupported: taskGraphPool instanceof sql.ConnectionPool,
+      },
+    );
+  }
+
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
     const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
@@ -3176,7 +3195,16 @@ export {
     WorkflowEnrollmentWorkHandler,
     WorkflowEnrollmentGoalExitListener,
     ParseWorkflowEnrollChunkPayload,
+    EnrollmentChunkOutcome,
 } from './services/WorkflowEnrollmentWorkHandler.js';
+export type { ReleasableProviderFactory } from './services/WorkflowEnrollmentWorkHandler.js';
+export {
+    StartWorkflowEnrollmentLifecycle,
+    StopWorkflowEnrollmentLifecycle,
+    WorkflowEnrollmentReconciler,
+    WORKFLOW_ENROLLMENT_RECONCILE_INTERVAL_MS,
+} from './services/WorkflowEnrollmentLifecycle.js';
+export type { WorkflowEnrollmentLifecycle, WorkflowEnrollmentLifecycleOptions } from './services/WorkflowEnrollmentLifecycle.js';
 export {
     CommsActivityWorkHandler,
     CommsDispatchWorkHandler,

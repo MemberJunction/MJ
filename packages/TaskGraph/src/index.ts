@@ -38,6 +38,7 @@ export * from './enqueue-fanout';
 export * from './workflow-enrollment-types';
 export * from './workflow-enrollment-policy';
 export * from './workflow-enrollment-store';
+export * from './workflow-enrollment-lock';
 export * from './WorkflowEnrollmentProgress';
 export * from './WorkflowEnrollmentGoalExit';
 export * from './WorkflowEnrollmentFunnel';

@@ -142,7 +142,10 @@ export class YourModule {}
 
 Any package can add ready-made steps to the Flow Agent editor's palette without the editor knowing
 that package exists. A preset is a named, pre-configured instance of an existing runtime step type
-(never `Decision`), so the compiler and dispatcher can always run it.
+— one of `FLOW_STEP_PRESET_BASE_TYPES` (`Action`, `Sub-Agent`, `Prompt`, `Human`, `External`, `Wait`,
+`ForEach`, `While`; never `Decision`, never the compiler-rejected `Custom`, checked at runtime too) —
+so the compiler and dispatcher can always run it. A `Wait` preset sets exactly one of `until` or
+`durationSeconds`; applying it drops the base step's other field so the step stays valid.
 
 ```typescript
 import { RegisterClass } from '@memberjunction/global';

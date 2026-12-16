@@ -5,9 +5,14 @@
  * `GROUP BY CurrentStepID, CurrentStepName, Status` over the entity's base view filtered by
  * `AgentID` — the exact shape `IX_WorkflowEnrollment_Agent_Funnel (AgentID, Status, CurrentStepID)
  * INCLUDE (CurrentStepName, EnrolledAt)` covers — so the application receives one row per
- * (step, status) pair no matter how many contacts are enrolled. The caller's read permission is
- * checked and their row-level-security clause is appended, so the aggregate never counts rows the
- * caller could not read through `RunView`.
+ * (step, status) pair no matter how many contacts are enrolled.
+ *
+ * **Governed exactly like a `RunView` read.** The caller's entity read permission is checked; the
+ * EFFECTIVE row filter (`GetEffectiveRowFilterWhereClause` — role RLS AND the API-key row filters
+ * carried on the session, the same clause every provider read applies) is appended; and field-level
+ * read permission is honoured: `AgentID` and `Status` must be readable (the funnel is meaningless
+ * otherwise and is refused), while an unreadable `CurrentStepID` / `CurrentStepName` is simply not
+ * grouped on — those buckets collapse into the unassigned bucket / carry no name.
  *
  * A provider that cannot run SQL (a client-side GraphQL provider) falls back to a narrow
  * `RunView` projection grouped in memory; the result shape is identical and `Strategy` says which
@@ -52,42 +57,92 @@ export async function GetStepFunnelCounts(agentID: string, provider: IMetadataPr
         throw new Error(`User ${contextUser.Email} cannot read ${WORKFLOW_ENROLLMENTS_ENTITY}.`);
     }
 
+    const access = ResolveFunnelFieldAccess(entity, contextUser);
+
     if (provider instanceof DatabaseProviderBase) {
         try {
-            const rows = await groupBySQL(provider, entity, agentID, contextUser);
+            const rows = await groupBySQL(provider, entity, agentID, contextUser, access);
             return BuildFunnelCounts(agentID, 'GroupBy', rows);
         } catch (e) {
             LogError(`[WorkflowEnrollmentFunnel] GROUP BY path failed, using the view fallback: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
-    return BuildFunnelCounts(agentID, 'ViewFallback', await groupByView(provider, agentID, contextUser));
+    return BuildFunnelCounts(agentID, 'ViewFallback', await groupByView(provider, agentID, contextUser, access));
 }
 
-async function groupBySQL(db: DatabaseProviderBase, entity: EntityInfo, agentID: string, user: UserInfo): Promise<FunnelGroupRow[]> {
+/** Which grouping columns the caller may read (field-level security). */
+export interface FunnelFieldAccess {
+    StepID: boolean;
+    StepName: boolean;
+}
+
+/**
+ * Field-level read access for the funnel's columns. Throws when `AgentID` or `Status` is unreadable —
+ * counting rows by a status the caller may not see would disclose it. Exported for tests.
+ */
+export function ResolveFunnelFieldAccess(entity: Pick<EntityInfo, 'GetDeniedReadFields'>, user: UserInfo): FunnelFieldAccess {
+    const denied = entity.GetDeniedReadFields(user);
+    for (const required of ['agentid', 'status']) {
+        if (denied.has(required)) {
+            throw new Error(`User ${user.Email ?? user.ID} cannot read ${WORKFLOW_ENROLLMENTS_ENTITY}.${required === 'agentid' ? 'AgentID' : 'Status'}; the step funnel is unavailable.`);
+        }
+    }
+    return { StepID: !denied.has('currentstepid'), StepName: !denied.has('currentstepname') };
+}
+
+/** The grouping columns a caller may read, in SELECT / GROUP BY order. */
+function groupColumns(access: FunnelFieldAccess): Array<'CurrentStepID' | 'CurrentStepName' | 'Status'> {
+    return [...(access.StepID ? ['CurrentStepID' as const] : []), ...(access.StepName ? ['CurrentStepName' as const] : []), 'Status'];
+}
+
+/**
+ * The single aggregate statement, with the caller's EFFECTIVE row filter (role RLS + API-key filters)
+ * appended. Exported for tests.
+ */
+export function BuildFunnelGroupBySQL(db: DatabaseProviderBase, entity: EntityInfo, user: UserInfo, access: FunnelFieldAccess): string {
     const q = (name: string): string => db.QuoteIdentifier(name);
-    const rls = entity.GetUserRowLevelSecurityWhereClause(user, EntityPermissionType.Read, 'AND', db.PlatformKey);
-    const sql =
-        `SELECT ${q('CurrentStepID')}, ${q('CurrentStepName')}, ${q('Status')}, COUNT(*) AS ${q('EnrollmentCount')} ` +
+    const rowFilter = entity.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '', undefined, db.PlatformKey);
+    const columns = groupColumns(access).map(q).join(', ');
+    return (
+        `SELECT ${columns}, COUNT(*) AS ${q('EnrollmentCount')} ` +
         `FROM ${db.QuoteSchemaAndView(entity.SchemaName, entity.BaseView)} ` +
-        `WHERE ${q('AgentID')} = ${db.BuildParameterPlaceholder(0)}${rls ? ` ${rls}` : ''} ` +
-        `GROUP BY ${q('CurrentStepID')}, ${q('CurrentStepName')}, ${q('Status')}`;
-    const rows = await db.ExecuteSQL<FunnelGroupRow>(sql, [agentID], { description: 'Workflow enrollment step funnel' }, user);
-    return (rows ?? []).map((r) => ({ ...r, EnrollmentCount: Number(r.EnrollmentCount) || 0 }));
+        `WHERE ${q('AgentID')} = ${db.BuildParameterPlaceholder(0)}${rowFilter ? ` AND (${rowFilter})` : ''} ` +
+        `GROUP BY ${columns}`
+    );
 }
 
-async function groupByView(provider: IMetadataProvider, agentID: string, user: UserInfo): Promise<FunnelGroupRow[]> {
-    const result = await RunView.FromMetadataProvider(provider).RunView<Pick<MJWorkflowEnrollmentEntity, 'CurrentStepID' | 'CurrentStepName' | 'Status'>>(
+async function groupBySQL(db: DatabaseProviderBase, entity: EntityInfo, agentID: string, user: UserInfo, access: FunnelFieldAccess): Promise<FunnelGroupRow[]> {
+    const sql = BuildFunnelGroupBySQL(db, entity, user, access);
+    const rows = await db.ExecuteSQL<Partial<FunnelGroupRow>>(sql, [agentID], { description: 'Workflow enrollment step funnel' }, user);
+    return (rows ?? []).map((r) => normalizeRow(r, Number(r.EnrollmentCount) || 0, access));
+}
+
+async function groupByView(provider: IMetadataProvider, agentID: string, user: UserInfo, access: FunnelFieldAccess): Promise<FunnelGroupRow[]> {
+    const result = await RunView.FromMetadataProvider(provider).RunView<Partial<Pick<MJWorkflowEnrollmentEntity, 'CurrentStepID' | 'CurrentStepName' | 'Status'>>>(
         {
             EntityName: WORKFLOW_ENROLLMENTS_ENTITY,
             ExtraFilter: `AgentID='${agentID}'`,
-            Fields: ['CurrentStepID', 'CurrentStepName', 'Status'],
+            Fields: groupColumns(access),
             ResultType: 'simple',
             BypassCache: true,
         },
         user,
     );
     if (!result.Success) throw new Error(`Funnel fallback query failed: ${result.ErrorMessage}`);
-    return (result.Results ?? []).map((r) => ({ ...r, EnrollmentCount: 1 }));
+    return (result.Results ?? []).map((r) => normalizeRow(r, 1, access));
+}
+
+function normalizeRow(
+    row: Partial<Pick<FunnelGroupRow, 'CurrentStepID' | 'CurrentStepName' | 'Status'>>,
+    count: number,
+    access: FunnelFieldAccess,
+): FunnelGroupRow {
+    return {
+        CurrentStepID: access.StepID ? (row.CurrentStepID ?? null) : null,
+        CurrentStepName: access.StepName ? (row.CurrentStepName ?? null) : null,
+        Status: row.Status ?? 'Active',
+        EnrollmentCount: count,
+    };
 }
 
 function emptyTotals(): FunnelTotals {

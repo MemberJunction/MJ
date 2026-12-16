@@ -41,11 +41,39 @@ import { BaseSingleton, MJGlobal } from '@memberjunction/global';
 import type { FlowNodePort, FlowNodeTypeConfig } from '../interfaces/flow-types';
 
 /**
- * The runtime step types a preset may specialize. `Decision` is excluded: its configuration (keys,
- * questions, state) is validated strictly and is unique per flow, so a palette template cannot
- * pre-fill it safely.
+ * The runtime step types a preset may specialize — exactly the types the Flow → task-graph compiler
+ * (`CompileFlowToTaskGraph`) can run, minus `Decision`:
+ *
+ * - `Custom` is excluded because the compiler REJECTS it (`UnsupportedStepType`): a preset of it
+ *   would put a step on the canvas that can never run.
+ * - `Decision` is excluded because its configuration (keys, questions, state) is validated strictly
+ *   and is unique per flow, so a palette template cannot pre-fill it safely.
+ *
+ * Checked at runtime too ({@link ValidateFlowStepDomainPreset}): a provider written in plain
+ * JavaScript, or one built against an older type, cannot smuggle in an arbitrary string.
  */
-export type FlowStepDomainPresetBaseType = Exclude<MJAIAgentStepEntity['StepType'], 'Decision'>;
+export const FLOW_STEP_PRESET_BASE_TYPES = [
+  'Action',
+  'Sub-Agent',
+  'Prompt',
+  'Human',
+  'External',
+  'Wait',
+  'ForEach',
+  'While',
+] as const satisfies ReadonlyArray<MJAIAgentStepEntity['StepType']>;
+
+/** A runtime step type a preset may specialize (see {@link FLOW_STEP_PRESET_BASE_TYPES}). */
+export type FlowStepDomainPresetBaseType = (typeof FLOW_STEP_PRESET_BASE_TYPES)[number];
+
+/** Whether a value is one of the {@link FLOW_STEP_PRESET_BASE_TYPES}. */
+export function IsFlowStepPresetBaseType(value: unknown): value is FlowStepDomainPresetBaseType {
+  return FLOW_STEP_PRESET_BASE_TYPES.some(t => t === value);
+}
+
+/** A Wait step's moment fields. The runtime requires EXACTLY ONE kind: an absolute moment or a duration. */
+const WAIT_UNTIL_KEYS: ReadonlyArray<string> = ['until'];
+const WAIT_DURATION_KEYS: ReadonlyArray<string> = ['durationSeconds', 'duration'];
 
 /** A ready-made, pre-configured step contributed to the palette. */
 export interface FlowStepDomainPreset {
@@ -184,11 +212,37 @@ export function ValidateFlowStepDomainPreset(preset: FlowStepDomainPreset): stri
   if (!preset.Domain?.trim()) problems.push('Domain is required.');
   if (!preset.Label?.trim()) problems.push('Label is required.');
   if (!preset.Icon?.trim()) problems.push('Icon is required.');
-  if (!preset.BaseStepType || (preset.BaseStepType as string) === 'Decision') problems.push('BaseStepType must be a non-Decision step type.');
+  if (!IsFlowStepPresetBaseType(preset.BaseStepType)) {
+    problems.push(`BaseStepType must be one of ${FLOW_STEP_PRESET_BASE_TYPES.join(', ')} (got '${String(preset.BaseStepType)}').`);
+  }
   if (preset.DefaultConfiguration && (typeof preset.DefaultConfiguration !== 'object' || Array.isArray(preset.DefaultConfiguration))) {
     problems.push('DefaultConfiguration must be a JSON object.');
+  } else if (preset.BaseStepType === 'Wait' && preset.DefaultConfiguration) {
+    const cfg = preset.DefaultConfiguration;
+    if (WAIT_UNTIL_KEYS.some(k => k in cfg) && WAIT_DURATION_KEYS.some(k => k in cfg)) {
+      problems.push('A Wait preset must set either "until" or a duration ("durationSeconds"), not both.');
+    }
   }
   return problems;
+}
+
+/**
+ * Layers a preset's defaults over the base type's starting configuration, keeping a Wait valid: a
+ * Wait runs on EXACTLY ONE of `until` / `durationSeconds`, so when the preset supplies one kind, the
+ * base's other kind is dropped (a Wait preset with `until` must not inherit the base `durationSeconds`).
+ */
+function mergePresetConfiguration(
+  baseType: FlowStepDomainPresetBaseType,
+  base: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base, ...defaults };
+  if (baseType !== 'Wait') return merged;
+  const presetSetsUntil = WAIT_UNTIL_KEYS.some(k => k in defaults);
+  const presetSetsDuration = WAIT_DURATION_KEYS.some(k => k in defaults);
+  if (presetSetsUntil) for (const k of WAIT_DURATION_KEYS) delete merged[k];
+  if (presetSetsDuration) for (const k of WAIT_UNTIL_KEYS) delete merged[k];
+  return merged;
 }
 
 /** Converts a preset to a palette node type. */
@@ -238,7 +292,10 @@ export function ApplyFlowStepDomainPreset(preset: FlowStepDomainPreset, baseConf
       base = {};
     }
   }
-  const configuration = { ...base, ...(preset.DefaultConfiguration ?? {}), [FLOW_STEP_PRESET_CONFIG_KEY]: preset.Key };
+  const configuration = {
+    ...mergePresetConfiguration(preset.BaseStepType, base, preset.DefaultConfiguration ?? {}),
+    [FLOW_STEP_PRESET_CONFIG_KEY]: preset.Key,
+  };
   return {
     StepType: preset.BaseStepType,
     Name: preset.DefaultStepName?.trim() || preset.Label,

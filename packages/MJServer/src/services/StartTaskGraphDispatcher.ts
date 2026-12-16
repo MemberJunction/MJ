@@ -36,7 +36,6 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 import { TaskGraphFrameBroadcaster } from '../resolvers/TaskGraphFrameResolver.js';
 import { CreateDefaultIsolationRunners } from './isolation/index.js';
 import { RecoverQueuedGraphCallerNotifications, RegisterTaskGraphWorkQueueBridge } from './TaskGraphWorkQueueService.js';
-import { WorkflowEnrollmentGoalExitListener } from './WorkflowEnrollmentWorkHandler.js';
 import { TaskGraphDispatcherOverrides, type TaskGraphDispatcherSettings } from '../backgroundSweepConfigUnits.js';
 
 /**
@@ -110,11 +109,10 @@ export async function StartTaskGraphDispatcher(
         new TaskGraphPromptRunner(),
     );
     await dispatcher.Start();
+    // Idempotent. Also registered on EVERY node by StartWorkflowEnrollmentLifecycle (server startup),
+    // together with the EngagementEvent goal-exit listener — API-only and PostgreSQL hosts accept
+    // enrollments and save engagement events too, so neither may depend on this dispatcher booting.
     RegisterTaskGraphWorkQueueBridge();
-    // EngagementEvent post-persist goal exits: a converted contact leaves its journey and the
-    // journey's pending waits are cancelled. Lives beside the dispatcher because the exit cancels
-    // graph work this host is the one executing.
-    new WorkflowEnrollmentGoalExitListener(providerFactory, contextUser).Start();
     void RecoverQueuedGraphCallerNotifications(await providerFactory.CreateProvider(), contextUser).catch((err) => {
         console.warn(`[TaskGraphWorkQueue] Notification recovery skipped: ${err instanceof Error ? err.message : String(err)}`);
     });

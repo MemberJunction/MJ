@@ -24,7 +24,9 @@ import { FlowAgentEditorComponent } from '../lib/agent-editor/flow-agent-editor.
 import type { FlowNode, FlowNodeAddedEvent, FlowNodeTypeConfig } from '../lib/interfaces/flow-types';
 import {
   ApplyFlowStepDomainPreset,
+  FLOW_STEP_PRESET_BASE_TYPES,
   FLOW_STEP_PRESET_CONFIG_KEY,
+  IsFlowStepPresetBaseType,
   FlowStepDomainPresetProvider,
   FlowStepDomainPresetRegistry,
   PresetKeyFromNodeType,
@@ -33,6 +35,7 @@ import {
   type FlowStepDomainPreset,
 } from '../lib/presets/flow-step-domain-preset';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { CompileFlowToTaskGraph } from '@memberjunction/ai-core-plus';
 import { AGENT_STEP_ENTITY_INFO } from './agent-step-entities';
 
 /** A provider registered through the ClassFactory exactly as an Open App would. */
@@ -133,6 +136,15 @@ function dropped(config: FlowNodeTypeConfig): FlowNodeAddedEvent {
 }
 
 const registry = (): FlowStepDomainPresetRegistry => FlowStepDomainPresetRegistry.Instance;
+
+/**
+ * A preset as a plain-JavaScript provider (or one built against an older type) would hand over: the
+ * value arrives through JSON with no compile-time guarantee, exactly the input runtime validation
+ * exists for. No type assertion — `JSON.parse` yields an unchecked value.
+ */
+function untypedPreset(raw: Record<string, unknown>): FlowStepDomainPreset {
+  return JSON.parse(JSON.stringify(raw));
+}
 const presetType = (key: string): FlowNodeTypeConfig => {
   const found = new AgentFlowTransformerService().GetNodeTypeConfigs().find(t => t.PresetKey === key);
   if (!found) throw new Error(`preset ${key} not in palette`);
@@ -172,11 +184,27 @@ describe('FlowStepDomainPreset — registration', () => {
   });
 
   it('refuses invalid presets — including a Decision base type, whose configuration cannot be templated', () => {
-    const decision = { ...nurtureEmail, Key: 'bad.decision', BaseStepType: 'Decision' } as unknown as FlowStepDomainPreset;
+    const decision = untypedPreset({ ...nurtureEmail, Key: 'bad.decision', BaseStepType: 'Decision' });
     expect(registry().Register(decision)).toBe(false);
     expect(registry().Register({ ...nurtureEmail, Key: ' ' })).toBe(false);
     expect(ValidateFlowStepDomainPreset({ ...nurtureEmail, Icon: '' })).toContain('Icon is required.');
     expect(registry().GetPreset('bad.decision')).toBeNull();
+  });
+
+  it('M8: refuses base types the Flow compiler cannot run (Custom) and arbitrary runtime strings', () => {
+    for (const bad of ['Custom', 'Webhook', '']) {
+      const preset = untypedPreset({ ...nurtureEmail, Key: `bad.${bad || 'empty'}`, BaseStepType: bad });
+      expect(ValidateFlowStepDomainPreset(preset)).toEqual([expect.stringContaining('BaseStepType must be one of')]);
+      expect(registry().Register(preset)).toBe(false);
+    }
+    expect(FLOW_STEP_PRESET_BASE_TYPES).not.toContain('Custom');
+    expect(FLOW_STEP_PRESET_BASE_TYPES).not.toContain('Decision');
+    expect(FLOW_STEP_PRESET_BASE_TYPES.every(t => IsFlowStepPresetBaseType(t))).toBe(true);
+  });
+
+  it('M8: refuses a Wait preset that sets both an absolute moment and a duration', () => {
+    const both: FlowStepDomainPreset = { ...nurtureEmail, Key: 'bad.wait', BaseStepType: 'Wait', DefaultConfiguration: { until: 'payload.When', durationSeconds: 60 } };
+    expect(ValidateFlowStepDomainPreset(both)).toEqual([expect.stringContaining('either "until" or a duration')]);
   });
 
   it('isolates a provider that throws so the palette still builds', () => {
@@ -308,6 +336,30 @@ describe('FlowStepDomainPreset — custom preset configuration', () => {
       correlationKey: 'payload.WorkflowEnrollment.SubjectRecordID',
       domainPreset: 'spec.wait-for-reply',
     });
+  });
+
+  it('M8: a Wait preset with `until` drops the base `durationSeconds` (and vice versa) so the step compiles', () => {
+    const untilPreset: FlowStepDomainPreset = { ...nurtureEmail, Key: 'spec.until', BaseStepType: 'Wait', DefaultConfiguration: { until: 'payload.RenewalDate' } };
+    const fromUntil = JSON.parse(ApplyFlowStepDomainPreset(untilPreset, JSON.stringify({ durationSeconds: 3600 })).Configuration);
+    expect(fromUntil).toEqual({ until: 'payload.RenewalDate', domainPreset: 'spec.until' });
+
+    const durationPreset: FlowStepDomainPreset = { ...nurtureEmail, Key: 'spec.dur', BaseStepType: 'Wait', DefaultConfiguration: { durationSeconds: 120 } };
+    const fromDuration = JSON.parse(ApplyFlowStepDomainPreset(durationPreset, JSON.stringify({ until: '2027-01-01T00:00:00Z' })).Configuration);
+    expect(fromDuration).toEqual({ durationSeconds: 120, domainPreset: 'spec.dur' });
+
+    // The compiler (and the dispatcher's validator) accept exactly-one-of: compile the produced step.
+    const compiled = CompileFlowToTaskGraph(
+      [{
+        ID: 'a0000000-0000-4000-8000-000000000001', Name: 'Wait for renewal', Description: null, StepType: 'Wait', StartingStep: true, Status: 'Active',
+        ActionID: null, SubAgentID: null, PromptID: null, LoopBodyType: null, Configuration: JSON.stringify(fromUntil),
+        ActionInputMapping: null, ActionOutputMapping: null, TimeoutSeconds: null, RetryCount: 0, OnErrorBehavior: 'fail',
+        PositionX: 0, PositionY: 0, Width: 200, Height: 80,
+      }],
+      [],
+      { WorkflowName: 'Renewal', Reasoning: 'spec', Isolation: null, ResolveAgentName: () => null, ResolveActionName: () => null, ResolvePromptName: () => null, TraversalMode: 'sequential' },
+    );
+    expect(compiled.Errors).toEqual([]);
+    expect(compiled.Success).toBe(true);
   });
 
   it('never lets preset defaults overwrite the preset marker, and survives malformed base JSON', () => {

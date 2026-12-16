@@ -1,24 +1,42 @@
 /**
- * `workflow.enroll` WorkQueue worker + EngagementEvent goal-exit listener wiring.
+ * `workflow.enroll` WorkQueue worker + EngagementEvent goal-exit listener + enrollment lifecycle wiring.
  *
  * The enrollment rules themselves are covered in `@memberjunction/task-graph`; these specs pin the
- * server seam: payload validation off the wire, retry/dead-letter outcomes, and that only a newly
- * CREATED engagement event reaches the goal-exit hook.
+ * server seam: strict payload validation off the wire (L1), retry/dead-letter outcomes by failure
+ * class (H6), the listener's lifecycle — shutdown registration, draining, per-evaluation providers
+ * (M6) — the lifecycle bootstrap that runs on every node (H12), and the publisher adapter's
+ * de-duplication key and rejection details (H1 / H3).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BaseEntity, BaseEntityEvent, type IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { BaseEntity, BaseEntityEvent, DatabaseProviderBase, type IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { MJEngagementEventEntity } from '@memberjunction/core-entities';
-import { MJEventType, MJGlobal } from '@memberjunction/global';
-import { WorkflowEnrollmentService, type GoalExitResult, type WorkflowEnrollChunkResult } from '@memberjunction/task-graph';
-import type { WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
+import { MJEventType, MJGlobal, ShutdownRegistry } from '@memberjunction/global';
 import {
+    TaskGraphQueueRegistry,
+    WorkflowEnrollmentService,
+    type GoalExitResult,
+    type WorkflowEnrollChunkResult,
+} from '@memberjunction/task-graph';
+import { WorkQueueEngine } from '@memberjunction/work-queue-engine';
+import type { PublishRequest, PublishResult, WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
+import { ToTaskGraphPublishResult, WorkQueueTaskGraphPublisherAdapter } from '../services/TaskGraphWorkQueueService.js';
+import { StartWorkflowEnrollmentLifecycle, StopWorkflowEnrollmentLifecycle } from '../services/WorkflowEnrollmentLifecycle.js';
+import {
+    EnrollmentChunkOutcome,
     ParseWorkflowEnrollChunkPayload,
     WorkflowEnrollmentGoalExitListener,
     WorkflowEnrollmentWorkHandler,
+    type ReleasableProviderFactory,
 } from '../services/WorkflowEnrollmentWorkHandler.js';
 
 const TEST_USER = new UserInfo(null, { ID: '10000000-0000-4000-8000-0000000000E1', Name: 'Enroll Tester', Email: 'enroll@example.org', Type: 'Owner', IsActive: true, UserRoles: [] });
-const PROVIDER = {} as IMetadataProvider;
+
+/** A real provider instance (prototype-built: the base is abstract). The handler only passes it through. */
+function providerDouble(): IMetadataProvider {
+    const provider: DatabaseProviderBase = Object.create(DatabaseProviderBase.prototype);
+    return provider;
+}
+const PROVIDER = providerDouble();
 
 const validPayload = (): { [key: string]: WorkJson } => ({
     Kind: 'Workflow.EnrollChunk',
@@ -31,7 +49,10 @@ const validPayload = (): { [key: string]: WorkJson } => ({
     SourceListID: 'B0000000-0000-4000-8000-000000000001',
     BaseReenrollmentKey: 'q1',
     Configuration: { ReenrollmentPolicy: 'Multiple', GoalExitRules: [{ EventType: 'Form Submit' }] },
-    Subjects: [{ RecordID: 'c-1', ContextInputs: { Tier: 'Gold' } }, { RecordID: ' ' }, 'junk', { RecordID: 'c-2', ReenrollmentKey: 'k' }],
+    Subjects: [
+        { RecordID: 'c-1', ContextInputs: { Tier: 'Gold' } },
+        { RecordID: 'c-2', ReenrollmentKey: 'k', EnrollmentEventID: 'D0000000-0000-4000-8000-000000000002' },
+    ],
     RequestedByUserID: TEST_USER.ID,
     PublishedAt: '2026-12-15T00:00:00.000Z',
 });
@@ -39,7 +60,20 @@ const validPayload = (): { [key: string]: WorkJson } => ({
 const message = (payload: WorkJson): WorkMessage<WorkJson> => ({
     MessageID: 'm-1', Topic: 'workflow.enroll', Attributes: { handlerKey: 'workflow.enroll' }, Payload: payload, PublishedAt: '2026-12-15T00:00:00.000Z',
 });
-const context = (attempt: number, max = 3): WorkContext => ({ Attempt: attempt, MaxAttempts: max } as unknown as WorkContext);
+
+/** A typed WorkContext — only Attempt / MaxAttempts matter to the handler. */
+function context(attempt: number, max = 3): WorkContext {
+    return {
+        SubscriptionName: 'workflow.enroll.default',
+        DeliveryID: 'd-1',
+        Attempt: attempt,
+        MaxAttempts: max,
+        IsReplay: false,
+        Signal: new AbortController().signal,
+        Heartbeat: async () => true,
+        Log: { Info: () => undefined, Warn: () => undefined, Error: () => undefined },
+    };
+}
 
 function handler(): WorkflowEnrollmentWorkHandler {
     const h = new WorkflowEnrollmentWorkHandler();
@@ -47,40 +81,81 @@ function handler(): WorkflowEnrollmentWorkHandler {
     return h;
 }
 
-const chunkResult = (over: Partial<WorkflowEnrollChunkResult> = {}): WorkflowEnrollChunkResult => ({ EnrolledIDs: [], Skipped: [], Failed: [], StartedGraphCount: 0, ...over });
+const chunkResult = (over: Partial<WorkflowEnrollChunkResult> = {}): WorkflowEnrollChunkResult => ({
+    EnrolledIDs: [], Skipped: [], Failed: [], StartedGraphCount: 0, RecoveredIDs: [], ...over,
+});
+const transient = { RecordID: 'c-1', ErrorMessage: 'deadlock', Retryable: true };
+const permanent = { RecordID: 'c-2', ErrorMessage: 'agent is Disabled', Retryable: false };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(async () => {
+    vi.restoreAllMocks();
+    await StopWorkflowEnrollmentLifecycle();
+    TaskGraphQueueRegistry.Instance.RegisterPublisher(null);
+});
 
-describe('ParseWorkflowEnrollChunkPayload', () => {
-    it('narrows a valid chunk and drops malformed subjects', () => {
+describe('ParseWorkflowEnrollChunkPayload (L1 — strict, shared validation)', () => {
+    it('narrows a valid chunk, field by field', () => {
         const parsed = ParseWorkflowEnrollChunkPayload(validPayload());
-        expect(parsed).toMatchObject({ BatchID: 'F0000000-0000-4000-8000-000000000001', EnrollmentSource: 'List', BaseReenrollmentKey: 'q1' });
-        expect(parsed?.Subjects).toEqual([{ RecordID: 'c-1', ContextInputs: { Tier: 'Gold' } }, { RecordID: 'c-2', ReenrollmentKey: 'k' }]);
-        expect(parsed?.Configuration?.ReenrollmentPolicy).toBe('Multiple');
+        if ('Error' in parsed) throw new Error(parsed.Error);
+        expect(parsed.Payload).toMatchObject({ BatchID: 'F0000000-0000-4000-8000-000000000001', EnrollmentSource: 'List', BaseReenrollmentKey: 'q1' });
+        expect(parsed.Payload.Subjects).toEqual([
+            { RecordID: 'c-1', ContextInputs: { Tier: 'Gold' } },
+            { RecordID: 'c-2', ReenrollmentKey: 'k', EnrollmentEventID: 'D0000000-0000-4000-8000-000000000002' },
+        ]);
+        expect(parsed.Payload.Configuration).toEqual({ ReenrollmentPolicy: 'Multiple', GoalExitRules: [{ EventType: 'Form Submit' }] });
     });
 
     it.each([
-        ['wrong kind', { Kind: 'TaskGraph.RunGraph' }],
-        ['unknown source', { EnrollmentSource: 'Webhook' }],
-        ['missing agent', { AgentID: null }],
-        ['subjects not an array', { Subjects: 'c-1' }],
-    ])('rejects %s', (_label, over) => {
-        expect(ParseWorkflowEnrollChunkPayload({ ...validPayload(), ...over })).toBeNull();
+        ['wrong kind', { Kind: 'TaskGraph.RunGraph' }, 'Kind'],
+        ['unknown source', { EnrollmentSource: 'Webhook' }, 'EnrollmentSource'],
+        ['missing agent', { AgentID: null }, 'AgentID'],
+        ['non-UUID batch', { BatchID: 'batch-1' }, 'BatchID'],
+        ['non-UUID requester', { RequestedByUserID: 'system' }, 'RequestedByUserID'],
+        ['malformed list ID', { SourceListID: "x' OR 1=1" }, 'SourceListID'],
+        ['missing PublishedAt', { PublishedAt: null }, 'PublishedAt'],
+        ['subjects not an array', { Subjects: 'c-1' }, 'Subjects'],
+        ['empty subjects', { Subjects: [] }, 'Subjects'],
+        ['a blank subject', { Subjects: [{ RecordID: ' ' }] }, 'Subjects[0]'],
+        ['a non-object subject', { Subjects: [{ RecordID: 'c-1' }, 'junk'] }, 'Subjects[1]'],
+        ['a non-UUID event ID', { Subjects: [{ RecordID: 'c-1', EnrollmentEventID: 'evt' }] }, 'EnrollmentEventID'],
+        ['an unknown policy', { Configuration: { ReenrollmentPolicy: 'Always' } }, 'ReenrollmentPolicy'],
+        ['a Cooldown without hours', { Configuration: { ReenrollmentPolicy: 'Cooldown' } }, 'CooldownHours'],
+        ['a rule that matches nothing', { Configuration: { GoalExitRules: [{}] } }, 'matches nothing'],
+    ])('refuses %s (the whole envelope, never a silent partial)', (_label, over, expected) => {
+        const parsed = ParseWorkflowEnrollChunkPayload({ ...validPayload(), ...over });
+        expect('Error' in parsed && parsed.Error).toContain(expected);
     });
 });
 
-describe('WorkflowEnrollmentWorkHandler', () => {
-    it('completes a processed chunk', async () => {
+describe('WorkflowEnrollmentWorkHandler (H6 — outcomes by failure class)', () => {
+    it('completes a processed chunk, acting as the bound worker identity', async () => {
         const spy = vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockResolvedValue(chunkResult({ EnrolledIDs: ['e1'] }));
         const outcome = await handler().Handle(message(validPayload()), context(1));
         expect(outcome).toEqual({ Kind: 'Complete' });
         expect(spy).toHaveBeenCalledWith(expect.objectContaining({ BatchID: 'F0000000-0000-4000-8000-000000000001' }), PROVIDER, TEST_USER);
     });
 
-    it('retries while subjects failed and attempts remain, then completes on the last attempt', async () => {
-        vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockResolvedValue(chunkResult({ Failed: [{ RecordID: 'c-1', ErrorMessage: 'deadlock' }] }));
+    it('retries transient subject failures while attempts remain, then DEAD-LETTERS on the last attempt (never Complete)', async () => {
+        vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockResolvedValue(chunkResult({ Failed: [transient] }));
         expect((await handler().Handle(message(validPayload()), context(1))).Kind).toBe('Retry');
-        expect((await handler().Handle(message(validPayload()), context(3))).Kind).toBe('Complete');
+        const last = await handler().Handle(message(validPayload()), context(3));
+        expect(last.Kind).toBe('DeadLetter');
+        expect(last.Kind === 'DeadLetter' && last.Reason).toContain('transient failure(s) after 3 attempt(s)');
+    });
+
+    it('dead-letters permanent failures immediately, without burning retries', async () => {
+        vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockResolvedValue(chunkResult({ Failed: [permanent] }));
+        const outcome = await handler().Handle(message(validPayload()), context(1));
+        expect(outcome.Kind).toBe('DeadLetter');
+        expect(outcome.Kind === 'DeadLetter' && outcome.Reason).toContain('agent is Disabled');
+    });
+
+    it('retries a mixed chunk while transient failures can still clear', async () => {
+        vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk').mockResolvedValue(chunkResult({ Failed: [transient, permanent] }));
+        expect((await handler().Handle(message(validPayload()), context(2))).Kind).toBe('Retry');
+        expect(EnrollmentChunkOutcome(chunkResult({ Failed: [transient, permanent] }), 'b', { Attempt: 3, MaxAttempts: 3 })).toMatchObject({
+            Kind: 'DeadLetter', Reason: expect.stringMatching(/1 permanent failure\(s\).*1 transient failure\(s\)/),
+        });
     });
 
     it('retries a thrown error and dead-letters it once attempts are exhausted', async () => {
@@ -91,12 +166,13 @@ describe('WorkflowEnrollmentWorkHandler', () => {
 
     it('dead-letters an invalid payload without touching the service', async () => {
         const spy = vi.spyOn(WorkflowEnrollmentService.Instance, 'ProcessEnrollmentChunk');
-        expect((await handler().Handle(message({ Kind: 'nope' }), context(1))).Kind).toBe('DeadLetter');
+        const outcome = await handler().Handle(message({ ...validPayload(), Subjects: [{ RecordID: '' }] }), context(1));
+        expect(outcome.Kind).toBe('DeadLetter');
         expect(spy).not.toHaveBeenCalled();
     });
 });
 
-describe('WorkflowEnrollmentGoalExitListener', () => {
+describe('WorkflowEnrollmentGoalExitListener (M6 — owned lifecycle)', () => {
     function raise(type: BaseEntityEvent['type'], subType: BaseEntityEvent['saveSubType'], entity: BaseEntity): void {
         const event = new BaseEntityEvent();
         event.type = type;
@@ -105,27 +181,153 @@ describe('WorkflowEnrollmentGoalExitListener', () => {
         event.provider = PROVIDER;
         MJGlobal.Instance.RaiseEvent({ event: MJEventType.ComponentEvent, eventCode: BaseEntity.BaseEventCode, args: event, component: entity });
     }
+    const engagementEvent = (): MJEngagementEventEntity => {
+        const entity: MJEngagementEventEntity = Object.create(MJEngagementEventEntity.prototype);
+        return entity;
+    };
+    const empty: GoalExitResult = { ExitedEnrollmentIDs: [], CancelledRootTaskIDs: [], PendingCancelEnrollmentIDs: [], Failures: [] };
 
-    it('sends only newly created engagement events to the goal-exit hook', async () => {
-        const empty: GoalExitResult = { ExitedEnrollmentIDs: [], CancelledRootTaskIDs: [], Failures: [] };
+    function factory(): ReleasableProviderFactory & { Created: IMetadataProvider[]; Released: IMetadataProvider[]; FailNext: boolean } {
+        const state = {
+            Created: [] as IMetadataProvider[],
+            Released: [] as IMetadataProvider[],
+            FailNext: false,
+            CreateProvider: async (): Promise<IMetadataProvider> => {
+                if (state.FailNext) {
+                    state.FailNext = false;
+                    throw new Error('pool exhausted');
+                }
+                const p = providerDouble();
+                state.Created.push(p);
+                return p;
+            },
+            ReleaseProvider: async (p: IMetadataProvider): Promise<void> => {
+                state.Released.push(p);
+            },
+        };
+        return state;
+    }
+
+    it('sends only newly created engagement events to the goal-exit hook, each with its own released provider', async () => {
         const hook = vi.spyOn(WorkflowEnrollmentService.Instance, 'HandleEngagementEvent').mockResolvedValue(empty);
-        const listener = new WorkflowEnrollmentGoalExitListener({ CreateProvider: async () => PROVIDER }, TEST_USER);
+        const providers = factory();
+        const listener = new WorkflowEnrollmentGoalExitListener(providers, TEST_USER);
         listener.Start();
         listener.Start(); // idempotent
-        try {
-            const engagement = Object.create(MJEngagementEventEntity.prototype) as MJEngagementEventEntity;
-            const other = Object.create(BaseEntity.prototype) as BaseEntity;
-            raise('save', 'create', engagement);
-            raise('save', 'update', engagement);
-            raise('delete', undefined, engagement);
-            raise('save', 'create', other);
-            await vi.waitFor(() => expect(hook).toHaveBeenCalledTimes(1));
-            expect(hook).toHaveBeenCalledWith(engagement, PROVIDER, TEST_USER);
-        } finally {
-            listener.Stop();
-        }
-        raise('save', 'create', Object.create(MJEngagementEventEntity.prototype) as MJEngagementEventEntity);
-        await new Promise((r) => setTimeout(r, 10));
+        const engagement = engagementEvent();
+        const other: BaseEntity = Object.create(BaseEntity.prototype);
+        raise('save', 'create', engagement);
+        raise('save', 'update', engagement);
+        raise('delete', undefined, engagement);
+        raise('save', 'create', other);
+        await listener.Drain();
         expect(hook).toHaveBeenCalledTimes(1);
+        expect(hook).toHaveBeenCalledWith(engagement, providers.Created[0], TEST_USER);
+        expect(providers.Released).toEqual(providers.Created);
+
+        await listener.Stop();
+        raise('save', 'create', engagementEvent());
+        await listener.Drain();
+        expect(hook).toHaveBeenCalledTimes(1);
+    });
+
+    it('a provider-factory failure affects only that event (no sticky rejected promise)', async () => {
+        const hook = vi.spyOn(WorkflowEnrollmentService.Instance, 'HandleEngagementEvent').mockResolvedValue(empty);
+        const providers = factory();
+        const listener = new WorkflowEnrollmentGoalExitListener(providers, TEST_USER);
+        listener.Start();
+        try {
+            providers.FailNext = true;
+            raise('save', 'create', engagementEvent());
+            await listener.Drain();
+            raise('save', 'create', engagementEvent());
+            await listener.Drain();
+            expect(hook).toHaveBeenCalledTimes(1);
+        } finally {
+            await listener.Stop();
+        }
+    });
+
+    it('registers with ShutdownRegistry, and Stop()/Shutdown() drains in-flight evaluations before resolving', async () => {
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        let finished = false;
+        vi.spyOn(WorkflowEnrollmentService.Instance, 'HandleEngagementEvent').mockImplementation(async () => {
+            await gate;
+            finished = true;
+            return empty;
+        });
+        const listener = new WorkflowEnrollmentGoalExitListener(factory(), TEST_USER);
+        listener.Start();
+        expect(ShutdownRegistry.Instance.List()).toContain(listener);
+        raise('save', 'create', engagementEvent());
+        await vi.waitFor(() => expect(listener.InFlightCount).toBe(1));
+
+        const stopping = listener.Shutdown();
+        setTimeout(release, 5);
+        await stopping;
+        expect(finished).toBe(true);
+        expect(listener.IsRunning).toBe(false);
+        expect(ShutdownRegistry.Instance.List()).not.toContain(listener);
+    });
+});
+
+describe('StartWorkflowEnrollmentLifecycle (H12 — every node, any platform)', () => {
+    it('registers the WorkQueue publisher bridge and starts one goal-exit listener, idempotently', async () => {
+        TaskGraphQueueRegistry.Instance.RegisterPublisher(null);
+        const providers: ReleasableProviderFactory = { CreateProvider: async () => PROVIDER };
+        const first = StartWorkflowEnrollmentLifecycle(providers, TEST_USER, { RunReconciler: false, DispatcherSupported: false });
+        const second = StartWorkflowEnrollmentLifecycle(providers, TEST_USER, { RunReconciler: true, DispatcherSupported: true });
+
+        expect(second).toBe(first);
+        expect(TaskGraphQueueRegistry.Instance.Publisher).toBeInstanceOf(WorkQueueTaskGraphPublisherAdapter);
+        expect(first.Listener.IsRunning).toBe(true);
+        expect(first.Reconciler).toBeNull();
+
+        await StopWorkflowEnrollmentLifecycle();
+        expect(first.Listener.IsRunning).toBe(false);
+    });
+
+    it('runs the progress reconciler where asked, registered for shutdown', async () => {
+        const reconcile = vi.spyOn(WorkflowEnrollmentService.Instance, 'ReconcileLiveEnrollments').mockResolvedValue(2);
+        const released: IMetadataProvider[] = [];
+        const lifecycle = StartWorkflowEnrollmentLifecycle(
+            { CreateProvider: async () => PROVIDER, ReleaseProvider: async (p) => { released.push(p); } },
+            TEST_USER,
+            { RunReconciler: true, DispatcherSupported: true },
+        );
+        expect(lifecycle.Reconciler).not.toBeNull();
+        expect(ShutdownRegistry.Instance.List()).toContain(lifecycle.Reconciler);
+        expect(await lifecycle.Reconciler?.RunOnce()).toBe(2);
+        expect(reconcile).toHaveBeenCalledWith(PROVIDER, TEST_USER);
+        expect(released).toEqual([PROVIDER]);
+    });
+});
+
+describe('WorkQueueTaskGraphPublisherAdapter (H1 / H3)', () => {
+    it('hands the producer\'s DeduplicationKey to the engine\'s real field, and preserves rejection details', async () => {
+        const captured: Array<PublishRequest<WorkJson>> = [];
+        vi.spyOn(WorkQueueEngine.Instance, 'PublishAs').mockImplementation(async <T extends WorkJson>(_topic: string, requests: PublishRequest<T>[]) => {
+            captured.push(...requests);
+            const results: PublishResult[] = [
+                { MessageID: 'm-1', Status: 'Accepted' },
+                { MessageID: '', Status: 'Rejected', Error: { Code: 'PayloadTooLarge', Message: 'Envelope is 300000 bytes', Retryable: false } },
+            ];
+            return results;
+        });
+        const base = { Topic: 'workflow.enroll', HandlerKey: 'workflow.enroll', CorrelationId: 'c', SubjectType: 'MJ: AI Agents', SubjectId: 'a', Payload: { x: 1 } };
+        const out = await new WorkQueueTaskGraphPublisherAdapter().Publish(
+            [{ ...base, IdempotencyKey: 'k-0', DeduplicationKey: 'k-0' }, { ...base, IdempotencyKey: 'k-1' }],
+            TEST_USER,
+        );
+        expect(captured[0].DeduplicationKey).toBe('k-0');
+        expect(captured[1].DeduplicationKey).toBeUndefined();
+        expect(captured[0].Attributes?.idempotencyKey).toBe('k-0');
+        expect(out[0]).toEqual({ WorkItemId: 'm-1', Status: 'Accepted', MessageId: 'k-0' });
+        expect(out[1]).toEqual({ WorkItemId: '', Status: 'Rejected', MessageId: 'k-1', ErrorCode: 'PayloadTooLarge', ErrorMessage: 'Envelope is 300000 bytes', Retryable: false });
+    });
+
+    it('ToTaskGraphPublishResult keeps a Duplicate as a non-rejection', () => {
+        expect(ToTaskGraphPublishResult({ MessageID: 'orig', Status: 'Duplicate' }, 'k')).toEqual({ WorkItemId: 'orig', Status: 'Duplicate', MessageId: 'k' });
     });
 });

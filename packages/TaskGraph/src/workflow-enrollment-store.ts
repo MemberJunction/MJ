@@ -8,7 +8,8 @@
 import { type IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJWorkflowEnrollmentEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, IsValidUUID } from '@memberjunction/global';
-import { LIVE_ENROLLMENT_STATUSES, type PriorEnrollmentRow } from './workflow-enrollment-types';
+import { SubjectRecordIDVariants } from './workflow-enrollment-policy';
+import { LIVE_ENROLLMENT_STATUSES, type PriorEnrollmentRow, type WorkflowEnrollmentStatus } from './workflow-enrollment-types';
 
 /** Entity name of the enrollment table. */
 export const WORKFLOW_ENROLLMENTS_ENTITY = 'MJ: Workflow Enrollments';
@@ -29,6 +30,15 @@ export function RequireUUID(id: string | null | undefined, label: string): strin
     return id;
 }
 
+/** `'a','b'` — every lookup spelling of the given subject keys (see `SubjectRecordIDVariants`), escaped. */
+function subjectInList(recordIDs: ReadonlyArray<string>): string {
+    const spellings = new Set<string>();
+    for (const id of recordIDs) {
+        for (const variant of SubjectRecordIDVariants(id)) spellings.add(variant);
+    }
+    return Array.from(spellings).map((id) => `'${EscapeSQLString(id)}'`).join(',');
+}
+
 /** Loads the prior enrollments for a set of subjects of one agent, in one query. */
 export async function LoadPriorEnrollments(
     provider: IMetadataProvider,
@@ -38,14 +48,14 @@ export async function LoadPriorEnrollments(
     recordIDs: ReadonlyArray<string>,
 ): Promise<PriorEnrollmentRecord[]> {
     if (recordIDs.length === 0) return [];
-    const inList = recordIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const inList = subjectInList(recordIDs);
     const result = await RunView.FromMetadataProvider(provider).RunView<PriorEnrollmentRecord>(
         {
             EntityName: WORKFLOW_ENROLLMENTS_ENTITY,
             ExtraFilter:
                 `AgentID='${RequireUUID(agentID, 'AgentID')}' AND SubjectEntityID='${RequireUUID(subjectEntityID, 'SubjectEntityID')}' ` +
                 `AND SubjectRecordID IN (${inList})`,
-            Fields: ['ID', 'SubjectRecordID', 'Status', 'ReenrollmentKey', 'EnrolledAt', 'CompletedAt'],
+            Fields: ['ID', 'SubjectRecordID', 'Status', 'ReenrollmentKey', 'RootTaskID', 'EnrolledAt', 'CompletedAt'],
             ResultType: 'simple',
             BypassCache: true,
         },
@@ -72,12 +82,40 @@ export async function LoadLiveEnrollmentsForSubject(
     subjectEntityID: string,
     subjectRecordID: string,
 ): Promise<MJWorkflowEnrollmentEntity[]> {
-    if (!IsValidUUID(subjectEntityID) || !subjectRecordID) return [];
+    return LoadEnrollmentsForSubject(provider, contextUser, subjectEntityID, subjectRecordID, LIVE_ENROLLMENT_STATUSES);
+}
+
+/**
+ * Loads one subject record's enrollments (any agent) in the given statuses. The record key is matched
+ * in every spelling (canonical + upper-case UUID), so a PostgreSQL case-sensitive comparison finds it.
+ */
+export async function LoadEnrollmentsForSubject(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    subjectEntityID: string,
+    subjectRecordID: string,
+    statuses: ReadonlyArray<WorkflowEnrollmentStatus>,
+): Promise<MJWorkflowEnrollmentEntity[]> {
+    if (!IsValidUUID(subjectEntityID) || !subjectRecordID?.trim() || statuses.length === 0) return [];
+    const statusList = statuses.map((s) => `'${EscapeSQLString(s)}'`).join(',');
     return loadEnrollments(
         provider,
         contextUser,
-        `SubjectEntityID='${subjectEntityID}' AND SubjectRecordID='${EscapeSQLString(subjectRecordID)}' AND Status IN (${LiveStatusSQLList()})`,
+        `SubjectEntityID='${subjectEntityID}' AND SubjectRecordID IN (${subjectInList([subjectRecordID])}) AND Status IN (${statusList})`,
     );
+}
+
+/**
+ * Re-reads ONE enrollment fresh from the database (cache bypassed) — the read every guarded writer
+ * performs under the enrollment lock before deciding anything. `null` when it no longer exists.
+ */
+export async function ReloadEnrollment(
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+    enrollmentID: string,
+): Promise<MJWorkflowEnrollmentEntity | null> {
+    const rows = await loadEnrollments(provider, contextUser, `ID='${RequireUUID(enrollmentID, 'EnrollmentID')}'`);
+    return rows[0] ?? null;
 }
 
 async function loadEnrollments(provider: IMetadataProvider, contextUser: UserInfo, filter: string): Promise<MJWorkflowEnrollmentEntity[]> {

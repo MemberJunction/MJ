@@ -1389,6 +1389,13 @@ export class TaskGraphService {
                 // the full-row save this replaces overwrote that outcome wholesale.
                 if (['Complete', 'Failed', 'Cancelled', 'Skipped'].includes(child.Status)) continue;
                 if (await this.claims.TryCancelTask(context.Provider, child.ID, context.ContextUser)) continue;
+                // A guarded write that FAILED (refused, connection lost) also returns false — it is not
+                // a lost race (#4575). Read as "settled meanwhile" it reported a cancel as complete
+                // while the child stayed Pending and ran anyway; it is uncancelled, so the caller retries.
+                if (this.claims.LastWriteFailed) {
+                    uncancelled.push(child.Name);
+                    continue;
+                }
 
                 // Rowcount 0 means it reached a terminal status while we were cancelling its
                 // siblings. Its outcome is real and stays; the verdict says so rather than pretending

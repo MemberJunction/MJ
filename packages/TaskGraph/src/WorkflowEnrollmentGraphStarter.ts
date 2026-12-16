@@ -12,10 +12,22 @@
  * `Configuration.ContextInputs` (and per-subject inputs) merged alongside, so the first step can
  * address `payload.WorkflowEnrollment.SubjectRecordID` without a lookup.
  *
+ * **Authorization belongs to the requester.** `request.ContextUser` is the ORIGINATING principal of
+ * the enrollment (never the worker's system user): the agent and its steps are read as that user,
+ * the agent must be an `Active` agent of type `Flow` that the user may `run`, and
+ * `TaskGraphService.Submit` authorizes every agent/action/prompt node against — and records graph
+ * ownership as — that user, while doing its own internal persistence with the service identity.
+ *
+ * **Failures say whether retrying helps.** An author/permission problem (agent missing, inactive, not
+ * a Flow, no steps, does not compile, not runnable by the requester) is `Retryable: false`; a read
+ * that FAILED (as opposed to returning nothing) throws, which the worker treats as retryable — a
+ * failed path lookup must never compile and submit a truncated flow.
+ *
  * @module @memberjunction/task-graph
  */
-import { type IMetadataProvider, RunView, type RunViewParams, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, RunView, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
+import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
 import { MJEnvironmentEntityExtended } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 import {
@@ -39,12 +51,23 @@ const STEP_FIELDS: Array<keyof FlowCompilerStep> = [
     'PositionX', 'PositionY', 'Width', 'Height',
 ];
 
+/** The agent type name the enrollment journey must have — only Flow agents compile to a task graph. */
+export const ENROLLMENT_AGENT_TYPE = 'Flow';
+
+type AgentRow = Pick<MJAIAgentEntity, 'ID' | 'Name' | 'Isolation' | 'Status' | 'Type'>;
+
+/** Throws when a read FAILED — an empty result and a failed query must never look alike here. */
+function requireSuccess<T>(result: RunViewResult<T>, what: string): T[] {
+    if (!result.Success) throw new Error(`Reading ${what} failed: ${result.ErrorMessage ?? 'unknown error'}`);
+    return result.Results ?? [];
+}
+
 /** Compiles the enrollment's Flow agent and submits it as a durable graph. */
 export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphStarter {
     public async StartEnrollmentGraph(request: WorkflowEnrollmentGraphStartRequest): Promise<WorkflowEnrollmentGraphStartResult> {
         try {
             const spec = await this.compile(request);
-            if (typeof spec === 'string') return { Success: false, ErrorMessage: spec };
+            if (typeof spec === 'string') return { Success: false, ErrorMessage: spec, Retryable: false };
             const submitted = await new TaskGraphService().Submit(spec, {
                 EnvironmentID: MJEnvironmentEntityExtended.DefaultEnvironmentID,
                 ContextUser: request.ContextUser,
@@ -52,29 +75,37 @@ export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphS
             });
             return submitted.Success && submitted.ParentTaskID
                 ? { Success: true, RootTaskID: submitted.ParentTaskID }
-                : { Success: false, ErrorMessage: submitted.ErrorMessage ?? 'Graph submission returned no root task.' };
+                : { Success: false, ErrorMessage: submitted.ErrorMessage ?? 'Graph submission returned no root task.', Retryable: true };
         } catch (e) {
-            return { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e) };
+            return { Success: false, ErrorMessage: e instanceof Error ? e.message : String(e), Retryable: true };
         }
     }
 
-    /** Builds the spec, or returns an author-facing error message. */
+    /** Builds the spec, or returns an author-facing (permanent) error message. Throws on a failed read. */
     private async compile(request: WorkflowEnrollmentGraphStartRequest): Promise<TaskGraphSpec | string> {
         const { Enrollment: enrollment, Provider: provider, ContextUser: user } = request;
         const rv = RunView.FromMetadataProvider(provider);
         const [agentRes, stepRes] = await Promise.all([
-            rv.RunView<Pick<MJAIAgentEntity, 'ID' | 'Name' | 'Isolation'>>(
-                { EntityName: 'MJ: AI Agents', ExtraFilter: `ID='${enrollment.AgentID}'`, Fields: ['ID', 'Name', 'Isolation'], ResultType: 'simple' },
+            rv.RunView<AgentRow>(
+                {
+                    EntityName: 'MJ: AI Agents',
+                    ExtraFilter: `ID='${EscapeSQLString(enrollment.AgentID)}'`,
+                    Fields: ['ID', 'Name', 'Isolation', 'Status', 'Type'],
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
                 user,
             ),
             rv.RunView<FlowCompilerStep>(
-                { EntityName: 'MJ: AI Agent Steps', ExtraFilter: `AgentID='${enrollment.AgentID}'`, Fields: STEP_FIELDS, ResultType: 'simple', BypassCache: true },
+                { EntityName: 'MJ: AI Agent Steps', ExtraFilter: `AgentID='${EscapeSQLString(enrollment.AgentID)}'`, Fields: STEP_FIELDS, ResultType: 'simple', BypassCache: true },
                 user,
             ),
         ]);
-        const agent = agentRes.Results?.[0];
+        const agent = requireSuccess(agentRes, `Flow agent ${enrollment.AgentID}`)[0];
         if (!agent) return `Flow agent ${enrollment.AgentID} was not found.`;
-        const steps = stepRes.Results ?? [];
+        const agentProblem = await AgentRunProblem(agent, user);
+        if (agentProblem) return agentProblem;
+        const steps = requireSuccess(stepRes, `steps of agent '${agent.Name}'`);
         if (steps.length === 0) return `Flow agent '${agent.Name}' has no steps to run.`;
 
         const [paths, names] = await Promise.all([this.loadPaths(rv, steps, user), this.loadNames(rv, steps, user)]);
@@ -103,7 +134,7 @@ export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphS
             },
             user,
         );
-        return result.Results ?? [];
+        return requireSuccess(result, 'Flow step paths');
     }
 
     /** One lookup per referenced entity type, merged into a single ID → name map. */
@@ -123,11 +154,29 @@ export class FlowAgentEnrollmentGraphStarter implements WorkflowEnrollmentGraphS
             Fields: ['ID', 'Name'],
             ResultType: 'simple',
         }));
-        for (const res of await rv.RunViews<NamedRow>(params, user)) {
-            for (const row of res.Results ?? []) names.Set(row.ID, row.Name);
-        }
+        const results = await rv.RunViews<NamedRow>(params, user);
+        lookups.forEach((lookup, i) => {
+            const res = results[i];
+            if (!res) throw new Error(`Reading ${lookup.entity} names failed: no result returned.`);
+            for (const row of requireSuccess(res, `${lookup.entity} names`)) names.Set(row.ID, row.Name);
+        });
         return names;
     }
+}
+
+/**
+ * Why `user` may not start a journey on `agent`, or `null` when they may: the agent must be `Active`,
+ * of type {@link ENROLLMENT_AGENT_TYPE}, and runnable by the user. Exported for tests.
+ */
+export async function AgentRunProblem(agent: AgentRow, user: UserInfo): Promise<string | null> {
+    if (agent.Status !== 'Active') return `Agent '${agent.Name}' is ${agent.Status}, not Active; it cannot start a workflow.`;
+    if ((agent.Type ?? '').trim().toLowerCase() !== ENROLLMENT_AGENT_TYPE.toLowerCase()) {
+        return `Agent '${agent.Name}' is a ${agent.Type ?? 'untyped'} agent, not a ${ENROLLMENT_AGENT_TYPE} agent; only Flow agents run enrollments.`;
+    }
+    if (!(await AIAgentPermissionHelper.HasPermission(agent.ID, user, 'run'))) {
+        return `User ${user.Email ?? user.ID} may not run agent '${agent.Name}'.`;
+    }
+    return null;
 }
 
 /**

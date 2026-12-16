@@ -15,7 +15,16 @@
  * |---|---|---|
  * | `Once` | `<base>` | collide on the constraint — exactly one wins |
  * | `Cooldown` | `<base>:cd:<window index>` | collide inside one cooldown window |
- * | `Multiple` | `<base>:run:<BatchID>` | collide inside one batch; a live run blocks the next |
+ * | `Multiple` | `<base>:run:<EnrollmentEventID ?? BatchID>` | collide per membership event / batch |
+ *
+ * The constraint only protects IDENTICAL derived keys. The cross-key invariants — "at most one live
+ * run per (agent, subject, base key)" for `Multiple`, "no new run inside the cooldown" for
+ * `Cooldown` — are enforced by the worker re-evaluating under a per-subject lock (see
+ * `workflow-enrollment-lock.ts`), so two concurrent batches can never both insert a live run.
+ *
+ * The cooldown window index is computed from the DELIVERY timestamp (`PublishedAt` of the chunk), not
+ * the worker's clock, so a redelivery of the same chunk after the cooldown expired derives the same
+ * key and is absorbed as a duplicate instead of starting a second journey.
  *
  * @module @memberjunction/task-graph
  */
@@ -24,6 +33,7 @@ import type { TaskGraphFrame } from './types';
 import {
     LIVE_ENROLLMENT_STATUSES,
     MAX_REENROLLMENT_KEY_LENGTH,
+    MAX_SUBJECT_RECORD_ID_LENGTH,
     type GoalExitEngagementEvent,
     type PriorEnrollmentRow,
     type ReenrollmentDecision,
@@ -95,13 +105,18 @@ export function ValidateReenrollmentBaseKey(baseKey: string): string | null {
     return null;
 }
 
-/** Derives the stored `ReenrollmentKey` for one enrollment from its policy (see the module table). */
-export function BuildReenrollmentKey(policy: EffectiveReenrollmentPolicy, baseKey: string, nowMs: number, batchID: string): string {
+/**
+ * Derives the stored `ReenrollmentKey` for one enrollment from its policy (see the module table).
+ *
+ * @param nowMs the DELIVERY timestamp (chunk `PublishedAt`), so redeliveries derive the same key
+ * @param runIdentity the subject's `EnrollmentEventID` when it has one, else the chunk's `BatchID`
+ */
+export function BuildReenrollmentKey(policy: EffectiveReenrollmentPolicy, baseKey: string, nowMs: number, runIdentity: string): string {
     switch (policy.Policy) {
         case 'Cooldown':
             return `${baseKey}:cd:${Math.floor(nowMs / policy.CooldownMs)}`;
         case 'Multiple':
-            return `${baseKey}:run:${NormalizeUUID(batchID) || batchID}`;
+            return `${baseKey}:run:${NormalizeUUID(runIdentity) || runIdentity}`;
         case 'Once':
         default:
             return baseKey;
@@ -119,20 +134,39 @@ export function IsLiveEnrollmentStatus(status: WorkflowEnrollmentStatus): boolea
 }
 
 /**
+ * Whether a prior row is an enrollment whose graph was never created and linked — inserted by a
+ * delivery whose graph start failed (`Failed`, no root) or whose worker died between insert and link
+ * (`Active`, no root). Such a row is RESUMED by the next delivery of the same key rather than counted
+ * as a duplicate; otherwise one transient start failure would consume the key forever.
+ *
+ * A graph that ran and failed always has a `RootTaskID`, so it is never mistaken for one of these.
+ */
+export function IsResumableEnrollment(row: Pick<PriorEnrollmentRow, 'Status' | 'RootTaskID'>): boolean {
+    return !row.RootTaskID && (row.Status === 'Active' || row.Status === 'Failed');
+}
+
+/**
  * Decides whether a subject may be enrolled now, given its prior rows for the same agent.
  *
- * `priorRows` must already be scoped to (AgentID, SubjectEntityID, SubjectRecordID).
+ * `priorRows` must already be scoped to (AgentID, SubjectEntityID, SubjectRecordID). The worker calls
+ * this twice: once against the chunk's bulk-loaded rows (a cheap pre-filter) and once against rows
+ * re-read under the subject lock — only the second verdict is acted on.
  */
 export function EvaluateReenrollment(
     policy: EffectiveReenrollmentPolicy,
     priorRows: ReadonlyArray<PriorEnrollmentRow>,
     baseKey: string,
     nowMs: number,
-    batchID: string,
+    runIdentity: string,
 ): ReenrollmentDecision {
-    const key = BuildReenrollmentKey(policy, baseKey, nowMs, batchID);
+    const key = BuildReenrollmentKey(policy, baseKey, nowMs, runIdentity);
     const related = priorRows.filter((r) => KeyDerivesFromBase(r.ReenrollmentKey, baseKey));
-    if (related.some((r) => r.ReenrollmentKey === key)) return { Outcome: 'Skip', Reason: 'DuplicateKey' };
+    const sameKey = related.find((r) => r.ReenrollmentKey === key);
+    if (sameKey) {
+        return IsResumableEnrollment(sameKey)
+            ? { Outcome: 'Resume', ReenrollmentKey: key, EnrollmentID: sameKey.ID }
+            : { Outcome: 'Skip', Reason: 'DuplicateKey' };
+    }
     if (policy.Policy === 'Once') return { Outcome: 'Enroll', ReenrollmentKey: key };
     if (related.some((r) => IsLiveEnrollmentStatus(r.Status))) return { Outcome: 'Skip', Reason: 'AlreadyActive' };
     if (policy.Policy === 'Cooldown' && related.some((r) => withinCooldown(r, policy.CooldownMs, nowMs))) {
@@ -148,16 +182,50 @@ function withinCooldown(row: PriorEnrollmentRow, cooldownMs: number, nowMs: numb
 }
 
 /**
- * Normalizes a subject record key for in-request de-duplication: UUIDs compare case-insensitively
- * (SQL Server returns upper, PostgreSQL lower), every other key compares exactly, because a text
- * key is case-distinct on PostgreSQL.
+ * The CANONICAL form of a subject record key — the form persisted in `SubjectRecordID` and used for
+ * every lookup and in-request de-duplication. UUID-shaped keys are lower-cased (SQL Server returns
+ * upper, PostgreSQL lower, and a PostgreSQL text comparison is case-sensitive, so one spelling must
+ * win everywhere); every other key is only trimmed, because a text key IS case-distinct on PostgreSQL.
  */
 export function SubjectIdentity(recordID: string): string {
     const trimmed = recordID.trim();
     return IsValidUUID(trimmed) ? NormalizeUUID(trimmed) : trimmed;
 }
 
-/** Collapses subjects repeated in one request (same record + same base key). First wins. */
+/**
+ * Every spelling a lookup must match for one subject key: the canonical form, plus — for a UUID —
+ * its upper-case form, so rows written by a writer that did not canonicalize are still found on a
+ * case-sensitive PostgreSQL comparison. A non-UUID key has exactly one spelling.
+ */
+export function SubjectRecordIDVariants(recordID: string): string[] {
+    const canonical = SubjectIdentity(recordID);
+    return IsValidUUID(canonical) ? [canonical, canonical.toUpperCase()] : [canonical];
+}
+
+/**
+ * Validates one subject — shared by `EnrollAudience` (request side) and the worker (wire side), so a
+ * malformed subject is refused identically wherever it enters. Returns the problem, or `null`.
+ */
+export function ValidateEnrollmentSubject(subject: WorkflowEnrollmentSubject): string | null {
+    const recordID = typeof subject.RecordID === 'string' ? subject.RecordID.trim() : '';
+    if (!recordID) return 'SubjectRecordID must be a non-empty string.';
+    if (recordID.length > MAX_SUBJECT_RECORD_ID_LENGTH) {
+        return `SubjectRecordID '${recordID.slice(0, 40)}…' exceeds ${MAX_SUBJECT_RECORD_ID_LENGTH} characters.`;
+    }
+    if (subject.ReenrollmentKey !== undefined) {
+        const keyProblem = ValidateReenrollmentBaseKey(subject.ReenrollmentKey);
+        if (keyProblem) return keyProblem;
+    }
+    if (subject.EnrollmentEventID !== undefined && !IsValidUUID(subject.EnrollmentEventID)) {
+        return `EnrollmentEventID '${String(subject.EnrollmentEventID).slice(0, 40)}' is not a valid UUID.`;
+    }
+    return null;
+}
+
+/**
+ * Collapses subjects repeated in one request (same record + same base key). First wins, and every
+ * surviving subject carries its CANONICAL record key (see {@link SubjectIdentity}).
+ */
 export function DedupeSubjects(
     subjects: ReadonlyArray<WorkflowEnrollmentSubject>,
     defaultBaseKey: string,
@@ -169,7 +237,7 @@ export function DedupeSubjects(
         const identity = `${SubjectIdentity(subject.RecordID)}\u0000${subject.ReenrollmentKey ?? defaultBaseKey}`;
         if (seen.has(identity)) continue;
         seen.add(identity);
-        unique.push({ ...subject, RecordID: subject.RecordID.trim() });
+        unique.push({ ...subject, RecordID: SubjectIdentity(subject.RecordID) });
     }
     return { Unique: unique, DuplicateCount: subjects.length - unique.length };
 }
@@ -182,6 +250,49 @@ export function ChunkItems<T>(items: ReadonlyArray<T>, size: number): T[][] {
         chunks.push(items.slice(i, i + step));
     }
     return chunks;
+}
+
+const utf8 = new TextEncoder();
+
+/** UTF-8 byte length of a value's JSON serialization — what the WorkQueue measures. */
+export function SerializedJSONBytes(value: unknown): number {
+    return utf8.encode(JSON.stringify(value)).length;
+}
+
+/**
+ * Splits items into consecutive chunks bounded by BOTH a count and a serialized byte budget.
+ *
+ * `headerBytes` is the serialized size of the chunk payload with an EMPTY item array; each item adds
+ * its own serialized size plus one byte for the separating comma. An item that cannot fit even alone
+ * is returned in `Oversized` (never silently dropped or sent to be rejected by the queue).
+ */
+export function ChunkItemsByBudget<T>(
+    items: ReadonlyArray<T>,
+    maxCount: number,
+    maxBytes: number,
+    headerBytes: number,
+): { Chunks: T[][]; Oversized: T[] } {
+    const countLimit = Math.max(1, Math.floor(maxCount));
+    const chunks: T[][] = [];
+    const oversized: T[] = [];
+    let current: T[] = [];
+    let currentBytes = headerBytes;
+    for (const item of items) {
+        const itemBytes = SerializedJSONBytes(item) + 1;
+        if (headerBytes + itemBytes > maxBytes) {
+            oversized.push(item);
+            continue;
+        }
+        if (current.length > 0 && (current.length >= countLimit || currentBytes + itemBytes > maxBytes)) {
+            chunks.push(current);
+            current = [];
+            currentBytes = headerBytes;
+        }
+        current.push(item);
+        currentBytes += itemBytes;
+    }
+    if (current.length > 0) chunks.push(current);
+    return { Chunks: chunks, Oversized: oversized };
 }
 
 /**

@@ -1,14 +1,23 @@
 /**
  * Unit harness for workflow-enrollment-slice6.check.mjs: drives the SAME check against an in-memory
- * world on both dialect personalities (SQL Server upper-case UUIDs + case-insensitive keys,
- * PostgreSQL lower-case UUIDs), so the check's own logic is proven before it ever meets a database.
+ * world on both dialect personalities, so the check's own logic is proven before it ever meets a
+ * database:
+ *   - SQL Server: upper-case UUIDs, every text comparison case-insensitive (CI collation).
+ *   - PostgreSQL: lower-case UUIDs; ONLY uuid-typed columns compare case-insensitively — text columns
+ *     (`SubjectRecordID`, `RecordID`, keys, names) compare EXACTLY, as PostgreSQL does. A UUID-shaped
+ *     value stored in a text column is case-sensitive here too, so a missing canonicalization fails.
+ *
+ * Saves of `MJ: Engagement Events` raise the same `BaseEntity` save event a real entity raises, so the
+ * check's production post-save goal-exit listener is exercised end to end.
  *
  *   node --test packages/IntegrationTests/checks/workflow-enrollment-slice6.test.mjs
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { UserInfo } from '../../MJCore/dist/index.js';
+import { BaseEntity, BaseEntityEvent, EntityUserPermissionInfo, UserInfo } from '../../MJCore/dist/index.js';
+import { MJEngagementEventEntity } from '../../MJCoreEntities/dist/index.js';
+import { MJEventType, MJGlobal } from '../../MJGlobal/dist/index.js';
 import { runWorkflowEnrollmentSlice6DbCheck } from './workflow-enrollment-slice6.check.mjs';
 
 const ENTITY_IDS = {
@@ -18,6 +27,12 @@ const ENTITY_IDS = {
 const FLOW_TYPE_ID = 'E6000000-0000-4000-8000-0000000000F1';
 
 const isUUID = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+/** Columns typed `uuid` / `UNIQUEIDENTIFIER` — the only ones PostgreSQL compares case-insensitively. */
+const UUID_COLUMNS = new Set([
+    'ID', 'AgentID', 'RootTaskID', 'SubjectEntityID', 'SourceListID', 'CurrentTaskID', 'CurrentStepID', 'ParentID', 'ListID',
+    'EntityID', 'TypeID', 'UserID', 'OriginStepID', 'DestinationStepID', 'PrincipalEntityID', 'TaskID', 'DependsOnTaskID',
+]);
 
 /** Splits `text` on `sep` (a keyword) only at parenthesis depth 0 and outside quotes. */
 function splitTopLevel(text, sep) {
@@ -49,16 +64,23 @@ const unquoteList = (list) => Array.from(list.matchAll(/'((?:[^']|'')*)'/g)).map
 
 function makeComparer(caseInsensitive) {
     const norm = (v) => (v instanceof Date ? v.toISOString() : v === null || v === undefined ? null : String(v));
+    const ms = (v) => (v instanceof Date ? v.getTime() : Date.parse(String(v)));
     return {
-        eq(a, b) {
+        /** Column-aware equality: uuid columns case-insensitively; text per the dialect's collation. */
+        eq(column, a, b) {
             const x = norm(a);
             if (x === null) return false;
-            if (isUUID(x) && isUUID(b)) return x.toLowerCase() === b.toLowerCase();
+            if (UUID_COLUMNS.has(column) && isUUID(x) && isUUID(b)) return x.toLowerCase() === b.toLowerCase();
             return caseInsensitive ? x.toLowerCase() === b.toLowerCase() : x === b;
         },
-        gte(a, b) {
-            const x = a instanceof Date ? a.getTime() : Date.parse(String(a));
-            return x >= Date.parse(b);
+        compare(column, a, op, b) {
+            if (column.startsWith('__mj_')) {
+                const x = ms(a);
+                const y = Date.parse(b);
+                return op === '>=' ? x >= y : op === '<=' ? x <= y : x > y;
+            }
+            const x = String(a ?? '').toLowerCase();
+            return op === '>' ? x > b.toLowerCase() : op === '>=' ? x >= b.toLowerCase() : x <= b.toLowerCase();
         },
     };
 }
@@ -73,13 +95,15 @@ function evaluate(row, filter, cmp) {
     if (ands.length > 1) return ands.every((part) => evaluate(row, part, cmp));
     if (text.startsWith('(') && text.endsWith(')')) return evaluate(row, text.slice(1, -1), cmp);
     let m = text.match(/^\[?(\w+)\]?\s+NOT\s+IN\s+\((.*)\)$/i);
-    if (m) return !unquoteList(m[2]).some((v) => cmp.eq(row[m[1]], v));
+    if (m) return !unquoteList(m[2]).some((v) => cmp.eq(m[1], row[m[1]], v));
     m = text.match(/^\[?(\w+)\]?\s+IN\s+\((.*)\)$/i);
-    if (m) return unquoteList(m[2]).some((v) => cmp.eq(row[m[1]], v));
-    m = text.match(/^\[?(\w+)\]?\s*>=\s*'([^']*)'$/);
-    if (m) return cmp.gte(row[m[1]], m[2]);
+    if (m) return unquoteList(m[2]).some((v) => cmp.eq(m[1], row[m[1]], v));
+    m = text.match(/^\[?(\w+)\]?\s+IS\s+NULL$/i);
+    if (m) return row[m[1]] === null || row[m[1]] === undefined;
+    m = text.match(/^\[?(\w+)\]?\s*(>=|<=|>)\s*'([^']*)'$/);
+    if (m) return cmp.compare(m[1], row[m[1]], m[2], m[3]);
     m = text.match(/^\[?(\w+)\]?\s*=\s*'((?:[^']|'')*)'$/);
-    if (m) return cmp.eq(row[m[1]], m[2].replace(/''/g, "'"));
+    if (m) return cmp.eq(m[1], row[m[1]], m[2].replace(/''/g, "'"));
     throw new Error(`In-memory world cannot evaluate: ${text}`);
 }
 
@@ -98,9 +122,26 @@ function createWorld({ platformKey }) {
     const uniqueViolation = (name, state) => {
         if (name !== 'MJ: Workflow Enrollments') return null;
         const clash = table(name).find((r) =>
-            !cmp.eq(r.ID, state.ID) && cmp.eq(r.AgentID, state.AgentID) && cmp.eq(r.SubjectEntityID, state.SubjectEntityID) &&
-            r.SubjectRecordID.toLowerCase() === state.SubjectRecordID.toLowerCase() && r.ReenrollmentKey.toLowerCase() === state.ReenrollmentKey.toLowerCase());
-        return clash ? "Violation of UNIQUE KEY constraint 'UQ_WorkflowEnrollment_Dedup'." : null;
+            !cmp.eq('ID', r.ID, state.ID) && cmp.eq('AgentID', r.AgentID, state.AgentID) && cmp.eq('SubjectEntityID', r.SubjectEntityID, state.SubjectEntityID) &&
+            cmp.eq('SubjectRecordID', r.SubjectRecordID, state.SubjectRecordID) && cmp.eq('ReenrollmentKey', r.ReenrollmentKey, state.ReenrollmentKey));
+        if (!clash) return null;
+        return platformKey === 'sqlserver'
+            ? "Violation of UNIQUE KEY constraint 'UQ_WorkflowEnrollment_Dedup'."
+            : 'duplicate key value violates unique constraint "UQ_WorkflowEnrollment_Dedup"';
+    };
+
+    /** Raises the BaseEntity save event a real entity raises, for the post-save goal-exit listener. */
+    const raiseEngagementCreated = (state) => {
+        const engagement = Object.create(MJEngagementEventEntity.prototype);
+        for (const field of ['ID', 'EventType', 'PrincipalEntityID', 'PrincipalRecordID', 'SourceEntityID', 'SourceRecordID', 'VisitorID', 'IsMachineEvent']) {
+            Object.defineProperty(engagement, field, { value: state[field] ?? null, enumerable: true });
+        }
+        const event = new BaseEntityEvent();
+        event.type = 'save';
+        event.saveSubType = 'create';
+        event.baseEntity = engagement;
+        event.provider = null;
+        MJGlobal.Instance.RaiseEvent({ event: MJEventType.ComponentEvent, eventCode: BaseEntity.BaseEventCode, args: event, component: engagement });
     };
 
     class Record {
@@ -121,7 +162,7 @@ function createWorld({ platformKey }) {
             this.ID = newId();
         }
         async Load(id) {
-            const found = table(this.__entity).find((r) => cmp.eq(r.ID, id));
+            const found = table(this.__entity).find((r) => cmp.eq('ID', r.ID, id));
             if (!found) return false;
             Object.assign(this, found);
             this.__snapshot = JSON.stringify(this);
@@ -135,15 +176,17 @@ function createWorld({ platformKey }) {
                 this.LatestResult = { CompleteMessage: violation };
                 return false;
             }
-            const idx = rows.findIndex((r) => cmp.eq(r.ID, state.ID));
-            if (idx >= 0) rows[idx] = { ...rows[idx], ...state };
-            else rows.push({ __mj_CreatedAt: new Date(), ...state });
+            const idx = rows.findIndex((r) => cmp.eq('ID', r.ID, state.ID));
+            const now = new Date();
+            if (idx >= 0) rows[idx] = { ...rows[idx], ...state, __mj_UpdatedAt: now };
+            else rows.push({ __mj_CreatedAt: now, ...state, __mj_UpdatedAt: now });
             this.__snapshot = JSON.stringify(this);
+            if (idx < 0 && this.__entity === 'MJ: Engagement Events') raiseEngagementCreated(state);
             return true;
         }
         async Delete() {
             const rows = table(this.__entity);
-            const idx = rows.findIndex((r) => cmp.eq(r.ID, this.ID));
+            const idx = rows.findIndex((r) => cmp.eq('ID', r.ID, this.ID));
             if (idx >= 0) rows.splice(idx, 1);
             return true;
         }
@@ -153,8 +196,11 @@ function createWorld({ platformKey }) {
     const runView = async (params) => {
         const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
         let rows = table(params.EntityName).filter((r) => evaluate(r, filter, cmp));
-        if (params.OrderBy?.startsWith('__mj_CreatedAt')) {
-            rows = rows.slice().sort((a, b) => a.__mj_CreatedAt - b.__mj_CreatedAt || String(a.ID).localeCompare(String(b.ID)));
+        const orderBy = typeof params.OrderBy === 'string' ? params.OrderBy : '';
+        if (orderBy.startsWith('__mj_UpdatedAt')) {
+            rows = rows.slice().sort((a, b) => a.__mj_UpdatedAt - b.__mj_UpdatedAt || String(a.ID).toLowerCase().localeCompare(String(b.ID).toLowerCase()));
+        } else if (orderBy.startsWith('ID')) {
+            rows = rows.slice().sort((a, b) => String(a.ID).toLowerCase().localeCompare(String(b.ID).toLowerCase()));
         }
         if (params.MaxRows > 0) rows = rows.slice(0, params.MaxRows);
         const results = params.ResultType === 'entity_object'
@@ -173,8 +219,18 @@ function createWorld({ platformKey }) {
                 Name: name,
                 SchemaName: '__mj',
                 BaseView: 'vwWorkflowEnrollments',
-                GetUserPermisions: () => ({ CanRead: true }),
-                GetUserRowLevelSecurityWhereClause: () => '',
+                // A user with no roles is a restricted reader (exactly what a real role-less user is).
+                GetUserPermisions: (user) => {
+                    const info = new EntityUserPermissionInfo();
+                    const privileged = user?.Type?.trim().toLowerCase() === 'owner' || (user?.UserRoles?.length ?? 0) > 0;
+                    info.CanRead = privileged;
+                    info.CanCreate = privileged;
+                    info.CanUpdate = privileged;
+                    info.CanDelete = privileged;
+                    return info;
+                },
+                GetDeniedReadFields: () => new Set(),
+                GetEffectiveRowFilterWhereClause: () => '',
             };
         },
         async GetEntityObject(entityName) {
@@ -191,7 +247,7 @@ function createWorld({ platformKey }) {
         async StartEnrollmentGraph({ Enrollment }) {
             const rootID = newId();
             table('MJ: Tasks').push({ ID: rootID, ParentID: null, Name: 'Journey', Status: 'In Progress', ClaimedBy: null, Configuration: null, StartedAt: new Date() });
-            for (const step of table('MJ: AI Agent Steps').filter((s) => cmp.eq(s.AgentID, Enrollment.AgentID))) {
+            for (const step of table('MJ: AI Agent Steps').filter((s) => cmp.eq('AgentID', s.AgentID, Enrollment.AgentID))) {
                 table('MJ: Tasks').push({ ID: newId(), ParentID: rootID, Name: `${step.Name} (task)`, Status: 'Pending', ClaimedBy: null, Configuration: JSON.stringify({ stepId: step.ID }), StartedAt: null });
             }
             return { Success: true, RootTaskID: rootID };
@@ -201,7 +257,7 @@ function createWorld({ platformKey }) {
     const graphCanceller = {
         async CancelEnrollmentGraph(rootTaskID) {
             for (const t of table('MJ: Tasks')) {
-                if (cmp.eq(t.ParentID, rootTaskID) && (t.Status === 'Pending' || t.Status === 'In Progress')) t.Status = 'Cancelled';
+                if (cmp.eq('ParentID', t.ParentID, rootTaskID) && (t.Status === 'Pending' || t.Status === 'In Progress')) t.Status = 'Cancelled';
             }
             return { Success: true };
         },
@@ -243,6 +299,16 @@ describe('workflow-enrollment-slice6 check (in-memory, both dialect personalitie
             }
         });
     }
+
+    it('keeps the PostgreSQL personality strict: only uuid-typed columns compare case-insensitively', () => {
+        const upper = 'D3000000-0000-4000-8000-0000000000AB';
+        const pg = makeComparer(false);
+        const mssql = makeComparer(true);
+        assert.equal(pg.eq('AgentID', upper, upper.toLowerCase()), true);
+        assert.equal(pg.eq('SubjectRecordID', upper, upper.toLowerCase()), false, 'a UUID-shaped TEXT key is case-sensitive on PostgreSQL');
+        assert.equal(pg.eq('RecordID', 'acct-ABC', 'acct-abc'), false);
+        assert.equal(mssql.eq('SubjectRecordID', upper, upper.toLowerCase()), true);
+    });
 
     it('fails loudly (and still cleans up) when the goal exit cannot cancel the journey graph', async () => {
         const world = createWorld({ platformKey: 'sqlserver' });

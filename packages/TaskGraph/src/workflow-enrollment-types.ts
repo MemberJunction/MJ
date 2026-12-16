@@ -42,6 +42,13 @@ export interface WorkflowEnrollmentSubject {
     ReenrollmentKey?: string;
     /** Optional per-subject inputs merged over the request's `ContextInputs`. */
     ContextInputs?: Record<string, unknown>;
+    /**
+     * Optional stable identity (UUID) of the event that produced this enrollment request — for a list
+     * watcher, the `MJ: List Details` row. Under `Multiple` the per-run key derives from it instead of
+     * the batch, so replaying the same membership event (an old watermark, a re-published page) maps
+     * onto the SAME run key and is absorbed as a duplicate rather than starting another journey.
+     */
+    EnrollmentEventID?: string;
 }
 
 /** Request accepted by `WorkflowEnrollmentService.EnrollAudience`. */
@@ -62,6 +69,12 @@ export interface EnrollAudienceRequest {
     ReenrollmentKey?: string;
     /** Subjects per `workflow.enroll` message. Defaults to {@link DEFAULT_ENROLLMENT_CHUNK_SIZE}. */
     ChunkSize?: number;
+    /**
+     * Upper bound on one chunk's serialized payload, in UTF-8 bytes. Chunks are cut by subject count
+     * AND by size, so large per-subject inputs never produce a message the topic refuses. Defaults to
+     * {@link DEFAULT_ENROLLMENT_MAX_PAYLOAD_BYTES} minus {@link ENROLLMENT_ENVELOPE_RESERVE_BYTES}.
+     */
+    MaxChunkPayloadBytes?: number;
     /** Caller-supplied batch identifier (idempotent re-publish); a UUID is generated otherwise. */
     BatchID?: string;
     ContextUser: UserInfo;
@@ -70,18 +83,36 @@ export interface EnrollAudienceRequest {
 
 /** Outcome of `WorkflowEnrollmentService.EnrollAudience`. */
 export interface EnrollAudienceResult {
+    /** `true` only when EVERY chunk was accepted (or already queued) by the WorkQueue. */
     Success: boolean;
     /** Correlates every chunk (and every resulting enrollment's worker log) of this request. */
     BatchID: string;
-    /** Distinct subjects handed to the queue. Dedup against existing rows happens in the worker. */
+    /**
+     * Distinct subjects actually enqueued — only chunks the WorkQueue `Accepted` (or reported as a
+     * `Duplicate` of an earlier identical publish). Rejected chunks are never counted. Dedup against
+     * existing rows happens in the worker.
+     */
     QueuedCount: number;
-    /** Number of `workflow.enroll` messages published. */
+    /** Number of `workflow.enroll` messages the request was split into. */
     ChunkCount: number;
     /** Subjects dropped because they repeated another subject in the same request. */
     DuplicateInRequestCount: number;
-    /** WorkQueue item identifiers, one per chunk. */
+    /** Subjects in chunks the WorkQueue rejected (after retrying retryable rejections). */
+    RejectedCount: number;
+    /** One entry per rejected chunk. */
+    RejectedChunks: EnrollAudienceRejectedChunk[];
+    /** WorkQueue item identifiers of the enqueued chunks. */
     WorkItemIDs: string[];
     ErrorMessage?: string;
+}
+
+/** A chunk the WorkQueue refused. */
+export interface EnrollAudienceRejectedChunk {
+    ChunkIndex: number;
+    SubjectCount: number;
+    ErrorCode: string;
+    ErrorMessage: string;
+    Retryable: boolean;
 }
 
 /** WorkQueue payload of one `workflow.enroll` chunk. */
@@ -110,18 +141,37 @@ export interface WorkflowEnrollChunkResult {
     EnrolledIDs: string[];
     /** Subjects skipped by re-enrollment policy, with the reason. */
     Skipped: Array<{ RecordID: string; Reason: WorkflowEnrollmentSkipReason }>;
-    /** Subjects whose enrollment row or graph could not be created. */
-    Failed: Array<{ RecordID: string; ErrorMessage: string }>;
-    /** Enrollments whose root graph was started and linked. */
+    /**
+     * Subjects whose enrollment row or graph could not be created. `Retryable` separates transient
+     * infrastructure failures (redelivery can succeed) from permanent ones (a malformed subject, an
+     * inactive or non-Flow agent, a requester without permission) that the worker dead-letters.
+     */
+    Failed: WorkflowEnrollmentSubjectFailure[];
+    /** Enrollments whose root graph was started and linked by this delivery. */
     StartedGraphCount: number;
+    /**
+     * Existing enrollments this delivery RESUMED: rows a previous delivery inserted but never linked
+     * to a graph (its graph start failed, or its worker died mid-start). Also listed in `EnrolledIDs`.
+     */
+    RecoveredIDs: string[];
+}
+
+/** One subject a chunk could not enroll. */
+export interface WorkflowEnrollmentSubjectFailure {
+    RecordID: string;
+    ErrorMessage: string;
+    /** `true` when a redelivery can succeed; `false` for permanent validation/authorization failures. */
+    Retryable: boolean;
 }
 
 /** The fields re-enrollment evaluation reads from prior rows. */
-export type PriorEnrollmentRow = Pick<MJWorkflowEnrollmentEntity, 'Status' | 'ReenrollmentKey' | 'EnrolledAt' | 'CompletedAt'>;
+export type PriorEnrollmentRow = Pick<MJWorkflowEnrollmentEntity, 'ID' | 'Status' | 'ReenrollmentKey' | 'RootTaskID' | 'EnrolledAt' | 'CompletedAt'>;
 
 /** Verdict of re-enrollment evaluation for one subject. */
 export type ReenrollmentDecision =
     | { Outcome: 'Enroll'; ReenrollmentKey: string }
+    /** The exact key already exists on a row that never got a graph — resume it instead of skipping. */
+    | { Outcome: 'Resume'; ReenrollmentKey: string; EnrollmentID: string }
     | { Outcome: 'Skip'; Reason: WorkflowEnrollmentSkipReason };
 
 /** Starts the root task graph for a freshly created enrollment. */
@@ -129,6 +179,11 @@ export interface WorkflowEnrollmentGraphStartRequest {
     Enrollment: MJWorkflowEnrollmentEntity;
     ContextInputs: Record<string, unknown>;
     Provider: IMetadataProvider;
+    /**
+     * The ORIGINATING principal (`RequestedByUserID` of the chunk), never the worker's system user:
+     * graph submission authorizes the Flow's agents/actions/prompts against it and records it as the
+     * graph's owner. Internal persistence inside `TaskGraphService` still runs as the service user.
+     */
     ContextUser: UserInfo;
 }
 
@@ -137,6 +192,12 @@ export interface WorkflowEnrollmentGraphStartResult {
     Success: boolean;
     RootTaskID?: string;
     ErrorMessage?: string;
+    /**
+     * For a failure: whether retrying can succeed. `false` for author/permission problems (agent not
+     * found, inactive, not a Flow, does not compile, requester may not run it); `true` (the default
+     * when omitted) for infrastructure problems.
+     */
+    Retryable?: boolean;
 }
 
 /** Host- or test-supplied seam that turns an enrollment into a running task graph. */
@@ -161,8 +222,18 @@ export interface GoalExitResult {
     ExitedEnrollmentIDs: string[];
     /** Root graphs whose pending/waiting tasks were cancelled. */
     CancelledRootTaskIDs: string[];
-    /** Why the event was not evaluated at all (no principal, machine traffic, tracking denied). */
-    SkippedReason?: 'NoPrincipal' | 'MachineEvent' | 'TrackingDenied';
+    /**
+     * Why the event was not evaluated at all: no principal, machine traffic, tracking denied, or the
+     * visitor's consent could not be verified (lookup failed, visitor missing/invalid) — consent
+     * fails CLOSED, so an unverifiable event never makes a decision about a person.
+     */
+    SkippedReason?: 'NoPrincipal' | 'MachineEvent' | 'TrackingDenied' | 'ConsentUnverified';
+    /**
+     * Exited enrollments whose graph cancellation is still outstanding (the cancel failed). The intent
+     * is durable — the enrollment's `ExitReason` carries {@link GOAL_EXIT_CANCEL_PENDING_MARKER} — and
+     * the next event for the subject (or a link/progress reconcile) retries it.
+     */
+    PendingCancelEnrollmentIDs: string[];
     /** Per-enrollment failures (exit is best-effort per enrollment, never all-or-nothing). */
     Failures: Array<{ EnrollmentID: string; ErrorMessage: string }>;
 }
@@ -195,11 +266,30 @@ export interface WorkflowStepFunnelCounts {
 export const DEFAULT_REENROLLMENT_BASE_KEY = 'default';
 
 /**
- * Subjects per `workflow.enroll` message when the caller supplies no `ChunkSize`. Sized so one chunk's
- * payload (500 record keys + per-subject inputs) stays well under the 256 KB topic `MaxPayloadBytes`
- * and one worker delivery finishes inside the subscription's 120 s lease.
+ * Subjects per `workflow.enroll` message when the caller supplies no `ChunkSize`. Sized so one worker
+ * delivery finishes inside the subscription's 120 s lease; the byte budget below bounds the payload.
  */
 export const DEFAULT_ENROLLMENT_CHUNK_SIZE = 500;
 
+/** The `workflow.enroll` topic's `MaxPayloadBytes` (256 KiB — also WorkQueue's absolute envelope ceiling). */
+export const DEFAULT_ENROLLMENT_MAX_PAYLOAD_BYTES = 262_144;
+
+/**
+ * Bytes reserved for the WorkQueue envelope around the payload (message ID, topic, attributes,
+ * correlation ID, timestamps, JSON punctuation). Measured envelopes are under 1 KiB; 8 KiB leaves
+ * headroom for longer attribute values without ever letting a full chunk tip over the topic limit.
+ */
+export const ENROLLMENT_ENVELOPE_RESERVE_BYTES = 8_192;
+
+/**
+ * Suffix an `Exited Goal` enrollment's `ExitReason` carries while the cancellation of its graph is
+ * still outstanding. It is the DURABLE cancellation intent (no extra column needed): the goal-exit
+ * hook retries every exited enrollment that carries it, and strips it once the cancel is confirmed.
+ */
+export const GOAL_EXIT_CANCEL_PENDING_MARKER = ' (graph cancellation pending)';
+
 /** `ReenrollmentKey` column width (NVARCHAR(200)) — keys are validated against it before any write. */
 export const MAX_REENROLLMENT_KEY_LENGTH = 200;
+
+/** `SubjectRecordID` column width (NVARCHAR(450)). */
+export const MAX_SUBJECT_RECORD_ID_LENGTH = 450;

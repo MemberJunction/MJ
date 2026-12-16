@@ -33,6 +33,7 @@ import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-eng
 import {
     Outcome,
     type PublishRequest,
+    type PublishResult,
     type WorkContext,
     type WorkJson,
     type WorkMessage,
@@ -112,6 +113,9 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
         const wqRequests: PublishRequest<WorkJson>[] = requests.map((req) => ({
             Payload: toWorkJsonValue(req.Payload),
             CorrelationID: req.CorrelationId,
+            // The engine's de-duplication ledger reads THIS field; the `idempotencyKey` attribute
+            // below is informational only. Set only when the producer opted in.
+            ...(req.DeduplicationKey ? { DeduplicationKey: req.DeduplicationKey } : {}),
             Attributes: {
                 handlerKey: req.HandlerKey,
                 subjectType: req.SubjectType,
@@ -123,12 +127,24 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
             ContextUser: contextUser,
             Provider: provider,
         });
-        return results.map((r, i) => ({
-            WorkItemId: r.MessageID,
-            Status: r.Status,
-            MessageId: requests[i].IdempotencyKey,
-        }));
+        return results.map((r, i) => ToTaskGraphPublishResult(r, requests[i].IdempotencyKey));
     }
+}
+
+/**
+ * Maps one WorkQueue publish outcome onto the TaskGraph seam WITHOUT losing why a `Rejected` publish
+ * was refused — a rejection need not throw, and a producer that cannot see the code and message
+ * cannot tell "retry later" from "fix the request". Exported for tests.
+ */
+export function ToTaskGraphPublishResult(result: PublishResult, idempotencyKey: string): TaskGraphWorkQueuePublishResult {
+    return {
+        WorkItemId: result.MessageID,
+        Status: result.Status,
+        MessageId: idempotencyKey,
+        ...(result.Error
+            ? { ErrorCode: result.Error.Code, ErrorMessage: result.Error.Message, Retryable: result.Error.Retryable }
+            : {}),
+    };
 }
 
 /**
