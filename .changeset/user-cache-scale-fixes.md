@@ -1,9 +1,7 @@
 ---
 "@memberjunction/core": patch
-"@memberjunction/core-entities": patch
 "@memberjunction/generic-database-provider": patch
 "@memberjunction/ai-mcp-server": patch
-"@memberjunction/redis-provider": patch
 "@memberjunction/server": patch
 ---
 
@@ -13,6 +11,7 @@ Scale fixes for MJAPI deployments with hundreds of thousands of users (MJ-125, M
 - **MJ-125:** `UserCache`'s email/ID index is now kept up to date at every mutation instead of being rebuilt after each change, and a lookup that misses an up-to-date index is answered without scanning every user (a stale slot still falls back to a scan). `FindUser` reading the database stays the authority for sign-in. New: `NoteUsersChanged` and `NoteUserReplaced` for callers that edit `Users` in place. `UsersByEmail`, `UserByEmail`, `UserByID` and `BlankEmailUserIDs` keep their contracts.
 - **MJ-126:** a save or delete of `MJ: Users` or `MJ: User Roles` reloads only the users it names (`RefreshUsers`), after its transaction commits (a rolled-back write reads nothing), and their IDs go to other servers over Redis on `mj-user-cache-users-changed`. A change that cannot be named, or more than 200 users, still reloads everyone.
   - A full reload keeps any user added or changed while it was reading.
+  - A change that needs every user read (an unnamed change, more than 200 users, a role rename), arriving while a full read is already under way, gets one more full read after it instead of joining a snapshot taken before the change. This applies to events and to direct `RefreshUsers` calls; a host's `reloadAll` is called once the older read settles.
   - The periodic staleness check reloads only the rows changed since its last check.
   - An unknown sign-in reads that one user (`FindUser(..., { IgnoreRecentMiss: true })`) instead of reloading every user.
   - Overlapping reads are ordered per user: an older read never overwrites what a newer one applied.
