@@ -44,7 +44,7 @@ describe('MeetProposedActionLedger (H5-R2)', () => {
 
   const stubTaskTypes = () =>
     vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
-      RunView: async () => ({ Success: true, Results: [{ ID: 'tt-1', Name: 'Task' }] }),
+      RunView: async () => ({ Success: true, Results: [{ ID: 'tt-1', Name: 'Task' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' }),
     } as Pick<RunView, 'RunView'> as RunView);
 
   it('executing the same proposal twice saves exactly ONE task', async () => {

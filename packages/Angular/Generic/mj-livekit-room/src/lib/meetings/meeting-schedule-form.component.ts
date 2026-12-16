@@ -336,7 +336,7 @@ export function ResolveScheduleInvitees(participants: readonly MeetingParticipan
                 @for (preset of BehaviorPresets; track preset.Mode) {
                   <button type="button" mjButton Size="sm" role="radio"
                     [attr.aria-checked]="preset.Mode === CoHostBehaviorMode"
-                    [Variant]="preset.Mode === CoHostBehaviorMode ? 'primary' : 'outline'"
+                    [Variant]="preset.Mode === CoHostBehaviorMode ? 'primary' : 'secondary'"
                     [attr.data-testid]="'schedule-behavior-' + preset.Mode"
                     (click)="OnCoHostBehaviorChanged(preset.Mode)">
                     <i [class]="preset.Icon" aria-hidden="true"></i>

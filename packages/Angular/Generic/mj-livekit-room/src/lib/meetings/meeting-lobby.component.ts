@@ -262,7 +262,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                   Size="sm"
                   role="radio"
                   [attr.aria-checked]="BackgroundMode === 'none'"
-                  [Variant]="BackgroundMode === 'none' ? 'primary' : 'outline'"
+                  [Variant]="BackgroundMode === 'none' ? 'primary' : 'secondary'"
                   data-testid="greenroom-bg-none"
                   (click)="OnBackgroundModeChange('none')"
                 >Off</button>
@@ -272,7 +272,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                   Size="sm"
                   role="radio"
                   [attr.aria-checked]="BackgroundMode === 'blur'"
-                  [Variant]="BackgroundMode === 'blur' ? 'primary' : 'outline'"
+                  [Variant]="BackgroundMode === 'blur' ? 'primary' : 'secondary'"
                   data-testid="greenroom-bg-blur"
                   (click)="OnBackgroundModeChange('blur')"
                 >Soft Blur</button>
@@ -282,7 +282,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                   Size="sm"
                   role="radio"
                   [attr.aria-checked]="BackgroundMode === 'image'"
-                  [Variant]="BackgroundMode === 'image' ? 'primary' : 'outline'"
+                  [Variant]="BackgroundMode === 'image' ? 'primary' : 'secondary'"
                   data-testid="greenroom-bg-studio"
                   (click)="OnBackgroundModeChange('image')"
                 >Studio</button>
@@ -493,7 +493,7 @@ export function ResolveLobbyRecordingBadge(policy: MeetingInfo['RecordingPolicy'
                         mjButton
                         role="radio"
                         [attr.aria-checked]="preset.Mode === BehaviorMode"
-                        [Variant]="preset.Mode === BehaviorMode ? 'primary' : 'outline'"
+                        [Variant]="preset.Mode === BehaviorMode ? 'primary' : 'secondary'"
                         [attr.data-testid]="'greenroom-behavior-' + preset.Mode"
                         (click)="OnBehaviorModeChange(preset.Mode)"
                       >

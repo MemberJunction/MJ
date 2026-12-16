@@ -197,6 +197,9 @@ describe('MJMeetingLobbyComponent — MJ Meet 2.0 Green Room (DOM)', () => {
       'Proactive partner',
     ]);
     expect(query(f, '[data-testid="greenroom-behavior-on_cue"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(query(f, '[data-testid="greenroom-behavior-on_cue"]')?.classList.contains('mj-btn--primary')).toBe(true);
+    expect(query(f, '[data-testid="greenroom-behavior-silent_scribe"]')?.classList.contains('mj-btn--secondary')).toBe(true);
+    expect(query(f, '[data-testid="greenroom-behavior-co_host"]')?.classList.contains('mj-btn--secondary')).toBe(true);
 
     const behaviorChanges: string[] = [];
     lobby.BehaviorModeChange.subscribe((m) => behaviorChanges.push(m));
@@ -204,6 +207,8 @@ describe('MJMeetingLobbyComponent — MJ Meet 2.0 Green Room (DOM)', () => {
     rerender(f);
     expect(behaviorChanges).toEqual(['silent_scribe']);
     expect(query(f, '[data-testid="greenroom-behavior-silent_scribe"]')?.getAttribute('aria-checked')).toBe('true');
+    expect(query(f, '[data-testid="greenroom-behavior-on_cue"]')?.classList.contains('mj-btn--secondary')).toBe(true);
+    expect(query(f, '[data-testid="greenroom-behavior-silent_scribe"]')?.classList.contains('mj-btn--primary')).toBe(true);
 
     lobby.OnModelPicked('MODEL-LIVE');
     lobby.OnVoicePicked(MODELS[0].Voices[0]);

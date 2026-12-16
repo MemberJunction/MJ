@@ -289,6 +289,18 @@ export function DescribeNonexistentWallClock(timeZone: string | null | undefined
   return `That start time does not exist in ${tz} (the clocks skip it for daylight saving). Pick another time.`;
 }
 
+function trimEdgeSlashes(value: string, trimLeading: boolean, trimTrailing: boolean): string {
+  let start = 0;
+  let end = value.length;
+  if (trimLeading) {
+    while (start < end && value[start] === '/') start++;
+  }
+  if (trimTrailing) {
+    while (end > start && value[end - 1] === '/') end--;
+  }
+  return value.slice(start, end);
+}
+
 /**
  * Resolves the absolute public base URL shared links (`/meet/<code>` join links, `.ics` content, copied links) are
  * built on. A relative deployment base path (`/explorer/`, or none) is anchored to `origin`, so a copied link always
@@ -299,11 +311,12 @@ export function ResolveMeetPublicBaseUrl(
   origin: string | null | undefined,
 ): string | null {
   const base = (baseUrl ?? '').trim();
-  if (/^https?:\/\//i.test(base)) {
-    return base.replace(/\/+$/, '');
+  const lower = base.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
+    return trimEdgeSlashes(base, false, true);
   }
-  const cleanOrigin = (origin ?? '').trim().replace(/\/+$/, '');
-  const path = base.replace(/^\/+|\/+$/g, '');
+  const cleanOrigin = trimEdgeSlashes((origin ?? '').trim(), false, true);
+  const path = trimEdgeSlashes(base, true, true);
   if (!cleanOrigin) {
     return path ? `/${path}` : null;
   }

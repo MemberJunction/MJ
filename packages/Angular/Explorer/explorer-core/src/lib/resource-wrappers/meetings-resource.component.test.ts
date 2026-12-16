@@ -1084,16 +1084,34 @@ describe('MeetingsResource', () => {
       resource.Phase = 'lobby';
       await resource.OnJoinConfirmed({ startWithAudio: true, startWithVideo: false });
     };
-    const connectedState = (roomName: string) => ({
-      Status: 'connected' as const,
-      RoomName: roomName,
-      Local: { Identity: 'me', DisplayName: 'Elena Vance' },
-      Remote: [{ Identity: 'agent-sage', DisplayName: 'Sage' }],
-      ActiveSpeakerIdentities: [],
-      LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
-    });
     type LiveState = Parameters<MeetingsResource['OnLiveRoomStateSync']>[0];
     type LiveRoom = Parameters<MeetingsResource['OnLiveRoomStateSync']>[1];
+    type Participant = LiveState['Remote'][number];
+    const fakeParticipant = (Identity: string, DisplayName: string, Role: Participant['Role'], IsLocal: boolean): Participant => ({
+      Identity,
+      DisplayName,
+      IsLocal,
+      Role,
+      IsSpeaking: false,
+      AudioLevel: 0,
+      HasAudio: true,
+      HasVideo: false,
+      IsScreenSharing: false,
+      ConnectionQuality: 'excellent',
+      Raw: {} as Participant['Raw'],
+    });
+    const connectedState = (roomName: string): LiveState => ({
+      Status: 'connected',
+      RoomName: roomName,
+      Local: fakeParticipant('me', 'Elena Vance', 'participant', true),
+      Remote: [fakeParticipant('agent-sage', 'Sage', 'agent', false)],
+      ActiveSpeakerIdentities: [],
+      LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+      AudioPlaybackBlocked: false,
+      NoiseFilterEnabled: false,
+      BackgroundEffect: { Kind: 'none' },
+      E2EEEnabled: false,
+    });
     const fakeRoom = { ToggleMicrophone: vi.fn(), ToggleCamera: vi.fn(), LeaveRoom: vi.fn() } as Pick<LiveRoom, 'ToggleMicrophone' | 'ToggleCamera' | 'LeaveRoom'> as LiveRoom;
 
     describe('unified launch bar', () => {
@@ -1216,7 +1234,7 @@ describe('MeetingsResource', () => {
         expect(resource.ConnectedCall).toBeNull();
         expect(resource.StartError).toContain('Live Room');
         // A stray state sync can neither patch the other call nor keep a second room open.
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         expect(session.Current?.Title).toBe('Live Room');
         expect(session.Current?.MicrophoneEnabled).toBe(false);
         expect(fakeRoom.LeaveRoom).toHaveBeenCalled();
@@ -1226,7 +1244,7 @@ describe('MeetingsResource', () => {
 
       it('← Explorer minimizes to the PiP: immersive off, Meet Home shown, call and session kept', async () => {
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
 
         resource.OnExplorerBackRequested();
 
@@ -1238,7 +1256,7 @@ describe('MeetingsResource', () => {
 
       it("the PiP's Return restores the live stage and immersive mode", async () => {
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         resource.OnExplorerBackRequested();
 
         await session.ReturnToCall();
@@ -1252,14 +1270,14 @@ describe('MeetingsResource', () => {
         resource.SelectedAgentID = 'agent-sage';
         resource.SelectedBehaviorMode = 'co_host';
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         expect(session.Current?.SourceNavItemName).toBe('Meetings');
         expect(session.Current?.AiAgentStatus).toBe('Sage · Co-Host');
       });
 
       it('leaving the call clears immersive mode and the session', async () => {
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         resource.OnLiveRoomLeft();
         expect(session.ImmersiveModeActive).toBe(false);
         expect(session.HasActiveSession()).toBe(false);
@@ -1298,7 +1316,7 @@ describe('MeetingsResource', () => {
 
       it('never retargets the live room while browsing: recap, schedule and another Green Room leave ConnectedCall alone (C1)', async () => {
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         resource.OnExplorerBackRequested();
         resource.OnOpenReplayForMeeting({ ...sampleMeeting, ID: 'mtg-other', RoomName: 'mj-mtg-other', Status: 'Ended' });
         expect(resource.LiveMeeting?.ID).toBe('mtg-live');
@@ -1366,7 +1384,7 @@ describe('MeetingsResource', () => {
       it('registers the exact tab hosting the call so the PiP Return never picks the Library tab (H1)', async () => {
         resource.Data = new ResourceData({ Configuration: { tabId: 'tab-meetings' } });
         await goLive();
-        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live') as LiveState, fakeRoom);
+        resource.OnLiveRoomStateSync(connectedState('mj-mtg-live'), fakeRoom);
         expect(session.Current?.SourceDriverClass).toBe('MeetingsResource');
         expect(session.Current?.SourceTabId).toBe('tab-meetings');
       });
@@ -1424,8 +1442,7 @@ describe('MeetingsResource', () => {
 
       it('ends an unused instant meeting when its Green Room is abandoned, but keeps one that sent invites', async () => {
         const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
-        const proto = (await import('@memberjunction/graphql-dataprovider')).GraphQLMeetingClient.prototype as { EndMeeting?: typeof mockEndMeeting };
-        Reflect.set(proto, 'EndMeeting', mockEndMeeting);
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
         try {
           mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: liveMeeting, RoomName: liveMeeting.RoomName });
           await resource.StartMeeting();
@@ -1439,7 +1456,7 @@ describe('MeetingsResource', () => {
           resource.OnLobbyCancelled();
           expect(mockEndMeeting).not.toHaveBeenCalled();
         } finally {
-          Reflect.deleteProperty(proto, 'EndMeeting');
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
         }
       });
 
@@ -1539,8 +1556,7 @@ describe('MeetingsResource', () => {
 
       it('never ends an instant meeting once it was joined', async () => {
         const mockEndMeeting = vi.fn().mockResolvedValue({ Success: true });
-        const proto = (await import('@memberjunction/graphql-dataprovider')).GraphQLMeetingClient.prototype as { EndMeeting?: typeof mockEndMeeting };
-        Reflect.set(proto, 'EndMeeting', mockEndMeeting);
+        Reflect.set(GraphQLMeetingClient.prototype, 'EndMeeting', mockEndMeeting);
         try {
           mockCreateInstantMeeting.mockResolvedValueOnce({ Success: true, Meeting: liveMeeting, RoomName: liveMeeting.RoomName });
           await resource.StartMeeting();
@@ -1548,7 +1564,7 @@ describe('MeetingsResource', () => {
           resource.ngOnDestroy();
           expect(mockEndMeeting).not.toHaveBeenCalled();
         } finally {
-          Reflect.deleteProperty(proto, 'EndMeeting');
+          Reflect.deleteProperty(GraphQLMeetingClient.prototype, 'EndMeeting');
         }
       });
 
@@ -1751,7 +1767,9 @@ describe('MeetingsResource', () => {
         resource.SetMemoryFilter('notes_only');
         expect(resource.FilteredMemoryRows.map((r) => r.Title)).toEqual(['Quick Pricing Huddle']);
         resource.SetMemoryFilter('all');
-        resource.OnMemorySearchInput({ target: { value: 'vendor' } } as Pick<Event, 'target'> as Event);
+        const searchEvent = new Event('input');
+        Object.defineProperty(searchEvent, 'target', { value: { value: 'vendor' } });
+        resource.OnMemorySearchInput(searchEvent);
         expect(resource.FilteredMemoryRows.map((r) => r.Title)).toEqual(['Vendor Intro Call']);
       });
 

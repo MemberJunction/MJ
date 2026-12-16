@@ -131,14 +131,30 @@ describe('LiveKitRoomResource: MJ Meet immersive mode', () => {
   type SyncState = Parameters<LiveKitRoomResource['OnRoomStateSync']>[0];
   type SyncRoom = Parameters<LiveKitRoomResource['OnRoomStateSync']>[1];
   const room = { ToggleMicrophone: vi.fn(), ToggleCamera: vi.fn(), LeaveRoom: vi.fn() } as Pick<SyncRoom, 'ToggleMicrophone' | 'ToggleCamera' | 'LeaveRoom'> as SyncRoom;
-  const state = {
+  const state: SyncState = {
     Status: 'connected',
     RoomName: 'mj-room-1',
-    Local: { Identity: 'me', DisplayName: 'Priya Nair' },
+    Local: {
+      Identity: 'me',
+      DisplayName: 'Priya Nair',
+      IsLocal: true,
+      Role: 'participant',
+      IsSpeaking: false,
+      AudioLevel: 0,
+      HasAudio: true,
+      HasVideo: false,
+      IsScreenSharing: false,
+      ConnectionQuality: 'excellent',
+      Raw: {} as NonNullable<SyncState['Local']>['Raw'],
+    },
     Remote: [],
     ActiveSpeakerIdentities: [],
     LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
-  } as Partial<SyncState> as SyncState;
+    AudioPlaybackBlocked: false,
+    NoiseFilterEnabled: false,
+    BackgroundEffect: { Kind: 'none' },
+    E2EEEnabled: false,
+  };
 
   beforeEach(() => {
     session = new FakeMeetSession();
