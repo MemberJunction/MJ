@@ -43,6 +43,33 @@ describe('test.yml — job graph', () => {
         }
     });
 
+    it.each([
+        ['skipped', 'skipped', 'skipped', 0],
+        ['success', 'skipped', 'success', 0],
+        ['success', 'success', 'success', 0],
+        ['success', 'success', 'skipped', 1],
+        ['success', 'skipped', 'failure', 1],
+        ['success', 'success', 'cancelled', 1],
+        ['success', 'failure', 'success', 1],
+        ['failure', 'skipped', 'skipped', 1],
+    ])('checks the verdict for build %s, shards %s and ESM %s', (build, test, esm, expected) => {
+        const step = readJobSteps('unit-tests').find((s) => s.name === 'Collect lane results');
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
+        const lanes = { build: { result: build }, test: { result: test }, 'esm-guard': { result: esm } };
+        const dir = mkdtempSync(join(tmpdir(), 'unit-verdict-'));
+        try {
+            const output = join(dir, 'result');
+            const res = spawnSync('bash', ['-e', '-c', script], {
+                encoding: 'utf8',
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+            });
+            expect(res.status, res.stderr).toBe(expected);
+            expect(readFileSync(output, 'utf8').trim()).toBe('failed=' + (expected === 1));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
     it('the gate keeps the check name humans and branch protection look for', () => {
         // Renaming this breaks any required-status-check rule pointing at it, and quietly:
         // a rule naming a check that no longer exists blocks nothing.
@@ -161,6 +188,27 @@ describe('test.yml — the ESM guard mirrors the build job', () => {
         // The specific regression: an unfiltered turbo build is not the root build script.
         expect(body).not.toMatch(/npx turbo run build --log-order=stream\s*$/m);
     });
+
+    it('checks PR specs after ESM materialization and seeds backstop checks in build', () => {
+        const build = readJobSteps('build').find((s) => s.name === 'Build').body.join('\n');
+        const steps = readJobSteps('esm-guard');
+        const check = steps.find((s) => s.name === 'Type-check affected tests').body.join('\n');
+        const full = steps.find((s) => s.name === 'Type-check all tests').body.join('\n');
+        expect(build).toMatch(/else\s+pnpm run build\s+if \[ "\$GITHUB_EVENT_NAME" != "pull_request" \]; then\s+npx turbo run test:types\s+fi\s+fi/);
+        expect(full).toContain("if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''");
+        expect(full).toMatch(/^        run: npx turbo run test:types$/m);
+        expect(full).not.toContain('continue-on-error');
+        expect(steps.findIndex((s) => s.name === 'Type-check all tests')).toBeGreaterThan(
+            steps.findIndex((s) => s.name === 'Materialize dist/ from the build cache')
+        );
+        expect(build).not.toContain('test:types "$TURBO_FILTER"');
+        expect(check).toContain("if: needs.build.outputs.turbo_filter != ''");
+        expect(check).toContain('TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}');
+        expect(check).toMatch(/^        run: npx turbo run test:types "\$TURBO_FILTER"$/m);
+        expect(check).not.toContain('continue-on-error');
+        expect(readJobNeeds('esm-guard')).toEqual(['changes', 'build']);
+        expect(readJobNeeds('unit-tests')).toContain('esm-guard');
+    });
 });
 
 describe('test.yml — generated host artifacts reach the shards', () => {
@@ -230,7 +278,9 @@ describe('test.yml — checkout cost', () => {
         const checkouts = WORKFLOW_TEXT.split(/uses: actions\/checkout@\S+/).slice(1).map((block) => block.split(/\n {6}- /)[0]);
         expect(checkouts.length).toBeGreaterThanOrEqual(5);
         const fullHistory = checkouts.filter((c) => /fetch-depth: 0/.test(c));
-        expect(fullHistory.length).toBeGreaterThanOrEqual(2);
+        expect(fullHistory).toHaveLength(1);
+        expect(checkoutsOf('guards')[0]).toContain('fetch-depth: 0');
+        expect(checkoutsOf('esm-guard')[0]).toContain("fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}");
         for (const [i, withBlock] of fullHistory.entries()) {
             expect(withBlock, `full-history checkout #${i + 1} must set filter: blob:none`).toMatch(/filter: blob:none/);
         }
@@ -379,34 +429,35 @@ describe('test.yml — backstop integrity', () => {
         expect(body).toMatch(/FULL suite \(backstop\)/);
     });
 
-    it('sweeps every package in the ESM guard on backstop runs', () => {
-        const steps = readJobSteps('esm-guard');
-        const guard = steps.find((s) => s.name === 'Native-ESM import guard');
-        const body = guard.body.join('\n');
-        // A pull_request scopes to its own diff; everything else — the push and nightly
-        // backstops — falls through to the unscoped sweep. That sweep is what covers the
-        // residue a scoped scan cannot see (a tsconfig or build-tool change that shifts emit
-        // repo-wide), so it is the part worth pinning.
-        //
-        // This asserts the BEHAVIOUR, not the exact boolean. It previously pinned
-        // `-n "$TURBO_FILTER"`, which made scoping conditional on the build job's filter: any
-        // PR touching a root path (package.json, turbo.json, a root tsconfig, or this workflow)
-        // swept all ~220 type:module packages at ~3s each for no coverage gain. Pinning the
-        // expression rather than the behaviour made removing that look like a regression.
-        expect(body).toMatch(/"pull_request"/);
-        expect(body).toMatch(/--changed-since "origin\/\$PR_BASE_REF"/);
-        expect(body).toMatch(/node \.github\/scripts\/check-esm-imports\.mjs packages\s*$/m);
-    });
-
-    it('still sweeps everything when the guard script itself is what changed', () => {
-        const steps = readJobSteps('esm-guard');
-        const guard = steps.find((s) => s.name === 'Native-ESM import guard');
-        const body = guard.body.join('\n');
-        // The one change that most needs the real sweep rather than a narrowed subset — the
-        // same reasoning the `changes` job applies when it lists gate scripts in its paths
-        // filter. Without this, editing the guard would scope the guard to whatever unrelated
-        // packages the PR happened to touch, which on a script-only PR is nothing at all.
-        expect(body).toMatch(/grep -qx '\.github\/scripts\/check-esm-imports\.mjs'/);
+    it.each([
+        ['pull_request', 'base', 0, ' --changed-since base'],
+        ['pull_request', 'base', 1, ''],   // guard itself changed
+        ['pull_request', 'base', 128, ''], // diff failure
+        ['pull_request', 'other', 0, ''],
+        ['pull_request', '', 0, ''],
+        ['push', 'base', 0, ''],
+        ['schedule', 'base', 0, ''],
+    ])('scopes ESM only for a verified PR with unchanged guard (%s, %s, %s)', (event, base, diffExit, scope) => {
+        const { body } = readJobSteps('esm-guard').find((s) => s.name === 'Native-ESM import guard');
+        expect(body.join('\n')).toContain('TESTED_BASE: ${{ needs.changes.outputs.tested_base }}');
+        const script = body.slice(body.indexOf('        run: |') + 1)
+            .filter((line) => line.startsWith('          ')).map((line) => line.slice(10))
+            .join('\n').replaceAll('${{ github.event_name }}', event);
+        const stubs = `
+            git() {
+                case "$*" in
+                    'rev-parse --verify HEAD^1') echo base ;;
+                    'diff --quiet --no-renames base HEAD -- .github/scripts/check-esm-imports.mjs') return "$DIFF_EXIT" ;;
+                    *) return 125 ;;
+                esac
+            }
+            node() { echo "$*"; return 17; }
+        `;
+        const res = spawnSync('bash', ['-e', '-c', stubs + script], {
+            encoding: 'utf8', env: { ...process.env, TESTED_BASE: base, DIFF_EXIT: String(diffExit) },
+        });
+        expect(res.stdout.trim()).toBe('.github/scripts/check-esm-imports.mjs packages' + scope);
+        expect(res.status, res.stderr).toBe(17); // the guard's failure still fails the job
     });
 
     it('still files and resolves the backstop alarm', () => {
@@ -430,7 +481,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
         expect(body).toMatch(/npx turbo run test --continue --only --filter="\$pkg" -- --shard="\$shard_arg"/);
     });
 
-    it('uses extra runners only for PRs that bypass the test seed and preserves Turbo filter arguments', () => {
+    it('allows conditional expansion only for affected PRs and preserves Turbo filter arguments', () => {
         const plan = readJobSteps('build').find((s) => s.name === 'Plan test shards');
         expect(plan.body.join('\n')).toContain("COLD_PR: ${{ github.event_name == 'pull_request' && steps.scope.outputs.is_full_suite == 'true' }}");
         const start = plan.body.indexOf('        run: |');
@@ -446,6 +497,7 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
             expect(args).toContain('--restored-builds=/tmp/runner/restored-builds.txt');
             expect(args).toContain('--shards=8');
             expect(args).toContain(`--turbo-args=${filter}`);
+            expect(args.filter((arg) => arg.startsWith('--broad-if-cold='))).toEqual(filter ? ['--broad-if-cold=18'] : []);
             expect(args.filter((arg) => arg.startsWith('--broad-shards='))).toEqual(cold === 'true' ? ['--broad-shards=18'] : []);
         }
     });

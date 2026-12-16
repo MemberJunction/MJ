@@ -10,6 +10,8 @@ import {
     type MJMeetingProviderEntity,
 } from '@memberjunction/core-entities';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { ResolveMeetingProviderDriver } from '../base/base-meeting-provider.js';
+import { ResolveTranscriptSourceDriver } from '../base/base-transcript-source.js';
 import type { MeetingProviderAccountConfiguration } from '../base/meeting-recording-types.js';
 
 /** Canonical MJ entity name for `MJ: Meeting Provider Accounts`. */
@@ -129,5 +131,36 @@ export class MeetingProviderEngine extends BaseEngine<MeetingProviderEngine> {
         }
         const parsed = SafeJSONParse<MeetingProviderAccountConfiguration>(account.Configuration);
         return parsed && typeof parsed === 'object' ? parsed : {};
+    }
+
+    /**
+     * Returns `true` when `provider` requires external per-user OAuth or organization-wide
+     * credentials to schedule meetings or retrieve transcripts.
+     *
+     * Native providers such as `MJMeet` (`MJMeetProvider` / `MJMeetTranscriptSource`) override
+     * `RequiresProviderCredentials = false`, so callers skip connected-account / OAuth checks.
+     */
+    public ProviderRequiresCredentials(
+        provider: Pick<
+            MJMeetingProviderEntity,
+            'MeetingDriverClass' | 'TranscriptDriverClass' | 'ConnectedAccountProvider' | 'UserCredentialTypeID' | 'OrgCredentialTypeID'
+        > | null | undefined
+    ): boolean {
+        if (!provider) {
+            return true;
+        }
+        const meetingDriver = ResolveMeetingProviderDriver(provider.MeetingDriverClass);
+        if (meetingDriver) {
+            return meetingDriver.RequiresProviderCredentials;
+        }
+        const transcriptDriver = ResolveTranscriptSourceDriver(provider.TranscriptDriverClass);
+        if (transcriptDriver) {
+            return transcriptDriver.RequiresProviderCredentials;
+        }
+        return Boolean(
+            provider.ConnectedAccountProvider ||
+                provider.UserCredentialTypeID ||
+                provider.OrgCredentialTypeID
+        );
     }
 }

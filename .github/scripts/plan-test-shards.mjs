@@ -6,13 +6,13 @@
  * exclusively for the longest Vitest suites so their halves never queue behind other tests.
  *
  * The weights are a HINT, never a gate. An unlisted package (new, or renamed since the table
- * was recorded) gets `_defaultSeconds`; a stale entry just makes one shard slightly heavy.
+ * was recorded) gets `_defaultSeconds` until repeated measurements show it is slow.
  * Correctness never depends on them: every package runs once, whole or in disjoint parts, which
  * is the property the round-trip test in __tests__/plan-test-shards.test.mjs pins.
  */
 
 import { readFileSync, writeFileSync, existsSync, appendFileSync, readdirSync, rmSync } from 'node:fs';
-import { applyTimings } from './shard-timings.mjs';
+import { analyzeTimings } from './shard-timings.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -134,6 +134,36 @@ export function extractTestPackages(dryRunJson) {
     return [...extractTestPackageCommands(dryRunJson).keys()].sort();
 }
 
+// A test hashes its build dependencies. A build missing from the pre-build
+// snapshot is evidence that its tests will miss the next seed too. This is
+// only a scheduling hint: the two caches can be populated independently.
+export function estimateColdTests(tasks, restored) {
+    const cold = new Set();
+    if (![...restored].some((file) => /^[a-f0-9]{16}\.tar\.zst$/.test(file))) return cold;
+    const changed = new Set(tasks
+        .filter((t) => t.task === 'build' && /^[a-f0-9]{16}$/.test(t.hash) && !restored.has(`${t.hash}.tar.zst`))
+        .map((t) => t.taskId));
+    for (const task of tasks) {
+        if (task.task === 'test' && Array.isArray(task.dependencies) &&
+            task.dependencies.some((id) => typeof id === 'string' && changed.has(id))) cold.add(task.package);
+    }
+    return cold;
+}
+
+// Require two thirds of the measured full suite to look cold before using
+// the 18-runner pool. On runs 49651903997 and 49649539012 almost every
+// affected build missed, leaving 365 and 325 test packages on eight runners.
+// Weight by duration so many small changes alone don't trigger expansion.
+export function broadScopeOptions(names, weights, coldTests, budget) {
+    if (!budget || !coldTests?.size) return {};
+    const full = Object.values(weights).reduce((sum, seconds) => sum + seconds, 0);
+    const cold = names.reduce((sum, name) => sum + (coldTests.has(name) ? weights[name] ?? 0 : 0), 0);
+    if (full <= 0 || cold < full * 2 / 3) return {};
+    console.log(`Estimated cold tests cover ${Math.round(cold / full * 100)}% of measured suite time. Using ${budget} shards.`);
+    // Preserve whole-task cache keys for likely hits, even the largest ones.
+    return { broadShards: budget, coldTests };
+}
+
 /**
  * On a cold full run the mean aggregate weight hides the wall time of a single slow task:
  * two whole packages can run concurrently, but a split part runs serially after that block.
@@ -145,6 +175,7 @@ function planBroadShards(names, count, options, weightOf, canSplit) {
     const maxPairs = Math.floor(count / 6);
     const longest = names
         .filter((name) => splitThresholdSeconds > 0 && weightOf(name) > splitThresholdSeconds && commands && canSplit(name))
+        .filter((name) => !options.coldTests || options.coldTests.has(name))
         .sort((a, b) => weightOf(b) - weightOf(a))
         .slice(0, maxPairs);
 
@@ -156,6 +187,7 @@ function planBroadShards(names, count, options, weightOf, canSplit) {
     const whole = planShards(names.filter((name) => !longest.includes(name)), count - halves.length, {
         packages: options.packages,
         defaultSeconds: options.defaultSeconds,
+        packingHints: options.packingHints,
     });
     return [...halves, ...whole].map((shard, i, all) => ({ ...shard, index: i + 1, total: all.length }));
 }
@@ -220,7 +252,11 @@ export function planShards(
                 workItems.push({ kind: 'split', name, spec: `${name}:${j}/${parts}`, weight: partWeight, heavy: false });
             }
         } else {
-            workItems.push({ kind: 'whole', name, spec: name, weight: w, heavy: w >= HEAVY_SUITE_SECONDS });
+            // Unlisted suites can affect bin placement only. Keep the cold estimate,
+            // mean and all split decisions independent of provisional measurements.
+            const weight = options.packingHints?.has(name)
+                ? options.packingHints.get(name) + PER_TASK_OVERHEAD_SECONDS : w;
+            workItems.push({ kind: 'whole', name, spec: name, weight, heavy: weight >= HEAVY_SUITE_SECONDS });
         }
     }
 
@@ -325,6 +361,7 @@ export function readTurboTestGraph(filterArgs = [], { cwd = process.cwd(), resto
     if (restoredBuilds) {
         try {
             const restored = new Set(readFileSync(restoredBuilds, 'utf8').split('\n'));
+            graph.coldTests = estimateColdTests(dryRun.tasks, restored);
             compactBuildCache(dryRun.tasks, join(cwd, '.turbo/cache'), restored);
         } catch (error) {
             console.warn(`Could not compact Turbo handoff: ${error.message}`);
@@ -464,6 +501,31 @@ export function parseArgs(argv) {
     return out;
 }
 
+export function reportTimingReviews(reviews, summary = process.env.GITHUB_STEP_SUMMARY) {
+    if (!reviews.length) return;
+    const rows = reviews.sort((a, b) => b.median - a.median || a.name.localeCompare(b.name)).map(
+        ({ name, anchor, median, count, grew, split }) => {
+            const actions = [];
+            if (grew) actions.push(anchor === null ? 'Add weight' : 'Refresh weight');
+            if (split) actions.push('Review split');
+            const label = name.replace(/[^a-z0-9@._/-]/gi, '_');
+            return `| \`${label}\` | ${anchor ?? '—'} | ${median.toFixed(1)} | ${count} | ${actions.join(', ')} |`;
+        });
+    console.log(rows.join('\n'));
+    if (!summary) return;
+    const lines = [
+        '### Unit test timing review',
+        'Green `next` whole-package misses over 14 days. Review `test-shard-weights.json` and split eligibility.',
+        '',
+        '| Package | Static (s) | Median (s) | Runs | Action |',
+        '|---|---:|---:|---:|---|',
+        ...rows.slice(0, 10),
+    ];
+    if (rows.length > 10) lines.push('', `See the planner log for all ${rows.length} suites.`);
+    try { appendFileSync(summary, lines.join('\n') + '\n'); }
+    catch { console.warn('Could not write the unit test timing review.'); }
+}
+
 async function main() {
     const args = parseArgs(process.argv.slice(2));
 
@@ -510,17 +572,24 @@ async function main() {
         process.exit(2);
     }
 
-    const { commands, splitBuilds } = readTurboTestGraph(filterArgs, {
+    const { commands, splitBuilds, coldTests } = readTurboTestGraph(filterArgs, {
         cwd: resolve(args.cwd ?? process.cwd()),
         restoredBuilds: args['restored-builds'],
     });
     const packages = [...commands.keys()].sort();
     const staticWeights = loadWeights(args.weights ? resolve(args.weights) : DEFAULT_WEIGHTS_PATH);
-    const weights = args.timings ? applyTimings(staticWeights, args.timings) : staticWeights;
-    const broadShards = args['broad-shards'] === undefined ? undefined : Number(args['broad-shards']);
-    const shards = planShards(packages, shardCount, { ...weights, splitThresholdSeconds, commands, splitBuilds, broadShards });
+    const { weights, packingHints, reviews } = analyzeTimings(staticWeights, args.timings, {
+        selected: commands, splitThresholdSeconds,
+    });
+    reportTimingReviews(reviews);
+    const broad = args['broad-shards'] === undefined
+        ? broadScopeOptions(packages, weights.packages, coldTests, Number(args['broad-if-cold']))
+        : { broadShards: Number(args['broad-shards']) };
+    const shards = planShards(packages, shardCount, {
+        ...weights, splitThresholdSeconds, commands, splitBuilds, ...broad, packingHints,
+    });
 
-    const unweighted = packages.filter((p) => typeof weights.packages[p] !== 'number');
+    const unweighted = packages.filter((p) => typeof weights.packages[p] !== 'number' && !packingHints.has(p));
     console.log(`plan-test-shards: ${packages.length} package(s) with a test task → ${shards.length} shard(s)`);
     if (unweighted.length > 0) {
         console.log(`plan-test-shards: ${unweighted.length} package(s) had no recorded weight (using ${weights.defaultSeconds}s): ${unweighted.slice(0, 10).join(', ')}${unweighted.length > 10 ? ', …' : ''}`);
