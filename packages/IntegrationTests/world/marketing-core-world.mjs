@@ -249,3 +249,10 @@ export function marketingCoreWorldSeedTables() {
 export function countSeededMarketingCoreWorldRecords() {
   return Object.values(marketingCoreWorldSeedTables()).reduce((sum, rows) => sum + rows.length, 0);
 }
+
+/**
+ * The Web Studio world (Pages · Brand Kits · Split Tests · Visitors) for the same `Northstar Labs`
+ * persona. Pure data — its database seed lives in `web-studio-seed.mjs` and loads the provider
+ * stack only when run as a CLI.
+ */
+export { WEB_STUDIO_WORLD } from './web-studio-seed.mjs';

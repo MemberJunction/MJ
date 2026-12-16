@@ -28,12 +28,12 @@ consent and erasure across the two — see [Coordinating with MJ Pages](#coordin
 | `MountEngagementBeaconRoute` | Mount helper | Mounts the router through `ApiRoute()` for hosts that build their own Express app; MJAPI mounts the beacon itself at startup |
 | `PublicTrackingContext` | Type (`@memberjunction/global`) | Framework-neutral attribution, consent and allowlisted tracking envelope shared by public surfaces |
 
-![Engagement event stream with identity confidence and machine classification beside a workflow enrollment funnel](./assets/marketing-core/visitors-and-workflows-enrollment.png)
+![Web Studio Visitors view: live MJ: Engagement Events stream with identity confidence, human and machine classification, and Visitor profile & consent inspector](./assets/web-studio/web-studio-visitors-engagement.png)
 
-*Illustrative rendering for the synthetic `Summit 2027` campaign — an `MJ: Engagement Events` stream with
-identity confidence and `IsMachineEvent` classification, beside a workflow enrollment funnel and a list-delta
-watcher result. MemberJunction does not ship this combined screen; it is drawn from the entity fields and
-service results documented in this guide and in [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md).*
+*MJ Explorer **Web Studio → Visitors** (`VisitorsResource`) showing the live `MJ: Engagement Events`
+stream with identity confidence (`Verified`, `Self Asserted`, `Anonymous`), `IsMachineEvent` bot
+classification, and the `Visitor profile & consent` inspector. Workflow audience enrollment and
+goal exits are managed separately in the **Workflows** application (see [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).*
 
 ---
 

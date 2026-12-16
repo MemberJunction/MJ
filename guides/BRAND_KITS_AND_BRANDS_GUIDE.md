@@ -4,9 +4,9 @@ MemberJunction treats brand identity as governed data. A **Brand** names an iden
 
 This guide covers the data model, `BrandKitEngine` resolution and publishing, the coexistence of Video Studio's text-to-speech `Voice` with copywriting `EditorialVoice`, how `WebTokens` and palettes become CSS custom properties with a WCAG audit, the reusable `@memberjunction/ng-brand-kits` Angular components, and a production checklist.
 
-![Northstar Labs brand kit: swatch palette with contrast ratios, typography scale, logo assets and NeverInvent guardrails](./assets/marketing-core/brand-kits-studio.png)
+![Web Studio Brand Kits view for Northstar Labs: swatch palette with WCAG 2.1 AA contrast ratios, typography scale, SVG logo assets, and NeverInvent guardrails](./assets/web-studio/web-studio-brand-kits.png)
 
-*Illustrative rendering of a `Northstar Labs` Brand Kit — palette swatches with contrast ratios, typography roles, primary and light logo assets, and `NeverInvent` guardrails — built from the same fields documented below.*
+*MJ Explorer **Web Studio → Brand Kits** (`BrandKitsResource`) displaying the seeded `Northstar Labs Brand Kit` (`v3 · Published`) — live WCAG 2.1 AA contrast audit via `CompileBrandKitCssVariables`, typography scale, `MJ: Brand Kit Assets` previews, `NeverInvent` guardrails, and `GenerationPolicy`.*
 
 ---
 

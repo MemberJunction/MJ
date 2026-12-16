@@ -1,0 +1,235 @@
+import { ComponentFixture } from '@angular/core/testing';
+import { EMPTY } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RunViewParams } from '@memberjunction/core';
+import { MJPageEntity, MJSplitTestEntity, MJSplitTestGoalEntity, MJSplitTestVariantEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { NavigationService } from '@memberjunction/ng-shared';
+import { CreateFakeProvider, Query, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { MJConfirmService } from '@memberjunction/ng-ui-components';
+import { WebStudioDashboardsModule } from '../web-studio-dashboards.module';
+import type { EngagementEventRow, SplitTestAssignmentRow } from './split-tests-analytics';
+import { SplitTestsResourceComponent } from './split-tests-resource.component';
+
+/**
+ * DOM coverage for Web Studio → Split Tests: chrome + NotifyLoadComplete, KPI cards, the variants
+ * table, the SVG line + interval charts and guardrails — all computed from assignment/event rows —
+ * plus confirmed Pause and Promote, ?test= round trip, and the read-only agent tools.
+ */
+
+const TEST_ID = 'ST000000-0000-4000-8000-000000000001';
+const OTHER_TEST_ID = 'ST000000-0000-4000-8000-000000000002';
+const A = 'SV000000-0000-4000-8000-0000000000A0';
+const B = 'SV000000-0000-4000-8000-0000000000B0';
+const DAY = 86_400_000;
+const START = Date.now() - 12 * DAY;
+
+interface AgentTool {
+    Name: string;
+    Handler: (params: Record<string, unknown>) => Promise<unknown>;
+}
+
+type TestRow = Partial<MJSplitTestEntity> & { Save: ReturnType<typeof vi.fn>; Revert: ReturnType<typeof vi.fn> };
+
+function testRow(id: string, name: string, status: MJSplitTestEntity['Status'], saveOk = true): TestRow {
+    return {
+        ID: id, Name: name, Slug: name.toLowerCase().replace(/\s+/g, '-'), Status: status, TargetKind: 'Page', PartitionStrategy: 'Thompson Sampling', MinSampleSizePerVariant: 1000,
+        ConfidenceThreshold: 0.95, AttributionWindowHours: 168, StartedAt: new Date(START), EndedAt: null, WinnerVariantID: null,
+        Save: vi.fn(async () => saveOk), Revert: vi.fn(),
+    };
+}
+
+const VARIANTS: Partial<MJSplitTestVariantEntity>[] = [
+    { ID: A, SplitTestID: TEST_ID, VariantKey: 'A', Name: 'Reserve your seat', IsControl: true, IsHoldout: false, TrafficWeight: 34, AlphaPrior: null, BetaPrior: null },
+    { ID: B, SplitTestID: TEST_ID, VariantKey: 'B', Name: 'Save my early-bird seat', IsControl: false, IsHoldout: false, TrafficWeight: 66, AlphaPrior: null, BetaPrior: null },
+];
+const GOALS: Partial<MJSplitTestGoalEntity>[] = [
+    { ID: 'G1', SplitTestID: TEST_ID, Name: 'Form Submit', GoalRole: 'Primary', GoalKind: 'Engagement Event', Direction: 'Maximize', GuardrailKillThreshold: null, ConfigurationObject: { EventType: 'Form Submit', Channel: 'Web' } },
+    { ID: 'G2', SplitTestID: TEST_ID, Name: 'Bounce rate', GoalRole: 'Guardrail', GoalKind: 'Engagement Event', Direction: 'Minimize', GuardrailKillThreshold: 0.65, ConfigurationObject: { EventType: 'Custom', Channel: 'Web' } },
+];
+const PAGES: Partial<MJPageEntity>[] = [{ ID: 'PG1', Slug: 'summit-2027', SplitTestID: TEST_ID }];
+
+/** 300 A / 600 B assignments over 10 days; 9% vs 13.5% Form Submit; ~40% bounce; one machine event. */
+function buildWorld(): { Assignments: SplitTestAssignmentRow[]; Events: EngagementEventRow[] } {
+    const assignments: SplitTestAssignmentRow[] = [];
+    const events: EngagementEventRow[] = [];
+    for (const [arm, n, conv] of [[A, 300, 27], [B, 600, 81]] as const) {
+        for (let i = 0; i < n; i++) {
+            const vid = `VI${arm.slice(-2)}${String(i).padStart(4, '0')}-0000-4000-8000-000000000000`;
+            const exposed = new Date(START + (i % 10) * DAY);
+            assignments.push({ ID: `AS${vid}`, SplitTestID: TEST_ID, SplitTestVariantID: arm, VisitorID: vid, PromotedFromVisitorID: null, SubjectKey: vid, AssignedAt: exposed, FirstExposedAt: exposed, ExposureCount: 1 });
+            const ev = (type: EngagementEventRow['EventType'], offset: number, machine = false): EngagementEventRow => ({ ID: `${type}-${vid}`, VisitorID: vid, EventType: type, Channel: 'Web', SourceEntityID: null, SourceRecordID: null, SplitTestID: TEST_ID, SplitTestVariantID: arm, IsMachineEvent: machine, OccurredAt: new Date(exposed.getTime() + offset) });
+            if (i < conv) events.push(ev('Form Submit', 3_600_000));
+            if (i % 5 < 2) events.push(ev('Custom', 60_000));
+        }
+    }
+    events.push({ ...events[0], ID: 'machine-1', IsMachineEvent: true });
+    return { Assignments: assignments, Events: events };
+}
+
+function createProvider(tests: TestRow[]) {
+    const world = buildWorld();
+    return CreateFakeProvider<object>({
+        runViewResults: (params: RunViewParams) => {
+            const forTest = (params.ExtraFilter ?? '').includes(TEST_ID);
+            switch (params.EntityName) {
+                case 'MJ: Split Tests': return tests;
+                case 'MJ: Pages': return PAGES;
+                case 'MJ: Split Test Variants': return forTest ? VARIANTS : [];
+                case 'MJ: Split Test Goals': return forTest ? GOALS : [];
+                case 'MJ: Split Test Assignments': return forTest ? world.Assignments : [];
+                case 'MJ: Engagement Events': return forTest ? world.Events : [];
+                default: return [];
+            }
+        },
+    });
+}
+
+function createNavigationStub() {
+    return {
+        QueryParamChanged$: EMPTY,
+        ObserveTabQueryParams: vi.fn(() => EMPTY),
+        IsTabShowingResource: vi.fn(() => true),
+        UpdateTabQueryParams: vi.fn(),
+        SetAgentContext: vi.fn(),
+        SetAgentClientTools: vi.fn(),
+        OpenEntityRecord: vi.fn(),
+    };
+}
+
+async function settle(fixture: ComponentFixture<SplitTestsResourceComponent>): Promise<void> {
+    for (let i = 0; i < 4; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await fixture.whenStable();
+    }
+    fixture.detectChanges();
+}
+
+async function render(queryParams: Record<string, string> = {}, tests = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running'), testRow(OTHER_TEST_ID, 'Renewal Subject', 'Draft')]) {
+    const nav = createNavigationStub();
+    const notifySpy = vi.spyOn(SplitTestsResourceComponent.prototype as object as { NotifyLoadComplete: () => void }, 'NotifyLoadComplete');
+    const fixture = RenderComponentFixture(SplitTestsResourceComponent, {
+        imports: [WebStudioDashboardsModule],
+        providers: [{ provide: NavigationService, useValue: nav }],
+        inputs: { Provider: createProvider(tests), ParentTabId: 'tab-1' },
+        setup: (instance) => {
+            instance.Data = new ResourceData({ Configuration: { queryParams } });
+        },
+    });
+    await settle(fixture);
+    return { fixture, nav, notifySpy, component: fixture.componentInstance, tests };
+}
+
+function tools(nav: ReturnType<typeof createNavigationStub>): AgentTool[] {
+    const calls = nav.SetAgentClientTools.mock.calls;
+    return (calls[calls.length - 1]?.[1] ?? []) as AgentTool[];
+}
+
+describe('SplitTestsResourceComponent (DOM)', () => {
+    let notify: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        notify = vi.fn();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('renders chrome, status/target meta and KPI cards computed from assignments + human events', async () => {
+        const { fixture, notifySpy } = await render();
+        expect(Query(fixture, 'mj-page-layout mj-page-header')).not.toBeNull();
+        expect(notifySpy).toHaveBeenCalledTimes(1);
+        expect(Query(fixture, '[data-testid="st-status"]')?.textContent).toContain('Running');
+        expect(Query(fixture, '[data-testid="st-target"]')?.textContent).toContain('Target: Page /summit-2027');
+        expect(Query(fixture, '[data-testid="st-target"]')?.textContent).toContain('day 13');
+        expect(Query(fixture, '[data-testid="st-kpi-assigned"]')?.textContent?.trim()).toBe('900');
+        expect(Query(fixture, '[data-testid="st-kpi-exposed"]')?.textContent?.trim()).toBe('900');
+        expect(Query(fixture, '[data-testid="st-kpi-conversions"]')?.textContent?.trim()).toBe('108');
+        expect(Query(fixture, '[data-testid="st-kpi-prob"]')?.textContent).toMatch(/9\d\.\d%/);
+        expect(Query(fixture, '[data-testid="st-kpi-guardrails"]')?.textContent).toContain('Healthy');
+    });
+
+    it('renders the variants table, both SVG charts and guardrail rows', async () => {
+        const { fixture } = await render();
+        const rows = QueryAll(fixture, '[data-testid="st-variant-row"]');
+        expect(rows).toHaveLength(2);
+        expect(rows[0].textContent).toContain('Reserve your seat');
+        expect(rows[0].textContent).toContain('9.00%');
+        expect(rows[1].textContent).toContain('13.50%');
+        expect(rows[1].textContent).toContain('+50.0%');
+        expect(QueryAll(fixture, '[data-testid="st-line-chart"] path.st-line')).toHaveLength(2);
+        expect(QueryAll(fixture, '[data-testid="st-interval-chart"] circle.st-dot')).toHaveLength(2);
+        expect(Query(fixture, '[data-testid="st-pvalue"]')?.textContent).toContain('p = 0.050');
+        const guardrail = Query(fixture, '[data-testid="st-guardrail"]');
+        expect(guardrail?.textContent).toContain('Bounce rate');
+        expect(guardrail?.textContent).toContain('Within limit');
+        expect(Query(fixture, '[data-testid="st-variants-card"]')?.textContent).toContain('1 machine events excluded');
+    });
+
+    it('promotes the recommended winner after a confirm and saves through the entity', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const { fixture, component, tests } = await render();
+        expect(Query(fixture, '[data-testid="st-promote"]')?.textContent).toContain('Promote B');
+        await component.PromoteWinner();
+        expect(tests[0].Save).toHaveBeenCalledTimes(1);
+        expect(tests[0].Status).toBe('Promoted');
+        expect(tests[0].WinnerVariantID).toBe(B);
+        expect(notify).toHaveBeenCalledWith('Promoted variant B.', 'success', 3000);
+    });
+
+    it('pauses after a confirm, and reverts when the save fails', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const failing = [testRow(TEST_ID, 'Summit 2027 Hero CTA', 'Running', false)];
+        const { component, tests } = await render({}, failing);
+        await component.TogglePause();
+        expect(tests[0].Save).toHaveBeenCalledTimes(1);
+        expect(tests[0].Revert).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledWith(expect.any(String), 'error', 5000);
+    });
+
+    it('never saves when the confirm is cancelled', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(false);
+        const { component, tests } = await render();
+        await component.TogglePause();
+        await component.PromoteWinner();
+        expect(tests[0].Save).not.toHaveBeenCalled();
+    });
+
+    it('honors ?test= and OnQueryParamsChanged; selection writes back to the URL', async () => {
+        const { fixture, nav, component } = await render({ test: OTHER_TEST_ID });
+        expect(component.SelectedTest?.Name).toBe('Renewal Subject');
+        expect(component.Analytics?.Variants).toEqual([]);
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ test: TEST_ID }, 'popstate');
+        await settle(fixture);
+        expect(component.SelectedTest?.Name).toBe('Summit 2027 Hero CTA');
+        await component.OnTestSelected(OTHER_TEST_ID);
+        expect(nav.UpdateTabQueryParams).toHaveBeenCalledWith('tab-1', { test: OTHER_TEST_ID }, expect.anything());
+    });
+
+    it('publishes stats context and exposes only refresh / select tools', async () => {
+        const { nav, component } = await render();
+        const context = nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        expect(context).toMatchObject({ Surface: 'Split Tests', SelectedTestName: 'Summit 2027 Hero CTA', Assigned: 900, RecommendedWinnerKey: 'B', GuardrailsHealthy: true });
+        const names = tools(nav).map((t) => t.Name);
+        expect(names).toEqual(['RefreshSplitTests', 'SelectSplitTest']);
+        expect(names.some((n) => /promote|pause|resume|kill|save|delete/i.test(n))).toBe(false);
+        const result = (await tools(nav).find((t) => t.Name === 'SelectSplitTest')?.Handler({ test: 'renewal' })) as { Success: boolean };
+        expect(result.Success).toBe(true);
+        expect(component.SelectedTest?.ID).toBe(OTHER_TEST_ID);
+    });
+
+    it('cannot promote stale analytics while switching tests', async () => {
+        vi.spyOn(MJConfirmService.prototype, 'Confirm').mockResolvedValue(true);
+        const { component, tests } = await render({}, [
+            testRow(TEST_ID, 'First', 'Running'),
+            testRow(OTHER_TEST_ID, 'Second', 'Running'),
+        ]);
+        const pending = component.OnTestSelected(OTHER_TEST_ID);
+        await component.PromoteWinner();
+        await pending;
+        expect(tests[1].Save).not.toHaveBeenCalled();
+    });
+});

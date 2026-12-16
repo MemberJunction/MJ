@@ -4,9 +4,9 @@ MemberJunction Split Tests run controlled experiments across every surface MJ re
 
 This guide covers the data model, `SplitTestEngine`, stratified audience partitioning with `MJ: Lists` write-back, signed cross-channel carryover (`?mj_stg=`), the statistics and bandit modules, flicker-free server-side rendering on public pages, the four Core Actions, and a production checklist. Package-level API detail lives in the [`@memberjunction/split-tests` README](../packages/SplitTests/README.md) and the [`@memberjunction/split-tests-client` README](../packages/SplitTestsClient/README.md).
 
-![Summit 2027 Hero CTA split test: Control A vs Treatment B with Bayesian win probability, sample counts and guardrail status](./assets/marketing-core/split-tests-dashboard.png)
+![Web Studio Split Tests view for Summit 2027 Hero CTA: Control A vs Treatment B with Bayesian win probability, cumulative conversion rate chart, posterior intervals, and guardrail status](./assets/web-studio/web-studio-split-tests.png)
 
-*Illustrative results view for the synthetic split test `Summit 2027 Hero CTA` — Control `A` vs Treatment `B`, per-arm sample counts, Bayesian probability to beat best, and a `Healthy` guardrail — rendered from the fields `SplitTestEngine.GetResults` returns.*
+*MJ Explorer **Web Studio → Split Tests** (`SplitTestsResource`) displaying live database results for `Summit 2027 Hero CTA` — Control `A` vs Treatment `B`, per-arm sample counts, Bayesian `P(B beats A)`, Beta-Binomial 95% credible intervals, cumulative conversion rate over time, and `Healthy` guardrail goals.*
 
 ---
 

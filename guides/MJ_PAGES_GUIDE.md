@@ -17,7 +17,7 @@ edge, visitor telemetry and deployment, read the
 | `@memberjunction/public-pages-core` (`packages/PublicPagesCore/`) | L0 runtime | Zero-dependency page AST, validation, sanitization, block registry, brand CSS, SSR renderer, CSP, path helpers. Runs on the server, in the browser and in tests |
 | `@memberjunction/server` — `PagesEdgeRouter` and the `Pages:` actions (`packages/MJServer/src/pages/`) | Server shell | SSR edge on MJAPI and the four Core Actions |
 | `@memberjunction/ng-pages` (`packages/Angular/Generic/pages/`) | L1 + L2 widgets | Composer workspace, block editor with WCAG audit, domain management, direct publisher |
-| `PagesResourceComponent` in [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | L3 surface | The Pages resource in MJ Explorer, registered as `PagesResource`. No application navigation item is seeded for it — the host adds one with `DriverClass: "PagesResource"` to the application that should show it |
+| `PagesResourceComponent` in [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | L3 surface | The Pages resource in MJ Explorer, registered as `PagesResource` and seeded as the default **Pages** tab of the **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors` in `metadata/applications/.web-studio-application.json`) |
 | [`@memberjunction/ng-public-host`](../packages/Angular/Explorer/public-host/README.md) | L3 browser shell | Hosts Open App public pages at `/p/<slug>` using the same L0 path helpers |
 
 Entity classes live in [`@memberjunction/core-entities`](../packages/MJCoreEntities/readme.md):
@@ -25,7 +25,7 @@ Entity classes live in [`@memberjunction/core-entities`](../packages/MJCoreEntit
 `MJ: Engagement Events`, `MJ: Brand Kit Versions` and `MJ: Split Tests` / `MJ: Split Test Variants`
 which Pages references.
 
-![Public-Facing SSR Page and Hydrated Islands](./assets/marketing-core/mj-pages-ssr-and-islands.png)
+![Live SSR Public Page rendered by PagesEdgeRouter with hydrated Form island](./assets/web-studio/web-studio-public-page-ssr.png)
 
 ---
 
@@ -38,7 +38,7 @@ which Pages references.
 5. [Brand tokens and the WCAG audit](#5-brand-tokens-and-the-wcag-audit)
 6. [Rendering, CSP and islands](#6-rendering-csp-and-islands)
 7. [The SSR edge: `PagesEdgeRouter`](#7-the-ssr-edge-pagesedgerouter)
-8. [The composer: `@memberjunction/ng-pages` and the Pages app](#8-the-composer-memberjunctionng-pages-and-the-pages-app)
+8. [The composer: `@memberjunction/ng-pages` and Web Studio](#8-the-composer-memberjunctionng-pages-and-web-studio)
 9. [Open App public pages: `@memberjunction/ng-public-host`](#9-open-app-public-pages-memberjunctionng-public-host)
 10. [The four Core Actions](#10-the-four-core-actions)
 11. [Production security and privacy checklist](#11-production-security-and-privacy-checklist)
@@ -829,14 +829,11 @@ Hidden fields reach `PublicTrackingContext` only when their names are in the end
 
 ---
 
-## 8. The composer: `@memberjunction/ng-pages` and the Pages app
+## 8. The composer: `@memberjunction/ng-pages` and Web Studio
 
-![MJ Pages Composer](./assets/marketing-core/mj-pages-composer.png)
+![Web Studio Pages composer in MJ Explorer](./assets/web-studio/web-studio-pages-composer.png)
 
-*Illustrative rendering of the Pages composer for the synthetic `Summit 2027 Landing` page — page
-list, block editor with variant and island badges, WCAG contrast table and sandboxed variant preview.
-The `Marketing` application bar and its sibling tabs are illustrative: no such application or
-navigation item is seeded, so the host configures where the `PagesResource` appears.*
+*The **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, `Visitors`) in MJ Explorer showing `Summit 2027 Landing` — page list rail, 7-block spec editor, variant selector, validation summary, and sandboxed live preview.*
 
 The composer is a set of Generic Angular widgets that never navigate and never import
 `@angular/router`; they read and write only through their `Provider` input and announce intent

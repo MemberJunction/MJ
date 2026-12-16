@@ -96,6 +96,10 @@
     "./pages-dashboards.module": {
       "types": "./dist/pages-dashboards.module.d.ts",
       "default": "./dist/pages-dashboards.module.js"
+    },
+    "./web-studio-dashboards.module": {
+      "types": "./dist/web-studio-dashboards.module.d.ts",
+      "default": "./dist/web-studio-dashboards.module.js"
     }
   },
   "files": [

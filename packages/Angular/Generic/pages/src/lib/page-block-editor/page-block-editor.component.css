@@ -112,14 +112,21 @@
   flex: 1;
   justify-content: flex-start;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .pbe-block-name {
   font-weight: var(--mj-font-medium);
+  white-space: nowrap;
 }
 
 .pbe-block-id {
   margin-left: var(--mj-space-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--mj-font-family-mono);
   font-size: var(--mj-text-xs);
   color: var(--mj-text-muted);
@@ -127,6 +134,7 @@
 
 .pbe-block-actions {
   display: flex;
+  flex-shrink: 0;
   gap: var(--mj-space-1);
 }
 

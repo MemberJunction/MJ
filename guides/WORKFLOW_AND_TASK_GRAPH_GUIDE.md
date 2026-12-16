@@ -1109,12 +1109,8 @@ move from step to step, stop early when they reach the goal, and count how many 
 here is exported from `@memberjunction/task-graph` (`packages/TaskGraph/`) unless noted; MJAPI wiring lives in
 `@memberjunction/server`, and the palette presets in `@memberjunction/ng-flow-editor`.
 
-![Visitors and Workflows Enrollment](./assets/marketing-core/visitors-and-workflows-enrollment.png)
-
-*Illustrative rendering, not a screen that ships with Explorer: a synthetic `MJ: Engagement Events` stream beside
-the `Northstar Onboarding` step funnel (the `WorkflowStepFunnelBucket` counts `GetStepFunnelCounts` returns) and
-one `ListDeltaEnrollmentWatcher` pass (`ListDeltaWatchResult` fields). The framework seeds no combined Marketing
-navigation or dashboard like this one; a host builds its own from the APIs below. Every name and count is synthetic.*
+> [!NOTE]
+> Live visitor telemetry (`MJ: Visitors` and `MJ: Engagement Events`) is surfaced in MJ Explorer's **Web Studio → Visitors** tab ([Visitors and Engagement Events Guide](VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)); enrollment funnels, step counts (`GetStepFunnelCounts`), and list-delta watchers (`ListDeltaEnrollmentWatcher`) belong to the dedicated **Workflows** application and `@memberjunction/task-graph` APIs below.
 
 ```mermaid
 flowchart TD

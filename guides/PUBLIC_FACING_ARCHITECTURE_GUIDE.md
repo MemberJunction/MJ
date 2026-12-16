@@ -22,7 +22,9 @@ consent, delivery webhooks — see the [Communications Guide](./COMMUNICATIONS_G
 **Workflows** (audience enrollment and goal exits driven by engagement — see the
 [Workflow & Task Graph Guide](./WORKFLOW_AND_TASK_GRAPH_GUIDE.md)).
 
-![Public-Facing SSR Page and Hydrated Islands](./assets/marketing-core/mj-pages-ssr-and-islands.png)
+![Live SSR Public Page rendered by PagesEdgeRouter with hydrated Form island](./assets/web-studio/web-studio-public-page-ssr.png)
+
+*Authoring and observability for these pillars live in MJ Explorer's **Web Studio** application (`Pages`, `Brand Kits`, `Split Tests`, and `Visitors`).*
 
 ---
 
