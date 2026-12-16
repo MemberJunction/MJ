@@ -157,15 +157,16 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         cloneFrom: string | null,
     ): Promise<ActionResultSimple> {
         const parsed = ParsePageJson(target.Version.SpecJSON || '{}');
-        const base = ValidatePageSpec(parsed.Ok ? parsed.Value : null);
+        const registry = await new PagesDataAccess(provider, params.ContextUser).BuildHydratedBlockRegistry(undefined, { IncludeDeprecated: true });
+        const base = ValidatePageSpec(parsed.Ok ? parsed.Value : null, { Registry: registry });
         if (!base.Spec) return this.SpecValidationFailed(params, base.Errors);
         const spec: IPageSpec = { ...base.Spec, VariantOverrides: { ...(base.Spec.VariantOverrides ?? {}) } };
         const seed = cloneFrom ? spec.VariantOverrides?.[cloneFrom] : undefined;
         if (cloneFrom && !seed) return this.Fail('NOT_FOUND', `Variant '${cloneFrom}' does not exist on this version.`);
         spec.VariantOverrides![variantKey] = { ...(seed ? (ClonePageJson(JSON.parse(JSON.stringify(seed))) as IPageVariantOverride) : {}), ...override };
-        const validation = ValidatePageSpec(spec);
+        const validation = ValidatePageSpec(spec, { Registry: registry });
         if (!validation.Valid || !validation.Spec) return this.SpecValidationFailed(params, validation.Errors);
-        const pending = await this.persist(provider, params, target, JSON.stringify(SanitizePageSpec(validation.Spec)));
+        const pending = await this.persist(provider, params, target, JSON.stringify(SanitizePageSpec(validation.Spec, { Registry: registry })));
         this.AddOutput(params, 'PageVersionID', target.Version.ID);
         this.AddOutput(params, 'VariantKey', variantKey);
         this.AddOutput(params, 'VersionNumber', target.Version.VersionNumber);
