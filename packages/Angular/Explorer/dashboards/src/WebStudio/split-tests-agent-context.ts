@@ -9,7 +9,7 @@
  * never visitor identities or subject keys.
  */
 import type { MJSplitTestEntity } from '@memberjunction/core-entities';
-import type { SplitTestAnalytics } from './split-tests-analytics';
+import type { SplitTestAnalytics } from '@memberjunction/ng-pages';
 import { AddBoundedNames } from './web-studio-agent-helpers';
 
 /** Snapshot of the Split Tests surface state. */

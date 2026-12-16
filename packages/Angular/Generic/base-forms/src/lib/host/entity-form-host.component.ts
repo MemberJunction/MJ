@@ -510,6 +510,9 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
       this._currentRecord = record;
 
       const instance = componentRef.instance as BaseFormComponent & { userPermissions?: unknown };
+      // Forward the host's bound provider so the form's ProviderToUse (and every child it threads
+      // `[Provider]` to) talks to the same server as the host, not the global Metadata.Provider.
+      instance.Provider = this.Provider;
       instance.record = record;
       instance.userPermissions = permissions;
       instance.Config = this.effectiveConfigFor(record);
@@ -633,6 +636,7 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     this._isSection = true;
 
     const instance = ref.instance as BaseFormSectionComponent & { userPermissions?: unknown };
+    instance.Provider = this.Provider;
     instance.record = record;
     instance.userPermissions = permissions;
     instance.EditMode = this._editMode ?? this.Config?.StartInEditMode ?? !record.IsSaved;

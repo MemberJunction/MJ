@@ -12,7 +12,13 @@ import {
     NeedsDarkPreview,
     NeverInventRules,
     PaletteRoleOf,
-} from '../brand-kits-view-model';
+    BuildPolicyCells,
+    SafeConfigurationObject,
+    SafeGenerationPolicyObject,
+    SafeNeverInventObject,
+    SafeStyleObject,
+    SafeWebTokens,
+} from '../lib/brand-kit-view-model';
 
 type Style = NonNullable<MJBrandKitEntity['StyleObject']>;
 
@@ -129,5 +135,99 @@ describe('versions, pins and rules', () => {
     it('keeps only non-empty NeverInvent rules', () => {
         expect(NeverInventRules({ NeverInventObject: ['Ticket prices', '  ', 'Speaker names'] })).toEqual(['Ticket prices', 'Speaker names']);
         expect(NeverInventRules({ NeverInventObject: null })).toEqual([]);
+    });
+});
+
+/**
+ * A kit whose JSON accessor returns whatever the raw JSON text parses to — like the generated
+ * accessor, which trusts the column's shape — so wrong-shaped (but valid) JSON reaches the readers.
+ */
+function parsedKit<K extends 'StyleObject' | 'NeverInventObject' | 'ConfigurationObject' | 'GenerationPolicyObject'>(key: K, json: string): Pick<MJBrandKitEntity, K> {
+    return { get [key]() { return JSON.parse(json); } } as Pick<MJBrandKitEntity, K>;
+}
+
+describe('safe JSON readers (live form editing)', () => {
+    /** A kit whose `*Object` accessors throw like the generated ones do on malformed JSON. */
+    const malformed = {
+        get StyleObject(): never { throw new SyntaxError('Unexpected end of JSON input'); },
+        get NeverInventObject(): never { throw new SyntaxError('Unexpected token'); },
+        get GenerationPolicyObject(): never { throw new SyntaxError('Unexpected token'); },
+        get ConfigurationObject(): never { throw new SyntaxError('Unexpected token'); },
+    };
+
+    it('return null instead of throwing on malformed JSON', () => {
+        expect(SafeStyleObject(malformed)).toBeNull();
+        expect(SafeNeverInventObject(malformed)).toBeNull();
+        expect(SafeGenerationPolicyObject(malformed)).toBeNull();
+        expect(SafeConfigurationObject(malformed)).toBeNull();
+        expect(SafeWebTokens(malformed)).toBeNull();
+        expect(NeverInventRules(malformed)).toEqual([]);
+    });
+
+    it('normalizes a Style whose Palette / Typography are the wrong shape', () => {
+        const style = SafeStyleObject(parsedKit('StyleObject', '{"Palette":"oops","Typography":null,"Extra":1}'));
+        expect(style?.Palette).toEqual([]);
+        expect(style?.Typography).toEqual([]);
+        const partial = SafeStyleObject(parsedKit('StyleObject', '{"Palette":[{"Name":"Primary","Value":"#1747A6"},{"Name":7},null],"Typography":[]}'));
+        expect(partial?.Palette).toEqual([{ Name: 'Primary', Value: '#1747A6' }]);
+        expect(BuildPaletteAudit(partial, null).Swatches).toHaveLength(1);
+    });
+
+    it('drops typography entries whose Role is not a string without throwing', () => {
+        const kit = parsedKit('StyleObject', '{"Typography":[{"Role":42}]}');
+        const style = SafeStyleObject(kit);
+        expect(style?.Typography).toEqual([]);
+        expect(() => BuildTypographyScale(style)).not.toThrow();
+        expect(() => BuildPaletteAudit(style, null)).not.toThrow();
+        expect(BuildTypographyScale(style).every((r) => !r.FromKit)).toBe(true);
+    });
+
+    it('normalizes a non-string FontFamily and non-finite Weight', () => {
+        const style = SafeStyleObject(parsedKit('StyleObject', '{"Typography":[{"Role":"Body","FontFamily":123,"Weight":"bold"}]}'));
+        expect(style?.Typography).toEqual([{ Role: 'Body', FontFamily: '' }]);
+        expect(() => BuildPaletteAudit(style, null)).not.toThrow();
+        const body = BuildTypographyScale(style).find((r) => r.Label === 'Body');
+        expect(body?.FromKit).toBe(false);
+        expect(body?.Weight).toBe(400);
+    });
+
+    it('normalizes a non-string palette Usage', () => {
+        const style = SafeStyleObject(parsedKit('StyleObject', '{"Palette":[{"Name":"Primary","Value":"#fff","Usage":123}]}'));
+        expect(style?.Palette).toEqual([{ Name: 'Primary', Value: '#fff' }]);
+        const audit = BuildPaletteAudit(style, null);
+        expect(audit.Swatches).toHaveLength(1);
+        expect(audit.Swatches[0].Usage).toBe('Buttons, links, key highlights');
+    });
+
+    it('drops palette entries with blank names or values', () => {
+        const style = SafeStyleObject(parsedKit('StyleObject', '{"Palette":[{"Name":"  ","Value":"#fff"},{"Name":"Accent","Value":""}]}'));
+        expect(style?.Palette).toEqual([]);
+    });
+
+    it('type-checks WebTokens fields', () => {
+        const kit = parsedKit('ConfigurationObject', '{"WebTokens":{"BorderRadiusPx":"8","ButtonStyle":"blob","Density":"compact","LightMarkFileID":5}}');
+        expect(SafeWebTokens(kit)).toEqual({ Density: 'compact' });
+        expect(() => BuildPaletteAudit(null, SafeWebTokens(kit))).not.toThrow();
+        expect(SafeWebTokens(parsedKit('ConfigurationObject', '{"WebTokens":"x"}'))).toBeNull();
+    });
+
+    it('type-checks GenerationPolicy and NeverInvent fields', () => {
+        const policy = SafeGenerationPolicyObject(parsedKit('GenerationPolicyObject', '{"AllowGeneratedImages":"yes","AllowGeneratedVideo":false,"AvoidSubjects":["a",1],"MaxGenerationCostPerRun":"5"}'));
+        expect(policy).toEqual({ AllowGeneratedVideo: false, AvoidSubjects: ['a'] });
+        expect(SafeNeverInventObject(parsedKit('NeverInventObject', '["keep",7,null]'))).toEqual(['keep']);
+    });
+
+    it('rejects non-object roots', () => {
+        expect(SafeConfigurationObject(parsedKit('ConfigurationObject', '[]'))).toBeNull();
+        expect(SafeNeverInventObject(parsedKit('NeverInventObject', '"x"'))).toBeNull();
+    });
+});
+
+describe('BuildPolicyCells', () => {
+    it('renders the four GenerationPolicy cells, including the optional cost cap', () => {
+        const cells = BuildPolicyCells({ AllowGeneratedImages: true, AllowGeneratedVideo: false, AllowSyntheticPeople: false, AvoidSubjects: [], MaxGenerationCostPerRun: 4 });
+        expect(cells.map((c) => c.Value)).toEqual(['Allowed', 'Blocked', 'Blocked', '$4.00']);
+        expect(cells.map((c) => c.Allowed)).toEqual([true, false, false, null]);
+        expect(BuildPolicyCells({ AllowGeneratedImages: true, AllowGeneratedVideo: true, AllowSyntheticPeople: true, AvoidSubjects: [] })[3].Value).toBe('No cap');
     });
 });
