@@ -1279,5 +1279,14 @@ describe('Web Studio world: seed ownership, reseeding and visitor → principal 
         assert.deepEqual([reseededHoldout.ExposureCount, reseededHoldout.FirstExposedAt, reseededHoldout.LastExposedAt], [0, null, null], 'sticky holdout never acquires planned treatment exposures');
         const leakedEvents = mergedRows(dbHoldout, 'EngagementEvent').filter((e) => UUIDsEqual(e.VisitorID, bPlanned.VisitorID) && UUIDsEqual(e.SplitTestID, WORLD_IDS.tests.hero));
         assert.equal(leakedEvents.length, 0, 'contradicting planned treatment events are omitted when sticky holdout is kept');
+
+        // Different-ID merge into a pre-existing holdout H principal: deleted visitor assignment ALSO drops planned treatment events.
+        const mergedHoldout = {
+            ...hPromoted, ID: 'EEEEEEEE-4444-4000-8000-000000000001',
+        };
+        const dbMergedHoldout = recordingDb([{ Match: isAssignmentLookup, Rows: [mergedHoldout] }]);
+        await SeedWebStudioWorld(dbMergedHoldout, NOW);
+        assert.equal(mergedRows(dbMergedHoldout, 'SplitTestAssignment').some((r) => UUIDsEqual(r.ID, bPlanned.ID)), false);
+        assert.equal(mergedRows(dbMergedHoldout, 'EngagementEvent').filter((e) => UUIDsEqual(e.VisitorID, bPlanned.VisitorID) && UUIDsEqual(e.SplitTestID, WORLD_IDS.tests.hero)).length, 0, 'merged different-ID holdout drops planned treatment events');
     });
 });

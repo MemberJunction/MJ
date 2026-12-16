@@ -2120,17 +2120,17 @@ async function seedTraffic(db, refs, now) {
     const existingAssignments = await loadExistingAssignments(db, testIDs, traffic.Assignments.map((a) => a.ID));
     const reconciledAssignments = ReconcileSeedAssignments(traffic.Assignments, existingAssignments);
     await upsert(db, 'SplitTestAssignment', reconciledAssignments);
-    const reconciledEvents = FilterEventsForReconciledAssignments(traffic.Events, traffic.Assignments, reconciledAssignments);
+    // Include surviving non-seed assignments (such as an existing principal that absorbed a merged seed visitor) so snapshots and event filtering see the full live assignment set.
+    const reconciledIDs = new UUIDSet(reconciledAssignments.map((a) => a.ID));
+    const testIDSet = new UUIDSet(testIDs);
+    const liveAssignments = [...reconciledAssignments, ...existingAssignments.filter((a) => !reconciledIDs.Has(a.ID) && testIDSet.Has(a.SplitTestID))];
+    const reconciledEvents = FilterEventsForReconciledAssignments(traffic.Events, traffic.Assignments, liveAssignments);
     await upsert(db, 'EngagementEvent', reconciledEvents);
     const seedTraffic = { ...traffic, Events: reconciledEvents };
     await pruneStaleEvents(db, seedTraffic);
     const existingEvents = await loadExistingTestEvents(db, testIDs);
     const seedEventIDs = new UUIDSet(reconciledEvents.map((e) => e.ID));
     const liveEvents = [...reconciledEvents, ...existingEvents.filter((e) => !seedEventIDs.Has(e.ID))];
-    // Include surviving non-seed assignments and events (such as an existing principal + its prior conversions) so snapshots match the live table.
-    const reconciledIDs = new UUIDSet(reconciledAssignments.map((a) => a.ID));
-    const testIDSet = new UUIDSet(testIDs);
-    const liveAssignments = [...reconciledAssignments, ...existingAssignments.filter((a) => !reconciledIDs.Has(a.ID) && testIDSet.Has(a.SplitTestID))];
     const liveTraffic = { ...traffic, Assignments: liveAssignments, Events: liveEvents };
     const outcomes = Object.fromEntries(ListWebStudioSplitTests().map((t) => [t.Key, CountSplitTestOutcomes(liveTraffic, t.Key, ids)]));
     await seedSnapshots(db, refs, outcomes, now);
@@ -2148,17 +2148,24 @@ async function loadExistingTestEvents(db, testIDs) {
 }
 
 /**
- * Drops planned split-test events when reconciliation kept a DIFFERENT sticky variant on an
- * existing assignment (e.g., an earlier holdout H promotion vs. planned treatment B), so a
- * sticky holdout never receives contradicting treatment exposures or conversions.
+ * Drops planned split-test events when reconciliation kept or merged onto a DIFFERENT sticky variant
+ * (e.g., an earlier holdout H promotion vs. planned treatment B, including merged different-ID
+ * principals), so a sticky holdout never receives contradicting treatment exposures or conversions.
  */
-export function FilterEventsForReconciledAssignments(events, plannedAssignments, reconciledAssignments) {
-    const plannedByID = new Map(plannedAssignments.map((a) => [String(a.ID).toLowerCase(), a]));
+export function FilterEventsForReconciledAssignments(events, plannedAssignments, liveAssignments) {
+    const byID = new Map(liveAssignments.map((a) => [String(a.ID).toLowerCase(), a]));
+    const byMergedVisitor = new Map(
+        liveAssignments
+            .filter((a) => a.SubjectKind !== 'Visitor' && a.PromotedFromVisitorID != null)
+            .map((a) => [`${String(a.SplitTestID).toLowerCase()}|${String(a.PromotedFromVisitorID).toLowerCase()}`, a]),
+    );
     const overridden = new Set();
-    for (const r of reconciledAssignments) {
-        const p = plannedByID.get(String(r.ID).toLowerCase());
-        if (p && !UUIDsEqual(r.SplitTestVariantID, p.SplitTestVariantID) && p.VisitorID) {
-            overridden.add(`${String(r.SplitTestID).toLowerCase()}|${String(p.VisitorID).toLowerCase()}`);
+    for (const p of plannedAssignments) {
+        if (!p.VisitorID) continue;
+        const key = `${String(p.SplitTestID).toLowerCase()}|${String(p.VisitorID).toLowerCase()}`;
+        const eff = byID.get(String(p.ID).toLowerCase()) ?? byMergedVisitor.get(key);
+        if (eff && !UUIDsEqual(eff.SplitTestVariantID, p.SplitTestVariantID)) {
+            overridden.add(key);
         }
     }
     if (overridden.size === 0) return events;
