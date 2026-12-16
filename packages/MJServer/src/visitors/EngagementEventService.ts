@@ -289,8 +289,8 @@ export interface RetroactiveAttributionSQLOptions {
     SchemaName?: string;
     /** Target SQL dialect (`'sqlserver'` default for backward compatibility, or `'postgresql'`). */
     Platform?: 'sqlserver' | 'postgresql';
-    /** Optional metadata provider whose `PlatformKey` selects the SQL dialect when `Platform` is omitted. */
-    Provider?: Pick<IMetadataProvider, 'PlatformKey'>;
+    /** Optional provider whose `PlatformKey` selects the SQL dialect when `Platform` is omitted. */
+    Provider?: { readonly PlatformKey?: string };
     /** When true (default), filters out machine/bot hits (`e.IsMachineEvent = 0` or `e."IsMachineEvent" = FALSE`). */
     ExcludeMachineEvents?: boolean;
     /** When true (default), excludes erased visitors (`COALESCE(v.IsErased, 0) = 0` or `COALESCE(v."IsErased", FALSE) = FALSE`). */
