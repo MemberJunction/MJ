@@ -1766,7 +1766,15 @@ export class TourSession {
         }
         const initialStep = this._compiled.StepByKey.get(initialStepKey);
         const prep = initialStep?.Prepare;
-        if (prep && (prep.ApplicationID || prep.ApplicationName || prep.NavItemKey || prep.DriverClass || prep.Url)) {
+        if (
+            prep &&
+            (prep.ApplicationID ||
+                prep.ApplicationName ||
+                prep.NavItemKey ||
+                prep.DriverClass ||
+                prep.EntityName ||
+                prep.Url)
+        ) {
             return;
         }
 
@@ -1775,7 +1783,8 @@ export class TourSession {
         const targetAppName = startLoc?.ApplicationName ?? this._tour.ApplicationName ?? undefined;
         const targetNavItem = startLoc?.NavItemKey;
         const targetDriver = startLoc?.DriverClass;
-        if (!targetAppId && !targetAppName && !targetNavItem && !targetDriver) {
+        const targetEntity = startLoc?.EntityName;
+        if (!targetAppId && !targetAppName && !targetNavItem && !targetDriver && !targetEntity) {
             return;
         }
 
@@ -1791,7 +1800,11 @@ export class TourSession {
                 current.NavItemKey === targetNavItem ||
                 current.DriverClass === targetNavItem;
             const driverMatches = !targetDriver || current.DriverClass === targetDriver;
-            if (appMatches && navMatches && driverMatches) {
+            const entityMatches =
+                !targetEntity ||
+                (Boolean(current.EntityName) &&
+                    current.EntityName!.trim().toLowerCase() === targetEntity.trim().toLowerCase());
+            if (appMatches && navMatches && driverMatches && entityMatches) {
                 return;
             }
         } else if (!startLoc) {
@@ -1804,6 +1817,7 @@ export class TourSession {
             ApplicationName: targetAppName,
             NavItemKey: targetNavItem,
             DriverClass: targetDriver,
+            EntityName: targetEntity,
         });
     }
 

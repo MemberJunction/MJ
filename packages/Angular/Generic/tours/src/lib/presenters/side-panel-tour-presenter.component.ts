@@ -167,6 +167,7 @@ export class SidePanelTourPresenterComponent
     ref.setInput('VoiceGuideActive', this.VoiceGuideActive);
     ref.setInput('EstimatedMinutes', this.EstimatedMinutes);
     ref.setInput('AvailableTourKeys', this.AvailableTourKeys);
+    ref.setInput('HostedInDialog', true);
   }
 
   private async mountStep(step: TourStepView, session: TourSessionView): Promise<void> {

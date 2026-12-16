@@ -52448,7 +52448,8 @@ export type MJThemeEntityType = z.infer<typeof MJThemeSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Learning Path Tour Links
  */
-export const MJTourLearningPathTourLinkSchema = z.object({
+export const MJTourLearningPathTourLinkSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -52497,6 +52498,7 @@ export const MJTourLearningPathTourLinkSchema = z.object({
         * * Field Name: Tour
         * * Display Name: Tour
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourLearningPathTourLinkEntityType = z.infer<typeof MJTourLearningPathTourLinkSchema>;
@@ -52504,7 +52506,8 @@ export type MJTourLearningPathTourLinkEntityType = z.infer<typeof MJTourLearning
 /**
  * zod schema definition for the entity MJ: Tour Learning Paths
  */
-export const MJTourLearningPathSchema = z.object({
+export const MJTourLearningPathSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -52568,6 +52571,7 @@ export const MJTourLearningPathSchema = z.object({
         * * Field Name: Application
         * * Display Name: Application
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTourLearningPathEntityType = z.infer<typeof MJTourLearningPathSchema>;
@@ -52575,7 +52579,8 @@ export type MJTourLearningPathEntityType = z.infer<typeof MJTourLearningPathSche
 /**
  * zod schema definition for the entity MJ: Tour Overrides
  */
-export const MJTourOverrideSchema = z.object({
+export const MJTourOverrideSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -52670,6 +52675,7 @@ export const MJTourOverrideSchema = z.object({
         * * Field Name: User
         * * Display Name: User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTourOverrideEntityType = z.infer<typeof MJTourOverrideSchema>;
@@ -52677,7 +52683,8 @@ export type MJTourOverrideEntityType = z.infer<typeof MJTourOverrideSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Prerequisites
  */
-export const MJTourPrerequisiteSchema = z.object({
+export const MJTourPrerequisiteSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -52747,6 +52754,7 @@ export const MJTourPrerequisiteSchema = z.object({
         * * Field Name: RequiredTour
         * * Display Name: Required Tour
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourPrerequisiteEntityType = z.infer<typeof MJTourPrerequisiteSchema>;
@@ -52754,7 +52762,8 @@ export type MJTourPrerequisiteEntityType = z.infer<typeof MJTourPrerequisiteSche
 /**
  * zod schema definition for the entity MJ: Tour Run Steps
  */
-export const MJTourRunStepSchema = z.object({
+export const MJTourRunStepSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -52836,6 +52845,7 @@ export const MJTourRunStepSchema = z.object({
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+  });
 });
 
 export type MJTourRunStepEntityType = z.infer<typeof MJTourRunStepSchema>;
@@ -52843,7 +52853,8 @@ export type MJTourRunStepEntityType = z.infer<typeof MJTourRunStepSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Runs
  */
-export const MJTourRunSchema = z.object({
+export const MJTourRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53011,6 +53022,7 @@ export const MJTourRunSchema = z.object({
         * * Field Name: Conversation
         * * Display Name: Conversation
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourRunEntityType = z.infer<typeof MJTourRunSchema>;
@@ -53018,7 +53030,8 @@ export type MJTourRunEntityType = z.infer<typeof MJTourRunSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Step Paths
  */
-export const MJTourStepPathSchema = z.object({
+export const MJTourStepPathSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53099,6 +53112,7 @@ export const MJTourStepPathSchema = z.object({
         * * Field Name: ToStep
         * * Display Name: To Step
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJTourStepPathEntityType = z.infer<typeof MJTourStepPathSchema>;
@@ -53106,7 +53120,8 @@ export type MJTourStepPathEntityType = z.infer<typeof MJTourStepPathSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Step Types
  */
-export const MJTourStepTypeSchema = z.object({
+export const MJTourStepTypeSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53186,6 +53201,7 @@ export const MJTourStepTypeSchema = z.object({
         * * Field Name: Component
         * * Display Name: Component
         * * SQL Data Type: nvarchar(500)`),
+  });
 });
 
 export type MJTourStepTypeEntityType = z.infer<typeof MJTourStepTypeSchema>;
@@ -53193,7 +53209,8 @@ export type MJTourStepTypeEntityType = z.infer<typeof MJTourStepTypeSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Steps
  */
-export const MJTourStepSchema = z.object({
+export const MJTourStepSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53338,6 +53355,7 @@ export const MJTourStepSchema = z.object({
         * * Field Name: StepType
         * * Display Name: Step Type
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTourStepEntityType = z.infer<typeof MJTourStepSchema>;
@@ -53345,7 +53363,8 @@ export type MJTourStepEntityType = z.infer<typeof MJTourStepSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Surface Tours
  */
-export const MJTourSurfaceTourSchema = z.object({
+export const MJTourSurfaceTourSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53400,6 +53419,7 @@ export const MJTourSurfaceTourSchema = z.object({
         * * Field Name: Tour
         * * Display Name: Tour Name
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourSurfaceTourEntityType = z.infer<typeof MJTourSurfaceTourSchema>;
@@ -53407,7 +53427,8 @@ export type MJTourSurfaceTourEntityType = z.infer<typeof MJTourSurfaceTourSchema
 /**
  * zod schema definition for the entity MJ: Tour Surfaces
  */
-export const MJTourSurfaceSchema = z.object({
+export const MJTourSurfaceSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53518,6 +53539,7 @@ export const MJTourSurfaceSchema = z.object({
         * * Field Name: ConversationWidgetInstance
         * * Display Name: Conversation Widget Instance
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourSurfaceEntityType = z.infer<typeof MJTourSurfaceSchema>;
@@ -53525,7 +53547,8 @@ export type MJTourSurfaceEntityType = z.infer<typeof MJTourSurfaceSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Triggers
  */
-export const MJTourTriggerSchema = z.object({
+export const MJTourTriggerSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53597,6 +53620,7 @@ export const MJTourTriggerSchema = z.object({
         * * Field Name: Tour
         * * Display Name: Tour
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourTriggerEntityType = z.infer<typeof MJTourTriggerSchema>;
@@ -53604,7 +53628,8 @@ export type MJTourTriggerEntityType = z.infer<typeof MJTourTriggerSchema>;
 /**
  * zod schema definition for the entity MJ: Tour Versions
  */
-export const MJTourVersionSchema = z.object({
+export const MJTourVersionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53668,6 +53693,7 @@ export const MJTourVersionSchema = z.object({
         * * Field Name: PublishedByUser
         * * Display Name: Published By User
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJTourVersionEntityType = z.infer<typeof MJTourVersionSchema>;
@@ -53675,7 +53701,8 @@ export type MJTourVersionEntityType = z.infer<typeof MJTourVersionSchema>;
 /**
  * zod schema definition for the entity MJ: Tours
  */
-export const MJTourSchema = z.object({
+export const MJTourSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -53828,6 +53855,7 @@ export const MJTourSchema = z.object({
         * * Field Name: GuideAgent
         * * Display Name: Guide Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJTourEntityType = z.infer<typeof MJTourSchema>;

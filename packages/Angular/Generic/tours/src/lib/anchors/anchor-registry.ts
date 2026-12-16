@@ -349,7 +349,7 @@ export function IsElementVisible(el: HTMLElement): boolean {
   }
   if (typeof el.getBoundingClientRect === 'function') {
     const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 && rect.height <= 0) {
+    if (rect.width <= 0 || rect.height <= 0) {
       const hasRealLayout =
         typeof document !== 'undefined' &&
         document.documentElement != null &&

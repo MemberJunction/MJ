@@ -898,9 +898,9 @@
 /* Non-modal proactive tour offer toast — bottom-center to avoid bottom-right chat & Report a Problem buttons */
 :where(.mjt-offer-toast) {
   position: fixed;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: 24px;
-  transform: translateX(-50%);
   z-index: var(--mj-z-tour-popover, 1150);
   inline-size: min(23rem, calc(100vw - 2rem));
   padding: 14px 16px;

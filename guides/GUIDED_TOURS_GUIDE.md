@@ -328,7 +328,7 @@ Organizations should **never** edit MJ-shipped or OpenApp-shipped rows in `MJ: T
 Every tour execution streams batched telemetry events (`50 ms` debounced via `TourEngine.RecordEvents`) into two core entities surfaced in **Tour Studio → Analytics**:
 
 - **`MJ: Tour Runs` (`__mj.TourRun`)**:
-  - `UserID` (authenticated user) or `VisitorKey` (anonymous guest session, claimable post-login via `Tours.ClaimGuestRuns`)
+  - `UserID` (authenticated user) or `VisitorKey` (anonymous guest session; claimed server-side on returning-visitor identity resolution via `WidgetRouter`'s `resolve-identity` endpoint, or via `Tours.ClaimGuestRuns` when the authenticated session carries a server-verified `mj_visitor_key` claim)
   - `TourID` and `TourVersionID` (exact immutable SHA-256 version snapshot taken)
   - `Status`: `'In Progress' | 'Completed' | 'Dismissed' | 'Snoozed' | 'Abandoned'`
   - `LaunchSource`: `'Trigger' | 'Launcher' | 'Omnibar' | 'Agent' | 'Learning Path' | 'Link'`

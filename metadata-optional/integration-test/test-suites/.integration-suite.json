@@ -3115,7 +3115,7 @@
           "fields": {
             "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT240 - Guided Tours Server Lifecycle and Persistence",
-            "Sequence": 50,
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {

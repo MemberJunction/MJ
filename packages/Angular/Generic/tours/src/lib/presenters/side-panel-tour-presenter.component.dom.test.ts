@@ -97,6 +97,9 @@ describe('SidePanelTourPresenterComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     fixture.detectChanges();
 
+    // Non-modal docked side panel must not render a nested aria-modal="true" dialog
+    expect(fixture.nativeElement.querySelector('[aria-modal="true"]')).toBeNull();
+
     const dismissSpy = vi.fn();
     const nextSpy = vi.fn();
     fixture.componentInstance.DismissRequested.subscribe(dismissSpy);

@@ -680,7 +680,13 @@ export class TourEngine
         return MergeTourOverrides(baseDefinition, overrideDefs, principal ?? this.buildCurrentPrincipal());
     }
 
-    /** Compiles all `Active` `MJ: Tour Learning Paths` records into runtime `LearningPathDefinition`s. */
+    /**
+     * Compiles all `Active` `MJ: Tour Learning Paths` records into raw runtime `LearningPathDefinition`s.
+     *
+     * Note: This engine-level method returns unfiltered metadata (it does not apply `AudienceFilter`
+     * or installed-application checks). User-facing UIs should filter via `TourEligibilityEvaluator`
+     * or call `ExplorerTourHost.GetLearningPathSummaries()`.
+     */
     public GetCompiledLearningPaths(): LearningPathDefinition[] {
         if (!this.IsEnabled) {
             return [];
@@ -986,6 +992,12 @@ export class TourEngine
     /**
      * Re-attributes prior guest `VisitorKey` tour runs to the authenticated MJ user on sign-in
      * via `ToursClaimGuestRunsOperation`.
+     *
+     * Security: The server only honors this operation when the authenticated session carries a
+     * server-verified `ReturningVisitorContext.VisitorKey` (JWT `mj_visitor_key` claim). Standard
+     * MJExplorer logins without a verified returning-visitor claim will not claim arbitrary
+     * client-supplied keys; browser guest claiming runs through `WidgetRouter`'s `resolve-identity`
+     * endpoint.
      */
     public async ClaimGuestRuns(visitorKey: string, surfaceKey?: string): Promise<ToursClaimGuestRunsOutput> {
         const result = await new ToursClaimGuestRunsOperation().Execute(

@@ -18,7 +18,6 @@ import { Subscription } from 'rxjs';
 import { BaseTourStepRenderer } from '../renderers/base-step-renderer';
 import { EnsureStepRendererLoaded, ResolveTourStepRendererKey } from '../renderers/lazy-step-renderers';
 import { EnsureStandardTourRenderersRegistered } from '../renderers/register-standard-renderers';
-import { TourCardHairlineComponent } from '../renderers/tour-step-chrome.component';
 import { BaseTourPresenter } from './base-tour-presenter';
 import { TourVoiceDockComponent, type TourVoiceBarContext } from './tour-voice-dock.component';
 
@@ -32,7 +31,7 @@ EnsureStandardTourRenderersRegistered();
 @Component({
   selector: 'mj-tour-embedded-presenter',
   standalone: true,
-  imports: [TourCardHairlineComponent, TourVoiceDockComponent],
+  imports: [TourVoiceDockComponent],
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -41,8 +40,7 @@ EnsureStandardTourRenderersRegistered();
     </div>
 
     @if (Session && Session.CurrentStep; as step) {
-      <div class="mjt-embedded-card">
-        <mj-tour-card-hairline [StepIndex]="step.StepIndex" [StepCount]="Session.StepCount" />
+      <div class="mjt-embedded-card" role="region" [attr.aria-label]="Session.TourName">
         <ng-container #stepHost></ng-container>
         <mj-tour-voice-dock
           [Session]="Session"
@@ -95,6 +93,7 @@ export class EmbeddedTourPresenterComponent
       this.activeRendererRef.setInput('VoiceGuideActive', this.VoiceGuideActive);
       this.activeRendererRef.setInput('EstimatedMinutes', this.EstimatedMinutes);
       this.activeRendererRef.setInput('AvailableTourKeys', this.AvailableTourKeys);
+      this.activeRendererRef.setInput('HostedInDialog', true);
     }
   }
 
@@ -137,6 +136,7 @@ export class EmbeddedTourPresenterComponent
     ref.setInput('VoiceGuideActive', this.VoiceGuideActive);
     ref.setInput('EstimatedMinutes', this.EstimatedMinutes);
     ref.setInput('AvailableTourKeys', this.AvailableTourKeys);
+    ref.setInput('HostedInDialog', true);
 
     this.subs = new Subscription();
     this.subs.add(ref.instance.NextRequested.subscribe((e) => this.NextRequested.emit(e)));

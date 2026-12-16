@@ -178,4 +178,51 @@ describe('ChoiceStepRenderer', () => {
     expect(backSpy).toHaveBeenCalledWith({ StepKey: 'choice-1' });
     expect(dismissSpy).toHaveBeenCalledWith({ StepKey: 'choice-1' });
   });
+
+  it('handles 1-9 hotkeys dispatched directly on an enclosing presenter [role="dialog"] without double-firing', () => {
+    const step = makeChoiceStep({
+      Options: [
+        { Key: 'first', Label: 'First' },
+        { Key: 'second', Label: 'Second' },
+      ],
+    });
+    const dialogShell = document.createElement('div');
+    dialogShell.setAttribute('role', 'dialog');
+    dialogShell.tabIndex = -1;
+    document.body.appendChild(dialogShell);
+
+    const fixture = TestBed.createComponent(ChoiceStepRenderer);
+    dialogShell.appendChild(fixture.nativeElement);
+    fixture.componentRef.setInput('Step', step);
+    fixture.componentRef.setInput('Session', makeSession(step, true));
+    fixture.componentRef.setInput('HostedInDialog', true);
+    fixture.detectChanges();
+
+    const choiceSpy = vi.fn();
+    fixture.componentInstance.ChoiceMade.subscribe(choiceSpy);
+
+    try {
+      // Pressing '1' right after FocusStepDialog() focuses the enclosing dialog wrapper selects option 1
+      dialogShell.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+      expect(choiceSpy).toHaveBeenCalledTimes(1);
+      expect(choiceSpy).toHaveBeenLastCalledWith({
+        StepKey: 'choice-1',
+        ChoiceKey: 'first',
+        IsCorrect: undefined,
+      });
+
+      // Pressing '2' inside .mjt-step-content bubbles to dialogShell but must only fire once
+      const container = fixture.nativeElement.querySelector('.mjt-step-content') as HTMLElement;
+      container.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+      expect(choiceSpy).toHaveBeenCalledTimes(2);
+      expect(choiceSpy).toHaveBeenLastCalledWith({
+        StepKey: 'choice-1',
+        ChoiceKey: 'second',
+        IsCorrect: undefined,
+      });
+    } finally {
+      fixture.destroy();
+      dialogShell.remove();
+    }
+  });
 });
