@@ -866,4 +866,41 @@ describe('TourSession', () => {
 
         releaseSlowSave();
     });
+
+    it('navigates to Tour.StartLocation on Start() when launched from a different application', async () => {
+        const host = new MockTourHost({ InitialLocation: { ApplicationName: 'Tour Studio' } });
+        const crossAppTour: TourDefinition = {
+            TourKey: 'core.chat',
+            Name: 'Working with Sage',
+            Status: 'Active',
+            StartLocation: { ApplicationName: 'Chat' },
+            Steps: [
+                { StepKey: 'chat-entry', Sequence: 1, StepType: 'Spotlight', Title: 'Open Sage' },
+            ],
+            Paths: [],
+        };
+
+        const session = new TourSession({
+            Tour: crossAppTour,
+            Host: host,
+            ProgressStore: new MemoryProgressStore(),
+        });
+        session.AttachDirector('Visual');
+        await session.Start();
+
+        expect(host.NavigateCalls).toEqual([
+            expect.objectContaining({ ApplicationName: 'Chat' }),
+        ]);
+
+        // Starting again when already on Chat does not navigate redundantly
+        const hostOnChat = new MockTourHost({ InitialLocation: { ApplicationName: 'Chat' } });
+        const session2 = new TourSession({
+            Tour: crossAppTour,
+            Host: hostOnChat,
+            ProgressStore: new MemoryProgressStore(),
+        });
+        session2.AttachDirector('Visual');
+        await session2.Start();
+        expect(hostOnChat.NavigateCalls).toEqual([]);
+    });
 });

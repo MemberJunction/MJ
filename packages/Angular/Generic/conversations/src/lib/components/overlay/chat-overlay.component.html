@@ -2,6 +2,7 @@
     <!-- Floating Button (collapsed state, not hidden) -->
     @if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
+             data-mj-tour-anchor="core.shell.chat"
              [class.is-pressed]="IsBubblePressed"
              [class.is-dragging]="IsBubbleDragging"
              [style.bottom.px]="BubbleBottomPx"
@@ -30,6 +31,7 @@
     @if (State === 'collapsed' && IsHidden) {
         <button type="button"
                 class="chat-overlay-sliver"
+                data-mj-tour-anchor="core.shell.chat"
                 title="Open chat"
                 aria-label="Open chat"
                 [style.bottom.px]="BubbleBottomPx"

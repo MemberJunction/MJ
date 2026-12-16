@@ -211,7 +211,7 @@
                   [value]="SelectedTour.ID"
                   (change)="OnTourSelectById(GetSelectValue($event))">
                   @for (t of Tours; track t.ID) {
-                    <option [value]="t.ID">{{ t.Name }} ({{ t.TourKey }})</option>
+                    <option [value]="t.ID" [selected]="IsSameId(t.ID, SelectedTour.ID)">{{ t.Name }} ({{ t.TourKey }})</option>
                   }
                 </select>
                 <button type="button" mjButton variant="secondary" size="sm" (click)="ToggleElementPicker()">
@@ -230,7 +230,7 @@
                   [value]="PreviewGuideMode"
                   (change)="OnPreviewGuideModeChange(GetSelectValue($event))">
                   @for (mode of PreviewModes; track mode) {
-                    <option [value]="mode">Mode: {{ mode }}</option>
+                    <option [value]="mode" [selected]="mode === PreviewGuideMode">Mode: {{ mode }}</option>
                   }
                 </select>
                 <select
@@ -238,9 +238,9 @@
                   aria-label="Simulate Role"
                   [value]="SimulatedRoleFilter"
                   (change)="SimulatedRoleFilter = GetSelectValue($event)">
-                  <option value="">Current User Roles</option>
+                  <option value="" [selected]="!SimulatedRoleFilter">Current User Roles</option>
                   @for (role of Roles; track role.ID) {
-                    <option [value]="role.Name">Simulate: {{ role.Name }}</option>
+                    <option [value]="role.Name" [selected]="role.Name === SimulatedRoleFilter">Simulate: {{ role.Name }}</option>
                   }
                 </select>
                 <button type="button" mjButton variant="primary" size="sm" (click)="SaveSelectedTour()" [disabled]="IsSaving">
@@ -325,44 +325,45 @@
                   </div>
                   <div class="ts-form-grid">
                     <div class="ts-field ts-field--full">
-                      <label class="ts-label">Name</label>
-                      <input class="ts-input" [value]="SelectedTour.Name" (input)="SelectedTour.Name = GetInputValue($event)" />
+                      <label class="ts-label" for="ts-tour-name">Name</label>
+                      <input id="ts-tour-name" class="ts-input" [value]="SelectedTour.Name" (input)="SelectedTour.Name = GetInputValue($event)" />
                     </div>
                     <div class="ts-field ts-field--full">
-                      <label class="ts-label">Tour Key</label>
-                      <input class="ts-input" [value]="SelectedTour.TourKey" (input)="SelectedTour.TourKey = GetInputValue($event)" />
+                      <label class="ts-label" for="ts-tour-key">Tour Key</label>
+                      <input id="ts-tour-key" class="ts-input" [value]="SelectedTour.TourKey" (input)="SelectedTour.TourKey = GetInputValue($event)" />
                     </div>
                     <div class="ts-field">
-                      <label class="ts-label">Status</label>
-                      <select class="ts-select" [value]="SelectedTour.Status" (change)="OnTourStatusChange(GetSelectValue($event))">
+                      <label class="ts-label" for="ts-tour-status">Status</label>
+                      <select id="ts-tour-status" class="ts-select" [value]="SelectedTour.Status" (change)="OnTourStatusChange(GetSelectValue($event))">
                         @for (st of TourStatuses; track st) {
-                          <option [value]="st">{{ st }}</option>
+                          <option [value]="st" [selected]="st === SelectedTour.Status">{{ st }}</option>
                         }
                       </select>
                     </div>
                     <div class="ts-field">
-                      <label class="ts-label">Default Guide Mode</label>
-                      <select class="ts-select" [value]="SelectedTour.DefaultGuideMode" (change)="OnTourGuideModeChange(GetSelectValue($event))">
+                      <label class="ts-label" for="ts-tour-guide-mode">Default Guide Mode</label>
+                      <select id="ts-tour-guide-mode" class="ts-select" [value]="SelectedTour.DefaultGuideMode" (change)="OnTourGuideModeChange(GetSelectValue($event))">
                         @for (gm of TourGuideModes; track gm) {
-                          <option [value]="gm">{{ gm }}</option>
+                          <option [value]="gm" [selected]="gm === SelectedTour.DefaultGuideMode">{{ gm }}</option>
                         }
                       </select>
                     </div>
                     <div class="ts-field ts-field--full">
-                      <label class="ts-label">Application</label>
+                      <label class="ts-label" for="ts-tour-application">Application</label>
                       <select
+                        id="ts-tour-application"
                         class="ts-select"
                         [value]="SelectedTour.ApplicationID ?? ''"
                         (change)="SelectedTour.ApplicationID = GetSelectValue($event) || null">
-                        <option value="">Framework Core (Global)</option>
+                        <option value="" [selected]="!SelectedTour.ApplicationID">Framework Core (Global)</option>
                         @for (app of Applications; track app.ID) {
-                          <option [value]="app.ID">{{ app.Name }}</option>
+                          <option [value]="app.ID" [selected]="IsSameId(app.ID, SelectedTour.ApplicationID)">{{ app.Name }}</option>
                         }
                       </select>
                     </div>
                     <div class="ts-field ts-field--full">
-                      <label class="ts-label">Description</label>
-                      <textarea class="ts-textarea" rows="2" [value]="SelectedTour.Description ?? ''" (input)="SelectedTour.Description = GetInputValue($event) || null"></textarea>
+                      <label class="ts-label" for="ts-tour-description">Description</label>
+                      <textarea id="ts-tour-description" class="ts-textarea" rows="2" [value]="SelectedTour.Description ?? ''" (input)="SelectedTour.Description = GetInputValue($event) || null"></textarea>
                     </div>
                     <div class="ts-field ts-field--full">
                       <label class="ts-checkbox-row">
@@ -482,7 +483,7 @@
                           <label class="ts-label">From Step</label>
                           <select class="ts-select" [value]="NewEdgeFromStepId" (change)="NewEdgeFromStepId = GetSelectValue($event)">
                             @for (s of SelectedTourSteps; track s.ID) {
-                              <option [value]="s.ID">{{ s.Sequence }}. {{ s.Title }}</option>
+                              <option [value]="s.ID" [selected]="IsSameId(s.ID, NewEdgeFromStepId)">{{ s.Sequence }}. {{ s.Title }}</option>
                             }
                           </select>
                         </div>
@@ -490,7 +491,7 @@
                           <label class="ts-label">To Step</label>
                           <select class="ts-select" [value]="NewEdgeToStepId" (change)="NewEdgeToStepId = GetSelectValue($event)">
                             @for (s of SelectedTourSteps; track s.ID) {
-                              <option [value]="s.ID">{{ s.Sequence }}. {{ s.Title }}</option>
+                              <option [value]="s.ID" [selected]="IsSameId(s.ID, NewEdgeToStepId)">{{ s.Sequence }}. {{ s.Title }}</option>
                             }
                           </select>
                         </div>
@@ -577,7 +578,7 @@
                         <label class="ts-label">Step Type</label>
                         <select class="ts-select" [value]="SelectedStep.StepTypeID" (change)="OnStepTypeChange(GetSelectValue($event))">
                           @for (st of StepTypes; track st.ID) {
-                            <option [value]="st.ID">{{ st.Name }}</option>
+                            <option [value]="st.ID" [selected]="IsSameId(st.ID, SelectedStep.StepTypeID)">{{ st.Name }}</option>
                           }
                         </select>
                       </div>
@@ -589,7 +590,7 @@
                         <label class="ts-label">Placement</label>
                         <select class="ts-select" [value]="SelectedStep.Placement" (change)="OnStepPlacementChange(GetSelectValue($event))">
                           @for (pl of StepPlacements; track pl) {
-                            <option [value]="pl">{{ pl }}</option>
+                            <option [value]="pl" [selected]="pl === SelectedStep.Placement">{{ pl }}</option>
                           }
                         </select>
                       </div>
@@ -597,7 +598,7 @@
                         <label class="ts-label">Interaction Mode</label>
                         <select class="ts-select" [value]="SelectedStep.Mode" (change)="OnStepModeChange(GetSelectValue($event))">
                           @for (sm of StepModes; track sm) {
-                            <option [value]="sm">{{ sm }}</option>
+                            <option [value]="sm" [selected]="sm === SelectedStep.Mode">{{ sm }}</option>
                           }
                         </select>
                       </div>
@@ -605,7 +606,7 @@
                         <label class="ts-label">On Missing Anchor</label>
                         <select class="ts-select" [value]="SelectedStep.OnMissing" (change)="OnStepOnMissingChange(GetSelectValue($event))">
                           @for (om of StepOnMissingOptions; track om) {
-                            <option [value]="om">{{ om }}</option>
+                            <option [value]="om" [selected]="om === SelectedStep.OnMissing">{{ om }}</option>
                           }
                         </select>
                       </div>
@@ -649,9 +650,9 @@
                                     class="ts-select"
                                     [value]="GetStepConfigFieldValue(field)"
                                     (change)="SetStepConfigFieldValue(field, GetSelectValue($event))">
-                                    <option value="">(default)</option>
+                                    <option value="" [selected]="!GetStepConfigFieldValue(field)">(default)</option>
                                     @for (opt of field.EnumValues; track opt) {
-                                      <option [value]="opt">{{ opt }}</option>
+                                      <option [value]="opt" [selected]="opt === GetStepConfigFieldValue(field)">{{ opt }}</option>
                                     }
                                   </select>
                                 }
@@ -702,9 +703,9 @@
                         <div class="ts-field">
                           <label class="ts-label">MJ Component</label>
                           <select class="ts-select" [value]="StepComponentID" (change)="StepComponentID = GetSelectValue($event)">
-                            <option value="">(None — standard renderer)</option>
+                            <option value="" [selected]="!StepComponentID">(None — standard renderer)</option>
                             @for (cmp of Components; track cmp.ID) {
-                              <option [value]="cmp.ID">{{ cmp.Name }}</option>
+                              <option [value]="cmp.ID" [selected]="IsSameId(cmp.ID, StepComponentID)">{{ cmp.Name }}</option>
                             }
                           </select>
                         </div>
@@ -729,7 +730,7 @@
                           <label class="ts-label">Strategy</label>
                           <select class="ts-select" [value]="StepAnchorStrategy" (change)="OnStepAnchorStrategyChange(GetSelectValue($event))">
                             @for (strat of AnchorStrategies; track strat) {
-                              <option [value]="strat">{{ strat }}</option>
+                              <option [value]="strat" [selected]="strat === StepAnchorStrategy">{{ strat }}</option>
                             }
                           </select>
                         </div>
@@ -882,7 +883,7 @@
                       <label class="ts-label">Learning Path</label>
                       <select class="ts-select" [value]="AddMemberPathId" (change)="AddMemberPathId = GetSelectValue($event)">
                         @for (lpv of LearningPathViews; track lpv.Path.ID) {
-                          <option [value]="lpv.Path.ID">{{ lpv.Path.Name }}</option>
+                          <option [value]="lpv.Path.ID" [selected]="IsSameId(lpv.Path.ID, AddMemberPathId)">{{ lpv.Path.Name }}</option>
                         }
                       </select>
                     </div>
@@ -890,7 +891,7 @@
                       <label class="ts-label">Tour</label>
                       <select class="ts-select" [value]="AddMemberTourId" (change)="AddMemberTourId = GetSelectValue($event)">
                         @for (t of Tours; track t.ID) {
-                          <option [value]="t.ID">{{ t.Name }}</option>
+                          <option [value]="t.ID" [selected]="IsSameId(t.ID, AddMemberTourId)">{{ t.Name }}</option>
                         }
                       </select>
                     </div>
@@ -958,7 +959,7 @@
                   <label class="ts-label">Tour</label>
                   <select class="ts-select" [value]="NewOverrideTourId" (change)="NewOverrideTourId = GetSelectValue($event)">
                     @for (t of Tours; track t.ID) {
-                      <option [value]="t.ID">{{ t.Name }}</option>
+                      <option [value]="t.ID" [selected]="IsSameId(t.ID, NewOverrideTourId)">{{ t.Name }}</option>
                     }
                   </select>
                 </div>
@@ -966,7 +967,7 @@
                   <label class="ts-label">Scope</label>
                   <select class="ts-select" [value]="NewOverrideScope" (change)="OnOverrideScopeChange(GetSelectValue($event))">
                     @for (sc of OverrideScopes; track sc) {
-                      <option [value]="sc">{{ sc }}</option>
+                      <option [value]="sc" [selected]="sc === NewOverrideScope">{{ sc }}</option>
                     }
                   </select>
                 </div>
@@ -974,9 +975,9 @@
                   <div class="ts-field">
                     <label class="ts-label">Target Role</label>
                     <select class="ts-select" [value]="NewOverrideRoleId" (change)="NewOverrideRoleId = GetSelectValue($event)">
-                      <option value="">Select Role…</option>
+                      <option value="" [selected]="!NewOverrideRoleId">Select Role…</option>
                       @for (r of Roles; track r.ID) {
-                        <option [value]="r.ID">{{ r.Name }}</option>
+                        <option [value]="r.ID" [selected]="IsSameId(r.ID, NewOverrideRoleId)">{{ r.Name }}</option>
                       }
                     </select>
                   </div>
@@ -985,9 +986,9 @@
                   <div class="ts-field">
                     <label class="ts-label">Target User</label>
                     <select class="ts-select" [value]="NewOverrideUserId" (change)="NewOverrideUserId = GetSelectValue($event)">
-                      <option value="">Select User…</option>
+                      <option value="" [selected]="!NewOverrideUserId">Select User…</option>
                       @for (u of Users; track u.ID) {
-                        <option [value]="u.ID">{{ u.Name }}</option>
+                        <option [value]="u.ID" [selected]="IsSameId(u.ID, NewOverrideUserId)">{{ u.Name }}</option>
                       }
                     </select>
                   </div>
@@ -1058,7 +1059,7 @@
                 [value]="AnalyticsTourId"
                 (change)="OnAnalyticsTourChange(GetSelectValue($event))">
                 @for (t of Tours; track t.ID) {
-                  <option [value]="t.ID">{{ t.Name }} ({{ t.TourKey }})</option>
+                  <option [value]="t.ID" [selected]="IsSameId(t.ID, AnalyticsTourId)">{{ t.Name }} ({{ t.TourKey }})</option>
                 }
               </select>
             </div>

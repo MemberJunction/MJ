@@ -461,6 +461,7 @@ export class TourSession {
         );
 
         if (this._currentStepKey) {
+            await this.navigateToStartLocationIfNeeded(this._currentStepKey);
             await this.enterStep(this._currentStepKey);
         } else {
             await this.Complete();
@@ -1728,6 +1729,10 @@ export class TourSession {
     private buildSessionView(): TourSessionView {
         const progress = this.computePathProgress(this._currentStepKey);
         const localizedTour = ResolveLocalizedTourCopy(this._tour, this._locale);
+        const stepTitlesByKey: Record<string, string> = {};
+        for (const step of this._tour.Steps) {
+            stepTitlesByKey[step.StepKey] = ResolveLocalizedStepCopy(step, this._locale).Title;
+        }
 
         return {
             RunID: this._runId,
@@ -1739,6 +1744,7 @@ export class TourSession {
             DirectorType: this._directorType,
             PresenterClass: this._tour.PresenterClass ?? 'Overlay',
             CurrentStep: this._currentStepView,
+            StepTitlesByKey: stepTitlesByKey,
             CompletedStepKeys: [...this._completedStepKeys],
             PathTaken: [...this._pathTaken],
             CanGoBack: this._pathTaken.length > 1 && this._status === 'In Progress',
@@ -1746,6 +1752,7 @@ export class TourSession {
             StepIndex: progress.StepIndex,
             StepCount: progress.TotalSteps,
             IsPaused: this._isPaused,
+            IsTransitioning: this._isTransitioning,
             GoalMet: this._goalMet,
             LastError: this._lastError,
             PointerHighlight: this._pointerHighlight,
@@ -1753,15 +1760,66 @@ export class TourSession {
         };
     }
 
+    private async navigateToStartLocationIfNeeded(initialStepKey: string): Promise<void> {
+        if (!this._host.Navigate) {
+            return;
+        }
+        const initialStep = this._compiled.StepByKey.get(initialStepKey);
+        const prep = initialStep?.Prepare;
+        if (prep && (prep.ApplicationID || prep.ApplicationName || prep.NavItemKey || prep.DriverClass || prep.Url)) {
+            return;
+        }
+
+        const startLoc = this._tour.StartLocation;
+        const targetAppId = startLoc?.ApplicationID ?? this._tour.ApplicationID ?? undefined;
+        const targetAppName = startLoc?.ApplicationName ?? this._tour.ApplicationName ?? undefined;
+        const targetNavItem = startLoc?.NavItemKey;
+        const targetDriver = startLoc?.DriverClass;
+        if (!targetAppId && !targetAppName && !targetNavItem && !targetDriver) {
+            return;
+        }
+
+        const current = this._host.GetCurrentLocation?.();
+        if (current) {
+            const appMatches =
+                (!targetAppName && !targetAppId) ||
+                (Boolean(targetAppId && current.ApplicationID) && UUIDsEqual(current.ApplicationID, targetAppId)) ||
+                (Boolean(targetAppName && current.ApplicationName) &&
+                    current.ApplicationName!.trim().toLowerCase() === targetAppName!.trim().toLowerCase());
+            const navMatches =
+                !targetNavItem ||
+                current.NavItemKey === targetNavItem ||
+                current.DriverClass === targetNavItem;
+            const driverMatches = !targetDriver || current.DriverClass === targetDriver;
+            if (appMatches && navMatches && driverMatches) {
+                return;
+            }
+        } else if (!startLoc) {
+            // Without an explicit StartLocation or a known current location, avoid speculative navigation
+            return;
+        }
+
+        await this._host.Navigate({
+            ApplicationID: targetAppId,
+            ApplicationName: targetAppName,
+            NavItemKey: targetNavItem,
+            DriverClass: targetDriver,
+        });
+    }
+
     private async runTransition<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
         if (this._isTransitioning) {
             return fallback;
         }
         this._isTransitioning = true;
+        this.publishView();
         try {
             return await fn();
         } finally {
             this._isTransitioning = false;
+            if (this._status === 'In Progress') {
+                this.publishView();
+            }
         }
     }
 

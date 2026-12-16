@@ -19,10 +19,10 @@ import { BaseTourStepRenderer } from './base-step-renderer';
       class="mjt-banner"
       [class.mjt-banner--success]="Tone === 'success'"
       [class.mjt-banner--warning]="Tone === 'warning'"
-      role="dialog"
-      aria-modal="false"
-      [attr.aria-labelledby]="StepHeadingId"
-      [attr.aria-describedby]="Step.Body ? StepBodyId : null"
+      [attr.role]="HostedInDialog ? null : 'dialog'"
+      [attr.aria-modal]="HostedInDialog ? null : 'false'"
+      [attr.aria-labelledby]="HostedInDialog ? null : StepHeadingId"
+      [attr.aria-describedby]="HostedInDialog ? null : (Step.Body ? StepBodyId : null)"
     >
       <div>
         <h2 class="mjt-title" [id]="StepHeadingId">{{ Step.Title }}</h2>

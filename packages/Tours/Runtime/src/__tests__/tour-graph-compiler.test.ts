@@ -3,6 +3,7 @@ import { SelectOutgoingEdges } from '@memberjunction/graph';
 import {
     CompileTourGraph,
     ComputeTourGraphLayout,
+    ComputeTypicalTourStepCount,
     EvaluateTourCondition,
     TourGraphConditionEvaluator,
     ValidateTourGraph,
@@ -202,5 +203,37 @@ describe('tour-graph-compiler', () => {
         expect(ResolveLocalizedStepCopy(tour.Steps[0], 'es-ES')).toEqual(
             expect.objectContaining({ Title: 'Bienvenido', Body: 'Empecemos.' }),
         );
+    });
+
+    it('computes single-path step count for branching DAG tours via ComputeTypicalTourStepCount', () => {
+        const branchingTour: TourDefinition = {
+            TourKey: 'core.welcome',
+            Name: 'Welcome',
+            Status: 'Active',
+            Steps: [
+                { StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: '1' },
+                { StepKey: 's2', Sequence: 2, StepType: 'Spotlight', Title: '2' },
+                { StepKey: 's3', Sequence: 3, StepType: 'Spotlight', Title: '3' },
+                { StepKey: 'choice', Sequence: 4, StepType: 'Choice', Title: '4' },
+                { StepKey: 'b1', Sequence: 5, StepType: 'Spotlight', Title: '5a' },
+                { StepKey: 'b2', Sequence: 6, StepType: 'Spotlight', Title: '5b' },
+                { StepKey: 'b3', Sequence: 7, StepType: 'Spotlight', Title: '5c' },
+                { StepKey: 'end', Sequence: 8, StepType: 'Spotlight', Title: '6' },
+            ],
+            Paths: [
+                { FromStepKey: 's1', ToStepKey: 's2' },
+                { FromStepKey: 's2', ToStepKey: 's3' },
+                { FromStepKey: 's3', ToStepKey: 'choice' },
+                { FromStepKey: 'choice', ToStepKey: 'b1' },
+                { FromStepKey: 'choice', ToStepKey: 'b2' },
+                { FromStepKey: 'choice', ToStepKey: 'b3' },
+                { FromStepKey: 'b1', ToStepKey: 'end' },
+                { FromStepKey: 'b2', ToStepKey: 'end' },
+                { FromStepKey: 'b3', ToStepKey: 'end' },
+            ],
+        };
+
+        expect(branchingTour.Steps.length).toBe(8);
+        expect(ComputeTypicalTourStepCount(branchingTour)).toBe(6);
     });
 });

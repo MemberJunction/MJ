@@ -2031,6 +2031,10 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
     return (event.target as HTMLSelectElement).value ?? '';
   }
 
+  public IsSameId(a: string | null | undefined, b: string | null | undefined): boolean {
+    return UUIDsEqual(a, b);
+  }
+
   public GetCheckboxChecked(event: Event): boolean {
     return Boolean((event.target as HTMLInputElement).checked);
   }

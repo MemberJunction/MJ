@@ -1246,7 +1246,34 @@ describe('ToursClaimGuestRunsServerOperation & BaseTourServerPredicate', () => {
         expect(denied.Success).toBe(false);
         expect(denied.ResultCode).toBe('FORBIDDEN');
 
-        const authUser = makeUser({ ID: 'fefefefe-fefe-4efe-8efe-fefefefefefe' });
+        // Authenticated user without verified ReturningVisitorContext.VisitorKey must be rejected
+        const unverifiedUser = makeUser({ ID: 'fefefefe-fefe-4efe-8efe-fefefefefefe' });
+        const unverifiedDenied = await claimOp.ExecuteServer(
+            { VisitorKey: 'vk_abc1234567890123' },
+            { provider, user: unverifiedUser, emitProgress: () => undefined },
+        );
+        expect(unverifiedDenied.Success).toBe(false);
+        expect(unverifiedDenied.ResultCode).toBe('FORBIDDEN');
+        expect(provider.Runs[0].UserID).toBeNull();
+
+        // Authenticated user whose verified VisitorKey does not match requested VisitorKey must be rejected
+        const mismatchedUser = makeUser({
+            ID: 'fefefefe-fefe-4efe-8efe-fefefefefefe',
+            ReturningVisitorContext: { VisitorKey: 'vk_different_visitor' },
+        });
+        const mismatchDenied = await claimOp.ExecuteServer(
+            { VisitorKey: 'vk_abc1234567890123' },
+            { provider, user: mismatchedUser, emitProgress: () => undefined },
+        );
+        expect(mismatchDenied.Success).toBe(false);
+        expect(mismatchDenied.ResultCode).toBe('FORBIDDEN');
+        expect(provider.Runs[0].UserID).toBeNull();
+
+        // Authenticated user with matching verified ReturningVisitorContext.VisitorKey succeeds
+        const authUser = makeUser({
+            ID: 'fefefefe-fefe-4efe-8efe-fefefefefefe',
+            ReturningVisitorContext: { VisitorKey: 'vk_abc1234567890123' },
+        });
         const ok = await claimOp.ExecuteServer(
             { VisitorKey: 'vk_abc1234567890123' },
             { provider, user: authUser, emitProgress: () => undefined },

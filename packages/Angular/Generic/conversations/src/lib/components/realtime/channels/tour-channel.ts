@@ -257,16 +257,11 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
     {
       Name: 'demonstrateStep',
       Description:
-        'Execute the current step demonstration when the user asks Sage to show them. Pass confirmedMutation=true ' +
-        'only after the user explicitly confirms a mutating action.',
+        'Request a demonstration of the current step when the user asks Sage to show them. ' +
+        'Mutating demonstrations require the user to click Confirm in the tour UI and cannot be self-confirmed by the agent.',
       ParametersSchema: {
         type: 'object',
-        properties: {
-          confirmedMutation: {
-            type: 'boolean',
-            description: 'Whether the user explicitly confirmed running a mutating demonstration.',
-          },
-        },
+        properties: {},
       },
       InvokableBy: 'agent',
     },
@@ -483,9 +478,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     }
 
     if (normalized === 'demonstratestep') {
-      const confirmedMutation = typeof args['confirmedMutation'] === 'boolean' ? args['confirmedMutation'] : undefined;
+      // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
       if (bridge?.DemonstrateStep) {
-        const res = await bridge.DemonstrateStep(confirmedMutation);
+        const res = await bridge.DemonstrateStep(false);
         if (res.Success) {
           this.RecordChange({ Author: 'agent' });
           return {
@@ -514,7 +509,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
           Error: res.ErrorMessage ?? 'Could not demonstrate step.',
         };
       }
-      return this.forwardToClientTool('TourDemonstrateStep', { ConfirmedMutation: confirmedMutation });
+      return this.forwardToClientTool('TourDemonstrateStep', {});
     }
 
     return {

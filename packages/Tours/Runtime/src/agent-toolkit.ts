@@ -238,18 +238,13 @@ export class TourAgentToolkit {
             {
                 Name: 'TourDemonstrateStep',
                 Description:
-                    'Ask Sage to demonstrate the current tour step through the 3-tier safety gate (locked in Verify mode, permission-checked, and mutation-confirmed when required).',
+                    'Request a demonstration of the current tour step through the 3-tier safety gate (locked in Verify mode, permission-checked, and gated behind in-UI user confirmation for mutating steps).',
                 Category: 'tours',
                 InputSchema: {
                     type: 'object',
-                    properties: {
-                        ConfirmedMutation: {
-                            type: 'boolean',
-                            description: 'True only after the user has explicitly confirmed the mutation prompt.',
-                        },
-                    },
+                    properties: {},
                 },
-                Handler: async (params) => this.handleTourDemonstrateStep(params),
+                Handler: async () => this.handleTourDemonstrateStep(),
             },
             {
                 Name: 'TourGoToStep',
@@ -684,14 +679,15 @@ export class TourAgentToolkit {
         };
     }
 
-    private async handleTourDemonstrateStep(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    private async handleTourDemonstrateStep(): Promise<Record<string, unknown>> {
         const session = this._activeSession;
         if (!session) {
             return { Success: false, Error: 'No active tour session.' };
         }
-        const confirmedMutation = params['ConfirmedMutation'] === true;
+        // Mutation confirmation is strictly UI-enforced via the presenter's Confirm button;
+        // model-invoked tool calls can never self-confirm a mutating demonstration.
         const result = await session.DemonstrateCurrentStep({
-            ConfirmedMutation: confirmedMutation,
+            ConfirmedMutation: false,
         });
         return {
             Success: result.Success,

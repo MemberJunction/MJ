@@ -102,8 +102,7 @@ export class TourStepHeaderComponent {
   public get EyebrowLabel(): string {
     const stepNum = (this.Step?.StepIndex ?? 0) + 1;
     const total = Math.max(1, this.Step?.TotalSteps ?? 1);
-    const category = this.CategoryLabel;
-    return `Step ${stepNum} of ${total} · ${category}`;
+    return `Step ${stepNum} of ${total}`;
   }
 
   public get CategoryLabel(): string {

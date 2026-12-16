@@ -56,13 +56,6 @@ const SOURCES = [
     },
 ];
 
-const FONT_AWESOME = {
-    package: '@fortawesome/fontawesome-free',
-    core: 'css/fontawesome.min.css',
-    style: 'css/solid.min.css',
-    font: 'webfonts/fa-solid-900.woff2',
-};
-
 const REQUIRED_OUTPUT = [
     '@layer mj-tours-defaults',
     '--mj-bg-surface',
@@ -71,8 +64,6 @@ const REQUIRED_OUTPUT = [
     '--mj-z-tour-modal',
     '.mj-btn{',
     '.mj-btn--primary',
-    'data:font/woff2;base64,',
-    'font-family:"Font Awesome 6 Free"',
 ];
 
 const EXPECTED_COLOR_SCHEME_DECLARATIONS = 2;
@@ -142,27 +133,6 @@ function readSources() {
     });
 }
 
-function readFontAwesome() {
-    const read = (file) => readFileSync(resolvePackageFile(FONT_AWESOME.package, file), 'utf8');
-    const core = read(FONT_AWESOME.core);
-    const style = read(FONT_AWESOME.style);
-
-    const fontFaceRe = /@font-face\{[^}]*\}/;
-    const fontSrcRe = /src:[^;}]*/;
-    const fontFace = fontFaceRe.exec(style);
-    if (!fontFace || !fontSrcRe.test(fontFace[0])) {
-        throw new Error('Font Awesome solid.min.css did not contain expected @font-face src descriptor.');
-    }
-
-    const woff2 = readFileSync(resolvePackageFile(FONT_AWESOME.package, FONT_AWESOME.font)).toString('base64');
-    const inlined = fontFace[0].replace(
-        fontSrcRe,
-        () => `src:url(data:font/woff2;base64,${woff2}) format("woff2")`,
-    );
-
-    return { fontFace: inlined, layered: `${core}\n${style.replace(fontFaceRe, '')}` };
-}
-
 function buildCss() {
     const sources = readSources();
     const tourBaseCss = existsSync(TOUR_BASE_CSS_FILE) ? readFileSync(TOUR_BASE_CSS_FILE, 'utf8') : '';
@@ -172,8 +142,7 @@ function buildCss() {
         + '\n}\n';
     const { css: compiledCss } = compileString(layeredScss, { style: 'compressed' });
 
-    const fontAwesome = readFontAwesome();
-    const css = `@layer ${LAYER};\n${fontAwesome.fontFace}\n@layer ${LAYER}{${fontAwesome.layered}}\n${compiledCss}`;
+    const css = `@layer ${LAYER};\n${compiledCss}`;
 
     const missing = REQUIRED_OUTPUT.filter((needle) => !css.includes(needle));
     if (missing.length > 0) {

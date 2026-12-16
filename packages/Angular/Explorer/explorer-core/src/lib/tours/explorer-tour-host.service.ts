@@ -24,6 +24,7 @@ import { LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conv
 import { NavigationService, ResourceLoadedEvent } from '@memberjunction/ng-shared';
 import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
 import {
+  EvaluateTourCondition,
   ITourAnchor,
   ITourAnchorDomBridge,
   ITourHost,
@@ -1041,7 +1042,10 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /**
    * Computes per-user learning path completion progress from `TourEngine`'s cached
-   * learning paths, active tours, and merged persisted + optimistic user runs.
+   * learning paths, active eligible tours, and merged persisted + optimistic user runs.
+   * Applies both path-level (`ApplicationID` / `AudienceFilter`) and tour-level
+   * (`TourEligibilityEvaluator`) filtering so admin, developer, and uninstalled-app
+   * paths never leak to regular users.
    */
   public async GetLearningPathSummaries(): Promise<ExplorerLearningPathSummary[]> {
     const md = this.providerToUse;
@@ -1051,14 +1055,20 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     const engine = this.tourEngine;
     await engine.Config(false, md.CurrentUser, md).catch(() => undefined);
 
+    const [eligibleTours, runs] = await Promise.all([
+      this.GetEligibleTours(false),
+      this.GetRuns(),
+    ]);
+
+    const eligibleTourById = IndexByUUID(
+      eligibleTours.map((entry) => entry.Tour),
+      (t) => t.ID,
+    );
     const paths = engine.LearningPaths
-      .filter((lp) => lp.Status === 'Active')
+      .filter((lp) => lp.Status === 'Active' && this.isLearningPathEligible(lp))
       .sort((a, b) => a.Name.localeCompare(b.Name));
     const pathTours = engine.LearningPathTours;
-    const tours = engine.Tours.filter((t) => t.Status === 'Active');
-    const runs = await engine.GetRuns();
 
-    const tourById = IndexByUUID(tours, (t) => t.ID);
     const completedTourIds = new UUIDSet();
     const inProgressTourIds = new UUIDSet();
     const completedTourKeys = new Set<string>();
@@ -1094,18 +1104,18 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
       const resolvedTours: ExplorerLearningPathSummary['Tours'] = [];
       for (const m of members) {
-        const tourEntity = tourById.Get(m.TourID);
-        if (!tourEntity) {
+        const tourDef = eligibleTourById.Get(m.TourID);
+        if (!tourDef) {
           continue;
         }
-        const tourKeyLower = tourEntity.TourKey.trim().toLowerCase();
-        const isCompleted = completedTourIds.Has(tourEntity.ID) || completedTourKeys.has(tourKeyLower);
-        const isInProgress = !isCompleted && (inProgressTourIds.Has(tourEntity.ID) || inProgressTourKeys.has(tourKeyLower));
+        const tourKeyLower = tourDef.TourKey.trim().toLowerCase();
+        const isCompleted = completedTourIds.Has(tourDef.ID) || completedTourKeys.has(tourKeyLower);
+        const isInProgress = !isCompleted && (inProgressTourIds.Has(tourDef.ID) || inProgressTourKeys.has(tourKeyLower));
         resolvedTours.push({
-          TourKey: tourEntity.TourKey,
-          Name: tourEntity.Name,
-          Description: tourEntity.Description ?? '',
-          EstimatedMinutes: tourEntity.EstimatedMinutes ?? undefined,
+          TourKey: tourDef.TourKey,
+          Name: tourDef.Name,
+          Description: tourDef.Description ?? '',
+          EstimatedMinutes: tourDef.EstimatedMinutes ?? undefined,
           Sequence: m.Sequence,
           IsRequired: m.IsRequired,
           Completed: isCompleted,
@@ -1192,7 +1202,51 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     );
   }
 
+  private isLearningPathEligible(lp: MJTourLearningPathEntity): boolean {
+    if (lp.ApplicationID || lp.Application) {
+      const allApps = this.appManager?.GetAllApps();
+      if (allApps) {
+        const matchesApp = allApps.some(
+          (a) =>
+            (Boolean(lp.ApplicationID) && UUIDsEqual(a.ID, lp.ApplicationID)) ||
+            (Boolean(lp.Application) && a.Name.toLowerCase() === lp.Application!.toLowerCase()),
+        );
+        if (!matchesApp) {
+          return false;
+        }
+      }
+    }
+
+    if (lp.AudienceFilter && lp.AudienceFilter.trim().length > 0) {
+      const principal = this.Principal;
+      const evalCtx: Record<string, unknown> = {
+        principal,
+        user:
+          principal.Kind === 'MJUser'
+            ? { UserId: principal.UserId, Roles: principal.Roles }
+            : { Kind: principal.Kind },
+        location: this.GetCurrentLocation(),
+      };
+      const res = EvaluateTourCondition(lp.AudienceFilter, evalCtx);
+      if (!res.Success || !res.Value) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
   private matchesLocation(tour: TourDefinition, location: TourLocation): boolean {
+    if (tour.StartLocation?.RequireOpenRecord && !location.RecordId) {
+      return false;
+    }
+    if (
+      tour.StartLocation?.EntityName &&
+      (!location.EntityName ||
+        tour.StartLocation.EntityName.toLowerCase() !== location.EntityName.toLowerCase())
+    ) {
+      return false;
+    }
     const startApp = tour.StartLocation?.ApplicationName ?? tour.ApplicationName;
     if (!startApp) {
       return true;

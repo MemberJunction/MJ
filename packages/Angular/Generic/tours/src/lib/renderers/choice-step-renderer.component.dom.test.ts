@@ -153,12 +153,18 @@ describe('ChoiceStepRenderer', () => {
     fixture.componentInstance.BackRequested.subscribe(backSpy);
     fixture.componentInstance.DismissRequested.subscribe(dismissSpy);
 
-    // Modifier key should be ignored
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }));
+    const container = fixture.nativeElement.querySelector('.mjt-step-content') as HTMLElement;
+
+    // Document-level keydown outside the step container must NOT fire bare 1-9 hotkeys (WCAG 2.1.4)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
     expect(choiceSpy).not.toHaveBeenCalled();
 
-    // Unmodified '2' selects second option
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    // Modifier key inside step container should be ignored
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true }));
+    expect(choiceSpy).not.toHaveBeenCalled();
+
+    // Unmodified '2' inside step container selects second option
+    container.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
     expect(choiceSpy).toHaveBeenCalledWith({
       StepKey: 'choice-1',
       ChoiceKey: 'second',

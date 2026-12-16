@@ -256,7 +256,7 @@ function toTourDefinition(
     DriverClass: tour.DriverClass,
     PresenterClass: tour.PresenterClass,
     Goal: parseJson<ITourGoal>(tour.Goal),
-    StartLocation: parseJson<ITourStartLocation>(tour.StartLocation),
+    StartLocation: mapRawStartLocation(parseJson<Record<string, unknown>>(tour.StartLocation)),
     Configuration: parseJson<ITourConfiguration>(tour.Configuration),
     Steps: mappedSteps,
     Paths: mappedPaths,
@@ -281,4 +281,30 @@ function parseJson<T>(raw: string | null | undefined): T | null {
     return null;
   }
   return SafeJSONParse<T>(raw) ?? null;
+}
+
+function readOptionalString(record: Record<string, unknown>, key: string): string | undefined {
+  const val = record[key];
+  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+}
+
+function readOptionalBoolean(record: Record<string, unknown>, key: string): boolean | undefined {
+  const val = record[key];
+  return typeof val === 'boolean' ? val : undefined;
+}
+
+function mapRawStartLocation(raw: Record<string, unknown> | null): ITourStartLocation | null {
+  if (!raw) {
+    return null;
+  }
+  return {
+    ApplicationID: readOptionalString(raw, 'ApplicationID'),
+    ApplicationName: readOptionalString(raw, 'ApplicationName') ?? readOptionalString(raw, 'Application'),
+    NavItemKey: readOptionalString(raw, 'NavItemKey') ?? readOptionalString(raw, 'NavItem'),
+    DriverClass: readOptionalString(raw, 'DriverClass'),
+    EntityName: readOptionalString(raw, 'EntityName') ?? readOptionalString(raw, 'Entity'),
+    RequireOpenRecord:
+      readOptionalBoolean(raw, 'RequireOpenRecord') ?? readOptionalBoolean(raw, 'RequiresOpenRecord'),
+    UrlPattern: readOptionalString(raw, 'UrlPattern') ?? readOptionalString(raw, 'Url'),
+  };
 }

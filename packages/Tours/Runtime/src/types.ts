@@ -381,6 +381,8 @@ export interface IChoiceOption {
     Key: string;
     Label: string;
     Description?: string;
+    /** Semantic icon key (`database`, `dashboard`, `automation`, `ai`, `search`, etc.) rendered on the option card. */
+    Icon?: string;
     IsCorrect?: boolean;
     Feedback?: string;
 }
@@ -777,6 +779,8 @@ export interface TourSessionView {
     DirectorType: string;
     PresenterClass: string;
     CurrentStep: TourStepView | null;
+    /** Localized step titles keyed by `StepKey` (for SidePanel & navigator UIs). */
+    StepTitlesByKey?: Record<string, string>;
     CompletedStepKeys: string[];
     PathTaken: string[];
     CanGoBack: boolean;
@@ -784,6 +788,8 @@ export interface TourSessionView {
     StepIndex: number;
     StepCount: number;
     IsPaused: boolean;
+    /** True while a step transition (`Prepare` / `ResolveAnchor`) is in flight. */
+    IsTransitioning?: boolean;
     GoalMet: boolean;
     LastError?: string;
     PointerHighlight?: TourPointerHighlight | null;

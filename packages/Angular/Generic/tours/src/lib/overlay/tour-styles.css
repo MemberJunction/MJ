@@ -895,12 +895,13 @@
   width: 100%;
 }
 
-/* Non-modal proactive tour offer toast */
+/* Non-modal proactive tour offer toast — bottom-center to avoid bottom-right chat & Report a Problem buttons */
 :where(.mjt-offer-toast) {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: var(--mj-z-tour-popover, 1040);
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: var(--mj-z-tour-popover, 1150);
   inline-size: min(23rem, calc(100vw - 2rem));
   padding: 14px 16px;
   border-radius: var(--mj-radius-xl, 16px);

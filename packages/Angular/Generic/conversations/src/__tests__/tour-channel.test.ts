@@ -236,9 +236,10 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
       confirmationPrompt: 'Confirm creating a sample record?',
     });
 
-    const demonstrated = await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
-    expect(demonstrated.Success).toBe(true);
-    expect(demonstrated.Result).toMatchObject({ demonstrated: true });
+    // Even if the agent tries to pass confirmedMutation=true, TourChannel forces false so the UI confirms
+    const selfConfirmBlocked = await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
+    expect(selfConfirmBlocked.Success).toBe(false);
+    expect(selfConfirmBlocked.ErrorCode).toBe('confirmation_required');
 
     channel.Dispose();
   });
@@ -258,13 +259,14 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     await channel.ApplyVerb('selectChoice', { choiceKey: 'branch-a' }, 'agent');
     await channel.ApplyVerb('advanceStep', {}, 'agent');
     await channel.ApplyVerb('goBack', {}, 'agent');
+    // Even if a model passes confirmedMutation=true, TourChannel strips it so confirmation stays UI-enforced
     await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
 
     expect(executed).toEqual([
       { name: 'TourSelectChoice', params: { ChoiceKey: 'branch-a' } },
       { name: 'TourAdvanceStep', params: {} },
       { name: 'TourGoBack', params: {} },
-      { name: 'TourDemonstrateStep', params: { ConfirmedMutation: true } },
+      { name: 'TourDemonstrateStep', params: {} },
     ]);
 
     channel.Dispose();

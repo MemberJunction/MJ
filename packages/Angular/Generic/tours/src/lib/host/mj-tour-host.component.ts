@@ -753,8 +753,10 @@ export class MJTourHostComponent
         if (!this.activeSession) {
           return { Success: false, ErrorMessage: 'No active tour session.' };
         }
+        // Agent/bridge invocations cannot self-confirm mutating demonstrations;
+        // confirmation is strictly enforced via the UI Confirm button (`ConfirmDemonstration`).
         return this.activeSession.DemonstrateCurrentStep({
-          ConfirmedMutation: confirmedMutation,
+          ConfirmedMutation: false,
           UserInitiated: false,
         });
       },

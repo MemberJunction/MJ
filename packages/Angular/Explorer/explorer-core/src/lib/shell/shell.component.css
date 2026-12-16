@@ -1300,14 +1300,14 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
     right: 0;
     width: 392px;
     max-width: calc(100vw - var(--mj-space-6));
-    max-height: 560px;
+    max-height: min(680px, calc(100vh - 88px));
     display: flex;
     flex-direction: column;
     background: var(--mj-bg-surface-elevated);
     border: 1px solid var(--mj-border-default);
     border-radius: var(--mj-radius-lg);
     box-shadow: var(--mj-shadow-lg);
-    z-index: 1050;
+    z-index: var(--mj-z-tour-popover, 1150);
     overflow: hidden;
 }
 .tours-popover-header-actions {
@@ -1331,6 +1331,25 @@ mj-tab-container ::ng-deep :is(.gl-container, .records-gl-container) .lm_stack:n
 .tours-popover-close:hover {
     background: var(--mj-bg-surface-hover);
     color: var(--mj-text-primary);
+}
+.tours-path-toggle {
+    width: 100%;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.tours-path-toggle .tours-path-name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-1-5);
+}
+.tours-path-toggle .tours-path-name i {
+    font-size: 0.7rem;
+    color: var(--mj-text-muted);
 }
 .tours-path-checklist {
     display: flex;

@@ -11,6 +11,16 @@
       "Priority": 70,
       "DefaultGuideMode": "Visual",
       "AllowAgentActions": false,
+      "AudienceFilter": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "user.Roles",
+            "operator": "contains",
+            "value": "Developer"
+          }
+        ]
+      },
       "Goal": {
         "Type": "EntityEvent",
         "Entity": "MJ: Tours",

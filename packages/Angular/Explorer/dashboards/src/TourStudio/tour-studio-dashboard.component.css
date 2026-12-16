@@ -572,7 +572,7 @@
   position: fixed;
   bottom: var(--mj-space-5);
   right: var(--mj-space-5);
-  z-index: 1200;
+  z-index: var(--mj-z-tour-popover, 1150);
   padding: var(--mj-space-3) var(--mj-space-4);
   border-radius: var(--mj-radius-lg);
   border: 2px solid var(--mj-brand-primary);

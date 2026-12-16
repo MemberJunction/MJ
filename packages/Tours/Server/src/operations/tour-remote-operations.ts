@@ -1055,13 +1055,27 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
 @RegisterClass(BaseRemotableOperation, TOURS_CLAIM_GUEST_RUNS_KEY)
 export class ToursClaimGuestRunsServerOperation extends ToursClaimGuestRunsOperation {
     protected override async Authorize(
-        _input: ToursClaimGuestRunsInput,
+        input: ToursClaimGuestRunsInput,
         user: UserInfo,
     ): Promise<boolean> {
         if (!user || isIsolatedGuestSession(user)) {
             throw new RemoteOperationError(
                 'FORBIDDEN',
                 'ClaimGuestRuns requires an authenticated non-guest MJ user.',
+            );
+        }
+        const verifiedVisitorKey = user.ReturningVisitorContext?.VisitorKey?.trim();
+        if (!verifiedVisitorKey) {
+            throw new RemoteOperationError(
+                'FORBIDDEN',
+                'ClaimGuestRuns requires a server-verified guest VisitorKey claim on the caller session.',
+            );
+        }
+        const requestedVisitorKey = input.VisitorKey?.trim();
+        if (requestedVisitorKey && requestedVisitorKey !== verifiedVisitorKey) {
+            throw new RemoteOperationError(
+                'FORBIDDEN',
+                'Requested VisitorKey does not match the caller session verified VisitorKey claim.',
             );
         }
         return true;
@@ -1072,12 +1086,12 @@ export class ToursClaimGuestRunsServerOperation extends ToursClaimGuestRunsOpera
         provider: IMetadataProvider,
         user: UserInfo,
     ): Promise<ToursClaimGuestRunsOutput> {
-        const visitorKey = input.VisitorKey?.trim();
+        const visitorKey = user.ReturningVisitorContext?.VisitorKey?.trim();
         if (!visitorKey) {
             return {
                 Success: false,
                 ClaimedRunCount: 0,
-                ErrorMessage: 'VisitorKey is required.',
+                ErrorMessage: 'Verified VisitorKey claim is required.',
             };
         }
 

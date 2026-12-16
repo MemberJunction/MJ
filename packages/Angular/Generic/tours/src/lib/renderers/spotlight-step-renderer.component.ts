@@ -15,10 +15,10 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
   template: `
     <div
       class="mjt-step-content"
-      role="dialog"
-      aria-modal="true"
-      [attr.aria-labelledby]="StepHeadingId"
-      [attr.aria-describedby]="Step.Body ? StepBodyId : null"
+      [attr.role]="HostedInDialog ? null : 'dialog'"
+      [attr.aria-modal]="HostedInDialog ? null : 'true'"
+      [attr.aria-labelledby]="HostedInDialog ? null : StepHeadingId"
+      [attr.aria-describedby]="HostedInDialog ? null : (Step.Body ? StepBodyId : null)"
     >
       <mj-tour-step-header
         [Step]="Step"
@@ -27,18 +27,11 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
         (Dismiss)="OnDismiss()"
       />
 
-      @if (ShowGuideStatus) {
-        <div class="mjt-awaiting-pill" role="status">
-          <span class="mjt-awaiting-dot" aria-hidden="true"></span>
-          <span>{{ GuideStatusText }}</span>
-        </div>
-      }
-
       @if (Step.Body) {
         <div class="mjt-body" [id]="StepBodyId" [innerHTML]="FormatBodyHtml(Step.Body)"></div>
       }
 
-      <div class="mjt-footer">
+      <div class="mjt-footer" [attr.aria-busy]="Session.IsTransitioning ? 'true' : null">
         <div class="mjt-footer-meta">
           @if (ShowProgress) {
             <mj-tour-progress-rail
@@ -53,11 +46,23 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           </span>
         </div>
         <div class="mjt-footer-actions">
+          @if (!IsLastStep) {
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnDismiss()"
+            >
+              {{ DismissLabel }}
+            </button>
+          }
           @if (Session.CanGoBack) {
             <button
               type="button"
               mjButton
               variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
               (click)="OnBack()"
             >
               {{ BackLabel }}
@@ -67,17 +72,10 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
             type="button"
             mjButton
             variant="primary"
+            [disabled]="!!Session.IsTransitioning"
             (click)="OnNext()"
           >
-            {{ NextLabel }}
-          </button>
-          <button
-            type="button"
-            mjButton
-            variant="flat"
-            (click)="OnDismiss()"
-          >
-            {{ DismissLabel }}
+            {{ Session.IsTransitioning ? 'Loading…' : NextLabel }}
           </button>
         </div>
       </div>
@@ -89,16 +87,8 @@ export class SpotlightStepRenderer extends BaseTourStepRenderer<ISpotlightStepCo
     return this.Step?.Configuration?.ShowProgress !== false;
   }
 
-  public get ShowGuideStatus(): boolean {
-    return this.Step?.Mode === 'Guide';
-  }
-
-  public get GuideStatusText(): string {
-    return 'Interactive highlight active';
-  }
-
   public get NextLabel(): string {
-    return this.Step?.Configuration?.NextButtonText ?? (this.isLastStep ? 'Done' : 'Next');
+    return this.Step?.Configuration?.NextButtonText ?? (this.IsLastStep ? 'Done' : 'Next');
   }
 
   public get BackLabel(): string {
@@ -109,7 +99,7 @@ export class SpotlightStepRenderer extends BaseTourStepRenderer<ISpotlightStepCo
     return this.Step?.Configuration?.DismissButtonText ?? 'Dismiss';
   }
 
-  private get isLastStep(): boolean {
+  public get IsLastStep(): boolean {
     if (!this.Step) {
       return false;
     }

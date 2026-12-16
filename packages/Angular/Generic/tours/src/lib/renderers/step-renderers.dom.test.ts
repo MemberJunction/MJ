@@ -338,7 +338,12 @@ describe('Guided Tour Step Renderers & OverlayPresenter (WCAG 2.2 AA)', () => {
     expect(kbdBadges.length).toBe(2);
     expect(kbdBadges[1].textContent?.trim()).toBe('2');
 
+    // Document keydown outside step container does not hijack bare 1-9 keys (WCAG 2.1.4)
     document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
+    expect(choiceSpy).not.toHaveBeenCalled();
+
+    const stepContainer = fixture.nativeElement.querySelector('.mjt-step-content') as HTMLElement;
+    stepContainer.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true }));
     expect(choiceSpy).toHaveBeenCalledWith({ StepKey: 'step-1', ChoiceKey: 'sage', IsCorrect: undefined });
   });
 

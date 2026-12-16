@@ -134,17 +134,20 @@
                 {
                   "Key": "explore-data",
                   "Label": "Explore Data & Views",
-                  "Description": "Browse entities, smart filters, saved views, and record relationships in Data Explorer."
+                  "Description": "Browse entities, smart filters, saved views, and record relationships in Data Explorer.",
+                  "Icon": "database"
                 },
                 {
                   "Key": "dashboards-pins",
                   "Label": "Dashboards & Pinned Workspaces",
-                  "Description": "Pin key dashboards, views, and records to Home for one-click daily access."
+                  "Description": "Pin key dashboards, views, and records to Home for one-click daily access.",
+                  "Icon": "dashboard"
                 },
                 {
                   "Key": "automate-admin",
                   "Label": "Automate & Govern",
-                  "Description": "Orchestrate workflows, scheduled jobs, lists, and platform governance."
+                  "Description": "Orchestrate workflows, scheduled jobs, lists, and platform governance.",
+                  "Icon": "automation"
                 }
               ]
             },

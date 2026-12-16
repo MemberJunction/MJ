@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, HostListener, ViewEncapsulation, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, ViewEncapsulation, signal } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { IChoiceOption, IChoiceStepConfig } from '@memberjunction/tours-runtime';
@@ -19,10 +19,11 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
   template: `
     <div
       class="mjt-step-content"
-      role="dialog"
-      aria-modal="true"
-      [attr.aria-labelledby]="StepHeadingId"
-      [attr.aria-describedby]="QuestionText ? StepBodyId : null"
+      [attr.role]="HostedInDialog ? null : 'dialog'"
+      [attr.aria-modal]="HostedInDialog ? null : 'true'"
+      [attr.aria-labelledby]="HostedInDialog ? null : StepHeadingId"
+      [attr.aria-describedby]="HostedInDialog ? null : (QuestionText ? StepBodyId : null)"
+      (keydown)="OnStepKeyDown($event)"
     >
       <mj-tour-step-header
         [Step]="Step"
@@ -45,12 +46,47 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
             (click)="OnSelectOption(option)"
           >
             <span class="mjt-choice-icon" aria-hidden="true">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="6" x2="6" y1="3" y2="15" />
-                <circle cx="18" cy="6" r="3" />
-                <circle cx="6" cy="18" r="3" />
-                <path d="M18 9a9 9 0 0 1-9 9" />
-              </svg>
+              @switch (ResolveOptionIcon(option)) {
+                @case ('database') {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <ellipse cx="12" cy="5" rx="9" ry="3" />
+                    <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+                    <path d="M3 12a9 3 0 0 0 18 0" />
+                  </svg>
+                }
+                @case ('dashboard') {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect width="7" height="9" x="3" y="3" rx="1" />
+                    <rect width="7" height="5" x="14" y="3" rx="1" />
+                    <rect width="7" height="9" x="14" y="12" rx="1" />
+                    <rect width="7" height="5" x="3" y="16" rx="1" />
+                  </svg>
+                }
+                @case ('automation') {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                  </svg>
+                }
+                @case ('ai') {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+                  </svg>
+                }
+                @case ('search') {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="11" cy="11" r="8" />
+                    <path d="m21 21-4.3-4.3" />
+                  </svg>
+                }
+                @default {
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="6" x2="6" y1="3" y2="15" />
+                    <circle cx="18" cy="6" r="3" />
+                    <circle cx="6" cy="18" r="3" />
+                    <path d="M18 9a9 9 0 0 1-9 9" />
+                  </svg>
+                }
+              }
             </span>
             <span class="mjt-choice-copy">
               <strong>{{ option.Label }}</strong>
@@ -80,7 +116,7 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
         </div>
       }
 
-      <div class="mjt-footer">
+      <div class="mjt-footer" [attr.aria-busy]="Session.IsTransitioning ? 'true' : null">
         <div class="mjt-footer-meta">
           <mj-tour-progress-rail
             [Session]="Session"
@@ -88,11 +124,21 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           />
         </div>
         <div class="mjt-footer-actions">
+          <button
+            type="button"
+            mjButton
+            variant="flat"
+            [disabled]="!!Session.IsTransitioning"
+            (click)="OnDismiss()"
+          >
+            Dismiss
+          </button>
           @if (Session.CanGoBack) {
             <button
               type="button"
               mjButton
               variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
               (click)="OnBack()"
             >
               Back
@@ -103,19 +149,12 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               type="button"
               mjButton
               variant="primary"
+              [disabled]="!!Session.IsTransitioning"
               (click)="OnConfirmChoice()"
             >
-              Continue
+              {{ Session.IsTransitioning ? 'Loading…' : 'Continue' }}
             </button>
           }
-          <button
-            type="button"
-            mjButton
-            variant="flat"
-            (click)="OnDismiss()"
-          >
-            Dismiss
-          </button>
         </div>
       </div>
     </div>
@@ -136,6 +175,22 @@ export class ChoiceStepRenderer extends BaseTourStepRenderer<IChoiceStepConfig> 
     return Boolean(this.Step?.Configuration?.IsKnowledgeCheck);
   }
 
+  public ResolveOptionIcon(option: IChoiceOption): 'database' | 'dashboard' | 'automation' | 'ai' | 'search' | 'branch' {
+    const raw = (option.Icon ?? '').trim().toLowerCase();
+    if (raw === 'database' || raw === 'data' || raw === 'table') return 'database';
+    if (raw === 'dashboard' || raw === 'dashboards' || raw === 'pin' || raw === 'home') return 'dashboard';
+    if (raw === 'automation' || raw === 'workflow' || raw === 'bolt' || raw === 'govern') return 'automation';
+    if (raw === 'ai' || raw === 'sage' || raw === 'sparkles') return 'ai';
+    if (raw === 'search' || raw === 'omnibar') return 'search';
+    const key = option.Key.toLowerCase();
+    if (key.includes('data') || key.includes('entity') || key.includes('view')) return 'database';
+    if (key.includes('dash') || key.includes('pin') || key.includes('home')) return 'dashboard';
+    if (key.includes('auto') || key.includes('workflow') || key.includes('admin') || key.includes('govern')) return 'automation';
+    if (key.includes('ai') || key.includes('sage') || key.includes('agent')) return 'ai';
+    if (key.includes('search') || key.includes('find')) return 'search';
+    return 'branch';
+  }
+
   public get ShowContinueButton(): boolean {
     return Boolean(
       this.selectedOption() &&
@@ -143,8 +198,7 @@ export class ChoiceStepRenderer extends BaseTourStepRenderer<IChoiceStepConfig> 
     );
   }
 
-  @HostListener('document:keydown', ['$event'])
-  public OnDocumentKeyDown(event: KeyboardEvent): void {
+  public OnStepKeyDown(event: KeyboardEvent): void {
     const target = event.target;
     if (
       target instanceof HTMLElement &&
