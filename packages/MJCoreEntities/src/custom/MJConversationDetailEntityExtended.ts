@@ -200,6 +200,14 @@ export class MJConversationDetailEntityExtended extends MJConversationDetailEnti
         return super.Delete(options);
     }
 
+    /**
+     * Whether the context user may write this message: the conversation's owner, or a grantee with `Edit` or `Owner`
+     * access. The same check `Save` runs, without saving; a refusal is recorded on `LatestResult`.
+     */
+    public async CurrentUserMayWrite(): Promise<boolean> {
+        return this.currentUserMayWrite('save');
+    }
+
     private async currentUserMayWrite(operation: 'save' | 'delete'): Promise<boolean> {
         const resultType: 'create' | 'update' | 'delete' =
             operation === 'delete' ? 'delete' : this.IsSaved ? 'update' : 'create';
