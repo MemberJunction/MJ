@@ -40,9 +40,36 @@ On green pushes and scheduled runs on `next`, CI saves successful uncached whole
 | --- | --- |
 | No static weight and at least 60 seconds | Use a provisional placement estimate capped at the split threshold. Review the package for addition to the weight file. |
 | More than 25% and at least 60 seconds above the static weight | Check for newly slow tests and refresh the static estimate if warranted. |
-| Above the configured split threshold (540 seconds) | Check Vitest eligibility and compare whole versus partitioned test IDs and outcomes. |
+| Above the configured split threshold (240 seconds) | Check Vitest eligibility and compare whole versus partitioned test IDs and outcomes. |
 
 The provisional estimate only affects where a whole package runs. Selection, worker count and split eligibility remain independent. Already split suites do not produce whole-package timings. Review their actual legs separately. A local dry run found 19 unweighted packages among 372 test tasks. That alone does not say any of them are slow.
+
+### Using spare capacity on broad runs
+
+The 18-worker plan can split up to three eligible packages into halves. Historically these six workers often finished early while a whole package kept the workflow open. Each can now take a small group of whole packages before running its half alone. The planner limits that group to a third of a normal worker's estimated whole-package load and excludes heavy suites (200 seconds or more). Two packages can run concurrently in the first group. A failure there still fails the job after the split test runs.
+
+We replayed ten broad runs and held back four more for validation. Both schedules ran exactly the same whole packages and split halves. Each simulation varied whole-package order 100 times. It used observed package times where available, static estimates otherwise, three seconds per task, 145 seconds for setup and another 15 seconds for a second Turbo invocation. The median modeled reduction in the longest worker was 47 seconds on the initial sample and 47.5 seconds on the holdout (21–67 seconds). The latter cost an estimated 3.8 more runner-minutes. Other workflows can absorb all of the elapsed improvement.
+
+The validation runs were [49640217742](https://github.com/MemberJunction/MJ/actions/runs/49640217742), [49709417734](https://github.com/MemberJunction/MJ/actions/runs/49709417734), [49698010367](https://github.com/MemberJunction/MJ/actions/runs/49698010367), [49695127449](https://github.com/MemberJunction/MJ/actions/runs/49695127449).
+
+On runners with at least four CPUs, an isolated AI Agents half can use four Vitest workers. Whole-package concurrency stays at two packages with the existing package limits. Memory-intensive Angular suites and packages that set their own lower limits keep them. Compare the Vitest duration of each half separately from its whole job, which now includes other tests.
+
+Local trial on AI Agents with `CI=true` and `--shard=1/8` (46 files, 793 passes). All four runs matched on file, test name and result. The host had more cores than a standard runner. Peak RSS sums sampled processes and can double-count shared memory.
+
+| Vitest workers | Transform cache | Elapsed | Peak RSS |
+| --- | --- | ---: | ---: |
+| 2 | Default | 40.78s | 3,766 MiB |
+| 4 | Default | 21.30s | 5,039 MiB |
+| 2 | Warm filesystem | 31.56s | 2,820 MiB |
+| 4 | Warm filesystem | 18.06s | 4,261 MiB |
+
+The warm cache required about 101 MiB for this sample alone. The table excludes cache creation and transfer. Keep the default on hosted runners unless a trial including those costs shows a benefit.
+
+### Overlapping type checks with unit tests
+
+On ten pushes to `next`, the build spent a median 138 seconds on spec type checks. The native ESM job had enough time before the last worker finished to absorb those checks in all ten runs. This is potential headroom on pushes. PRs already ran the checks in that job.
+
+The mandatory ESM job now runs `test:types` after materializing the build on every event. Only pushes and scheduled runs on `next` publish the separate `turbo-types-v1` cache. It contains the current spec tasks and any additional builds they need. A missing cache causes Turbo to do the work. Verify that a type error fails the required check, the next push seeds these entries and a later run reuses them. Track total runner use as well as the time until workers start.
 
 ### Unit test cache inputs
 
