@@ -9,7 +9,7 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { DataPacket_Kind, ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError, type ParticipantPermission } from 'livekit-server-sdk';
+import { DataPacket_Kind, ParticipantInfo, ParticipantPermission, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
@@ -787,16 +787,9 @@ export class LiveKitParticipantService {
   private mergeParticipantPermission(
     current: ParticipantPermission,
     patch: Partial<ParticipantPermission>,
-  ): Partial<ParticipantPermission> {
-    const merged: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(current)) {
-      if (key.startsWith('$') || typeof value === 'function') {
-        continue;
-      }
-      merged[key] = Array.isArray(value) ? [...value] : value;
-    }
-
-    const permission: Partial<ParticipantPermission> = merged;
+  ): ParticipantPermission {
+    const permission = typeof current.clone === 'function' ? current.clone() : new ParticipantPermission(current);
+    permission.canPublishSources = [...(current.canPublishSources ?? [])];
     if (patch.canSubscribe !== undefined) {
       permission.canSubscribe = patch.canSubscribe;
     }
