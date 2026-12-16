@@ -14,6 +14,7 @@ import {
 } from '@angular/core';
 import { LogError, type IMetadataProvider } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
     BlockRegistry,
     BuildBlockRegistryWithWidgets,
@@ -76,6 +77,16 @@ import {
  * `DiagnosticsChange`. Prop inputs are generated from each block's `BlockPropSchema.Kind`; the
  * WCAG contrast audit comes from `CompileBrandKitCssVariables` over the supplied BrandKit tokens.
  */
+/**
+ * Supported inspector component instance shape: either a {@link BasePageWidgetConfigComponent}
+ * subclass or a {@link BaseAngularComponent} subclass (for Open App drivers such as
+ * `MJOrdersCheckoutPageWidgetConfig` registered under `BaseAngularComponent`).
+ */
+type WidgetConfigComponentInstance =
+    | BasePageWidgetConfigComponent
+    | (BaseAngularComponent &
+          Partial<Pick<BasePageWidgetConfigComponent, 'Block' | 'Props' | 'WidgetType' | 'Provider' | 'Readonly' | 'PropsChange'>>);
+
 @Component({
     standalone: true,
     selector: 'mj-page-block-editor',
@@ -97,7 +108,7 @@ export class PageBlockEditorComponent implements OnDestroy {
     private _brandStyle: IBrandKitStyleInput | null = null;
     private _brandWebTokens: IBrandWebTokensInput | null = null;
     private widgetConfigHost: ViewContainerRef | undefined;
-    private widgetConfigRef: ComponentRef<BasePageWidgetConfigComponent> | null = null;
+    private widgetConfigRef: ComponentRef<WidgetConfigComponentInstance> | null = null;
     private widgetConfigSub: { unsubscribe(): void } | null = null;
     private mountedDriverClass: string | null = null;
     private mountedBlockID: string | null = null;
@@ -539,10 +550,7 @@ export class PageBlockEditorComponent implements OnDestroy {
         const block = this.SelectedBlock;
         const widgetType = this.resolveSelectedWidgetType(block);
         const driverClass = widgetType?.ConfigDriverClass?.trim() || null;
-        const registration = driverClass
-            ? MJGlobal.Instance.ClassFactory.GetRegistration(BasePageWidgetConfigComponent, driverClass)
-            : null;
-        const componentType: Type<BasePageWidgetConfigComponent> | null = registration?.SubClass ?? null;
+        const componentType = driverClass ? this.resolveWidgetConfigComponentType(driverClass) : null;
 
         if (!block || !widgetType || !driverClass || !componentType) {
             this.destroyWidgetConfigComponent();
@@ -568,11 +576,14 @@ export class PageBlockEditorComponent implements OnDestroy {
             this.mountedBlockID = block.ID;
             this.HasCustomConfigDriver = true;
             this.applyConfigInputs(ref, block, widgetType);
-            this.widgetConfigSub = ref.instance.PropsChange.subscribe((nextProps: PageJsonObject) => {
-                if (!this.Readonly && this.mountedBlockID) {
-                    this.commit(ReplaceBlockProps(this._spec, this.mountedBlockID, nextProps));
-                }
-            });
+            const propsChange = ref.instance.PropsChange;
+            if (propsChange && typeof propsChange.subscribe === 'function') {
+                this.widgetConfigSub = propsChange.subscribe((nextProps: PageJsonObject) => {
+                    if (!this.Readonly && this.mountedBlockID) {
+                        this.commit(ReplaceBlockProps(this._spec, this.mountedBlockID, nextProps));
+                    }
+                });
+            }
             ref.changeDetectorRef.detectChanges();
         } catch (error) {
             LogError(`[PageBlockEditor] Failed to initialize widget config driver '${driverClass}'; falling back to schema form: ${error instanceof Error ? error.message : String(error)}`);
@@ -589,8 +600,20 @@ export class PageBlockEditorComponent implements OnDestroy {
         }
     }
 
+    /**
+     * Resolves a custom config driver class from `ClassFactory`, preferring
+     * `BasePageWidgetConfigComponent` and falling back to `BaseAngularComponent` for Open App
+     * drivers registered directly under `BaseAngularComponent`.
+     */
+    private resolveWidgetConfigComponentType(driverClass: string): Type<WidgetConfigComponentInstance> | null {
+        const registration =
+            MJGlobal.Instance.ClassFactory.GetRegistration(BasePageWidgetConfigComponent, driverClass) ??
+            MJGlobal.Instance.ClassFactory.GetRegistration(BaseAngularComponent, driverClass);
+        return (registration?.SubClass as Type<WidgetConfigComponentInstance> | undefined) ?? null;
+    }
+
     private applyConfigInputs(
-        ref: ComponentRef<BasePageWidgetConfigComponent>,
+        ref: ComponentRef<WidgetConfigComponentInstance>,
         block: IPageBlock,
         widgetType: PageWidgetTypeDefinition,
     ): void {
@@ -604,8 +627,8 @@ export class PageBlockEditorComponent implements OnDestroy {
         ref.changeDetectorRef.markForCheck();
     }
 
-    private trySetComponentInput<K extends keyof BasePageWidgetConfigComponent>(
-        ref: ComponentRef<BasePageWidgetConfigComponent>,
+    private trySetComponentInput<K extends 'Block' | 'Props' | 'WidgetType' | 'Provider' | 'Readonly'>(
+        ref: ComponentRef<WidgetConfigComponentInstance>,
         name: K,
         value: BasePageWidgetConfigComponent[K],
     ): void {

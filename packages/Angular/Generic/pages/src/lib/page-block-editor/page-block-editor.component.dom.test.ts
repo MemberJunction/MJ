@@ -363,3 +363,81 @@ describe('PageBlockEditorComponent — ClassFactory stamp, rejected-core guard, 
         expect(element.querySelector('[data-prop="Title"] [data-testid="pbe-prop-input"]')).not.toBeNull();
     });
 });
+
+import { EventEmitter as NgEventEmitter, Input as NgInput, Output as NgOutput } from '@angular/core';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+
+const BASE_ANGULAR_DRIVER_CLASS = 'TestOrdersCheckoutWidgetConfigComponent';
+
+@RegisterClass(BaseAngularComponent, BASE_ANGULAR_DRIVER_CLASS)
+@NgComponent({
+    standalone: true,
+    selector: 'test-orders-checkout-widget-config',
+    template: `
+      <div data-testid="orders-checkout-picker">
+        <span data-testid="orders-picker-code">{{ WidgetType?.Code }}</span>
+        <span data-testid="orders-picker-slug">{{ Props?.['CheckoutSlug'] }}</span>
+        <button type="button" data-testid="orders-picker-select" (click)="SelectCheckout()">Select Pro Plan</button>
+      </div>
+    `,
+})
+class TestOrdersCheckoutWidgetConfigComponent extends BaseAngularComponent {
+    @NgInput() Block!: { ID: string; Type: string; Props: PageJsonObject };
+    @NgInput() Props: PageJsonObject = {};
+    @NgInput() WidgetType!: PageWidgetTypeDefinition;
+    @NgInput() Readonly = false;
+    @NgOutput() PropsChange = new NgEventEmitter<PageJsonObject>();
+
+    public SelectCheckout(): void {
+        this.PropsChange.emit({ ...(this.Props ?? {}), CheckoutSlug: 'pro-annual' });
+    }
+}
+
+describe('PageBlockEditorComponent — BaseAngularComponent ClassFactory fallback (DOM)', () => {
+    it('falls back to BaseAngularComponent registration when ConfigDriverClass is not registered under BasePageWidgetConfigComponent', () => {
+        expect(TestOrdersCheckoutWidgetConfigComponent).toBeDefined();
+
+        const checkoutWidget: PageWidgetTypeDefinition = {
+            Code: 'orders-checkout',
+            DisplayName: 'Checkout Embed',
+            Category: 'conversion',
+            Icon: 'fa-solid fa-credit-card',
+            IslandKind: 'checkout',
+            IslandScriptPath: '/checkout/page-island.js',
+            CustomElementTag: 'mj-orders-checkout',
+            PropsSchemaJSON: JSON.stringify({ CheckoutSlug: { Kind: 'string', Label: 'Checkout slug', Required: true } }),
+            DefaultPropsJSON: JSON.stringify({ CheckoutSlug: 'starter' }),
+            ConfigDriverClass: BASE_ANGULAR_DRIVER_CLASS,
+            ConversionEventType: 'Checkout Complete',
+            Status: 'Active',
+        };
+
+        const fixture = RenderComponentFixture(PageBlockEditorComponent, {
+            inputs: {
+                Spec: {
+                    SchemaVersion: 1,
+                    Layout: 'single-column',
+                    Blocks: [{ ID: 'chk-1', Type: 'orders-checkout', Props: { CheckoutSlug: 'starter' } }],
+                },
+                WidgetTypes: [checkoutWidget],
+                Provider: CreateFakeProvider(),
+            },
+        });
+        const component = fixture.componentInstance;
+        const element = fixture.nativeElement as HTMLElement;
+        const emitted: Array<{ Blocks: Array<{ ID: string; Props: PageJsonObject }> }> = [];
+        component.SpecChange.subscribe((spec) => emitted.push(spec));
+
+        component.SelectBlock('chk-1');
+        fixture.detectChanges();
+
+        expect(component.HasCustomConfigDriver).toBe(true);
+        expect(element.querySelector('[data-testid="orders-checkout-picker"]')).not.toBeNull();
+        expect(element.querySelector('[data-testid="orders-picker-code"]')?.textContent?.trim()).toBe('orders-checkout');
+        expect(element.querySelector('[data-testid="orders-picker-slug"]')?.textContent?.trim()).toBe('starter');
+
+        (element.querySelector('[data-testid="orders-picker-select"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        expect(emitted[emitted.length - 1].Blocks[0].Props).toMatchObject({ CheckoutSlug: 'pro-annual' });
+    });
+});

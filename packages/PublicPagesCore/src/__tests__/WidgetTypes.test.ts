@@ -254,3 +254,29 @@ describe('PageWidgetType hardening & CSP frame-src interop', () => {
         expect(renderRegistry.Get('legacy-reg')?.Deprecated).toBe(true);
     });
 });
+
+describe('PageWidgetType CSP frame-src coverage across all island kinds', () => {
+    it.each(['checkout', 'form', 'widget', 'custom'] as const)(
+        'includes frame-src self for %s islands',
+        (islandKind) => {
+            const widget: PageWidgetTypeDefinition = {
+                ...EVENT_WIDGET,
+                Code: `kind-${islandKind}-widget`,
+                Aliases: null,
+                IslandKind: islandKind,
+                IslandScriptPath: `/${islandKind}/page-island.js`,
+            };
+            const registry = BuildBlockRegistryWithWidgets([widget]);
+            const doc = RenderPageDocument({
+                Spec: {
+                    SchemaVersion: 1,
+                    Blocks: [{ ID: `blk-${islandKind}`, Type: widget.Code, Props: { EventID: 'evt-1' } }],
+                },
+                Title: `Island ${islandKind}`,
+                Registry: registry,
+            });
+            expect(doc.Islands).toContain(islandKind);
+            expect(doc.ContentSecurityPolicy).toContain("frame-src 'self'");
+        },
+    );
+});

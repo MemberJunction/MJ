@@ -95,11 +95,11 @@ const SESSION_ID_BYTES = 16; // 128-bit opaque session identifier
 /** Default per-client budget for page HTML when no `MJ: Public Endpoints` policy exists. */
 export const DEFAULT_PAGE_RATE_LIMIT = Object.freeze({ WindowMs: 60_000, MaxRequests: 120 }); // 2 req/s sustained per client: far above human browsing, throttles scrapers
 /**
- * Beacon event types a browser may report (the island bootstrapper also reports hydrated form
- * submissions and checkout starts). `Page View` is server-recorded only; completed checkouts and
- * split-test goals come from trusted server paths, never from an unauthenticated beacon.
+ * Beacon event types a browser may report (including hydrated form submissions, checkout starts,
+ * checkout completions from embedded checkout islands, and custom widget events). `Page View` and
+ * `Split Test Goal` remain server-recorded only, never accepted from an unauthenticated beacon.
  */
-export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Widget Open', 'Video Play', 'Custom'];
+export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Checkout Complete', 'Widget Open', 'Video Play', 'Custom'];
 
 /** Per-request isolated data context. */
 export interface PagesRequestContext {
