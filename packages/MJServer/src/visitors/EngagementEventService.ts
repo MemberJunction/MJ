@@ -391,7 +391,13 @@ export function SanitizePageURL(rawUrl: string | null | undefined): string | nul
         return null;
     }
     if (trimmed.startsWith('/')) {
-        return trimmed.slice(0, MAX_PAGE_URL_LENGTH);
+        // Reject protocol-relative URLs (`//user:pass@host/path` or `/\host/path`) that would bypass URL validation.
+        if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+            return null;
+        }
+        const hashIdx = trimmed.indexOf('#');
+        const withoutFragment = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+        return withoutFragment.slice(0, MAX_PAGE_URL_LENGTH);
     }
     try {
         const parsed = new URL(trimmed);

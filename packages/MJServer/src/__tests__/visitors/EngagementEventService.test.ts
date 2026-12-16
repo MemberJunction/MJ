@@ -2601,3 +2601,138 @@ describe('TestRatchet: ADV-1 cross-dialect UUID PrincipalRecordID casing parity'
         svc.ResetBufferForTesting();
     });
 });
+
+describe('TestRatchet: ADV-4 SanitizePageURL and ForgetVisitor strip URL fragments and reject protocol-relative credentials', () => {
+    it('strips #fragment secrets from relative URLs, rejects protocol-relative //user:pass@host URLs, and strips #fragments during ForgetVisitor erasure across entity and SQL providers', async () => {
+        expect(SanitizePageURL('/magic-link/redeem#access_token=SECRET_JWT')).toBe('/magic-link/redeem');
+        expect(SanitizePageURL('/pricing?utm_source=google#secret=123')).toBe('/pricing?utm_source=google');
+        expect(SanitizePageURL('//admin:hunter2@evil.example/path#secret')).toBeNull();
+        expect(SanitizePageURL('/\\admin:hunter2@evil.example/path#secret')).toBeNull();
+
+        const visitorId = crypto.randomUUID();
+        const rawKey = 'adv4-forget-fragment-key';
+        const visitors: Array<Record<string, unknown>> = [
+            {
+                ID: visitorId,
+                VisitorKeyHash: HashVisitorKey(rawKey),
+                IdentityConfidence: 'Anonymous',
+                TrackingConsentState: 'Granted',
+                IsErased: false,
+            },
+        ];
+        const events: Array<Record<string, unknown>> = [
+            {
+                ID: crypto.randomUUID(),
+                VisitorID: visitorId,
+                PageURL: '/checkout/confirm#email=alice@example.com',
+                Properties: null,
+                SessionID: null,
+                ClickID: null,
+            },
+            {
+                ID: crypto.randomUUID(),
+                VisitorID: visitorId,
+                PageURL: '/checkout/order?token=secret#frag=1',
+                Properties: null,
+                SessionID: null,
+                ClickID: null,
+            },
+            {
+                ID: crypto.randomUUID(),
+                VisitorID: visitorId,
+                PageURL: '/checkout/hashfirst#frag=1?token=secret',
+                Properties: null,
+                SessionID: null,
+                ClickID: null,
+            },
+        ];
+        const wrap = (list: Array<Record<string, unknown>>, initial: Record<string, unknown>): Record<string, unknown> => {
+            const state = { ...initial };
+            return new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => {
+                        const idx = list.findIndex((r) => UUIDsEqual(String(r.ID), String(state.ID)));
+                        if (idx >= 0) list[idx] = { ...state };
+                        else list.push({ ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (_t, p: string, v: unknown) => {
+                        state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        };
+        const provider = {
+            Entities: [new EntityInfo({ ID: crypto.randomUUID(), Name: 'MJ: Visitors', Status: 'Active', EntityFields: [] })],
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>() => wrap(visitors, {}) as T,
+            RunView: async <T>(params: { EntityName: string }) => {
+                const list = params.EntityName === 'MJ: Visitors' ? visitors : events;
+                return {
+                    Success: true,
+                    Results: list.map((r) => wrap(list, r)) as T[],
+                    RowCount: list.length,
+                    TotalRowCount: list.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        const res = await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: visitorId }, user, provider);
+        expect(res.Success).toBe(true);
+        expect(events[0].PageURL).toBe('/checkout/confirm');
+        expect(events[1].PageURL).toBe('/checkout/order');
+        expect(events[2].PageURL).toBe('/checkout/hashfirst');
+
+        // Verify direct-SQL anonymization truncates at earliest of '?' or '#' on both PostgreSQL and SQL Server
+        const pgSqls: string[] = [];
+        const ssSqls: string[] = [];
+        const makeSqlProvider = (platform: 'postgresql' | 'sqlserver', sink: string[]): IMetadataProvider =>
+            ({
+                PlatformKey: platform,
+                ConfigData: { MJCoreSchemaName: '__mj' },
+                Entities: [
+                    new EntityInfo({ ID: crypto.randomUUID(), Name: 'MJ: Visitors', SchemaName: '__mj', BaseTable: 'Visitor', Status: 'Active', EntityFields: [] }),
+                    new EntityInfo({ ID: crypto.randomUUID(), Name: 'MJ: Engagement Events', SchemaName: '__mj', BaseTable: 'EngagementEvent', Status: 'Active', EntityFields: [] }),
+                ],
+                EntityByName: (name: string) =>
+                    name === 'MJ: Engagement Events'
+                        ? new EntityInfo({ ID: crypto.randomUUID(), Name: 'MJ: Engagement Events', SchemaName: '__mj', BaseTable: 'EngagementEvent', Status: 'Active', EntityFields: [] })
+                        : undefined,
+                QuoteIdentifier: (c: string) => (platform === 'postgresql' ? `"${c}"` : `[${c}]`),
+                QuoteSchemaAndView: (s: string, t: string) => (platform === 'postgresql' ? `"${s}"."${t}"` : `[${s}].[${t}]`),
+                BuildParameterPlaceholder: (i: number) => (platform === 'postgresql' ? `$${i + 1}` : `@p${i}`),
+                ExecuteSQL: async (sql: string) => {
+                    sink.push(sql);
+                    return [{ UpdatedCount: 1 }];
+                },
+            }) as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        await CoreVisitorService.Instance.AnonymizeEngagementEventIDs(
+            [crypto.randomUUID()],
+            user,
+            makeSqlProvider('postgresql', pgSqls),
+        );
+        await CoreVisitorService.Instance.AnonymizeEngagementEventIDs(
+            [crypto.randomUUID()],
+            user,
+            makeSqlProvider('sqlserver', ssSqls),
+        );
+        expect(pgSqls[0]).toContain('POSITION(CHR(63) IN "PageURL")');
+        expect(pgSqls[0]).toContain('POSITION(CHR(35) IN "PageURL")');
+        expect(pgSqls[0]).not.toContain('?');
+        expect(ssSqls[0]).toContain('CHARINDEX(CHAR(63), [PageURL])');
+        expect(ssSqls[0]).toContain('CHARINDEX(CHAR(35), [PageURL])');
+        expect(ssSqls[0]).not.toContain('?');
+    });
+});

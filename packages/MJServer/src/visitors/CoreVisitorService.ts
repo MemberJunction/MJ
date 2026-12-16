@@ -546,12 +546,22 @@ function hasDirectSqlUpdateProvider(provider: IMetadataProvider): provider is IM
     );
 }
 
-function stripPageUrlQueryString(pageUrl: string | null | undefined): string | null {
+function stripPageUrlQueryAndFragment(pageUrl: string | null | undefined): string | null {
     if (typeof pageUrl !== 'string') {
         return null;
     }
     const queryIdx = pageUrl.indexOf('?');
-    return queryIdx >= 0 ? pageUrl.slice(0, queryIdx) : pageUrl;
+    const hashIdx = pageUrl.indexOf('#');
+    if (queryIdx >= 0 && hashIdx >= 0) {
+        return pageUrl.slice(0, Math.min(queryIdx, hashIdx));
+    }
+    if (queryIdx >= 0) {
+        return pageUrl.slice(0, queryIdx);
+    }
+    if (hashIdx >= 0) {
+        return pageUrl.slice(0, hashIdx);
+    }
+    return pageUrl;
 }
 
 /** `MJ: Engagement Events` key column an anonymization pass filters on (all events of erased visitors, or specific events). */
@@ -581,7 +591,15 @@ function buildAnonymizeEngagementEventsSQL(
         provider.PlatformKey === 'postgresql' || provider.BuildParameterPlaceholder(0).startsWith('$');
 
     if (isPg) {
-        // Use CHR(63) instead of literal '?' so providers that rewrite '?' positional placeholders never corrupt the SQL.
+        // Use CHR(63) ('?') and CHR(35) ('#') instead of literal '?' so placeholder rewriters never corrupt the SQL.
+        const qPos = `POSITION(CHR(63) IN ${pageUrlCol})`;
+        const hPos = `POSITION(CHR(35) IN ${pageUrlCol})`;
+        const scrubbedPageUrl =
+            `CASE ` +
+            `WHEN ${qPos} > 0 AND ${hPos} > 0 THEN LEFT(${pageUrlCol}, LEAST(${qPos}, ${hPos}) - 1) ` +
+            `WHEN ${qPos} > 0 THEN LEFT(${pageUrlCol}, ${qPos} - 1) ` +
+            `WHEN ${hPos} > 0 THEN LEFT(${pageUrlCol}, ${hPos} - 1) ` +
+            `ELSE ${pageUrlCol} END`;
         return (
             `WITH updated AS (` +
             `UPDATE ${tableRef} ` +
@@ -590,15 +608,23 @@ function buildAnonymizeEngagementEventsSQL(
             `${propertiesCol} = NULL, ` +
             `${sessionCol} = NULL, ` +
             `${clickCol} = NULL, ` +
-            `${pageUrlCol} = CASE WHEN POSITION(CHR(63) IN ${pageUrlCol}) > 0 ` +
-            `THEN LEFT(${pageUrlCol}, POSITION(CHR(63) IN ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+            `${pageUrlCol} = ${scrubbedPageUrl} ` +
             `WHERE ${keyCol} IN (${placeholders}) ` +
             `RETURNING 1) ` +
             `SELECT COUNT(*)::int AS ${updatedCountCol} FROM updated`
         );
     }
 
-    // Use CHAR(63) instead of literal '?' because SQLServerDataProvider rewrites bare '?' tokens into @pN placeholders.
+    // Use CHAR(63) ('?') and CHAR(35) ('#') because SQLServerDataProvider rewrites bare '?' tokens into @pN placeholders.
+    const qIdx = `CHARINDEX(CHAR(63), ${pageUrlCol})`;
+    const hIdx = `CHARINDEX(CHAR(35), ${pageUrlCol})`;
+    const earliestIdx = `(CASE WHEN ${qIdx} < ${hIdx} THEN ${qIdx} ELSE ${hIdx} END)`;
+    const scrubbedPageUrl =
+        `CASE ` +
+        `WHEN ${qIdx} > 0 AND ${hIdx} > 0 THEN LEFT(${pageUrlCol}, ${earliestIdx} - 1) ` +
+        `WHEN ${qIdx} > 0 THEN LEFT(${pageUrlCol}, ${qIdx} - 1) ` +
+        `WHEN ${hIdx} > 0 THEN LEFT(${pageUrlCol}, ${hIdx} - 1) ` +
+        `ELSE ${pageUrlCol} END`;
     return (
         `UPDATE ${tableRef} ` +
         `SET ${visitorIdSetClause}${principalEntityCol} = NULL, ` +
@@ -606,8 +632,7 @@ function buildAnonymizeEngagementEventsSQL(
         `${propertiesCol} = NULL, ` +
         `${sessionCol} = NULL, ` +
         `${clickCol} = NULL, ` +
-        `${pageUrlCol} = CASE WHEN CHARINDEX(CHAR(63), ${pageUrlCol}) > 0 ` +
-        `THEN LEFT(${pageUrlCol}, CHARINDEX(CHAR(63), ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
+        `${pageUrlCol} = ${scrubbedPageUrl} ` +
         `WHERE ${keyCol} IN (${placeholders}); ` +
         `SELECT @@ROWCOUNT AS ${updatedCountCol};`
     );
@@ -4627,7 +4652,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 event.Properties = null;
                 event.SessionID = null;
                 event.ClickID = null;
-                event.PageURL = stripPageUrlQueryString(event.PageURL);
+                event.PageURL = stripPageUrlQueryAndFragment(event.PageURL);
                 if (await event.Save()) {
                     updatedCount++;
                 } else {
