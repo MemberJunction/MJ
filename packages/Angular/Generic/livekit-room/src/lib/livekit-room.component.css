@@ -871,7 +871,7 @@
     circle at 35% 35%,
     color-mix(in srgb, var(--lk-ai-accent) 70%, white),
     var(--lk-ai-accent) 55%,
-    color-mix(in srgb, var(--mj-brand-primary) 80%, black) 100%
+    var(--mj-brand-primary-active) 100%
   );
   color: color-mix(in srgb, white 95%, transparent);
   font-size: 1.8rem;
