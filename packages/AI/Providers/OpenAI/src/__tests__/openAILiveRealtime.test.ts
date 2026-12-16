@@ -662,7 +662,7 @@ describe('OpenAILiveRealtime Driver & Session', () => {
         expect((audioCfg.output as Record<string, unknown>).voice).toBe('echo');
 
         // Test SDP broker exchange
-        const result = await driver.ExchangeWebRtcSdp('v=0\r\no=local_offer_sdp', clientConfig.SessionConfig as Record<string, unknown>);
+        const result = await driver.ExchangeWebRtcSdp('v=0\r\no=local_offer_sdp', clientConfig.SessionConfig);
         expect(result.sessionId).toBe('live_sess_broker_1');
         expect(result.answerSdp).toBe('v=0\r\no=mock_answer_sdp');
         expect(result.prebillSeconds).toBe(15);

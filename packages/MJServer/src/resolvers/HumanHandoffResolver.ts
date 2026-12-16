@@ -7,7 +7,12 @@ import {
   LiveKitSipService,
   RoomHandoffEngine,
   HandoffOfferRegistry,
+  ValidateHandoffContext,
+  type HandoffContext as EngineHandoffContext,
+  type HandoffContextRuntimeValue,
+  type HandoffMode,
   type HandoffOfferEvent,
+  type HandoffOfferStatus,
   type HandoffOfferView,
   type IHandoffNotifier,
   type IHandoffPublisher,
@@ -29,6 +34,25 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 
 /** The pub/sub topic offer changes are published on. */
 export const HANDOFF_OFFER_TOPIC = 'HANDOFF_OFFER_CHANGES';
+
+/** Structured, non-duplicative context attached to a handoff offer. */
+@ObjectType()
+export class HandoffContext {
+  @Field(() => String, { nullable: true })
+  EscalationTrigger?: string;
+
+  @Field(() => Boolean, { nullable: true })
+  Verified?: boolean;
+
+  @Field(() => String, { nullable: true })
+  PersonID?: string;
+
+  @Field(() => String, { nullable: true })
+  OrganizationID?: string;
+
+  @Field(() => String, { nullable: true })
+  ConversationID?: string;
+}
 
 /** One offer, as the console sees it. */
 @ObjectType()
@@ -69,6 +93,10 @@ export class HandoffOffer {
   /** The MJ interaction ID associated with this conversation/room, if known. */
   @Field(() => String, { nullable: true })
   InteractionID?: string | null;
+
+  /** Optional structured handoff context, if supplied with the handoff request. */
+  @Field(() => HandoffContext, { nullable: true })
+  Context?: HandoffContext;
 }
 
 /** One change to an offer, pushed to the person it belongs to. */
@@ -142,10 +170,31 @@ export function SetHandoffOfferPublishHook(hook?: HandoffOfferPublishHook): void
   _handoffPublishHook = hook;
 }
 
+interface ReplicatedOfferWire {
+  OfferID?: string;
+  RoomName?: string;
+  Mode?: string;
+  Summary?: string;
+  CallerLabel?: string;
+  AgentName?: string;
+  Status?: string;
+  CreatedAt?: string;
+  ExpiresAt?: string;
+  InteractionID?: string | null;
+  Context?: EngineHandoffContext | HandoffContextRuntimeValue;
+}
+
+interface ReplicatedFanOutWire {
+  UserID?: string;
+  Kind?: string;
+  Offer?: ReplicatedOfferWire;
+  SourceServerId?: string;
+}
+
 export function ParseReplicatedHandoffOfferUpdate(raw: string, localServerId: string): HandoffOfferFanOutPayload | null {
-  let parsed: unknown;
+  let parsed: ReplicatedFanOutWire | null = null;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw) as ReplicatedFanOutWire;
   } catch (err) {
     LogError('Failed to parse replicated handoff offer update payload', undefined, err);
     return null;
@@ -153,22 +202,43 @@ export function ParseReplicatedHandoffOfferUpdate(raw: string, localServerId: st
   if (typeof parsed !== 'object' || parsed === null) {
     return null;
   }
-  const candidate = parsed as Record<string, unknown>;
-  if (typeof candidate.SourceServerId === 'string' && candidate.SourceServerId === localServerId) {
+  if (typeof parsed.SourceServerId === 'string' && parsed.SourceServerId === localServerId) {
     return null; // echo suppression
   }
-  if (typeof candidate.UserID !== 'string' || typeof candidate.Kind !== 'string' || !candidate.Offer) {
+  if (typeof parsed.UserID !== 'string' || (parsed.Kind !== 'offered' && parsed.Kind !== 'updated') || !parsed.Offer || typeof parsed.Offer !== 'object') {
     return null;
   }
-  const offer = candidate.Offer as Record<string, unknown>;
-  if (typeof offer.OfferID !== 'string' || typeof offer.RoomName !== 'string' || typeof offer.Status !== 'string') {
+  const rawOffer = parsed.Offer;
+  if (typeof rawOffer.OfferID !== 'string' || typeof rawOffer.RoomName !== 'string' || typeof rawOffer.Status !== 'string') {
     return null;
   }
+  let validatedContext: EngineHandoffContext | undefined;
+  if (rawOffer.Context !== undefined && rawOffer.Context !== null) {
+    try {
+      validatedContext = ValidateHandoffContext(rawOffer.Context);
+    } catch (err) {
+      LogError('Rejected replicated handoff offer update with invalid HandoffContext', undefined, err);
+      return null;
+    }
+  }
+  const offerView: HandoffOfferView = {
+    OfferID: rawOffer.OfferID,
+    RoomName: rawOffer.RoomName,
+    Mode: (rawOffer.Mode === 'warm' ? 'warm' : 'blind') as HandoffMode,
+    Summary: typeof rawOffer.Summary === 'string' ? rawOffer.Summary : '',
+    CallerLabel: typeof rawOffer.CallerLabel === 'string' ? rawOffer.CallerLabel : '',
+    AgentName: typeof rawOffer.AgentName === 'string' ? rawOffer.AgentName : '',
+    Status: rawOffer.Status as HandoffOfferStatus,
+    CreatedAt: typeof rawOffer.CreatedAt === 'string' ? rawOffer.CreatedAt : '',
+    ExpiresAt: typeof rawOffer.ExpiresAt === 'string' ? rawOffer.ExpiresAt : '',
+    ...(rawOffer.InteractionID !== undefined ? { InteractionID: rawOffer.InteractionID } : {}),
+    ...(validatedContext !== undefined ? { Context: validatedContext } : {}),
+  };
   return {
-    UserID: candidate.UserID,
-    Kind: candidate.Kind as 'offered' | 'updated',
-    Offer: offer as unknown as HandoffOfferView,
-    SourceServerId: typeof candidate.SourceServerId === 'string' ? candidate.SourceServerId : undefined,
+    UserID: parsed.UserID,
+    Kind: parsed.Kind,
+    Offer: offerView,
+    SourceServerId: typeof parsed.SourceServerId === 'string' ? parsed.SourceServerId : undefined,
   };
 }
 
@@ -296,8 +366,22 @@ export class HumanHandoffResolver extends ResolverBase {
   }
 }
 
+function toGraphQLContext(context: EngineHandoffContext): HandoffContext {
+  const validated = ValidateHandoffContext(context);
+  const result: HandoffContext = {};
+  if (!validated) {
+    return result;
+  }
+  if (validated.EscalationTrigger !== undefined) result.EscalationTrigger = validated.EscalationTrigger;
+  if (validated.Verified !== undefined) result.Verified = validated.Verified;
+  if (validated.PersonID !== undefined) result.PersonID = validated.PersonID;
+  if (validated.OrganizationID !== undefined) result.OrganizationID = validated.OrganizationID;
+  if (validated.ConversationID !== undefined) result.ConversationID = validated.ConversationID;
+  return result;
+}
+
 function toGraphQLOffer(offer: HandoffOfferView): HandoffOffer {
-  return {
+  const result: HandoffOffer = {
     OfferID: offer.OfferID,
     RoomName: offer.RoomName,
     Mode: offer.Mode,
@@ -309,4 +393,8 @@ function toGraphQLOffer(offer: HandoffOfferView): HandoffOffer {
     ExpiresAt: offer.ExpiresAt,
     InteractionID: offer.InteractionID ?? null,
   };
+  if (offer.Context != null) {
+    result.Context = toGraphQLContext(offer.Context);
+  }
+  return result;
 }

@@ -551,3 +551,51 @@ describe('TeamsBridge — the meeting thread id in a join link', () => {
         expect(Date.now() - started).toBeLessThan(1000);
     });
 });
+
+describe('TeamsBridge — WaitForReady readiness lifecycle', () => {
+    it('becomes ready after Connect, resolves WaitForReady(0), and resets on Disconnect', async () => {
+        const sdk = new FakeTeamsSdk();
+        const bridge = new TeamsBridge();
+        bridge.SetSdkFactory(() => sdk);
+        expect(bridge.IsReady).toBe(false);
+
+        await bridge.Connect({
+            Features: TEAMS_ROW_FEATURES,
+            ProviderName: 'Teams',
+            Address: 'https://teams.microsoft.com/l/meetup-join/19%3Ameeting_abc%40thread.v2/0',
+            Configuration: { BotDisplayName: 'Sage' },
+        });
+        expect(bridge.IsReady).toBe(true);
+        await expect(bridge.WaitForReady(0)).resolves.toBeUndefined();
+
+        await bridge.Disconnect('Explicit');
+        expect(bridge.IsReady).toBe(false);
+        await expect(bridge.WaitForReady()).rejects.toThrow(/disconnected/i);
+    });
+
+    it('rejects WaitForReady when Disconnect occurs while join is pending', async () => {
+        const sdk = new FakeTeamsSdk();
+        let releaseJoin: ((res: TeamsJoinResult) => void) | null = null;
+        sdk.join = () =>
+            new Promise<TeamsJoinResult>((resolve) => {
+                releaseJoin = resolve;
+            });
+
+        const bridge = new TeamsBridge();
+        bridge.SetSdkFactory(() => sdk);
+        const connectPromise = bridge.Connect({
+            Features: TEAMS_ROW_FEATURES,
+            ProviderName: 'Teams',
+            Address: 'https://teams.microsoft.com/l/meetup-join/19%3Ameeting_abc%40thread.v2/0',
+            Configuration: { BotDisplayName: 'Sage' },
+        });
+        const waitPromise = bridge.WaitForReady(5000);
+
+        await bridge.Disconnect('Explicit');
+        await expect(waitPromise).rejects.toThrow(/disconnected before becoming ready/i);
+
+        releaseJoin?.({ BotParticipantId: 'bot-1', CallId: 'call-1' });
+        await expect(connectPromise).rejects.toThrow(/superseded by disconnect/i);
+        expect(bridge.IsReady).toBe(false);
+    });
+});

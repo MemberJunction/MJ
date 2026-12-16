@@ -13,6 +13,7 @@ import { EgressStatus, WebhookReceiver } from 'livekit-server-sdk';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP, LIVEKIT_SIP_ATTRIBUTES } from './livekit-sip-service';
 import { RoomAudioPlayer } from './room-audio/room-audio-player';
+import { LiveKitAgentRoomCoordinator } from './livekit-agent-room-coordinator';
 
 /** Reduced egress metadata extracted from a verified LiveKit webhook payload. */
 export interface WebhookEgressInfo {
@@ -138,8 +139,9 @@ export class LiveKitWebhookParser {
    * Verifies the request's signature and returns the event.
    *
    * One event is also acted on here, because every LiveKit webhook MJ receives passes through this method: on a
-   * verified `room_finished` the room's {@link RoomAudioPlayer} playbacks (hold music) are stopped, so a bot never
-   * outlives its room. That cleanup runs in the background and never throws.
+   * verified `room_finished` both the room's {@link RoomAudioPlayer} playbacks (hold music) and its active
+   * {@link LiveKitAgentRoomCoordinator} agent sessions are stopped via `BridgeDisconnectReason = 'HostEnded'`,
+   * so no bot outlives its room. That cleanup runs in the background and never throws.
    *
    * @param body The raw request body (the signature covers the exact bytes, so do not re-serialise parsed JSON).
    * @param authHeader The request's `Authorization` header.
@@ -153,6 +155,7 @@ export class LiveKitWebhookParser {
     const roomName = event.room?.name ?? event.egressInfo?.roomName ?? '';
     if (event.event === 'room_finished' && roomName) {
       void RoomAudioPlayer.Instance.StopAllInRoom(roomName);
+      void LiveKitAgentRoomCoordinator.Instance.HandleRoomClosed(roomName, 'HostEnded');
     }
     const egress = extractEgressInfo(event.egressInfo, roomName);
     return {

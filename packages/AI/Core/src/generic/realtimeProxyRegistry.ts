@@ -1,5 +1,5 @@
 import { BaseSingleton } from '@memberjunction/global';
-import { ClampSessionSecondsValue, RealtimeDiagLog, type RealtimeSessionParams } from './baseRealtime';
+import { ClampSessionSecondsValue, RealtimeDiagLog, type RealtimeConfigRecord, type RealtimeSessionParams } from './baseRealtime';
 
 /**
  * The URL path MJAPI's realtime proxy listens on for websocket upgrades, and that provider drivers
@@ -113,7 +113,7 @@ export interface RealtimeProxyTicketEntry {
      * Authoritative session configuration minted by the server (e.g. for WebRTC SDP exchanges).
      * Prevents clients from tampering with upstream model, reasoning, or tools.
      */
-    SessionConfig?: Record<string, unknown>;
+    SessionConfig?: RealtimeConfigRecord;
     /** Epoch-ms after which the ticket is invalid. Enforced on {@link RealtimeProxyRegistry.Consume}. */
     ExpiresAtMs: number;
 }
@@ -131,7 +131,7 @@ export interface RealtimeProxyIssueParams {
     /** The driver class authorizing this ticket (optional). */
     DriverClass?: string;
     /** Authoritative session configuration minted by the server (optional). */
-    SessionConfig?: Record<string, unknown>;
+    SessionConfig?: RealtimeConfigRecord;
     /** Time-to-live, in seconds, for the ONE upstream open this ticket authorizes. */
     TTLSeconds: number;
 }

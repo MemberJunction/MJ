@@ -9,10 +9,11 @@
  * @module @memberjunction/livekit-room-server
  */
 
-import { DataPacket_Kind, ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError } from 'livekit-server-sdk';
+import { DataPacket_Kind, ParticipantInfo, RoomServiceClient, TrackSource, TrackType, TwirpError, type ParticipantPermission } from 'livekit-server-sdk';
 import { AgentAvatarAudioOnlyAttributes, AgentVisionAttributes, type RealtimeAvatarUnavailableReason } from '@memberjunction/ai';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { WsToHttpUrl } from './livekit-egress-service';
+import { LIVEKIT_PARTICIPANT_KIND_SIP } from './livekit-sip-service';
 
 /** Metadata JSON flags inspected on a LiveKit room to detect E2EE. */
 interface RoomE2eeMetadata {
@@ -88,6 +89,7 @@ export interface ParticipantUpdateClientLike {
         canSubscribe?: boolean;
         canPublishData?: boolean;
         canPublishSources?: TrackSource[];
+        hidden?: boolean;
       };
     },
   ) => Promise<Partial<ParticipantInfo> | ParticipantInfo | void>;
@@ -96,6 +98,8 @@ export interface ParticipantUpdateClientLike {
   listRooms?: RoomServiceClient['listRooms'];
   removeParticipant?: RoomServiceClient['removeParticipant'];
   updateRoomMetadata?: RoomServiceClient['updateRoomMetadata'];
+  updateSubscriptions?: RoomServiceClient['updateSubscriptions'];
+  listParticipants?: RoomServiceClient['listParticipants'];
   sendData?: (
     room: string,
     data: Uint8Array,
@@ -116,6 +120,54 @@ export interface MuteAllParticipantsResult {
   ErrorMessage?: string;
 }
 
+/** Configuration options for {@link LiveKitParticipantService}. */
+export interface LiveKitParticipantServiceOptions {
+  /**
+   * Explicit opt-in enabling selective track subscription mutations (`UpdateTrackSubscriptions`) for SIP
+   * participants (whisper). Disabled by default (`false`) and fails closed until live SIP media-mixing
+   * verification passes. Falls back to `process.env.LIVEKIT_ENABLE_SIP_WHISPER === 'true'`.
+   */
+  EnableSipWhisper?: boolean;
+}
+
+/** Parameters for mutating a participant's live room permissions (e.g., publish promotion / barge). */
+export interface UpdateParticipantPermissionsParams {
+  /** Target LiveKit room name. */
+  RoomName: string;
+  /** Target participant identity. */
+  Identity: string;
+  /** Whether the participant may publish media tracks. */
+  CanPublish?: boolean;
+  /** Whether the participant may subscribe to other tracks in the room. */
+  CanSubscribe?: boolean;
+  /** Whether the participant may publish data-channel messages. */
+  CanPublishData?: boolean;
+  /** Specific track sources allowed when `CanPublish` is enabled. */
+  CanPublishSources?: TrackSource[];
+  /** Whether the participant is hidden from other participants in the room. */
+  Hidden?: boolean;
+}
+
+/** Classification of a target participant for selective subscription gating. */
+export type TrackSubscriptionParticipantKind = 'sip' | 'standard';
+
+/** Parameters for selective per-track subscription updates (e.g., whisper isolation). */
+export interface UpdateTrackSubscriptionsParams {
+  /** Target LiveKit room name. */
+  RoomName: string;
+  /** Participant identity whose track subscriptions are updated. */
+  Identity: string;
+  /** Track SIDs to subscribe or unsubscribe. */
+  TrackSids: string[];
+  /** `true` to subscribe, `false` to unsubscribe. */
+  Subscribe: boolean;
+  /**
+   * Optional participant kind (`'sip' | 'standard'`). When omitted, the service inspects `listParticipants`
+   * if available; unverified or SIP participants fail closed unless SIP whisper is explicitly enabled.
+   */
+  TargetParticipantKind?: TrackSubscriptionParticipantKind;
+}
+
 /** The outcome of changing a participant. */
 export interface ParticipantUpdateResult {
   /** Whether LiveKit applied the change. */
@@ -129,6 +181,7 @@ export interface ParticipantUpdateResult {
 /** Changes participants in live LiveKit rooms, on the server's authority. */
 export class LiveKitParticipantService {
   private readonly configured: boolean;
+  private readonly sipWhisperEnabled: boolean;
   private readonly client: ParticipantUpdateClientLike;
 
   /**
@@ -136,10 +189,16 @@ export class LiveKitParticipantService {
    *   {@link LiveKitTokenService}). The room service client uses the HTTP(S) form of the server URL.
    * @param client An injectable room service client (primarily for unit testing); defaults to a real
    *   `RoomServiceClient` built from the resolved credentials.
+   * @param options Optional feature-gate configuration (e.g. `EnableSipWhisper`, disabled by default).
    */
-  constructor(config?: Partial<LiveKitServerConfig>, client?: ParticipantUpdateClientLike) {
+  constructor(
+    config?: Partial<LiveKitServerConfig>,
+    client?: ParticipantUpdateClientLike,
+    options?: LiveKitParticipantServiceOptions,
+  ) {
     const token = new LiveKitTokenService(config);
     this.configured = token.IsConfigured;
+    this.sipWhisperEnabled = options?.EnableSipWhisper ?? process.env.LIVEKIT_ENABLE_SIP_WHISPER === 'true';
     this.client =
       client ?? new RoomServiceClient(WsToHttpUrl(token.ServerUrl), config?.ApiKey ?? process.env.LIVEKIT_API_KEY, config?.ApiSecret ?? process.env.LIVEKIT_API_SECRET);
   }
@@ -147,6 +206,11 @@ export class LiveKitParticipantService {
   /** Whether LiveKit credentials are configured on this process. */
   public get IsConfigured(): boolean {
     return this.configured;
+  }
+
+  /** Whether selective track-subscription mutations for SIP participants (whisper) are explicitly enabled. */
+  public get IsSipWhisperEnabled(): boolean {
+    return this.sipWhisperEnabled;
   }
 
   /**
@@ -253,6 +317,34 @@ export class LiveKitParticipantService {
   ): Promise<ParticipantUpdateResult> {
     return this.updateAttributes(roomName, identity, {
       [LIVEKIT_TURN_ATTRIBUTE_KEY]: SerializeCompactTurnSnapshot(snapshot),
+    });
+  }
+
+  /**
+   * Updates a live participant's room permissions (for example, promoting an observer to publish audio for barge
+   * or revoking publish permission when returning to silent observation). Never grants `canUpdateMetadata`.
+   *
+   * @param params Target room, participant identity, and permission fields to update.
+   * @returns Whether LiveKit applied the permission update; never throws.
+   */
+  public async UpdateParticipantPermissions(params: UpdateParticipantPermissionsParams): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    const roomName = params.RoomName.trim();
+    const identity = params.Identity.trim();
+    if (!roomName || !identity) {
+      return { Success: false, ErrorMessage: 'RoomName and Identity are required.' };
+    }
+
+    const permission = this.buildPermissionPatch(params);
+    if (Object.keys(permission).length === 0) {
+      return { Success: false, ErrorMessage: 'At least one permission field must be specified.' };
+    }
+
+    return this.runRoomServiceOperation(roomName, identity, async () => {
+      await this.client.updateParticipant(roomName, identity, { permission });
+      return { Success: true };
     });
   }
 
@@ -582,14 +674,119 @@ export class LiveKitParticipantService {
     }
   }
 
+  /**
+   * Updates selective per-track subscriptions for a participant (used for whisper track isolation).
+   * Feature-gated and fail-closed by default whenever the target is a SIP participant or cannot be
+   * verified as a non-SIP (`'standard'`) participant.
+   *
+   * @param params Target room, participant identity, track SIDs, and subscribe flag.
+   * @returns Whether LiveKit applied the subscription change; never throws.
+   */
+  public async UpdateTrackSubscriptions(params: UpdateTrackSubscriptionsParams): Promise<ParticipantUpdateResult> {
+    if (!this.configured) {
+      return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
+    }
+    const roomName = params.RoomName.trim();
+    const identity = params.Identity.trim();
+    const trackSids = params.TrackSids.map((sid) => sid.trim()).filter(Boolean);
+    if (!roomName || !identity || trackSids.length === 0) {
+      return { Success: false, ErrorMessage: 'RoomName, Identity, and at least one TrackSid are required.' };
+    }
+    if (typeof this.client.updateSubscriptions !== 'function') {
+      return { Success: false, ErrorMessage: 'LiveKit RoomServiceClient does not support updateSubscriptions.' };
+    }
+    const updateSubscriptions = this.client.updateSubscriptions.bind(this.client);
+
+    return this.runRoomServiceOperation(roomName, identity, async () => {
+      const targetCheck = await this.resolveTargetSubscriptionGate(roomName, identity, params.TargetParticipantKind);
+      if (!targetCheck.Allowed) {
+        return targetCheck.Result;
+      }
+      await updateSubscriptions(roomName, identity, trackSids, params.Subscribe);
+      return { Success: true };
+    });
+  }
+
+  /** Builds a `Partial<ParticipantPermission>` patch from strongly-typed parameters. */
+  private buildPermissionPatch(params: UpdateParticipantPermissionsParams): Partial<ParticipantPermission> {
+    const permission: Partial<ParticipantPermission> = {};
+    if (params.CanPublish !== undefined) {
+      permission.canPublish = params.CanPublish;
+    }
+    if (params.CanSubscribe !== undefined) {
+      permission.canSubscribe = params.CanSubscribe;
+    }
+    if (params.CanPublishData !== undefined) {
+      permission.canPublishData = params.CanPublishData;
+    }
+    if (params.CanPublishSources !== undefined) {
+      permission.canPublishSources = params.CanPublishSources;
+    }
+    if (params.Hidden !== undefined) {
+      permission.hidden = params.Hidden;
+    }
+    return permission;
+  }
+
+  /** Evaluates the fail-closed SIP whisper feature gate for `UpdateTrackSubscriptions`. */
+  private async resolveTargetSubscriptionGate(
+    roomName: string,
+    identity: string,
+    hint?: TrackSubscriptionParticipantKind,
+  ): Promise<{ Allowed: true } | { Allowed: false; Result: ParticipantUpdateResult }> {
+    if (hint === 'sip') {
+      return this.sipWhisperEnabled
+        ? { Allowed: true }
+        : { Allowed: false, Result: { Success: false, ErrorMessage: SIP_WHISPER_DISABLED_MESSAGE } };
+    }
+
+    if (typeof this.client.listParticipants === 'function') {
+      const participants = await this.client.listParticipants(roomName);
+      // Match participant identity exactly so a standard participant differing only in case cannot shadow a SIP participant.
+      const target = participants.find((p) => p.identity === identity);
+      if (!target) {
+        return { Allowed: false, Result: { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` } };
+      }
+      // Also fail closed when any case-colliding participant in the room is a SIP participant.
+      const hasCaseCollidingSipParticipant = participants.some(
+        (p) => p.identity.toLowerCase() === identity.toLowerCase() && p.kind === LIVEKIT_PARTICIPANT_KIND_SIP,
+      );
+      if (target.kind === LIVEKIT_PARTICIPANT_KIND_SIP || hasCaseCollidingSipParticipant) {
+        return this.sipWhisperEnabled
+          ? { Allowed: true }
+          : { Allowed: false, Result: { Success: false, ErrorMessage: SIP_WHISPER_DISABLED_MESSAGE } };
+      }
+      return { Allowed: true };
+    }
+
+    if (hint === 'standard') {
+      return { Allowed: true };
+    }
+
+    return this.sipWhisperEnabled
+      ? { Allowed: true }
+      : { Allowed: false, Result: { Success: false, ErrorMessage: SIP_WHISPER_DISABLED_MESSAGE } };
+  }
+
   /** Sets (or, with `''`, removes) a participant's attributes; reports LiveKit's refusal instead of throwing. */
   private async updateAttributes(roomName: string, identity: string, attributes: Record<string, string>): Promise<ParticipantUpdateResult> {
+    return this.runRoomServiceOperation(roomName, identity, async () => {
+      await this.client.updateParticipant(roomName, identity, { attributes });
+      return { Success: true };
+    });
+  }
+
+  /** Executes a RoomServiceClient mutation and normalizes Twirp/transport errors into {@link ParticipantUpdateResult}. */
+  private async runRoomServiceOperation(
+    roomName: string,
+    identity: string,
+    operation: () => Promise<ParticipantUpdateResult>,
+  ): Promise<ParticipantUpdateResult> {
     if (!this.configured) {
       return { Success: false, ErrorMessage: 'LiveKit is not configured on this server.' };
     }
     try {
-      await this.client.updateParticipant(roomName, identity, { attributes });
-      return { Success: true };
+      return await operation();
     } catch (error) {
       if (error instanceof TwirpError && error.code === 'not_found') {
         return { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` };
@@ -598,3 +795,6 @@ export class LiveKitParticipantService {
     }
   }
 }
+
+const SIP_WHISPER_DISABLED_MESSAGE =
+  'Selective track subscriptions for SIP or unverified participants (whisper) are disabled by feature gate until live SIP verification completes.';

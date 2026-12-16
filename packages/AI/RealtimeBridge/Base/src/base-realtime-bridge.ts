@@ -3,12 +3,22 @@ import { UserInfo } from '@memberjunction/core';
 import { BridgeCapabilityNotSupportedError } from './capability-errors';
 import { BridgeAvatarFailure, BridgeMediaFrame, BridgeMediaTrackKind, BridgeParticipantInfo, BridgeVideoSourceEnd } from './media-tracks';
 import { IBridgeMeetingControlsEventSource } from './channel-plane';
+import { BridgeReadinessGate } from './readiness-gate';
 
-/** Allowed value types inside a bridge session {@link BridgeConfiguration} map. */
+/**
+ * Closed configuration value accepted across the bridge driver boundary.
+ */
 export type BridgeConfigurationValue = string | number | boolean | object | null | undefined;
 
-/** Strongly-typed key/value configuration map passed from the engine to bridge drivers. */
+/**
+ * Strongly-typed key/value configuration map passed from the engine to bridge drivers.
+ */
 export type BridgeConfiguration = Record<string, BridgeConfigurationValue>;
+
+/**
+ * Alias of {@link BridgeConfiguration} for bridge driver configuration maps.
+ */
+export type BridgeConfigurationRecord = BridgeConfiguration;
 
 /**
  * Strongly-typed shape of a bridge provider's `SupportedFeatures` JSON.
@@ -136,6 +146,39 @@ export abstract class BaseRealtimeBridge {
      * Populated from the {@link RealtimeBridgeContext}; falls back to the driver class name.
      */
     protected providerName: string = '';
+
+    /** Coordinates asynchronous connection readiness for {@link WaitForReady}. */
+    private readonly readinessGate = new BridgeReadinessGate('Realtime bridge', 'pending');
+
+    /** Monotonic connection generation counter preventing stale in-flight connects from marking ready after disconnect. */
+    private connectGeneration = 0;
+
+    /** Whether this bridge instance has finished connecting and is currently ready. */
+    public get IsReady(): boolean {
+        return this.readinessGate.IsReady;
+    }
+
+    /**
+     * Awaits until the bridge connection has finished establishing and is ready to transport media.
+     *
+     * Resolves immediately when already ready; waits asynchronously while connection setup is in
+     * progress; rejects cleanly on `timeoutMs` expiration, `signal` cancellation, or if the bridge
+     * fails/disconnects before or after becoming ready (until a new `Connect` begins via
+     * {@link beginConnectAttempt}). Timers and `AbortSignal` listeners are always cleaned up on
+     * settlement.
+     *
+     * **Required Driver Obligation:** `BaseRealtimeBridge` starts in `'pending'` readiness, so every
+     * concrete subclass MUST bracket `Connect`, `Disconnect`, and endpoint-ended handlers with
+     * {@link beginConnectAttempt}, {@link completeConnectAttempt}, and {@link endConnectAttempt} (or
+     * {@link markReady} / {@link failReady}).
+     *
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise that resolves once the bridge is ready.
+     */
+    public WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return this.readinessGate.Wait(timeoutMs, signal);
+    }
 
     /**
      * The provider's supported-feature flags for this bridge instance.
@@ -398,5 +441,78 @@ export abstract class BaseRealtimeBridge {
             featureName,
             this.providerName || this.constructor.name,
         );
+    }
+
+    /**
+     * Begins a new connection attempt, resetting readiness to `'pending'` and returning a monotonic
+     * generation token for {@link completeConnectAttempt}. This is the ONLY lifecycle hook that
+     * transitions readiness back to `'pending'`.
+     */
+    protected beginConnectAttempt(): number {
+        this.connectGeneration += 1;
+        this.readinessGate.Reset();
+        return this.connectGeneration;
+    }
+
+    /**
+     * Returns whether `generation` is still the active connection attempt (no intervening disconnect,
+     * failure, or newer `Connect` call has superseded it).
+     */
+    protected isCurrentConnectAttempt(generation: number): boolean {
+        return generation === this.connectGeneration;
+    }
+
+    /**
+     * Completes a connection attempt if `generation` is still active (no intervening disconnect or
+     * newer connect occurred), marking the bridge ready. Returns `true` when marked ready, or `false`
+     * when the attempt was superseded (callers should throw a `'superseded by disconnect'` error rather
+     * than returning a success result).
+     */
+    protected completeConnectAttempt(generation: number): boolean {
+        if (generation !== this.connectGeneration) {
+            return false;
+        }
+        this.readinessGate.MarkReady();
+        return true;
+    }
+
+    /**
+     * Marks a pending or active connection attempt as failed/disconnected, moving the readiness gate to
+     * `'failed'` (rejecting any pending and subsequent {@link WaitForReady} callers) and advancing the
+     * connection generation so stale connects cannot subsequently mark ready.
+     *
+     * When `generation` is supplied (from a `Connect` `catch` block), this call is ignored if a
+     * disconnect or newer `Connect` attempt has already superseded `generation`.
+     *
+     * When the gate is already `'failed'`, the original failure error is preserved until
+     * {@link beginConnectAttempt} resets readiness for a new connection attempt.
+     */
+    protected endConnectAttempt(reason?: Error | string, generation?: number): void {
+        if (generation !== undefined && generation !== this.connectGeneration) {
+            return;
+        }
+        this.connectGeneration += 1;
+        if (this.readinessGate.State === 'pending') {
+            this.readinessGate.Fail(reason ?? new Error(`${this.providerName || this.constructor.name} disconnected before becoming ready`));
+            return;
+        }
+        if (this.readinessGate.State === 'ready') {
+            this.readinessGate.Fail(reason ?? new Error(`${this.providerName || this.constructor.name} disconnected`));
+        }
+    }
+
+    /** Marks the bridge as ready and resolves any pending {@link WaitForReady} callers. */
+    protected markReady(): void {
+        this.readinessGate.MarkReady();
+    }
+
+    /** Marks the bridge readiness gate as failed and rejects any pending {@link WaitForReady} callers. */
+    protected failReady(error: Error | string): void {
+        this.readinessGate.Fail(error);
+    }
+
+    /** Resets readiness back to `'pending'`. */
+    protected resetReadiness(): void {
+        this.readinessGate.Reset();
     }
 }

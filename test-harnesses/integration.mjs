@@ -19,6 +19,12 @@ import { runGuestWaitingRoomAndRlsCheck } from '../packages/IntegrationTests/che
 import { runBrowserExtensionContextCheck } from '../packages/IntegrationTests/checks/browser-extension-context.check.mjs';
 import { runBrandCoreSlice1DbCheck } from '../packages/IntegrationTests/checks/brand-core-slice1.check.mjs';
 import { runPublicEdgeSecurityDbCheck } from '../packages/IntegrationTests/checks/public-edge-security.check.mjs';
+import { runRealtimeWaitForReadyCheck } from '../packages/IntegrationTests/checks/realtime-wait-for-ready.check.mjs';
+import { runCoAgentPromptRunRlsCheck } from '../packages/IntegrationTests/checks/coagent-prompt-run-rls.check.mjs';
+import { runRealtimeGreetingAndRoomCloseCheck } from '../packages/IntegrationTests/checks/realtime-greeting-and-room-close.check.mjs';
+import { runRoomObservationInterventionCheck } from '../packages/IntegrationTests/checks/room-observation-intervention.check.mjs';
+import { runRoomHandoffContextCheck } from '../packages/IntegrationTests/checks/room-handoff-context.check.mjs';
+import { runEgressRecordingRegistrationCheck } from '../packages/IntegrationTests/checks/egress-recording-registration.check.mjs';
 
 const CHECKS = {
     'record-artifact-permissions': runRecordArtifactPermissionsCheck,
@@ -32,6 +38,12 @@ const CHECKS = {
     'browser-extension-context': runBrowserExtensionContextCheck,
     'brand-core-slice1': runBrandCoreSlice1DbCheck,
     'public-edge-security': runPublicEdgeSecurityDbCheck,
+    'realtime-wait-for-ready': runRealtimeWaitForReadyCheck,
+    'coagent-prompt-run-rls': runCoAgentPromptRunRlsCheck,
+    'realtime-greeting-and-room-close': runRealtimeGreetingAndRoomCloseCheck,
+    'room-observation-intervention': runRoomObservationInterventionCheck,
+    'room-handoff-context': runRoomHandoffContextCheck,
+    'egress-recording-registration': runEgressRecordingRegistrationCheck,
 };
 
 function parseArgs(argv) {

@@ -22,8 +22,36 @@ export interface LiveKitServerConfig {
   ApiSecret: string;
 }
 
+/** JSON-serializable primitive or nested structure permitted in token metadata. */
+export type TokenMetadataValue =
+  | string
+  | number
+  | boolean
+  | null
+  | TokenMetadataValue[]
+  | { [key: string]: TokenMetadataValue };
+
+/** Strongly-typed JSON object map for LiveKit participant metadata. */
+export type TokenMetadataMap = Record<string, TokenMetadataValue>;
+
 /** The role a minted token grants, stamped into participant metadata for UI role resolution. */
-export type LiveKitTokenRole = 'host' | 'agent' | 'participant';
+export type LiveKitTokenRole = 'host' | 'agent' | 'participant' | 'observer';
+
+/** Options for {@link LiveKitTokenService.MintObserverToken}. */
+export interface MintObserverTokenOptions {
+  /** Whether the observer is hidden from other room participants (`VideoGrant.hidden`). Default: `true`. */
+  Hidden?: boolean;
+  /** Whether the observer may publish media initially. Default: `false`. */
+  CanPublish?: boolean;
+  /** Whether the observer may publish data-channel messages initially. Default: `false`. */
+  CanPublishData?: boolean;
+  /** Token lifetime in seconds. Default: `3600`. */
+  TtlSeconds?: number;
+  /** Extra metadata merged into the participant metadata JSON. */
+  Metadata?: TokenMetadataMap;
+  /** LiveKit participant attributes carried on join. */
+  Attributes?: Record<string, string>;
+}
 
 /** Parameters for minting a single access token. */
 export interface MintTokenParams {
@@ -39,8 +67,13 @@ export interface MintTokenParams {
   CanPublish?: boolean;
   /** Whether the participant may subscribe to others. Default: true. */
   CanSubscribe?: boolean;
-  /** Whether the participant may publish data-channel messages. Default: true. */
+  /** Whether the participant may publish data-channel messages. Default: true (false for `'observer'`). */
   CanPublishData?: boolean;
+  /**
+   * Whether the participant is hidden from other participants in the room (`VideoGrant.hidden`).
+   * Omit to preserve default visible behavior for existing roles.
+   */
+  Hidden?: boolean;
   /** Token lifetime in seconds. Default: 3600 (1 hour). */
   TtlSeconds?: number;
   /** Extra metadata merged into the participant metadata JSON. */
@@ -191,16 +224,50 @@ export class LiveKitTokenService {
     return this.MintToken({ RoomName: roomName, Identity: identity, DisplayName: displayName, Role: 'agent', Attributes: attributes });
   }
 
-  /** Builds the LiveKit video grant from the params (selectively allows own metadata/attributes only for `'agent'` role). */
+  /**
+   * Mints a token for a room OBSERVER (`observer` role metadata, `Hidden: true` and subscribe-only by default so
+   * the observer neither appears in participant rosters nor publishes media/data unless explicitly promoted).
+   *
+   * @param roomName The room to observe.
+   * @param identity The observer participant identity.
+   * @param displayName Optional display name.
+   * @param options Optional observer grant/metadata overrides.
+   */
+  public MintObserverToken(
+    roomName: string,
+    identity: string,
+    displayName?: string,
+    options?: MintObserverTokenOptions,
+  ): Promise<MintedToken> {
+    return this.MintToken({
+      RoomName: roomName,
+      Identity: identity,
+      DisplayName: displayName,
+      Role: 'observer',
+      Hidden: options?.Hidden ?? true,
+      CanPublish: options?.CanPublish ?? false,
+      CanPublishData: options?.CanPublishData ?? false,
+      TtlSeconds: options?.TtlSeconds,
+      Metadata: options?.Metadata,
+      Attributes: options?.Attributes,
+    });
+  }
+
+  /** Builds the LiveKit video grant from the params (selectively allows own metadata/attributes only for `'agent'` role; observer defaults publish/data off). */
   private buildGrant(params: MintTokenParams): VideoGrant {
-    return {
+    const isObserver = params.Role === 'observer';
+    const grant: VideoGrant = {
       roomJoin: true,
       room: params.RoomName,
-      canPublish: params.CanPublish ?? true,
+      canPublish: params.CanPublish ?? !isObserver,
       canSubscribe: params.CanSubscribe ?? true,
-      canPublishData: params.CanPublishData ?? true,
+      canPublishData: params.CanPublishData ?? !isObserver,
       ...(params.Role === 'agent' ? { canUpdateOwnMetadata: true } : {}),
     };
+    if (params.Hidden !== undefined) {
+      grant.hidden = params.Hidden;
+    }
+    return grant;
   }
 
   /** Builds the participant metadata JSON string, always stamping the role for UI resolution. */

@@ -178,6 +178,27 @@ tracks and broadcasts conversational state (`initializing`, `listening`, `thinki
 `bridge.SetAgentState(...)` and forwards transcript metadata (`ReplacesPrevious`, `IsThought`, `Kind`,
 `UtteranceStartMs`, `UtteranceEndMs`) to the session's `TranscriptSink`.
 
+### Greeting inbound audio suppression
+
+`StartBridgeSessionParams.SuppressInboundAudioDuringGreeting` lets a host shield the agent's initial
+greeting from background noise or early caller speech without putting domain-specific scripts into the
+engine:
+
+- **Drop vs. buffer (`Mode`)**: `'drop'` (default) discards inbound `audio-in` frames while the
+  greeting window is active; `'buffer'` queues inbound `audio-in` frames (FIFO-bounded by
+  `MaxBufferedFrames`, default `DEFAULT_GREETING_BUFFER_MAX_FRAMES`) and flushes them in order to
+  `IRealtimeSession.SendInput` when the window releases.
+- **Bounded release & failsafe**: Suppression releases automatically when the greeting completes (final
+  assistant transcript), when `AIBridgeEngine.CompleteGreetingSuppression(sessionBridgeID)` is called,
+  on teardown, or unconditionally when the hard-max failsafe timer (`MaxDurationMs`, default
+  `DEFAULT_GREETING_SUPPRESSION_MAX_MS`) expires.
+- **Readiness sequencing & mid-window recovery**: When `GreetingInstructions` or `OnTriggerGreeting`
+  is supplied, the engine awaits optional `IRealtimeSession.WaitForReady?(ReadyTimeoutMs, signal)`
+  before triggering the greeting. If the model session drops and recovers mid-window, the engine awaits
+  the replacement session's `WaitForReady?` and re-triggers the greeting while recovery attempts stay
+  within `MAX_MODEL_RECOVERY_ATTEMPTS`. Once the greeting window finishes or expires, subsequent model
+  recoveries do not re-trigger the greeting.
+
 ## Testing the seam without a platform
 
 `LoopbackBridge` echoes every outbound frame back inbound, so with a mock `IRealtimeSession` you can
