@@ -497,12 +497,17 @@ visitor and every visitor merged into it:
   cookie can never become an active visitor again.
 - Anonymizes `MJ: Engagement Events` **linked to the erased visitors by `VisitorID`** with set-based
   statements: principal columns, `Properties`, `SessionID`, `ClickID` and the `PageURL` query string
-  (`EventsAnonymized`). Events that carry only the principal and no `VisitorID` — typically emitted from server
-  code — are not reached; anonymize them yourself with `CoreVisitorService.AnonymizeEngagementEventIDs` (see
-  the [erasure example](#erasing-everything-for-a-person-data-subject-request)).
+  (`EventsAnonymized`). Events that carry the principal but are not linked to an erased visitor are not
+  reached. That covers events with no `VisitorID` (typically emitted from server code) and events linked to an
+  anonymous visitor whose own row never carried the principal. Find them by the exact principal, whatever
+  their `VisitorID`, and anonymize them yourself with `CoreVisitorService.AnonymizeEngagementEventIDs(ids,
+  contextUser, provider, { ClearVisitorLink: true })` (see the
+  [erasure example](#erasing-everything-for-a-person-data-subject-request)).
 - With an `ApplicationID`, archives widget `MJ: AI Agent Notes` and clears `Conversation.VisitorKey` for every
   erased cluster member. It takes one application per call; call it once per widget application that may hold
-  the person's conversations.
+  the person's conversations. The first call already clears the principal on the cluster, so a later lookup
+  by principal no longer finds those visitors. Capture the visitor IDs before the first call and resume from
+  them.
 - Returns the erased IDs in `ErasedVisitorIDs`. Repeating a call for the same cluster erases it again, so
   deduplicate those IDs rather than summing `VisitorsErased` across calls.
 - Runs inside `RunInEntityTransaction` where the provider supports it. `Success` is `true` only when every step
@@ -656,8 +661,18 @@ for each protected request.
 ### Recording a consent banner choice
 
 The banner records every choice in two places: the host-owned `mj_consent` cookie that MJ Pages reads, and
-`/engagement/consent`. It checks the HTTP status and the application status before trusting the body, and
-treats a first-time refusal (`400 missing_visitor_key`) as recorded locally only.
+`/engagement/consent`. The two directions are handled differently, so a failed request can never leave
+analytics on:
+
+- **A refusal takes effect at once.** Any choice without analytics writes `mj_consent=functional` before the
+  request is sent, so it holds even if the request fails or the page closes.
+- **A grant waits for confirmation.** `analytics` / `all` is written only after the response is `res.ok`
+  **and** the body reports `success: true` with `trackingAllowed: true`. A failed grant leaves the previous
+  cookie, including any earlier refusal, unchanged.
+
+The cookie doubles as the banner's local record of a refusal made before any key exists
+(`400 missing_visitor_key`), which server code checks before emitting telemetry (see
+[Emitting an event from server code](#emitting-an-event-from-server-code)).
 
 ```typescript
 import { API_BASE, PUBLIC_KEY, BuildProtectionFields, type BeaconProtection } from './beacon-client';
@@ -716,24 +731,35 @@ export async function SaveConsent(
   enrichment: boolean,
   protection: BeaconProtection = {},
 ): Promise<ConsentOutcome> {
-  writePagesConsentCookie(toPagesChoice(analytics, enrichment));
-  const response = await fetch(`${API_BASE}/engagement/consent`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', 'X-MJ-Public-Key': PUBLIC_KEY },
-    body: JSON.stringify({
-      TrackingConsentState: analytics || enrichment ? 'Granted' : 'Denied',
-      ConsentCategories: { analytics, enrichment },
-      ...BuildProtectionFields(protection),
-    }),
-  });
+  // Denials apply locally first: they must hold even when the request below fails.
+  if (!analytics) writePagesConsentCookie('functional');
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}/engagement/consent`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-MJ-Public-Key': PUBLIC_KEY },
+      body: JSON.stringify({
+        TrackingConsentState: analytics || enrichment ? 'Granted' : 'Denied',
+        ConsentCategories: { analytics, enrichment },
+        ...BuildProtectionFields(protection),
+      }),
+    });
+  } catch {
+    return { Status: 'failed', HttpStatus: 0, ErrorCode: 'network_error' };
+  }
   const body: unknown = await response.json().catch(() => null);
   if (response.ok && isDecisionBody(body)) {
+    // Affirmative Pages consent only after the server confirmed it; an overridden grant (GPC) stays a refusal.
+    writePagesConsentCookie(
+      body.trackingAllowed ? toPagesChoice(true, enrichment && body.enrichmentAllowed) : 'functional',
+    );
     return { Status: 'applied', TrackingAllowed: body.trackingAllowed, EnrichmentAllowed: body.enrichmentAllowed };
   }
   const errorCode = isErrorBody(body) ? body.errorCode : 'invalid_response';
   if (response.status === 400 && errorCode === 'missing_visitor_key') {
-    return { Status: 'local_only' };
+    return { Status: 'local_only' }; // a refusal; the cookie written above is the only record of it
   }
   return { Status: 'failed', HttpStatus: response.status, ErrorCode: errorCode };
 }
@@ -742,22 +768,43 @@ export async function SaveConsent(
 Two cases deserve care. An analytics-free grant made before any key exists (enrichment only) comes back
 `applied` with `TrackingAllowed: false`, but nothing was persisted and no key was minted, so treat
 `EnrichmentAllowed` as advisory — enrichment is enforced server-side by `RecordEnrichment` against the stored
-visitor. And on `failed`, keep telemetry off until a later call succeeds; the `mj_consent` cookie already
-reflects the person's choice for MJ Pages.
+visitor. And on `failed`, keep telemetry off until a later call succeeds: a refusal is already in the
+`mj_consent` cookie, and a grant has not been written, so MJ Pages keeps applying the previous choice. When
+there is no previous cookie, Pages falls back to the page's `ConsentMode` and the visitor's jurisdiction.
 
 ### Emitting an event from server code
 
 Server code uses the same buffer as the beacon. Stamp the principal when you know it, and pass the edge
 signals so consent and bot rules apply.
 
+The ingest worker enforces the consent **stored on a visitor**. It cannot see a refusal that exists only in
+the banner's local record: when the request has no `mj_vid`, or the key matches no visitor, the worker
+evaluates the event as `Unknown` consent for its jurisdiction. In a region that does not require opt-in, it
+then persists the event, principal included. So check the host-side decision first — the person's local
+choice, the edge jurisdiction and `Sec-GPC` — and enqueue nothing when it denies tracking.
+
 ```typescript
 import type { Request } from 'express';
 import { LogError } from '@memberjunction/core';
 import {
+  CoreVisitorService,
   EngagementEventService,
   ExtractVisitorKeyFromCookieHeader,
   type ResolvedVisitorPrincipal,
+  type VisitorTrackingConsentState,
 } from '@memberjunction/server';
+
+/** The banner's local record (see "Recording a consent banner choice"). */
+const LOCAL_CONSENT_COOKIE = 'mj_consent';
+
+/** Maps the banner's local record to a consent state; no record means the person has not chosen. */
+function localConsentState(cookieHeader: string | undefined): VisitorTrackingConsentState {
+  // The helper reads any named cookie; it is not limited to mj_vid.
+  const choice = ExtractVisitorKeyFromCookieHeader(cookieHeader, LOCAL_CONSENT_COOKIE)?.toLowerCase();
+  if (choice === 'all' || choice === 'analytics') return 'Granted';
+  if (choice === 'functional' || choice === 'none') return 'Denied';
+  return 'Unknown';
+}
 
 export function RecordSummitRegistration(
   req: Request,
@@ -766,6 +813,15 @@ export function RecordSummitRegistration(
   registrationID: string,
   edgeCountryCode: string | null,
 ): void {
+  const globalPrivacyControl = req.get('sec-gpc') === '1';
+  const hostDecision = CoreVisitorService.Instance.EvaluateConsent({
+    TrackingConsentState: localConsentState(req.headers.cookie),
+    JurisdictionCode: edgeCountryCode,
+    RequireOptIn: edgeCountryCode === null,
+    GlobalPrivacyControl: globalPrivacyControl,
+  });
+  if (!hostDecision.TrackingAllowed) return; // the person refused, or has not opted in where that is required
+
   const result = EngagementEventService.Instance.EnqueueEvent({
     EventType: 'Form Submit',
     Channel: 'Web',
@@ -777,7 +833,7 @@ export function RecordSummitRegistration(
     CampaignCode: 'summit-2027',
     JurisdictionCode: edgeCountryCode,
     RequireOptIn: edgeCountryCode === null,
-    GlobalPrivacyControl: req.get('sec-gpc') === '1',
+    GlobalPrivacyControl: globalPrivacyControl,
     BotSignals: { UserAgent: req.get('user-agent') ?? null },
   });
   if (!result.Accepted) {
@@ -785,6 +841,11 @@ export function RecordSummitRegistration(
   }
 }
 ```
+
+The host-side check adds to the worker's checks; it does not replace them. A visitor whose stored state is
+`Denied` or erased is still dropped by the worker. The handler must be able to read the same local record
+the banner writes. If the API runs on a different host from the banner, the `mj_consent` cookie is not sent
+to it, so pass the choice in the request or keep the record on the server.
 
 ### Promoting a visitor after a verified sign-in
 
@@ -886,106 +947,233 @@ export async function LoadHumanEvents(
 ### Erasing everything for a person (data subject request)
 
 A server-side erasure must not report success after a failed lookup, must not double-count a merge cluster,
-and must reach every place the person's data lives: each of their visitors (and the visitors merged into
-them), the widget data of every application that hosts the Realtime Widget, and events that carry the
-principal with no visitor at all.
+must survive a partial failure, and must reach every place the person's data lives: each of their visitors
+(and the visitors merged into them), the widget data of every application that hosts the Realtime Widget,
+and every event that carries the principal but is not linked to one of those visitors.
+
+**Capture a worklist before you erase anything.** The first `ForgetVisitor` call for a visitor clears
+`PrincipalEntityID` / `PrincipalRecordID` on every member of its merge cluster. Suppose the call for the first
+widget application succeeds and the call for the second fails. Rerunning the whole request would then
+enumerate visitors by principal again, find none, and leave the second application's widget conversations
+and notes in place for good. So enumerate once, save the visitor IDs and application IDs to a durable
+worklist **before the first mutation**, and resume incomplete items from that worklist. `ForgetVisitor` by
+`VisitorID` still finds an erased visitor and its merge cluster, and erasure keeps each `VisitorKeyHash`, so a
+resumed pass for a later application still reaches that cluster's widget data.
+
+MJ has no erasure-worklist entity, so the host implements `ErasureWorklistStore` — for example, as a table in
+the host application's schema. The worklist links a person to their visitor IDs, so it is personal data in
+its own right. Restrict it to the people and service account that run erasure, and delete it when the request
+is closed (keep only a completion record without the visitor IDs if you need one for your records).
 
 ```typescript
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, IsValidUUID, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
 import { CoreVisitorService, type ResolvedVisitorPrincipal } from '@memberjunction/server';
 
-export interface ErasureSummary {
-  ErasedVisitorIDs: string[];
-  EventsAnonymized: number;
-  PrincipalOnlyEventsAnonymized: number;
-  NotesArchived: number;
-  ConversationsCleared: number;
+/** One ForgetVisitor call. `ApplicationID: null` is the single pass made when there is no widget application. */
+export interface ErasureWorkItem {
+  VisitorID: string;
+  ApplicationID: string | null;
+  Done: boolean;
 }
 
-interface PrincipalRow {
+/** Captured before any mutation and saved after every step. */
+export interface ErasureWorklist {
+  RequestID: string;
+  Principal: ResolvedVisitorPrincipal;
+  ApplicationIDs: string[];
+  Items: ErasureWorkItem[];
+  ErasedVisitorIDs: string[];
+  EventsAnonymized: number;
+  NotesArchived: number;
+  ConversationsCleared: number;
+  ResidualEventsAnonymized: number;
+  /** Visitors outside the erased clusters whose events carried the principal; those links are now cleared. */
+  UnlinkedVisitorIDs: string[];
+  ResidualEventsDone: boolean;
+}
+
+/** Host-implemented, access-controlled durable store. Both methods throw on failure. */
+export interface ErasureWorklistStore {
+  Load(requestID: string): Promise<ErasureWorklist | null>;
+  Save(worklist: ErasureWorklist): Promise<void>;
+}
+
+interface VisitorPrincipalRow {
   ID: string;
   PrincipalRecordID: string | null;
 }
 
+interface EventPrincipalRow extends VisitorPrincipalRow {
+  VisitorID: string | null;
+}
+
+function principalFilter(principal: ResolvedVisitorPrincipal): string {
+  return `PrincipalEntityID='${principal.EntityID}' AND PrincipalRecordID='${EscapeSQLString(principal.RecordID)}'`;
+}
+
 /** Checked read: a failed query throws instead of looking like "nothing to erase". */
-async function loadPrincipalRowIDs(
-  rv: RunView,
+async function loadPrincipalRows<T extends VisitorPrincipalRow>(
   entityName: 'MJ: Visitors' | 'MJ: Engagement Events',
-  filter: string,
+  fields: string[],
   principal: ResolvedVisitorPrincipal,
   contextUser: UserInfo,
-): Promise<string[]> {
-  const result = await rv.RunView<PrincipalRow>(
-    { EntityName: entityName, ExtraFilter: filter, Fields: ['ID', 'PrincipalRecordID'], ResultType: 'simple', BypassCache: true },
+  provider: IMetadataProvider,
+): Promise<T[]> {
+  const result = await RunView.FromMetadataProvider(provider).RunView<T>(
+    { EntityName: entityName, ExtraFilter: principalFilter(principal), Fields: fields, ResultType: 'simple', BypassCache: true },
     contextUser,
   );
   if (!result.Success) throw new Error(`${entityName} lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
   // Exact match: a case-insensitive collation must not pull in a different non-UUID record key.
-  return result.Results.filter((row) => row.PrincipalRecordID === principal.RecordID).map((row) => row.ID);
+  return result.Results.filter((row) => row.PrincipalRecordID === principal.RecordID);
 }
 
-/** Erases one visitor's cluster once per widget application (ForgetVisitor takes one ApplicationID per call). */
-async function forgetVisitorCluster(
-  visitorID: string,
+function sameApplication(a: string | null, b: string | null): boolean {
+  return a === null || b === null ? a === b : UUIDsEqual(a, b);
+}
+
+/** Returns the saved worklist for the request, or enumerates once and saves it before anything is erased. */
+async function captureWorklist(
+  requestID: string,
+  principal: ResolvedVisitorPrincipal,
   widgetApplicationIDs: readonly string[],
-  summary: ErasureSummary,
-  erased: UUIDSet,
+  store: ErasureWorklistStore,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<ErasureWorklist> {
+  const existing = await store.Load(requestID);
+  if (existing) {
+    const samePrincipal = UUIDsEqual(existing.Principal.EntityID, principal.EntityID)
+      && existing.Principal.RecordID === principal.RecordID;
+    if (!samePrincipal) throw new Error(`Erasure request ${requestID} belongs to a different principal`);
+    return existing; // never re-enumerate: erased visitors no longer carry the principal
+  }
+  const visitors = await loadPrincipalRows<VisitorPrincipalRow>(
+    'MJ: Visitors', ['ID', 'PrincipalRecordID'], principal, contextUser, provider,
+  );
+  const passes: Array<string | null> = widgetApplicationIDs.length > 0 ? [...widgetApplicationIDs] : [null];
+  const worklist: ErasureWorklist = {
+    RequestID: requestID,
+    Principal: { EntityID: principal.EntityID, RecordID: principal.RecordID },
+    ApplicationIDs: [...widgetApplicationIDs],
+    Items: visitors.flatMap((visitor) =>
+      passes.map((applicationID) => ({ VisitorID: visitor.ID, ApplicationID: applicationID, Done: false })),
+    ),
+    ErasedVisitorIDs: [],
+    EventsAnonymized: 0,
+    NotesArchived: 0,
+    ConversationsCleared: 0,
+    ResidualEventsAnonymized: 0,
+    UnlinkedVisitorIDs: [],
+    ResidualEventsDone: false,
+  };
+  await store.Save(worklist);
+  return worklist;
+}
+
+/** Runs every pending item; ForgetVisitor takes one ApplicationID per call and erases the whole merge cluster. */
+async function forgetPendingItems(
+  worklist: ErasureWorklist,
+  store: ErasureWorklistStore,
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<void> {
-  const passes: ReadonlyArray<string | undefined> = widgetApplicationIDs.length > 0 ? widgetApplicationIDs : [undefined];
-  for (const [pass, applicationID] of passes.entries()) {
+  const firstPass = worklist.ApplicationIDs[0] ?? null;
+  for (const item of worklist.Items) {
+    if (item.Done) continue;
     const result = await CoreVisitorService.Instance.ForgetVisitor(
-      { VisitorID: visitorID, ApplicationID: applicationID },
+      { VisitorID: item.VisitorID, ApplicationID: item.ApplicationID ?? undefined },
       contextUser,
       provider,
     );
-    if (!result.Success) throw new Error(`Erasure failed for visitor ${visitorID}: ${result.Errors.join('; ')}`);
-    if (pass === 0) summary.EventsAnonymized += result.EventsAnonymized; // later passes re-touch the same rows
-    summary.NotesArchived += result.NotesArchived;
-    summary.ConversationsCleared += result.ConversationsCleared;
-    for (const id of result.ErasedVisitorIDs) erased.Add(id);
+    if (!result.Success) throw new Error(`Erasure failed for visitor ${item.VisitorID}: ${result.Errors.join('; ')}`);
+    // Later application passes re-touch the same event rows, so count events on the first pass only.
+    if (sameApplication(item.ApplicationID, firstPass)) worklist.EventsAnonymized += result.EventsAnonymized;
+    worklist.NotesArchived += result.NotesArchived;
+    worklist.ConversationsCleared += result.ConversationsCleared;
+    worklist.ErasedVisitorIDs = Array.from(new UUIDSet([...worklist.ErasedVisitorIDs, ...result.ErasedVisitorIDs]));
+    // This call covered every cluster member for this application, so their pending items are done too.
+    const cluster = new UUIDSet(result.ErasedVisitorIDs);
+    for (const other of worklist.Items) {
+      if (other === item || (sameApplication(other.ApplicationID, item.ApplicationID) && cluster.Has(other.VisitorID))) {
+        other.Done = true;
+      }
+    }
+    await store.Save(worklist);
   }
 }
 
 /**
- * `provider` should be an isolated instance: ForgetVisitor opens its own entity transaction.
- * `widgetApplicationIDs` lists every application whose Realtime Widget may hold this person's conversations.
- * Each step commits on its own; on a thrown error, fix the cause and run the whole request again (it is idempotent).
+ * ForgetVisitor reaches events only through the erased visitors' IDs. An event can carry the principal with no
+ * visitor, or with an anonymous visitor whose own row never carried the principal; this finds both by the
+ * exact principal, whatever their VisitorID, anonymizes them, and clears their visitor link. It is driven by the
+ * principal still on the events, so calling it again is safe (for example, after the ingest queue drains).
  */
-export async function ErasePrincipalData(
-  principal: ResolvedVisitorPrincipal,
-  widgetApplicationIDs: readonly string[],
+export async function AnonymizeResidualPrincipalEvents(
+  worklist: ErasureWorklist,
+  store: ErasureWorklistStore,
   contextUser: UserInfo,
   provider: IMetadataProvider,
-): Promise<ErasureSummary> {
+): Promise<void> {
+  const events = await loadPrincipalRows<EventPrincipalRow>(
+    'MJ: Engagement Events', ['ID', 'PrincipalRecordID', 'VisitorID'], worklist.Principal, contextUser, provider,
+  );
+  const erased = new UUIDSet(worklist.ErasedVisitorIDs);
+  const unlinked = new UUIDSet(worklist.UnlinkedVisitorIDs);
+  for (const event of events) {
+    if (event.VisitorID && !erased.Has(event.VisitorID)) unlinked.Add(event.VisitorID);
+  }
+  worklist.UnlinkedVisitorIDs = Array.from(unlinked);
+  await store.Save(worklist); // record the links before the update below clears them
+  worklist.ResidualEventsAnonymized += await CoreVisitorService.Instance.AnonymizeEngagementEventIDs(
+    events.map((event) => event.ID),
+    contextUser,
+    provider,
+    { ClearVisitorLink: true },
+  );
+  worklist.ResidualEventsDone = true;
+  await store.Save(worklist);
+}
+
+/**
+ * Runs or resumes one erasure request. On a thrown error, fix the cause and call it again with the same
+ * `requestID`: it continues from the saved worklist and never re-enumerates by principal.
+ * `provider` should be an isolated instance: ForgetVisitor opens its own entity transaction.
+ * `widgetApplicationIDs` lists every application whose Realtime Widget may hold this person's conversations.
+ */
+export async function ErasePrincipalData(
+  requestID: string,
+  principal: ResolvedVisitorPrincipal,
+  widgetApplicationIDs: readonly string[],
+  store: ErasureWorklistStore,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<ErasureWorklist> {
   if (!IsValidUUID(principal.EntityID) || !principal.RecordID) throw new Error('Invalid principal');
   if (!widgetApplicationIDs.every((id) => IsValidUUID(id))) throw new Error('Widget application IDs must be UUIDs');
 
-  const rv = RunView.FromMetadataProvider(provider);
-  const principalFilter =
-    `PrincipalEntityID='${principal.EntityID}' AND PrincipalRecordID='${EscapeSQLString(principal.RecordID)}'`;
-  const summary: ErasureSummary = {
-    ErasedVisitorIDs: [], EventsAnonymized: 0, PrincipalOnlyEventsAnonymized: 0, NotesArchived: 0, ConversationsCleared: 0,
-  };
-  const erased = new UUIDSet();
-  for (const visitorID of await loadPrincipalRowIDs(rv, 'MJ: Visitors', principalFilter, principal, contextUser)) {
-    if (erased.Has(visitorID)) continue; // already erased as part of an earlier visitor's merge cluster
-    await forgetVisitorCluster(visitorID, widgetApplicationIDs, summary, erased, contextUser, provider);
-  }
-  summary.ErasedVisitorIDs = Array.from(erased);
-
-  // ForgetVisitor reaches events by VisitorID only; server-emitted events can carry the principal alone.
-  const principalOnlyEventIDs = await loadPrincipalRowIDs(
-    rv, 'MJ: Engagement Events', `${principalFilter} AND VisitorID IS NULL`, principal, contextUser,
-  );
-  summary.PrincipalOnlyEventsAnonymized = await CoreVisitorService.Instance.AnonymizeEngagementEventIDs(
-    principalOnlyEventIDs, contextUser, provider,
-  );
-  return summary;
+  const worklist = await captureWorklist(requestID, principal, widgetApplicationIDs, store, contextUser, provider);
+  await forgetPendingItems(worklist, store, contextUser, provider);
+  if (!worklist.ResidualEventsDone) await AnonymizeResidualPrincipalEvents(worklist, store, contextUser, provider);
+  return worklist;
 }
 ```
+
+Three things the example leaves to you:
+
+- **Events still in flight.** An event stamped with the principal can still be buffered or queued when the
+  request runs. Call `AnonymizeResidualPrincipalEvents` again once the `engagement.ingest` queue has drained.
+- **Unlinked anonymous visitors.** `UnlinkedVisitorIDs` lists visitors whose own rows never carried the
+  principal but whose events did, such as a browser that registered without signing in. Anonymization leaves
+  an event's `EventType`, `SourceEntityID` and `SourceRecordID` in place, so the example clears the event's
+  `VisitorID` too. That stops the anonymized event from tying the anonymous trail back to the person. The
+  visitors themselves and their other events are untouched. If your policy treats them as the person's
+  browsers, append `{ VisitorID, ApplicationID, Done: false }` items for them (one per pass), save the
+  worklist, and call `ErasePrincipalData` again.
+- **Counts.** A crash between a successful step and its `Save` repeats that step on resume, so a count can
+  include the same rows twice. The proof of completion is that every item is `Done` and
+  `ResidualEventsDone` is `true`, not the counts.
 
 Erasing visitor data does not touch communication records. Pair it with
 `CommsActivityWorker.EraseEndpointPII` for the person's email or phone endpoints — see the
@@ -1031,6 +1219,11 @@ Erasing visitor data does not touch communication records. Pair it with
 - [ ] Your consent banner posts every choice to `/engagement/consent` with explicit `ConsentCategories`, so the
       stored state matches what the person saw, checks the response status, and keeps its own record of
       refusals made before a key exists (`400 missing_visitor_key`).
+- [ ] The banner applies a refusal locally at once, but writes an affirmative `mj_consent` value only after a
+      `res.ok` response whose body reports `success: true`.
+- [ ] Server code that emits events checks the host-side decision first, including the locally recorded
+      refusal, the edge jurisdiction and `Sec-GPC`. The worker cannot see a refusal that was never stored on
+      a visitor.
 - [ ] If the site also serves MJ Pages, the banner sets the `mj_consent` cookie on the pages' host too; Pages
       reads only that cookie, the page's `ConsentMode`, and `DNT` / `Sec-GPC`.
 - [ ] `Sec-GPC: 1` is treated as an opt-out of sale/sharing for CCPA purposes; the beacon already blocks
@@ -1050,8 +1243,11 @@ Erasing visitor data does not touch communication records. Pair it with
 **Right to be forgotten**
 
 - [ ] `/engagement/forget` is reachable from your privacy page, and support staff have a server-side path
-      for requests made by email: a checked enumeration of the principal's visitors, `ForgetVisitor` per
-      visitor and per widget application, and `AnonymizeEngagementEventIDs` for principal-only events.
+      for requests made by email: a checked enumeration of the principal's visitors, saved to an
+      access-controlled worklist of visitor IDs and application IDs **before** anything is erased;
+      `ForgetVisitor` per visitor and per widget application, resumed from that worklist after a failure (never
+      by enumerating the principal again); and `AnonymizeEngagementEventIDs` with `ClearVisitorLink: true` for
+      every remaining event that carries the exact principal, whatever its `VisitorID`.
 - [ ] Sites that also serve MJ Pages erase the `mj_vk` visitor as well, and expire `mj_vk` and `mj_consent`.
 - [ ] Erasure of a person also covers communication endpoints (`CommsActivityWorker.EraseEndpointPII`) and any
       application tables that hold their data.

@@ -7,10 +7,14 @@
  *   - `AllowCreateAPI: false` makes `Save()` of a new record throw `CREATE not allowed for entity …`
  *     (the database provider's own message), so engagement rows can only arrive through `ExecuteSQL`;
  *   - NOT NULL columns and declared foreign keys are enforced on save, insert and delete;
- *   - filter syntax outside the supported grammar fails the view (and is recorded) instead of matching all.
+ *   - a create whose primary key already exists is refused (never an overwrite), and an update of a
+ *     missing row fails;
+ *   - the whole filter is parsed before any row is evaluated, so unsupported syntax fails the view (and is
+ *     recorded) even on an empty table or in a branch that short-circuit evaluation would never reach.
  *
- * Failure injection hooks (`FailReadFor`, `FailDeleteFor`, `ThrowDeleteFor`, `BeforeDelete`) let the suite prove cleanup
- * reports failures instead of hiding them.
+ * Failure injection hooks (`FailReadFor`, `FailReadWhen`, `FailLoadFor`, `FailDeleteFor`, `ThrowDeleteFor`,
+ * `ThrowAfterSaveFor`, `BeforeDelete`, `AfterView`) let the suite prove cleanup reports failures instead of
+ * hiding them. `ViewLog` records every view's parameters.
  */
 import { randomUUID } from 'node:crypto';
 
@@ -119,29 +123,46 @@ function requireField(fields, raw) {
   return name;
 }
 
-function evalFilter(row, filter, fields) {
-  if (!filter || filter.trim().length === 0) return true;
+/**
+ * Parses a filter into a row predicate. Every branch is parsed up front, so unsupported syntax throws
+ * `UnsupportedFilterError` before any row is evaluated.
+ */
+export function compileFilter(filter, fields) {
+  if (!filter || filter.trim().length === 0) return () => true;
   const trimmed = stripOuterParens(filter);
   const orParts = splitTopLevel(trimmed, 'OR');
-  if (orParts.length > 1) return orParts.some((p) => evalFilter(row, p, fields));
+  if (orParts.length > 1) {
+    const branches = orParts.map((p) => compileFilter(p, fields));
+    return (row) => branches.some((b) => b(row));
+  }
   const andParts = splitTopLevel(trimmed, 'AND');
-  if (andParts.length > 1) return andParts.every((p) => evalFilter(row, p, fields));
+  if (andParts.length > 1) {
+    const branches = andParts.map((p) => compileFilter(p, fields));
+    return (row) => branches.every((b) => b(row));
+  }
+  return compileCondition(trimmed, fields);
+}
 
+function compileCondition(trimmed, fields) {
   const isNull = trimmed.match(/^(\[?[A-Za-z0-9_]+\]?)\s+IS\s+(NOT\s+)?NULL$/i);
   if (isNull) {
-    const present = row[requireField(fields, isNull[1])] != null;
-    return isNull[2] ? present : !present;
+    const field = requireField(fields, isNull[1]);
+    const negate = Boolean(isNull[2]);
+    return (row) => (row[field] != null) === negate;
   }
   const inMatch = trimmed.match(/^(\[?[A-Za-z0-9_]+\]?)\s+(NOT\s+)?IN\s*\((.*)\)$/i);
   if (inMatch) {
-    const actual = row[requireField(fields, inMatch[1])];
-    const hit = splitInList(inMatch[3]).some((v) => valuesEqual(actual, v));
-    return inMatch[2] ? !hit : hit;
+    const field = requireField(fields, inMatch[1]);
+    const values = splitInList(inMatch[3]);
+    const negate = Boolean(inMatch[2]);
+    return (row) => values.some((v) => valuesEqual(row[field], v)) !== negate;
   }
   const cmp = trimmed.match(/^(\[?[A-Za-z0-9_]+\]?)\s*(<>|!=|=)\s*('(?:[^']|'')*'|-?\d+(?:\.\d+)?)$/);
   if (cmp) {
-    const eq = valuesEqual(row[requireField(fields, cmp[1])], parseLiteral(cmp[3]));
-    return cmp[2] === '=' ? eq : !eq;
+    const field = requireField(fields, cmp[1]);
+    const literal = parseLiteral(cmp[3]);
+    const equals = cmp[2] === '=';
+    return (row) => valuesEqual(row[field], literal) === equals;
   }
   throw new UnsupportedFilterError(`Unsupported filter syntax: ${trimmed}`);
 }
@@ -173,6 +194,7 @@ export function createMarketingCoreWorldProvider(options = {}) {
   const byName = new Map(entities.map((e) => [e.Name.toLowerCase(), e]));
   const fieldSets = new Map(entities.map((e) => [e.Name, new Set(e.Fields.map((f) => f.Name))]));
   const rejected = [];
+  const viewLog = [];
 
   const entityInfoFor = (name) => {
     const info = byName.get(String(name ?? '').trim().toLowerCase());
@@ -246,6 +268,10 @@ export function createMarketingCoreWorldProvider(options = {}) {
         return { ...state };
       },
       async Load(id) {
+        if (provider.FailLoadFor === info.Name) {
+          entity.LatestResult = { CompleteMessage: `Simulated read failure loading ${info.Name} ${id}` };
+          return false;
+        }
         const found = tables.get(info.Name).find((r) => UUIDsEqual(r.ID, id));
         if (!found) return false;
         for (const key of Object.keys(state)) delete state[key];
@@ -253,11 +279,17 @@ export function createMarketingCoreWorldProvider(options = {}) {
         isSaved = true;
         return true;
       },
+      Validate() {
+        const problems = validateRow(info, state);
+        return { Success: problems.length === 0, Errors: problems.map((Message) => ({ Message })) };
+      },
       async Save() {
         if (!isSaved && !info.AllowCreateAPI) throw new Error(`CREATE not allowed for entity ${info.Name}`);
         const rows = tables.get(info.Name);
         const idx = rows.findIndex((r) => UUIDsEqual(r.ID, state.ID));
         const problems = validateRow(info, state);
+        if (!isSaved && idx >= 0) problems.push(`Violation of PRIMARY KEY constraint: ${state.ID} already exists`);
+        if (isSaved && idx < 0) problems.push(`record ${state.ID} not found for update`);
         if (problems.length > 0) {
           entity.LatestResult = { CompleteMessage: `Save ${info.Name} rejected: ${problems.join('; ')}` };
           return false;
@@ -265,6 +297,7 @@ export function createMarketingCoreWorldProvider(options = {}) {
         if (idx >= 0) rows[idx] = { ...state };
         else rows.push({ ...state });
         isSaved = true;
+        if (provider.ThrowAfterSaveFor === info.Name) throw new Error(`Simulated connection loss after committing ${info.Name}`);
         return true;
       },
       async Delete() {
@@ -319,23 +352,34 @@ export function createMarketingCoreWorldProvider(options = {}) {
     return { Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: message };
   };
 
-  const runViewSingle = async (params) => {
+  /** `batch` is true for views that arrive through `RunViews` (how `BaseEngine` loads its caches). */
+  const runViewSingle = async (params, batch = false) => {
+    viewLog.push({ ...params, Batch: batch });
+    const result = await evaluateView(params, batch);
+    provider.AfterView?.(params, result);
+    return result;
+  };
+
+  const evaluateView = async (params, batch) => {
     let info;
     try {
       info = entityInfoFor(params.EntityName);
     } catch (err) {
       return failView(params, err.message);
     }
-    if (provider.FailReadFor === info.Name) return failView(params, `Simulated read failure on ${info.Name}`);
+    if (provider.FailReadFor === info.Name || provider.FailReadWhen?.(params, batch) === true) {
+      return failView(params, `Simulated read failure on ${info.Name}`);
+    }
     const fields = fieldSets.get(info.Name);
-    let matched;
+    let predicate;
     try {
-      matched = tables.get(info.Name).filter((r) => evalFilter(r, params.ExtraFilter, fields));
+      predicate = compileFilter(params.ExtraFilter, fields);
       for (const f of params.Fields ?? []) requireField(fields, f);
     } catch (err) {
       if (err instanceof UnsupportedFilterError) return failView(params, err.message);
       throw err;
     }
+    let matched = tables.get(info.Name).filter(predicate);
     if (params.OrderBy) matched = orderRows(matched, params.OrderBy);
     const total = matched.length;
     if (params.ResultType === 'count_only') {
@@ -368,11 +412,23 @@ export function createMarketingCoreWorldProvider(options = {}) {
   };
 
   const provider = {
+    /** Marks the synthetic fixture: the check may use its validated synthetic engagement INSERT here only. */
+    MarketingCoreFixture: true,
     FailDeleteFor: null,
     ThrowDeleteFor: null,
     FailReadFor: null,
+    /** Optional `(viewParams, isBatch) => boolean`; `true` fails that view. */
+    FailReadWhen: null,
+    /** Entity name whose `Load()` returns false with a read-failure diagnostic. */
+    FailLoadFor: null,
+    /** Entity name whose create/update commits and then throws (a lost connection after commit). */
+    ThrowAfterSaveFor: null,
     /** Optional `(entityName) => void` invoked before every delete (lets a test fail reads once cleanup starts). */
     BeforeDelete: null,
+    /** Optional `(viewParams, result) => void` invoked after every view (lets a test write concurrently). */
+    AfterView: null,
+    /** Parameters of every view, in order. */
+    ViewLog: viewLog,
     Entities: entities,
     PlatformKey: 'sqlserver',
     ProviderType: 'Database',
@@ -423,7 +479,7 @@ export function createMarketingCoreWorldProvider(options = {}) {
     },
     async RunViews(paramsList) {
       const out = [];
-      for (const p of paramsList) out.push(await runViewSingle(p));
+      for (const p of paramsList) out.push(await runViewSingle(p, true));
       return out;
     },
     async RunQuery(params) {

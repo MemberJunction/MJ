@@ -1237,20 +1237,28 @@ campaign key (`ReenrollmentKey`, default `'default'`):
 
 | Policy | Stored key | Blocks |
 |---|---|---|
-| `Once` (default) | `<key>` | Any earlier run of the same key (`DuplicateKey`) |
-| `Cooldown` | `<key>:cd:<window>` | An identical stored key (`DuplicateKey`), the same delivery (`DuplicateDelivery`), a live run (`AlreadyActive`), or a run that completed or enrolled inside `CooldownHours` (`CooldownActive`) |
-| `Multiple` | `<key>:run:<EnrollmentEventID or BatchID>` | An identical stored key — the same event or batch replayed (`DuplicateKey`) — the same delivery (`DuplicateDelivery`), or a live run (`AlreadyActive`) |
+| `Once` (default) | `<key>` | Any earlier **started** run of the same key (`DuplicateKey`) |
+| `Cooldown` | `<key>:cd:<window>` | An identical stored key on a started row (`DuplicateKey`), the same delivery on a started row (`DuplicateDelivery`), a live run (`AlreadyActive`), or a run that completed or enrolled inside `CooldownHours` (`CooldownActive`) |
+| `Multiple` | `<key>:run:<EnrollmentEventID or BatchID>` | An identical stored key on a started row — the same event or batch replayed (`DuplicateKey`) — the same delivery on a started row (`DuplicateDelivery`), or a live run (`AlreadyActive`) |
+
+"Started" excludes a **never-started** row: one with no `RootTaskID` whose `Status` is `Active` (the worker died
+between insert and link) or `Failed` (the graph start failed). An identical key or delivery that matches such a
+row does **not** report `DuplicateKey` or `DuplicateDelivery`; the row is resumed instead (see the order below),
+so one transient start failure never consumes the key. A graph that ran and failed always has a `RootTaskID`, so
+it still blocks as a duplicate.
 
 Two different clocks are involved under `Cooldown`. The **key window** (`<window>`) is always computed from the
 chunk's `PublishedAt`, which `EnrollAudience` stamps once per request, so a late redelivery of the same chunk
 derives the same key. The **cooldown eligibility** check uses the subject's `EventAt` when supplied (a list
 watcher passes the membership's `__mj_UpdatedAt`), else the same `PublishedAt`.
 
-The checks run in a fixed order, and the first match wins: an identical stored key → `DuplicateKey`; then the
-same delivery identity → `DuplicateDelivery`; then a resumable never-started row is resumed (unless another
-started run is live or inside the cooldown); then, for `Once`, the subject is enrolled; otherwise a live run →
-`AlreadyActive`, and under `Cooldown` a run inside the window → `CooldownActive`. So an identical key always
-reports `DuplicateKey` before any delivery, liveness or cooldown matching is considered.
+The checks run in a fixed order, and the first match wins: an identical stored key on a started row →
+`DuplicateKey`; then the same delivery identity on a started row → `DuplicateDelivery`; then a never-started row
+matching the key or the delivery is resumed — unless another started run is live (`AlreadyActive`) or, under
+`Cooldown`, inside the window (`CooldownActive`); then, for `Once`, the subject is enrolled; otherwise a live run →
+`AlreadyActive`, and under `Cooldown` a run inside the window → `CooldownActive`. So an identical key on a
+started row reports `DuplicateKey` before any delivery, liveness or cooldown matching is considered, while an
+identical key on a never-started `Active` or `Failed` row is resumed rather than skipped.
 
 A unique constraint backs identical keys and the subject lock enforces the cross-key rules. Each row records its
 delivery identity in `Configuration.Custom.WorkflowEnrollmentDeliveryID` (the subject's `DeliveryID`, else the
@@ -1326,7 +1334,8 @@ How it avoids duplicates, and how far its late-commit guarantee reaches:
   transaction plus the pass interval and clock skew.
 - **A commit later than that bound is missed by the delta passes.** Schedule a periodic full rescan — a pass
   with `Watermark: null`, for example nightly — as the backstop. It is idempotent: every member it re-reads is
-  absorbed as `DuplicateKey` or `DuplicateDelivery`.
+  absorbed as `DuplicateKey` or `DuplicateDelivery`, except a member whose earlier enrollment never started
+  (no `RootTaskID`, `Status` `Active` or `Failed`), which is resumed rather than skipped.
 
 `ListDeltaWatchResult` reports `DeltaCount`, `QueuedCount`, `LateCommitRescanCount`, `LateCommitQueuedCount`,
 `Batches` and the `Watermark` to persist.

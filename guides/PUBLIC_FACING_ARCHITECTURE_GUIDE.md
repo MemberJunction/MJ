@@ -52,24 +52,44 @@ entity permissions, row-level security and field-level security applied. Anonymo
 token, so the public surface follows a different contract:
 
 - **Public routes are mounted pre-auth and verify their own capability.** A page route checks that a
-  page is `Published`; the engagement beacon checks for an `Active` `MJ: Public Endpoints` row; a
-  delivery webhook checks the provider's signature. Nothing falls through to the authenticated plane.
+  page is `Published`; the engagement beacon checks for an `Active` `MJ: Public Endpoints` row; the
+  Communications recipient routes (unsubscribe, preferences, double opt-in confirmation, open pixel,
+  click redirect) check a per-message token or an HMAC signature; a delivery or inbound webhook checks
+  the provider's signature or shared secret. Nothing falls through to the authenticated plane.
   Each route family has its own protection — see [§5.1](#51-which-protection-each-public-route-gets).
-- **Every public request runs on a per-request isolated provider** (`CreateIsolatedProvider`), never
-  the process-global provider. The **principal** it runs as is resolved per route, and it is not
-  automatically least-privilege:
+- **Not every public route runs on an isolated provider, and not every one runs `PublicEdgeGuard`.**
+  The route families differ:
+  - **MJ Pages** (`/pages/*`) creates a per-request isolated provider (`CreateIsolatedProvider`) for
+    every page request and every well-formed page-beacon payload, and evaluates `PublicEdgeGuard`
+    against an endpoint policy it builds from the page **after** it has loaded the page (and, for
+    `POST /pages/_beacon`, after it has parsed the body).
+  - **The engagement beacon** (`/engagement/*`) creates one isolated provider per request, shared by the
+    guard's endpoint lookup and the `/consent` and `/forget` handlers, and evaluates `PublicEdgeGuard`
+    **before** it parses the request body.
+  - **Communications** (`/comms/*`) does **not** use `PublicEdgeGuard`. Its recipient routes default to
+    the shared server provider (`CommunicationEngineBase.Instance.ProviderToUse`) as the system user,
+    and its webhook and inbound routes use the shared server engines (and, for inbound, the global
+    `Metadata.Provider`). The recipient and delivery-webhook route groups have their own per-IP rate
+    limiters, on by default; the inbound route is rate-limited only when `rateLimiting.routes.comms` or
+    `rateLimiting.routes.commsWebhooks` is configured.
+- **The principal a request runs as is resolved per route**, and it is not automatically
+  least-privilege:
   - **MJ Pages** resolves `MJ_PAGES_CONTEXT_USER` through the server principal ladder
     (`ResolveConfiguredPrincipal`): an active user whose `Name`, then `Email`, matches the setting;
     otherwise — including when the setting is unset, misspelled or names only inactive users — the
-    **active system user**, then the **lowest-ID active Owner**. A misconfigured setting logs an error
-    once and falls back; only when every rung fails does Pages answer `503`.
+    **active system user**, then the **lowest-ID active Owner**. A setting that is **set** but matches
+    no active user logs an error once and falls back; an **unset** setting falls back **silently**, with
+    no log line at all. Only when every rung fails does Pages answer `503`.
   - **The engagement beacon** mounted by MJAPI runs as the system user (`ResolveContextUser` is the
     server's system-user lookup).
+  - **Communications** recipient and webhook routes run as the system user
+    (`UserCache.Instance.GetSystemUser()`).
   - **A verified public session token** narrows the request to a scoped principal holding an
     allowlisted public role, and never falls back to the system user.
 
-  Verify the effective principal after deployment (the server logs a fallback once, on the first request that resolves the principal) and, for
-  Pages, create a dedicated least-privilege user and name it explicitly.
+  Verify the effective principal after deployment — do not rely on the log, which reports a fallback
+  only when the setting was set and missed — and, for Pages, create a dedicated least-privilege user
+  and name it explicitly.
 - **Writes are narrow and typed.** A visitor can cause a `MJ: Visitors` row, an `MJ: Engagement Events`
   row, a split-test assignment, or a consent change. A visitor never supplies entity field values
   directly.
@@ -82,21 +102,37 @@ token, so the public surface follows a different contract:
 flowchart LR
     subgraph Internet
         V["Anonymous visitor (browser)"]
-        P["Delivery provider (webhook)"]
+        R["Email recipient (link or pixel)"]
+        P["Messaging provider (webhook)"]
     end
     subgraph Staff
         S["Signed-in user (MJ Explorer)"]
     end
     subgraph MJAPI["MJAPI process"]
-        PUB["Public routes (pre-auth, self-verifying)"]
-        GQL["GraphQL (authenticated)"]
+        subgraph Public["Public routes, mounted pre-auth"]
+            PG["Pages edge: /pages"]
+            EB["Engagement beacon: /engagement"]
+            CR["Comms recipient routes: unsubscribe, preferences, confirm, open, click"]
+            WH["Comms webhooks and inbound"]
+        end
         GUARD["PublicEdgeGuard"]
-        ISO["Per-request isolated provider + configured principal"]
+        ISO["Per-request isolated provider"]
+        SH["Shared server provider and engines, system user"]
+        GQL["GraphQL (authenticated)"]
     end
     DB[("MJ database")]
-    V --> PUB
-    P --> PUB
-    PUB --> GUARD --> ISO --> DB
+    V --> PG
+    V --> EB
+    R --> CR
+    P --> WH
+    PG -- "isolated provider and Pages principal first" --> ISO
+    PG -- "after page lookup; beacon after body parse" --> GUARD
+    EB -- "before body parse" --> GUARD
+    EB -- "isolated provider, system user" --> ISO
+    CR -- "token or HMAC signature, route rate limit; no guard" --> SH
+    WH -- "provider signature or secret; no guard" --> SH
+    ISO --> DB
+    SH --> DB
     S --> GQL --> DB
 ```
 
@@ -173,7 +209,9 @@ base.
 | `POST /engagement/events`, `POST /engagement/beacon` | `EngagementBeaconRouter` | General-purpose public engagement ingestion (single event or `{ events: [...] }` batch); `/beacon` accepts `navigator.sendBeacon()` bodies |
 | `POST /engagement/consent` | `EngagementBeaconRouter` | Update `Visitor.TrackingConsentState` and jurisdiction |
 | `POST /engagement/forget` | `EngagementBeaconRouter` | Right-to-forget via `CoreVisitorService.ForgetVisitor`; clears the `mj_vid` cookie |
-| `POST /comms/webhooks/:provider` | `CommsWebhookRouter` | Signed provider delivery events, queued onto `comms.activity` |
+| `POST /comms/webhooks/:provider` (and `/:provider/:credentialId`) | `CommsWebhookRouter` | Signed provider delivery events, queued onto `comms.activity` |
+| `POST /comms/inbound/:providerKey/:credentialId` | `CreateCommsInboundHandler` | Authenticated inbound provider notifications, queued onto `comms.inbound` |
+| `GET`/`POST /comms/unsubscribe[/:token]`, `/comms/preferences/:token`, `/comms/confirm/:token`; `GET /comms/open/:token.gif`, `/comms/click/:token` | `CreateCommsWebhookHandler` | Recipient unsubscribe, preference center, double opt-in confirmation, open pixel and click redirect, each authorized by a per-message token or an HMAC signature |
 | `GET /healthcheck`, `GET /healthcheck/live` | core routes | Readiness payload and a bare liveness probe — no auth, no database write |
 
 Open App public pages are a separate, browser-side address space: Explorer's host serves `/p/<slug>`
@@ -251,7 +289,7 @@ sequenceDiagram
 | Spec | `ParseAndSanitizePageSpec` — unsafe content is stripped even if a bad spec was persisted. |
 | Guard | `PublicEdgeGuard.EvaluateRequest` with the page's (or its domain's) `MJ: Public Endpoints` row, loaded directly per request, or `BuildDefaultPageEndpoint` when none exists (any origin may `GET`, framing denied, 120 requests per minute per client). Called with `SkipWriteBotChecks: true` and `AllowedMethods: ['GET', 'HEAD']`. |
 | Consent | `EvaluatePageConsent` (see §6.3). |
-| Visitor | Only for human `GET` traffic, and only when a split test runs or analytics is allowed. On a split-tested page this happens even when analytics is denied (see §6.3); a new `mj_vk` key is minted only when functional cookies are allowed. |
+| Visitor | Only for human `GET` traffic, and only when a split test runs or analytics is allowed. On a split-tested page this happens even when analytics is denied, and before the assigner runs (see §6.3 — only a consent-aware `VisitorResolver` can prevent it); a new `mj_vk` key is minted only when functional cookies are allowed. |
 | Variant | `SplitTestEngine.Assign` with `Subject: { SubjectKind: 'Visitor', VisitorID }`, `CarryoverToken` from `?mj_stg=`, `RecordExposureImmediately: true`, `ExposureChannel: 'Web'`. Needs a visitor; without one the sticky `mj_stv` arm or control is served. |
 | Brand | `DefaultPagesBrandResolver`: a pinned `PinnedBrandKitVersionID` renders only from that immutable snapshot. |
 | Render | `RenderPageDocument` with a fresh 128-bit nonce; the response CSP comes from `BuildPageCspHeader` with the same nonce. |
@@ -294,7 +332,10 @@ cacheable (§8) is then replayed by the CDN with the nonce baked into that cache
 visitors served from one cache entry share it until the entry expires. Per-response nonce freshness
 therefore holds only for origin responses; this is acceptable for cookie-invariant pages because
 the HTML contains no visitor data and no injected markup, but it is one more reason to keep anything
-personalized `private, no-store`.
+personalized `private, no-store`. Because the nonce is embedded in the HTML and the CSP header, **no
+two origin renders are byte-identical**, even for a cookie-invariant page: a content-hash `ETag`
+differs on every render, so a conditional revalidation (`If-None-Match`) of a `no-cache` page, or of
+an expired cached copy, receives a full `200` rather than `304`.
 
 ---
 
@@ -312,9 +353,11 @@ same way, and some do not use it at all** — know which protection each route a
 | Route | Policy source | Guard call | What is enforced |
 |---|---|---|---|
 | `GET /pages/*` (page HTML) | The page's or its domain's `MJ: Public Endpoints` row (`ResourceType = 'Page'`), loaded per request; else `BuildDefaultPageEndpoint(page)` | `SkipWriteBotChecks: true`, `AllowedMethods: ['GET', 'HEAD']` | Endpoint status, CORS, `frame-ancestors`, rate limit (default 120/min per client), optional supplied session token. No Turnstile or honeypot — page reads are not writes |
-| `POST /pages/_beacon` | **Always** `BuildDefaultPageEndpoint(page)` — a page's own `MJ: Public Endpoints` row is **not** consulted | `SkipWriteBotChecks: true`, `AllowedMethods: ['POST']` | Default CORS and rate limit only. No Turnstile, no honeypot, no `BlockKnownBots`; the route itself drops bot user agents and unconsented requests with `204`, caps the body at 8 KB and requires a `Published` page |
-| `/engagement/*` | `MJ: Public Endpoints` row addressed by publishable key (`X-MJ-Public-Key` header, query or body), resolved through `PublicEndpointResolver` (30-second cache) | `SkipWriteBotChecks: true` on the pre-body pass, then `EvaluatePostBodyWriteBotChecks` once the body is parsed | Full policy: status, CORS (plus the header-keyed preflight allowlist), body size, rate limit, then Turnstile and honeypot after body parsing. With no honeypot secret configured, only the trap field is checked (unsigned trap-only mode) |
-| `POST /comms/webhooks/:provider` | None — `PublicEdgeGuard` is not used | — | Its own route rate limiter, a raw-body parser, and fail-closed provider signature verification (`401` on a missing or invalid signature) before anything is queued |
+| `POST /pages/_beacon` | **Always** `BuildDefaultPageEndpoint(page)` — a page's own `MJ: Public Endpoints` row is **not** consulted | `SkipWriteBotChecks: true`, `AllowedMethods: ['POST']` — evaluated **after** the body is parsed and the page is loaded | Default CORS and rate limit only. No Turnstile, no honeypot, no `BlockKnownBots`. The route parses the body first (8 KB cap), answers `400` to a malformed payload and `404` to a page that is not `Published` **before** the guard runs — so those requests never reach the rate limiter — and then drops bot user agents and unconsented requests with `204` |
+| `/engagement/*` (standard MJAPI mount) | `MJ: Public Endpoints` row addressed by publishable key, resolved through `PublicEndpointResolver` (30-second cache). The guard runs **before** the body is parsed, so on this mount the key must arrive in the `X-MJ-Public-Key` / `X-Public-Endpoint-Key` header or the `endpointKey` / `publicKey` query parameter; a key that appears only in the body is never seen, and the request gets `404 endpoint_not_found` | `SkipWriteBotChecks: true` on the pre-body pass, then `EvaluatePostBodyWriteBotChecks` once the body is parsed | Full policy: status, CORS (plus the header-keyed preflight allowlist), `Content-Length` against `MaxBodyBytes`, rate limit and any supplied `Authorization: Bearer` session token before parsing; then the body parser enforces the size limit and Turnstile and honeypot run. With no honeypot secret configured, only the trap field is checked (unsigned trap-only mode) |
+| `POST /comms/webhooks/:provider[/:credentialId]` | None — `PublicEdgeGuard` is not used | — | Its own route rate limiter, a raw-body parser, and fail-closed provider signature verification (`401` on a missing or invalid signature) before anything is queued |
+| `POST /comms/inbound/:providerKey/:credentialId` | None — `PublicEdgeGuard` is not used | — | A raw-body parser and fail-closed provider authentication (signature or shared secret; `401` otherwise) before anything is queued. A route rate limiter applies only when `rateLimiting.routes.comms` or `rateLimiting.routes.commsWebhooks` is configured |
+| Comms recipient routes (`/comms/unsubscribe*`, `/comms/preferences/:token`, `/comms/confirm/:token`, `/comms/open/:token.gif`, `/comms/click/:token`) | None — `PublicEdgeGuard` is not used | — | A per-message token or HMAC signature, per-IP route rate limiters (`commsUnsubscribe`, `commsTracking`) and `Cache-Control: no-store`. Data access uses the shared server provider as the system user, not an isolated provider |
 | Native form islands (`data-island-action`) | Whatever the **host** handler you point the form at enforces | — | Nothing from MJ Pages: the island `POST`s JSON to your URL. Protect that handler yourself — mount it behind `PublicEdgeGuard` (Turnstile, honeypot, rate limit, CORS) or an equivalent control, and validate the body server-side |
 
 The page edge and the Pages beacon therefore share `BuildDefaultPageEndpoint`'s permissive defaults
@@ -361,8 +404,11 @@ only to write methods (`POST`, `PUT`, `PATCH`, `DELETE`) and are skipped when th
 `SkipWriteBotChecks: true`; the known-bot block applies to writes when the endpoint sets
 `BlockKnownBots`. The SSR edge passes `SkipWriteBotChecks: true` and
 `AllowedMethods: ['GET', 'HEAD']`, because page reads are not writes; the engagement beacon also
-passes `SkipWriteBotChecks: true` on its first pass and runs Turnstile and honeypot afterwards with
-`EvaluatePostBodyWriteBotChecks`, once the body is parsed.
+passes `SkipWriteBotChecks: true` on its first pass — which runs **before** any body parsing, so
+unknown keys, inactive endpoints, disallowed origins, oversized `Content-Length` and rate-limited
+callers are rejected without reading the payload — and runs Turnstile and honeypot afterwards with
+`EvaluatePostBodyWriteBotChecks`, once the body is parsed. On that pre-body pass the size check can
+only compare the declared `Content-Length`; the body parser then enforces the same limit.
 
 Two details the diagram compresses:
 
@@ -374,7 +420,17 @@ Two details the diagram compresses:
 - **Session tokens are verified whenever supplied**, not only when the route requires one. A request
   that carries a public session token (`Authorization: Bearer` or a `SessionToken` body field) with an
   invalid signature, wrong endpoint or wrong resource is rejected with `403 session_invalid` even on a
-  route that would have admitted it without a token.
+  route that would have admitted it without a token. Session verification happens only inside
+  `EvaluateRequest`; `EvaluatePostBodyWriteBotChecks` does not repeat it. On the standard engagement
+  beacon mount `EvaluateRequest` runs before the body is parsed, so **only the `Authorization: Bearer`
+  header is verified there** — a `SessionToken` body field is never read, never verified and never
+  yields a scoped principal.
+- **Where the endpoint key may travel depends on when the guard runs.** The guard reads the key from
+  the `X-MJ-Public-Key` / `X-Public-Endpoint-Key` header, then the `endpointKey` / `publicKey` query
+  parameter, then an `EndpointKey` / `publicKey` field of an already-parsed body. The standard
+  engagement beacon mount parses nothing before the guard, so only the header and query forms work
+  there. `navigator.sendBeacon()` cannot set custom headers, so a `sendBeacon` client must put the
+  key in the query string.
 
 ### 5.3 Components
 
@@ -502,9 +558,47 @@ resolves a visitor — reusing an existing `mj_vk`, or minting one when function
 and calls `SplitTestEngine.Assign` with `RecordExposureImmediately: true`, **even when analytics is
 denied by consent mode, `DNT` or `Sec-GPC`**. That persists an `MJ: Visitors` row, an
 `MJ: Split Test Assignments` row and an exposure attempt linked to that visitor. Only the `Page View`
-is anonymized. If your policy forbids any visitor-linked processing for such requests, do not attach a
-split test to pages that serve them, or supply a consent-aware `SplitTestAssigner` (a
-`CreatePagesEdgeRouter` option) that returns control without persisting when analytics is denied.
+is anonymized.
+
+If your policy forbids any visitor-linked processing for such requests, a custom `SplitTestAssigner`
+**cannot** enforce it. The edge resolves the visitor first — the default resolver looks up the
+`mj_vk` key and creates an `MJ: Visitors` row for a key it has not seen — and only then calls the
+assigner, and `AssignSubjectInput` carries no consent decision. Enforce the policy one step earlier:
+
+- **Supply a consent-aware `VisitorResolver`** (a `PagesEdgeRouterOptions` option). The edge passes
+  `IPagesVisitorResolver.ResolveVisitor` a `PageVisitorResolutionInput` that includes
+  `AnalyticsAllowed`; return `{ VisitorID: null, VisitorKeyToSet: null }` **before any lookup or
+  creation** when it is `false`. With no visitor the edge never calls the assigner: it serves the arm
+  in an existing `mj_stv` cookie, else control, persists no assignment or exposure, and sets no
+  `mj_vk`, `mj_stv` or `mj_ps` cookie. It does not delete cookies an earlier visit set.
+- **Or do not run the split test for those requests** — detach the split test from pages that serve
+  such traffic.
+
+```typescript
+import {
+    DefaultPagesVisitorResolver,
+    type IPagesVisitorResolver,
+    type PageVisitorResolution,
+    type PageVisitorResolutionInput,
+} from '@memberjunction/server';
+
+/** Refuses visitor identity, and every cookie that carries it, when analytics is denied. */
+export class ConsentAwarePagesVisitorResolver implements IPagesVisitorResolver {
+    private readonly inner: IPagesVisitorResolver = new DefaultPagesVisitorResolver();
+
+    public async ResolveVisitor(input: PageVisitorResolutionInput): Promise<PageVisitorResolution> {
+        if (!input.AnalyticsAllowed) {
+            return { VisitorID: null, VisitorKeyToSet: null }; // no lookup, no MJ: Visitors row, no mj_vk
+        }
+        return this.inner.ResolveVisitor(input);
+    }
+}
+```
+
+The built-in `/pages` mount takes no options, so pass the resolver to a router you mount yourself
+(`CreatePagesEdgeRouter({ VisitorResolver: new ConsentAwarePagesVisitorResolver(), ... })`, or a
+retained `PagesEdgeRouter` as in [§11](#11-deployment-topology-2-kubernetes-ingress-with-waf-and-cdn))
+on a path of your own, and route your page hostnames to it.
 
 The engagement beacon applies the same idea through `EvaluateVisitorConsent`, and adds
 `engagementBeacon.requireOptInWhenJurisdictionUnknown` (default `true`): with no trusted country
@@ -568,14 +662,29 @@ flowchart LR
 |---|---|---|
 | Engagement beacon → `EngagementIngestWorkHandler` | `EngagementEventService` validates the `BaseEntity`, then inserts with a parameterized `ExecuteSQL` when the entity disallows API creates and the provider supports direct SQL | **Persists** — this is the supported ingestion path |
 | Pages `Page View` and `POST /pages/_beacon` | `PagesDataAccess.SaveEngagementEvent` → `BaseEntity.Save()` | **Rejected.** The page still renders and the beacon still answers `204`; the failure is logged |
-| `SplitTestEngine` exposure (`RecordExposureImmediately`, `RecordExposure`) | `BaseEntity.Save()` of a `Split Test Expose` row | **Rejected, and the error propagates** out of `Assign`. On the Pages edge that means the assignment row may be saved but the page serves the sticky `mj_stv` arm or control, and the visitor gets no new `mj_stv` cookie |
+| `SplitTestEngine` exposure (`RecordExposureImmediately`, or `RecordExposure` without `EmitEngagementEvent: false`) | `BaseEntity.Save()` of a `Split Test Expose` row, after the assignment's `ExposureCount` is saved | **Rejected, and the error propagates** out of `Assign`. On the Pages edge that means the assignment row may be saved but the page serves the sticky `mj_stv` arm or control, and the visitor gets no new `mj_stv` cookie |
 
 Before you rely on page views, page beacons or split-test exposures in production, route them through
 the supported ingestion path: server code enqueues an `IngestEngagementEventInput` with
 `EngagementEventService.Instance.EnqueueEvent(...)` (or `EnqueueBatch`) and lets
 `EngagementIngestWorkHandler` persist it, instead of calling `BaseEntity.Save()`. For split-tested
-pages, pass `RecordExposureImmediately: false` (through a custom `SplitTestAssigner`) and enqueue the
-`Split Test Expose` event the same way. Verify persistence by reading the rows back; a green page
+pages, supply a custom `SplitTestAssigner` that does three things in order:
+
+1. Calls `SplitTestEngine.Assign` with `RecordExposureImmediately: false`, so the assignment no longer
+   tries to write an exposure event itself.
+2. Calls `SplitTestEngine.RecordExposure({ AssignmentID, EmitEngagementEvent: false, ... }, options)`.
+   This is the step that increments the assignment's `ExposureCount` (and sets `FirstExposedAt` /
+   `LastExposedAt`) without the refused event write. Do not skip it: snapshot denominators for
+   non-holdout arms count only assignments with `ExposureCount > 0`, so an exposure that exists only
+   as an event row leaves the subject out of every result.
+3. Enqueues a `Split Test Expose` event through `EngagementEventService.Instance.EnqueueEvent` **only
+   when** the returned `RecordExposureResult.Recorded` is `true`. A non-running test
+   (`SkipReason: 'LifecycleNotRunning'`), a holdout arm (`'Holdout'`) or a machine hit
+   (`'MachineEvent'`) records no exposure and must produce no event.
+
+The [MJ Pages Guide](./MJ_PAGES_GUIDE.md#engagement-persistence-verify-before-relying-on-metrics) has
+a complete assigner. The ingestion worker re-applies the visitor's consent and erasure state, so an
+enqueued event can still be skipped. Verify persistence by reading the rows back; a green page
 response is not evidence that the event was stored.
 
 The general beacon never writes on the request path: events are validated, classified, have the raw
@@ -694,8 +803,8 @@ visitor**. `IsPersonalizedPageResponse` decides; the rule is deliberately conser
 | Response | `Cache-Control` | Why |
 |---|---|---|
 | Personalized page | `private, no-store` | Any of: the page is not cookie-invariant, a split test is attached, a Pages cookie was read or written, the beacon is enabled, a session or visitor was resolved, or attribution parameters (UTM, click IDs) are present |
-| Cookie-invariant page (`ConsentMode = 'functional_only'`, no split test, beacon off) with `CacheTTLSeconds > 0` | `public, max-age=<CacheTTLSeconds>` | Identical bytes for every anonymous visitor |
-| Cookie-invariant page without a TTL | `no-cache` | Revalidate every time |
+| Cookie-invariant page (`ConsentMode = 'functional_only'`, no split test, beacon off) with `CacheTTLSeconds > 0` | `public, max-age=<CacheTTLSeconds>` | The same content for every anonymous visitor. Not the same bytes: each origin render carries a fresh CSP nonce, so a cached copy replays one render's nonce until it expires (§4.3) |
+| Cookie-invariant page without a TTL | `no-cache` | Revalidate every time. The fresh nonce changes the body, and so any content-hash `ETag`, on every render, so revalidation returns a full `200`, never `304` |
 | Domain `301` redirect | `public, max-age=3600` | Stable |
 | Domain `302` redirect, errors | `no-store` | Transient |
 
@@ -728,7 +837,7 @@ CDN rules that follow from this:
 | `MJAPI_BASE_PATH` | env | `/` | Prefix for every MJAPI route, public ones included. Set only when the proxy forwards a prefix without stripping it |
 | `MJAPI_PUBLIC_URL` | env | `baseUrl:port` | Where the world reaches MJAPI; used for absolute URLs such as the Pages beacon (`ApiRoute('/pages/_beacon', { absolute: true })`) |
 | `GRAPHQL_ROOT_PATH` | env | `/` | Where Apollo listens. Independent of the two above |
-| `MJ_PAGES_CONTEXT_USER` | env | unset → active system user, else lowest-ID active Owner | `User.Name` / `User.Email` of the principal the Pages edge reads and writes as. An unset, misspelled or inactive value falls back down the same ladder (logged once), so name a dedicated least-privilege user and confirm it is the one in use |
+| `MJ_PAGES_CONTEXT_USER` | env | unset → active system user, else lowest-ID active Owner | `User.Name` / `User.Email` of the principal the Pages edge reads and writes as. A misspelled value, or one that matches only inactive users, falls back down the same ladder and logs an error once. An **unset** value falls back **silently** — nothing is logged — so name a dedicated least-privilege user and confirm it is the one in use |
 | `MJ_PAGES_TRUST_FORWARDED_HOST` | env | `false` | Honor `X-Forwarded-Host` for domain resolution. Enable only behind a proxy that overwrites it |
 | `MJ_ENGAGEMENT_BEACON_ENABLED` | env | on | Mount `/engagement/*` (`engagementBeacon.enabled` in `mj.config.cjs` wins when set) |
 | `engagementBeacon.requireOptInWhenJurisdictionUnknown` | `mj.config.cjs` | `true` | Unknown jurisdiction treated as opt-in |
@@ -796,15 +905,22 @@ flowchart LR
       `'None'` (forces `Secure`) only for cross-site embeds, and set `cookieDomain` when several
       subdomains must share `mj_vid`.
 - [ ] Set `MJ_PAGES_CONTEXT_USER` to a dedicated least-privilege user, not an administrator, and
-      check the server log after the first page request for a `[Pages]` principal fallback error — a
-      typo silently becomes the system user or an Owner.
+      check the server log after the first page request for a `[Pages] Configured user ... falling
+      back` error — a typo or a deactivated user becomes the system user or an Owner. The log is not
+      proof of a correct setup: when the variable is **unset** (for example, missing from the
+      container's environment), the edge falls back to the system user with no log line at all.
 - [ ] Set explicit `MJ_TURNSTILE_SECRET_KEY`, `MJ_PUBLIC_EDGE_HONEYPOT_SECRET` and
       `MJ_MAGIC_LINK_PRIVATE_KEY` from your secret store.
 - [ ] Probe `GET /healthcheck/live` for liveness and `GET /healthcheck` for readiness.
 
 **Failure modes:** the in-memory rate limiter and honeypot replay store reset on restart (budgets
-start fresh); a proxy that strips `Host` makes every page 404; a missing `trust proxy` hop silently
-drops `Secure` from cookies.
+start fresh); a missing `trust proxy` hop silently drops `Secure` from cookies; and a proxy that
+strips or rewrites `Host` breaks custom-domain resolution **without** failing every request. When the
+host matches no serving `MJ: Page Domains` row on an implicit route (`/pages/` or `/pages/*path`), the
+edge does not answer `404`: it falls back to domainless pages (`PageDomainID IS NULL`). The domain
+root (`/pages/`) then answers `404` — there is no domain `DefaultPageID` — but a slug path serves any
+published domainless page with that slug, which may not be the page the visitor's hostname should
+show. Only the explicit `/pages/domain/:hostname` route answers `404` for an unknown host.
 
 ---
 
@@ -961,8 +1077,10 @@ that loses Redis keeps serving with per-pod rate limits; clock skew beyond 5 min
 
 | Failure | Behavior | Why |
 |---|---|---|
-| `MJ_PAGES_CONTEXT_USER` unset, misspelled or inactive | Falls back to the active system user, then the lowest-ID active Owner; error logged once | Pages keeps serving, but as a broader principal than intended — verify the effective principal |
-| No Pages principal at all (no matching user, no active system user, no active Owner) | `503` on every page and on `POST /pages/_beacon` | Nothing to act as |
+| `MJ_PAGES_CONTEXT_USER` misspelled or matching only inactive users | Falls back to the active system user, then the lowest-ID active Owner; error logged once | Pages keeps serving, but as a broader principal than intended — verify the effective principal |
+| `MJ_PAGES_CONTEXT_USER` unset | Falls back to the active system user, then the lowest-ID active Owner, **with no log line** | An unset setting is treated as "no preference", not a misconfiguration — so the log cannot tell you the edge is running as the system user |
+| No Pages principal at all (no matching user, no active system user, no active Owner) | `503` on every page and on every well-formed `POST /pages/_beacon` payload. An error is logged only when the setting was set; with it unset, nothing is logged | Nothing to act as |
+| Implicit host (`/pages/` or `/pages/*path`) that matches no serving domain | Domainless pages (`PageDomainID IS NULL`) are served by slug; the root `/pages/` answers `404` | A missing or rewritten `Host` can serve a domainless page rather than fail |
 | Engagement beacon endpoint lookup errors | `503 endpoint_lookup_unavailable`, `frame-ancestors 'none'` | Fail closed |
 | Pages domain, page, version or endpoint lookup errors | `500` HTML error page with the strict error CSP and `no-store` | Fail closed; the Pages edge does its own lookups rather than going through the guard's resolver |
 | Unknown host on `/pages/domain/:hostname` | `404` | Explicit domain must exist and be serving |
@@ -977,7 +1095,7 @@ that loses Redis keeps serving with per-pod rate limits; clock skew beyond 5 min
 | Form island with no host handler or no 2xx | `data-form-state="error"` (`no-handler`, `timeout`, `rejected`, `http`, `network`), values kept, **Retry** offered | Never report a submission that was not received |
 | Page-view write fails | Logged; the visitor already has the page | Telemetry never blocks rendering |
 | Split-test exposure write fails inside `Assign` | The page serves the sticky `mj_stv` arm if present, else control; no new `mj_stv` is set; error logged | The page still renders, but the visitor may not see the arm the assignment row records |
-| `DNT` or `Sec-GPC` present on a page request | Analytics off; anonymized `Page View` only. On a split-tested page the visitor is still resolved and assigned (§6.3) | Privacy signals win over analytics configuration |
+| `DNT` or `Sec-GPC` present on a page request | Analytics off; anonymized `Page View` only. On a split-tested page the visitor is still resolved and assigned unless a consent-aware `VisitorResolver` returns no visitor (§6.3) | Privacy signals win over analytics configuration |
 | `Sec-GPC` present on an engagement beacon request | Treated as an opt-out by the consent checks; `DNT` is not read on that route | The beacon implements GPC only |
 | Engagement event written with `BaseEntity.Save()` (Pages page view, page beacon, split-test exposure) | `CREATE not allowed for entity MJ: Engagement Events`; logged (Pages) or thrown (exposure) | `AllowCreateAPI: false` — use the ingestion path in §6.5 |
 

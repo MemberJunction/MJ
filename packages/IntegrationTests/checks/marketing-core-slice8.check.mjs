@@ -44,9 +44,11 @@ import { MARKETING_CORE_DEMO_DOMAIN, MARKETING_CORE_WORLD } from '../world/marke
  * What executes where (also returned as `report.execution`):
  *   - `BrandKitEngine`, `SplitTestEngine`, `CommsSurfaceAdapter` and the carryover token functions run
  *     for real against the supplied provider.
- *   - Engagement rows are written the way the server ingestion service persists them: a validated,
- *     parameterized `ExecuteSQL` INSERT (the entity disables API creates). Pass
- *     `options.EngagementIngestor` to route them through a merged ingestion service instead.
+ *   - Engagement rows: pass `options.EngagementIngestor` (a validated ingestion adapter, e.g. the merged
+ *     `EngagementEventService`). Without one, the check only writes rows itself when that is honest:
+ *     on the in-memory fixture provider (a synthetic, entity-validated parameterized INSERT), or on a
+ *     provider whose `MJ: Engagement Events` metadata opts in with `AllowDirectSQLInsert`. Anything else
+ *     refuses before the first engagement write. `report.execution.engagement` names the path taken.
  *   - The comms audience and workflow enrollment are local contract implementations. On a stack where the
  *     communications consent pipeline and workflow enrollment service are merged, pass
  *     `options.CommsAudienceSender` / `options.WorkflowEnroller` and the check asserts the same exact
@@ -81,6 +83,17 @@ export class MarketingCoreCollisionError extends Error {
   constructor(message) {
     super(message);
     this.name = 'MarketingCoreCollisionError';
+  }
+}
+
+/**
+ * Error thrown before any read or write when the process-wide `BrandKitEngine` is already bound to a
+ * different provider (it binds first-wins). Run each provider's check in its own process.
+ */
+export class MarketingCoreProviderMismatchError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'MarketingCoreProviderMismatchError';
   }
 }
 
@@ -168,8 +181,8 @@ const ENTITY_SPECS = [
       SplitTestVariantID: ENTITY.SplitTestVariants,
     },
     // Mirrors metadata/entities/.marketing-core-entities.json: API creates are disabled; rows arrive
-    // through server-side ingestion only.
-    flags: { AllowCreateAPI: false },
+    // through server-side ingestion only, and the entity does not opt in to direct SQL inserts.
+    flags: { AllowCreateAPI: false, AllowDirectSQLInsert: false },
     table: { SchemaName: '__mj', BaseTable: 'EngagementEvent' },
   },
   {
@@ -244,6 +257,7 @@ export function buildMarketingCoreWorldEntityInfos() {
       SchemaName: spec.table?.SchemaName ?? '__mj',
       BaseTable: spec.table?.BaseTable ?? spec.key,
       AllowCreateAPI: spec.flags?.AllowCreateAPI ?? true,
+      AllowDirectSQLInsert: spec.flags?.AllowDirectSQLInsert ?? false,
       AllowUpdateAPI: true,
       AllowDeleteAPI: true,
       EntityFields: buildEntityFields(spec, id, entityIndex + 1),
@@ -314,14 +328,23 @@ export function BuildSummitCommsAudience(people, variantMemberIds, holdoutMember
  * Runs the deterministic cross-pillar check against any `IMetadataProvider`-shaped provider (an in-memory
  * world provider in `node --test`, or a seeded database provider).
  *
- * Every record the check writes is run-owned: names and slugs carry a per-run marker, collisions are
- * refused before the first write, and cleanup only ever touches IDs the run created. Cleanup runs on
- * every exit path; read or delete failures are accumulated (never swallowed), the primary error is
- * preserved with `MarketingCoreCleanup` diagnostics attached, and a run whose cleanup cannot be proved
- * complete reports `passed: false`.
+ * Ownership is proved by creation IDs, never by names. While the stages run, every entity object the
+ * provider hands out for this run's own `contextUser` (a `UserInfo` instance built per run, so no other
+ * caller can present it) has its primary key registered *before* a create `Save()` is attempted — so a
+ * save that commits and then throws is still cleaned up, and engine-created rows (`CreateAndPartition`
+ * lists, variants, assignments, snapshots, Brand Kit versions) are captured as they are created.
+ * Engagement event IDs are generated and registered before ingestion. Names and slugs carry a per-run
+ * marker and collisions are refused before the first write, but cleanup never recovers records by name
+ * or slug: a same-named record the run did not create is never deleted, and a run-owned parent that a
+ * foreign row still references fails its delete (reported) instead of the foreign row being removed.
  *
- * @param provider - provider exposing `GetEntityObject`, `RunView`, `RunViews`, `EntityByName`, and the
- *   server-side `ExecuteSQL` ingestion surface (unless `options.EngagementIngestor` is supplied).
+ * Cleanup runs on every exit path. Deletes and the absence proof use checked, uncached `RunView` reads
+ * (`BypassCache: true`); a failed read is a recorded failure, never proof of absence. The Brand Kit cache
+ * refresh is verified against provider reads. The primary error is preserved with `MarketingCoreCleanup`
+ * diagnostics attached, and a run whose cleanup cannot be proved complete reports `passed: false`.
+ *
+ * @param provider - provider exposing `GetEntityObject`, `RunView`, `RunViews` and `EntityByName`. Must
+ *   be the provider the process-wide `BrandKitEngine` is bound to (checked before any read or write).
  * @param options - `{ InjectFailureAt?, RunTag?, EngagementIngestor?, CommsAudienceSender?, WorkflowEnroller? }`.
  *   `RunTag` overrides the generated per-run marker (lowercase letters, digits and dashes).
  */
@@ -336,9 +359,11 @@ export async function runMarketingCoreSlice8Check(provider, options = {}) {
     } catch (err) {
       failure = err instanceof Error ? err : new Error(String(err));
     } finally {
+      stopOwnershipRecorder(run);
       cleanup = await cleanupRunOwnedRecords(run);
     }
   } finally {
+    stopOwnershipRecorder(run);
     await restoreProcessState(run, cleanup);
   }
   if (failure) {
@@ -351,6 +376,8 @@ export async function runMarketingCoreSlice8Check(provider, options = {}) {
 }
 
 async function runStages(run) {
+  assertBrandKitEngineBoundToRunProvider(run);
+  startOwnershipRecorder(run);
   await assertNoRunOwnedCollisions(run);
   const brand = await runBrandStage(run);
   const split = await runSplitTestStage(run, brand);
@@ -367,6 +394,9 @@ async function runStages(run) {
     assertions: [...run.assertions],
     summary: buildSummary(split, engagement, comms, workflow),
     membership: {
+      PartitionA: sortIds(split.Members.A),
+      PartitionB: sortIds(split.Members.B),
+      HoldoutIDs: sortIds(split.Members.Holdout),
       AudienceIDs: comms.AudienceIDs,
       SuppressedIDs: comms.SuppressedIDs,
       EnrolledIDs: workflow.EnrolledIDs,
@@ -394,9 +424,10 @@ function createRunContext(provider, options) {
     injectFailureAt: options.InjectFailureAt ?? null,
     marker,
     names: buildRunOwnedNames(marker),
-    collisionChecked: false,
-    created: [],
-    owned: { brandKitId: null, splitTestId: null, partitionListIds: new UUIDSet() },
+    engineBound: false,
+    recorder: null,
+    owned: new UUIDMap(),
+    ownedSequence: 0,
     execution: {},
     assertions: [],
   };
@@ -433,6 +464,67 @@ function brandKitEngine(run) {
   return BrandKitEngine.GetProviderInstance(run.provider, BrandKitEngine);
 }
 
+/**
+ * `BrandKitEngine` is process-wide and binds to the first provider it loads from. Refuses, before any read
+ * or write, to run against a different provider: the engine would otherwise resolve kits from (and refresh)
+ * another provider's cache. Run each provider's check in its own process.
+ */
+function assertBrandKitEngineBoundToRunProvider(run) {
+  const engine = brandKitEngine(run);
+  if (engine.ProviderToUse !== run.provider) {
+    throw new MarketingCoreProviderMismatchError(
+      'BrandKitEngine is bound to a different provider in this process; nothing was read or written. Run the check for each provider in its own process.',
+    );
+  }
+  run.engineBound = true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ownership — creation IDs captured before each create is attempted
+// ---------------------------------------------------------------------------------------------
+
+/** Registers a run-owned primary key (idempotent); the sequence preserves creation order. */
+function registerOwned(run, entityName, id) {
+  if (id == null || String(id).length === 0 || run.owned.Has(String(id))) return;
+  run.ownedSequence += 1;
+  run.owned.Set(String(id), { entityName, id: String(id), sequence: run.ownedSequence });
+}
+
+/**
+ * Intercepts `GetEntityObject` on the run's provider for the duration of the stages. Only objects requested
+ * with this run's own `UserInfo` instance are tracked, and only creates: the primary key (generated by
+ * `NewRecord()` before any save) is registered *before* `Save()` runs. Restored by `stopOwnershipRecorder`.
+ */
+function startOwnershipRecorder(run) {
+  const provider = run.provider;
+  const ownDescriptor = Object.getOwnPropertyDescriptor(provider, 'GetEntityObject');
+  const original = provider.GetEntityObject;
+  const recording = async (entityName, contextUser, ...rest) => {
+    const entity = await original.call(provider, entityName, contextUser, ...rest);
+    if (entity && contextUser === run.user) trackCreates(run, entity, entityName);
+    return entity;
+  };
+  Object.defineProperty(provider, 'GetEntityObject', { value: recording, configurable: true, writable: true });
+  run.recorder = { ownDescriptor };
+}
+
+function trackCreates(run, entity, requestedName) {
+  const entityName = entity.EntityInfo?.Name ?? requestedName;
+  const save = entity.Save;
+  entity.Save = async (...args) => {
+    if (!entity.IsSaved) registerOwned(run, entityName, entity.ID);
+    return save.apply(entity, args);
+  };
+}
+
+function stopOwnershipRecorder(run) {
+  if (!run.recorder) return;
+  const { ownDescriptor } = run.recorder;
+  if (ownDescriptor) Object.defineProperty(run.provider, 'GetEntityObject', ownDescriptor);
+  else delete run.provider.GetEntityObject;
+  run.recorder = null;
+}
+
 function record(run, name) {
   run.assertions.push(name);
 }
@@ -460,7 +552,6 @@ async function assertNoRunOwnedCollisions(run) {
       );
     }
   }
-  run.collisionChecked = true;
 }
 
 const quoted = (value) => `'${EscapeSQLString(value)}'`;
@@ -509,7 +600,6 @@ async function createRunOwnedBrandKit(run) {
     NeverInvent: w.brandKit.NeverInvent,
     Configuration: w.brandKit.Configuration,
   });
-  run.owned.brandKitId = String(kit.ID);
   for (const asset of w.brandKitAssets) {
     await saveNew(run, ENTITY.BrandKitAssets, {
       BrandKitID: kit.ID,
@@ -552,7 +642,6 @@ async function publishSummitBrandKit(run, engine, kitId) {
     publishedByUser: run.user,
     provider: run.provider,
   });
-  if (result.Version?.ID) run.created.push({ entityName: ENTITY.BrandKitVersions, id: String(result.Version.ID) });
   assert.equal(result.Success, true, result.ErrorMessage);
   assert.ok(result.Version);
   assert.equal(result.Version.Status, 'Published');
@@ -619,10 +708,7 @@ async function runSplitTestStage(run, brand) {
     buildSummitSplitTestInput(run, brand.BrandKitVersionID),
     engineOptions(run),
   );
-  run.owned.splitTestId = String(partition.SplitTestID);
-  for (const id of [...Object.values(partition.VariantListIDs), partition.HoldoutListID].filter(Boolean)) {
-    run.owned.partitionListIds.Add(String(id));
-  }
+  assertPartitionRowsOwned(run, partition);
 
   assert.equal(partition.TotalAudienceCount, w.people.length);
   assert.equal(partition.HoldoutCount, 2);
@@ -647,6 +733,23 @@ async function runSplitTestStage(run, brand) {
   };
 }
 
+/** Every engine-created row the result names must have been captured as a run-owned create. */
+function assertPartitionRowsOwned(run, partition) {
+  const ids = [
+    partition.SplitTestID,
+    partition.HoldoutListID,
+    ...Object.values(partition.VariantListIDs),
+    ...Object.values(partition.VariantIDsByKey),
+  ].filter(Boolean);
+  for (const id of ids) assert.ok(run.owned.Has(String(id)), `engine-created row ${id} must be captured as run-owned`);
+}
+
+/**
+ * Stable partition salt. Without it the engine salts with the (per-run, randomized) slug, so bucket
+ * membership would change from run to run; with it, two clean runs partition identically.
+ */
+export const SUMMIT_PARTITION_HASH_SALT = 'northstar-summit-2027-partition-v1';
+
 function buildSummitSplitTestInput(run, brandKitVersionId) {
   const w = MARKETING_CORE_WORLD;
   return {
@@ -660,7 +763,7 @@ function buildSummitSplitTestInput(run, brandKitVersionId) {
     AllocationMode: 'Percentage',
     HoldoutPct: 10,
     MinSampleSizePerVariant: 3,
-    Configuration: { BrandKitVersionID: brandKitVersionId },
+    Configuration: { BrandKitVersionID: brandKitVersionId, HashSalt: SUMMIT_PARTITION_HASH_SALT },
     Variants: SUMMIT_VARIANTS.map((v) => buildVariant(v, brandKitVersionId)),
     Goals: [
       {
@@ -748,6 +851,7 @@ async function assertSplitTestPinsBrandKitVersion(run, splitTestId, brandKitVers
   const test = await loadOne(run, ENTITY.SplitTests, splitTestId);
   const testConfig = parseJsonField(test.Configuration);
   assert.ok(UUIDsEqual(testConfig?.BrandKitVersionID, brandKitVersionId), 'split test must pin the published brand kit version');
+  assert.equal(testConfig?.HashSalt, SUMMIT_PARTITION_HASH_SALT, 'split test must persist the stable partition salt');
 
   const variants = await loadRows(run, ENTITY.SplitTestVariants, `SplitTestID='${splitTestId}'`);
   const served = variants.filter((v) => v.VariantKey === 'A' || v.VariantKey === 'B');
@@ -781,7 +885,9 @@ async function runEngagementStage(run, split) {
 
   const exposed = await exposePartitionedPrincipals(run, split);
   const plan = buildConversionPlan(members);
-  await ingestConversionEvents(run, split, plan);
+  const intended = await ingestConversionEvents(run, split, plan);
+  const persisted = await assertPersistedConversionsExact(run, split, intended, plan);
+  record(run, 'engagement-persisted-events-match-expected-attribution');
   const snapshots = await SplitTestEngine.Instance.ComputeSnapshots(
     { SplitTestID: split.SplitTestID },
     engineOptions(run, run.conversionAt),
@@ -799,8 +905,10 @@ async function runEngagementStage(run, split) {
     Members: members,
     TreatmentAssignment: treatmentAssignment,
     ExposedPrincipals: exposed,
-    HumanConverterIDs: [...plan.humanA, ...plan.humanB],
-    MachineOnlyIDs: plan.machine,
+    // Derived from the persisted rows, not from the plan: enrollment must follow what was recorded.
+    HumanConverterIDs: persisted.HumanConverterIDs,
+    MachineOnlyIDs: persisted.MachineOnlyIDs,
+    PlannedHumanConverterIDs: [...plan.humanA, ...plan.humanB],
     ConversionsA: primaryA.ConversionsCount,
     ConversionsB: primaryB.ConversionsCount,
     ExcludedMachineEventCount: snapshots.ExcludedMachineEventCount,
@@ -830,7 +938,6 @@ async function assertEngagementApiCreateFailsClosed(run) {
   } catch (err) {
     refusal = err instanceof Error ? err.message : String(err);
   }
-  if (saved && event.ID) run.created.push({ entityName: ENTITY.EngagementEvents, id: String(event.ID) });
   assert.equal(saved, false, `API create of ${ENTITY.EngagementEvents} must be refused`);
   assert.match(refusal, /CREATE not allowed|AllowCreateAPI|not allowed/i);
 }
@@ -936,29 +1043,74 @@ async function ingestConversionEvents(run, split, plan) {
     ...plan.machine.map((id) => build('A', id, true)),
   ];
   await ingestEngagementEvents(run, events);
-  const persisted = await loadRows(run, ENTITY.EngagementEvents, `SplitTestID='${split.SplitTestID}'`);
-  assert.equal(persisted.length, events.length, 'every ingested conversion event must be persisted');
+  return events;
+}
+
+/** Attribution tuple of one engagement row; UUID parts are case-normalized for set comparison. */
+function attributionKey(row) {
+  const id = (value) => String(value ?? '').toLowerCase();
+  return [id(row.PrincipalEntityID), id(row.PrincipalRecordID), id(row.SplitTestVariantID), row.EventType, Boolean(row.IsMachineEvent)].join('|');
 }
 
 /**
- * Writes engagement rows through the server ingestion path. With `options.EngagementIngestor` the merged
- * ingestion service persists them; otherwise the check performs the same validated, parameterized
- * `ExecuteSQL` INSERT the ingestion service uses when the entity disables API creates. Every event ID is
- * registered for cleanup before it is written.
+ * Reads the persisted `MJ: Engagement Events` rows back (checked, uncached) and requires them to equal the
+ * expected `(PrincipalEntityID, PrincipalRecordID, SplitTestVariantID, EventType, IsMachineEvent)` tuples
+ * exactly — aggregate arm totals alone cannot detect events attributed to the wrong person. Returns the
+ * human converters and machine-only principals as derived from the persisted rows, after independently
+ * checking them against the plan.
+ */
+async function assertPersistedConversionsExact(run, split, intended, plan) {
+  const persisted = await loadRows(run, ENTITY.EngagementEvents, `SplitTestID='${split.SplitTestID}'`);
+  const actualKeys = persisted.map(attributionKey).sort();
+  const expectedKeys = intended.map(attributionKey).sort();
+  assert.deepEqual(actualKeys, expectedKeys, 'persisted engagement events must match the expected attribution tuples exactly');
+
+  const humanConverters = uniqueIds(persisted.filter((e) => !Boolean(e.IsMachineEvent) && e.EventType === 'Form Submit').map((e) => e.PrincipalRecordID));
+  assertSameMembers(humanConverters, [...plan.humanA, ...plan.humanB], 'persisted human converters must equal the planned converters');
+  const humanSet = new UUIDSet(humanConverters);
+  const machineOnly = uniqueIds(persisted.filter((e) => Boolean(e.IsMachineEvent)).map((e) => e.PrincipalRecordID)).filter((id) => !humanSet.Has(id));
+  assertSameMembers(machineOnly, plan.machine, 'persisted machine-only principals must equal the planned bot traffic');
+  return { HumanConverterIDs: humanConverters, MachineOnlyIDs: machineOnly };
+}
+
+function uniqueIds(ids) {
+  const seen = new UUIDSet();
+  const out = [];
+  for (const id of ids.map(String)) {
+    if (seen.Has(id)) continue;
+    seen.Add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Writes engagement rows through a validated ingestion path. Every event ID is registered as run-owned
+ * before anything is written.
+ *
+ *   1. `options.EngagementIngestor` — the caller's validated ingestion adapter (e.g. the merged
+ *      `EngagementEventService`) persists them.
+ *   2. Otherwise each event is built as an `MJ: Engagement Events` entity object and must pass
+ *      `Validate()` (as the ingestion service requires before its direct insert), and then a
+ *      parameterized `ExecuteSQL` INSERT runs only where it is honest to do so: on the in-memory fixture
+ *      provider (reported as synthetic), or where the entity metadata opts in with `AllowDirectSQLInsert`.
+ *   3. Anything else throws before the first engagement write.
  */
 async function ingestEngagementEvents(run, events) {
-  for (const event of events) run.created.push({ entityName: ENTITY.EngagementEvents, id: event.ID });
+  for (const event of events) registerOwned(run, ENTITY.EngagementEvents, event.ID);
   if (typeof run.options.EngagementIngestor === 'function') {
-    run.execution.engagement = 'hook: options.EngagementIngestor (merged engagement ingestion service)';
-    await run.options.EngagementIngestor(events, { ContextUser: run.user, Provider: run.provider });
+    run.execution.engagement = 'hook: options.EngagementIngestor (validated engagement ingestion adapter)';
+    // Copies: an adapter must not be able to rewrite the expected attribution the check verifies against.
+    await run.options.EngagementIngestor(events.map((e) => ({ ...e })), { ContextUser: run.user, Provider: run.provider });
     return;
   }
-  run.execution.engagement =
-    'engine: SplitTestEngine (Assign, RecordExposure, ComputeSnapshots) + carryover tokens; events: server-side parameterized ExecuteSQL ingestion';
-  const provider = requireDirectSqlProvider(run.provider);
-  const info = run.provider.EntityByName(ENTITY.EngagementEvents);
+  const path = resolveDirectInsertPath(run);
+  run.execution.engagement = `engine: SplitTestEngine (Assign, RecordExposure, ComputeSnapshots) + carryover tokens; events: ${path}`;
+  const provider = run.provider;
+  const info = provider.EntityByName(ENTITY.EngagementEvents);
   const table = provider.QuoteSchemaAndView(info.SchemaName, info.BaseTable);
   for (const event of events) {
+    await assertEngagementEventValid(run, event);
     const columns = Object.keys(event);
     const sql = `INSERT INTO ${table} (${columns.map((c) => provider.QuoteIdentifier(c)).join(', ')}) VALUES (${columns
       .map((_, idx) => provider.BuildParameterPlaceholder(idx))
@@ -967,16 +1119,33 @@ async function ingestEngagementEvents(run, events) {
   }
 }
 
-function requireDirectSqlProvider(provider) {
-  const capable = ['ExecuteSQL', 'QuoteSchemaAndView', 'QuoteIdentifier', 'BuildParameterPlaceholder'].every(
-    (method) => typeof provider[method] === 'function',
-  );
-  if (!capable) {
-    throw new Error(
-      'Provider has no server-side ingestion surface (ExecuteSQL/QuoteSchemaAndView/QuoteIdentifier/BuildParameterPlaceholder); pass options.EngagementIngestor',
-    );
+const DIRECT_SQL_METHODS = ['ExecuteSQL', 'QuoteSchemaAndView', 'QuoteIdentifier', 'BuildParameterPlaceholder'];
+
+/** Decides whether the check may insert engagement rows itself, and how the path is reported. */
+function resolveDirectInsertPath(run) {
+  const provider = run.provider;
+  const capable = DIRECT_SQL_METHODS.every((method) => typeof provider[method] === 'function');
+  const info = provider.EntityByName(ENTITY.EngagementEvents);
+  if (capable && provider.MarketingCoreFixture === true) {
+    return 'synthetic entity-validated parameterized INSERT on the in-memory fixture provider (production runs pass options.EngagementIngestor)';
   }
-  return provider;
+  if (capable && info?.AllowDirectSQLInsert === true) {
+    return 'entity-validated parameterized INSERT (MJ: Engagement Events opts in with AllowDirectSQLInsert)';
+  }
+  throw new Error(
+    `${ENTITY.EngagementEvents} does not opt in to direct SQL inserts (AllowDirectSQLInsert) and this is not the in-memory fixture provider; pass options.EngagementIngestor (a validated ingestion adapter such as EngagementEventService)`,
+  );
+}
+
+/** Builds the event as an entity object and requires `Validate()` to pass before the row is written. */
+async function assertEngagementEventValid(run, event) {
+  const entity = await run.provider.GetEntityObject(ENTITY.EngagementEvents, run.user);
+  entity.NewRecord();
+  for (const [key, value] of Object.entries(event)) entity[key] = value;
+  assert.equal(typeof entity.Validate, 'function', `${ENTITY.EngagementEvents} entity objects must expose Validate()`);
+  const validation = entity.Validate();
+  const details = (validation.Errors ?? []).map((e) => e.Message).join('; ');
+  assert.equal(validation.Success, true, `engagement event ${event.ID} failed validation: ${details}`);
 }
 
 function findPrimarySnapshot(snapshots, variantKey) {
@@ -1087,7 +1256,11 @@ function personById(id) {
 
 async function runWorkflowStage(run, engagement, comms) {
   const audience = new UUIDSet(comms.AudienceIDs);
+  // Candidates come from the persisted human conversions; the expected set is computed independently
+  // from the plan, and both must agree.
   const expected = engagement.HumanConverterIDs.filter((id) => audience.Has(id));
+  const plannedExpected = engagement.PlannedHumanConverterIDs.filter((id) => audience.Has(id));
+  assertSameMembers(expected, plannedExpected, 'enrollment candidates from persisted conversions must equal the expected enrollment set');
   const enroller = isWorkflowEnroller(run.options.WorkflowEnroller) ? hookEnroller(run) : await localEnroller(run);
 
   const firstPass = await enroller.Enroll(expected);
@@ -1098,6 +1271,7 @@ async function runWorkflowStage(run, engagement, comms) {
 
   const enrolled = await enroller.Members();
   assertSameMembers(enrolled, expected, 'enrollment must equal consented human converters exactly');
+  assertSameMembers(enrolled, plannedExpected, 'enrollment must equal the independently expected enrollment set');
   const enrolledSet = new UUIDSet(enrolled);
   for (const machineOnlyId of engagement.MachineOnlyIDs) {
     assert.ok(!enrolledSet.Has(machineOnlyId), 'bot-only principal must never enroll');
@@ -1147,7 +1321,7 @@ function hookEnroller(run) {
   const enroller = run.options.WorkflowEnroller;
   const context = { ContextUser: run.user, Provider: run.provider, Workflow: MARKETING_CORE_WORLD.workflow.Name };
   const track = (created) => {
-    for (const item of created ?? []) run.created.push({ entityName: item.entityName, id: String(item.id) });
+    for (const item of created ?? []) registerOwned(run, item.entityName, item.id);
   };
   return {
     async Enroll(principalIds) {
@@ -1177,14 +1351,15 @@ function assertSameMembers(actual, expected, message) {
   for (const id of expected) assert.ok(actualSet.Has(id), `${message} (missing ${id})`);
 }
 
+/** Creates a record; its ID is registered as run-owned before `Save()` is attempted. */
 async function saveNew(run, entityName, fields) {
   const entity = await run.provider.GetEntityObject(entityName, run.user);
   entity.NewRecord();
   for (const [key, value] of Object.entries(fields)) {
     entity[key] = value;
   }
+  registerOwned(run, entity.EntityInfo?.Name ?? entityName, entity.ID);
   const saved = await entity.Save();
-  if (saved) run.created.push({ entityName, id: String(entity.ID) });
   assert.equal(saved, true, `Failed saving ${entityName}: ${entity.LatestResult?.CompleteMessage ?? ''}`);
   return entity;
 }
@@ -1196,7 +1371,10 @@ async function loadOne(run, entityName, id) {
 }
 
 async function loadRows(run, entityName, filter) {
-  const result = await run.provider.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object' }, run.user);
+  const result = await run.provider.RunView(
+    { EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object', BypassCache: true },
+    run.user,
+  );
   assert.equal(result.Success, true, `RunView on ${entityName} [${filter}] failed: ${result.ErrorMessage ?? ''}`);
   return result.Results ?? [];
 }
@@ -1217,121 +1395,102 @@ function buildSummary(split, engagement, comms, workflow) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Cleanup — runs on every exit path, touches run-owned IDs only, and never swallows a failure
+// Cleanup — runs on every exit path, deletes captured creation IDs only, and never swallows a failure
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Removes everything the run created, children first. Each read and delete is guarded on its own, so one
- * failure is recorded (with entity and filter context) and the remaining independent steps still run.
- * Engine-created split-test rows are found through the run-owned split test ID (recovered by the
- * collision-checked run slug when `CreateAndPartition` failed part-way) and the run-owned partition lists.
+ * Children before parents. Run-owned entities not listed here (e.g. rows a workflow hook reports) are
+ * deleted afterwards in reverse creation order.
+ */
+const DELETE_ORDER = Object.freeze([
+  ENTITY.EngagementEvents,
+  ENTITY.SplitTestSnapshots,
+  ENTITY.SplitTestAssignments,
+  ENTITY.ListDetails,
+  ENTITY.SplitTestGoals,
+  ENTITY.SplitTestVariants,
+  ENTITY.SplitTests,
+  ENTITY.Lists,
+  ENTITY.BrandKitVersions,
+  ENTITY.BrandKitAssets,
+  ENTITY.BrandKits,
+  ENTITY.Brands,
+]);
+
+/** Run-owned pointers that must be cleared before their targets can be deleted. */
+const OWNED_POINTERS = Object.freeze([
+  { entityName: ENTITY.SplitTests, fields: ['WinnerVariantID', 'HoldoutListID'] },
+  { entityName: ENTITY.BrandKits, fields: ['CurrentPublishedVersionID'] },
+]);
+
+/**
+ * Removes exactly the run-owned creation IDs. Each read and delete is guarded on its own, so one failure
+ * is recorded (with entity and filter context) and the remaining independent steps still run. Nothing is
+ * ever selected by name, slug or foreign key, so a record the run did not create cannot be deleted.
  */
 async function cleanupRunOwnedRecords(run) {
   const outcome = { deleted: 0, failures: [], verified: false };
-  if (!run.collisionChecked) {
-    outcome.verified = true; // nothing was written: the collision probe runs before the first write
-    return outcome;
+  const groups = groupOwnedByEntity(run);
+  for (const pointer of OWNED_POINTERS) {
+    const ids = groups.get(pointer.entityName);
+    if (ids) await clearOwnedPointers(run, pointer, ids, outcome);
   }
-  const splitTestId = await resolveOwnedSplitTestId(run, outcome);
-  if (splitTestId) await deleteSplitTestTree(run, splitTestId, outcome);
-  await recoverOwnedPartitionLists(run, outcome);
-  for (const listId of run.owned.partitionListIds) {
-    await deleteWhere(run, ENTITY.ListDetails, `ListID='${listId}'`, outcome);
-    await deleteById(run, ENTITY.Lists, listId, outcome);
+  for (const [entityName, ids] of groups) {
+    await deleteOwnedRows(run, entityName, ids, outcome);
   }
-  await releaseOwnedBrandKitVersions(run, outcome);
-  await deleteTrackedRecords(run, outcome);
-  outcome.verified = await verifyCleanupComplete(run, outcome);
+  outcome.verified = await verifyCleanupComplete(run, groups, outcome);
   return outcome;
 }
 
-async function resolveOwnedSplitTestId(run, outcome) {
-  if (run.owned.splitTestId) return run.owned.splitTestId;
-  const rows = await checkedRows(run, ENTITY.SplitTests, `Slug='${EscapeSQLString(run.names.splitTestSlug)}'`, outcome);
-  if (rows && rows.length > 0) run.owned.splitTestId = String(rows[0].ID);
-  return run.owned.splitTestId;
+/** Run-owned IDs grouped by entity, in delete order (children first, then reverse creation order). */
+function groupOwnedByEntity(run) {
+  const items = [...run.owned.Values()].sort((a, b) => b.sequence - a.sequence);
+  const rank = (entityName) => {
+    const idx = DELETE_ORDER.indexOf(entityName);
+    return idx >= 0 ? idx : DELETE_ORDER.length;
+  };
+  const entityNames = [...new Set(items.map((i) => i.entityName))].sort((a, b) => rank(a) - rank(b));
+  const groups = new Map();
+  for (const entityName of entityNames) groups.set(entityName, items.filter((i) => i.entityName === entityName).map((i) => i.id));
+  return groups;
 }
 
-async function deleteSplitTestTree(run, splitTestId, outcome) {
-  const filter = `SplitTestID='${splitTestId}'`;
-  const variants = await checkedRows(run, ENTITY.SplitTestVariants, filter, outcome);
-  for (const v of variants ?? []) if (v.TargetListID) run.owned.partitionListIds.Add(String(v.TargetListID));
-  const test = await checkedRows(run, ENTITY.SplitTests, `ID='${splitTestId}'`, outcome);
-  for (const t of test ?? []) if (t.HoldoutListID) run.owned.partitionListIds.Add(String(t.HoldoutListID));
+const idInFilter = (ids) => `ID IN (${ids.map(quoted).join(', ')})`;
 
-  for (const entityName of [
-    ENTITY.SplitTestSnapshots,
-    ENTITY.EngagementEvents,
-    ENTITY.SplitTestAssignments,
-    ENTITY.SplitTestGoals,
-  ]) {
-    await deleteWhere(run, entityName, filter, outcome);
-  }
-  await guard(outcome, `Clear ${ENTITY.SplitTests} ${splitTestId} list/winner pointers`, () => clearSplitTestPointers(run, splitTestId));
-  await deleteWhere(run, ENTITY.SplitTestVariants, filter, outcome);
-  await deleteById(run, ENTITY.SplitTests, splitTestId, outcome);
-}
-
-async function clearSplitTestPointers(run, splitTestId) {
-  const test = await run.provider.GetEntityObject(ENTITY.SplitTests, run.user);
-  if (!(await test.Load(splitTestId))) return;
-  if (!test.WinnerVariantID && !test.HoldoutListID) return;
-  test.WinnerVariantID = null;
-  test.HoldoutListID = null;
-  if (!(await test.Save())) throw new Error(test.LatestResult?.CompleteMessage ?? 'save failed');
-}
-
-/** Partition lists created before a mid-partition failure carry the collision-checked run-owned names. */
-async function recoverOwnedPartitionLists(run, outcome) {
-  const filter = `Name IN (${run.names.partitionListNames.map(quoted).join(', ')})`;
-  const rows = await checkedRows(run, ENTITY.Lists, filter, outcome);
-  for (const row of rows ?? []) run.owned.partitionListIds.Add(String(row.ID));
-}
-
-/** Clears the run-owned kit's published pointer so its versions (all run-owned) can be removed. */
-async function releaseOwnedBrandKitVersions(run, outcome) {
-  const kitId = run.owned.brandKitId;
-  if (!kitId) return;
-  await guard(outcome, `Clear ${ENTITY.BrandKits} ${kitId} published pointer`, async () => {
-    const kit = await run.provider.GetEntityObject(ENTITY.BrandKits, run.user);
-    if (!(await kit.Load(kitId)) || !kit.CurrentPublishedVersionID) return;
-    kit.CurrentPublishedVersionID = null;
-    if (!(await kit.Save())) throw new Error(kit.LatestResult?.CompleteMessage ?? 'save failed');
-  });
-  await deleteWhere(run, ENTITY.BrandKitVersions, `BrandKitID='${kitId}'`, outcome);
-}
-
-async function deleteTrackedRecords(run, outcome) {
-  for (const item of [...run.created].reverse()) {
-    await deleteById(run, item.entityName, item.id, outcome);
+async function clearOwnedPointers(run, pointer, ids, outcome) {
+  const rows = await checkedRows(run, pointer.entityName, idInFilter(ids), outcome);
+  for (const row of rows ?? []) {
+    if (pointer.fields.every((field) => row[field] == null)) continue;
+    await guard(outcome, `Clear ${pointer.entityName} ${row.ID} ${pointer.fields.join('/')}`, async () => {
+      for (const field of pointer.fields) row[field] = null;
+      if (!(await row.Save())) throw new Error(row.LatestResult?.CompleteMessage ?? 'save failed');
+    });
   }
 }
 
-async function deleteById(run, entityName, id, outcome) {
-  await guard(outcome, `Delete ${entityName} ${id}`, async () => {
-    const entity = await run.provider.GetEntityObject(entityName, run.user);
-    if (!(await entity.Load(id))) return; // already removed by a scoped sweep
-    if (!(await entity.Delete())) throw new Error(entity.LatestResult?.CompleteMessage ?? 'delete failed');
-    outcome.deleted += 1;
-  });
-}
-
-async function deleteWhere(run, entityName, filter, outcome) {
+/** Deletes the rows a checked read finds for the owned IDs; an ID the read does not return was never written. */
+async function deleteOwnedRows(run, entityName, ids, outcome) {
+  const filter = idInFilter(ids);
   const rows = await checkedRows(run, entityName, filter, outcome);
   for (const row of rows ?? []) {
-    await guard(outcome, `Delete ${entityName} ${row.ID} [${filter}]`, async () => {
+    await guard(outcome, `Delete ${entityName} ${row.ID}`, async () => {
       if (!(await row.Delete())) throw new Error(row.LatestResult?.CompleteMessage ?? 'delete failed');
       outcome.deleted += 1;
     });
   }
 }
 
-/** A read whose failure is recorded with entity and filter context; returns `null` when it cannot be trusted. */
-async function checkedRows(run, entityName, filter, outcome) {
+/**
+ * A checked, uncached read whose failure is recorded with entity and filter context. Returns `null` when
+ * the result cannot be trusted — a failed read is never treated as an empty one.
+ */
+async function checkedRows(run, entityName, filter, outcome, resultType = 'entity_object') {
   try {
-    const result = await run.provider.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object' }, run.user);
-    if (result.Success) return result.Results ?? [];
-    outcome.failures.push(`Read ${entityName} [${filter}] failed: ${result.ErrorMessage ?? 'unknown error'}`);
+    const params = { EntityName: entityName, ExtraFilter: filter, ResultType: resultType, BypassCache: true };
+    if (resultType === 'simple') params.Fields = ['ID'];
+    const result = await run.provider.RunView(params, run.user);
+    if (result?.Success === true) return result.Results ?? [];
+    outcome.failures.push(`Read ${entityName} [${filter}] failed: ${result?.ErrorMessage || 'unknown error'}`);
   } catch (err) {
     outcome.failures.push(`Read ${entityName} [${filter}] threw: ${errorMessage(err)}`);
   }
@@ -1350,32 +1509,70 @@ function errorMessage(err) {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Proves every run-owned record is gone; any record still present, or any unreadable check, fails the run. */
-async function verifyCleanupComplete(run, outcome) {
-  const before = outcome.failures.length;
-  const ids = new UUIDMap();
-  for (const item of run.created) ids.Set(item.id, item.entityName);
-  for (const id of run.owned.partitionListIds) ids.Set(id, ENTITY.Lists);
-  if (run.owned.splitTestId) ids.Set(run.owned.splitTestId, ENTITY.SplitTests);
-  for (const [id, entityName] of ids) {
-    await guard(outcome, `Verify ${entityName} ${id} removed`, async () => {
-      const entity = await run.provider.GetEntityObject(entityName, run.user);
-      if (await entity.Load(id)) throw new Error('record still present after cleanup');
-    });
+/**
+ * Proves absence: for every entity, a successful uncached read of the owned IDs must return zero rows.
+ * A failed read is a failure (absence unproven), never a pass.
+ */
+async function verifyCleanupComplete(run, groups, outcome) {
+  for (const [entityName, ids] of groups) {
+    const filter = idInFilter(ids);
+    const rows = await checkedRows(run, entityName, filter, outcome, 'simple');
+    if (rows && rows.length > 0) {
+      outcome.failures.push(`Verify ${entityName} removed: ${rows.length} run-owned row(s) still present [${rows.map((r) => r.ID).join(', ')}]`);
+    }
   }
-  const slugRows = await checkedRows(run, ENTITY.SplitTests, `Slug='${EscapeSQLString(run.names.splitTestSlug)}'`, outcome);
-  if (slugRows && slugRows.length > 0) outcome.failures.push(`Verify ${ENTITY.SplitTests} slug '${run.names.splitTestSlug}' removed: still present`);
-  return outcome.failures.length === before && outcome.failures.length === 0;
+  return outcome.failures.length === 0;
 }
 
-/** Process-state restoration: reload the Brand Kit cache so no run-owned kit lingers in memory. */
+// ---------------------------------------------------------------------------------------------
+// Process state — the Brand Kit cache must provably hold no run-owned record
+// ---------------------------------------------------------------------------------------------
+
+const BRAND_KIT_CACHE = Object.freeze([
+  { entityName: ENTITY.BrandKits, property: '_brandKits', read: (engine) => engine.BrandKits },
+  { entityName: ENTITY.BrandKitAssets, property: '_brandKitAssets', read: (engine) => engine.BrandKitAssets },
+  { entityName: ENTITY.Brands, property: '_brands', read: (engine) => engine.Brands },
+  { entityName: ENTITY.BrandKitVersions, property: '_brandKitVersions', read: (engine) => engine.BrandKitVersions },
+]);
+
+/**
+ * Reloads the Brand Kit cache and proves the reload. `BaseEngine.Config()` logs a failed refresh and
+ * resolves normally, and `Loaded` stays true, so neither a thrown error nor `Loaded` is evidence. Instead,
+ * for every cached entity: the property must report a successful load, the cached ID set must equal a
+ * successful uncached provider read, and no run-owned ID may remain. Skipped when the run wrote nothing
+ * or never verified the engine is bound to its provider (another provider's cache is never refreshed).
+ */
 async function restoreProcessState(run, cleanup) {
-  try {
-    await brandKitEngine(run).Config(true, run.user, run.provider);
-  } catch (err) {
-    if (cleanup) {
-      cleanup.failures.push(`Refresh BrandKitEngine cache: ${errorMessage(err)}`);
-      cleanup.verified = false;
-    }
+  if (!cleanup || !run.engineBound || run.owned.Size === 0) return;
+  const engine = brandKitEngine(run);
+  const before = cleanup.failures.length;
+  if (engine.ProviderToUse !== run.provider) {
+    cleanup.failures.push('Refresh BrandKitEngine cache: engine is bound to a different provider; refresh skipped');
+  } else {
+    await guard(cleanup, 'Refresh BrandKitEngine cache', () => engine.Config(true, run.user, run.provider));
+    for (const cache of BRAND_KIT_CACHE) await verifyBrandKitCache(run, engine, cache, cleanup);
+  }
+  if (cleanup.failures.length > before) cleanup.verified = false;
+}
+
+async function verifyBrandKitCache(run, engine, cache, cleanup) {
+  const label = `Verify BrandKitEngine ${cache.entityName} cache`;
+  if (!engine.PropertyLoadedSuccessfully(cache.property)) {
+    cleanup.failures.push(`${label}: refresh did not load successfully`);
+    return;
+  }
+  const providerRows = await checkedRows(run, cache.entityName, '', cleanup, 'simple');
+  if (!providerRows) {
+    cleanup.failures.push(`${label}: refresh completeness cannot be proved (provider read failed)`);
+    return;
+  }
+  const cached = (cache.read(engine) ?? []).map((r) => String(r.ID));
+  const lingering = cached.filter((id) => run.owned.Has(id));
+  if (lingering.length > 0) cleanup.failures.push(`${label}: run-owned record(s) still cached [${lingering.join(', ')}]`);
+  const cachedSet = new UUIDSet(cached);
+  const providerIds = providerRows.map((r) => String(r.ID));
+  const missing = providerIds.filter((id) => !cachedSet.Has(id));
+  if (cachedSet.Size !== providerIds.length || missing.length > 0) {
+    cleanup.failures.push(`${label}: cache (${cachedSet.Size}) does not match the provider (${providerIds.length})`);
   }
 }

@@ -269,30 +269,82 @@ flowchart TD
 - **Visitor promotion.** When an anonymous visitor signs in, call `Assign` with the principal `Subject` and `AnonymousVisitorID` (or `PromoteVisitorAssignments` in bulk). The visitor's arm is kept; the row is promoted in place (`PromotedFromVisitorID`) or merged into an existing principal row inside an entity transaction (atomic on transaction-capable providers only). Exposures transfer only when both rows share the same arm. Historic `'Split Test Expose'` events keep their original `SplitTestVariantID`, preserving an immutable audit trail.
 - **`User` subjects** without an explicit `EntityID` are normalized to the `MJ: Users` entity, so every persisted row carries a paired `(EntityID, RecordID)`.
 
-```typescript
-import { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { AssignSubjectResult, SplitTestEngine } from '@memberjunction/split-tests';
+The example assigns first and records the exposure as a separate step. Do **not** pass
+`RecordExposureImmediately: true` on shipped metadata: the engine would also create the `'Split Test Expose'`
+row with a plain entity save, which `MJ: Engagement Events` rejects (see
+[`AllowCreateAPI`](#exposure-conversions-and-machine-event-exclusion) below) — and it rejects it **after** the
+assignment and its exposure count are already saved, so `Assign` throws and the caller never learns the arm it
+just persisted.
 
-/** Assigns an anonymous visitor to the Summit 2027 hero test, honouring any inbound ?mj_stg= token. */
+```typescript
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
+import {
+    AssignSubjectResult,
+    RecordExposureResult,
+    SplitTestEngine,
+    SplitTestExecutionOptions,
+} from '@memberjunction/split-tests';
+import { EngagementEventService } from '@memberjunction/server';
+
+export interface HeroAssignment {
+    Assignment: AssignSubjectResult;
+    /** Null when no exposure was attempted: nothing persisted, test not Running, or a holdout arm. */
+    Exposure: RecordExposureResult | null;
+}
+
+/**
+ * Assigns an anonymous visitor to the Summit 2027 hero test (honouring any inbound ?mj_stg= token),
+ * then records the exposure without the engine's own engagement-event save.
+ */
 export async function AssignHeroVariant(
     visitorId: string,
     carryoverToken: string | null,
+    analyticsAllowed: boolean,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<AssignSubjectResult> {
-    return SplitTestEngine.Instance.Assign(
+): Promise<HeroAssignment> {
+    const engine = SplitTestEngine.Instance;
+    const options: SplitTestExecutionOptions = { ContextUser: contextUser, Provider: provider };
+    const assignment = await engine.Assign(
         {
             Slug: 'summit-2027-hero-cta',
             Subject: { SubjectKind: 'Visitor', VisitorID: visitorId },
             CarryoverToken: carryoverToken,
-            RecordExposureImmediately: true,
-            ExposureChannel: 'Web',
+            RecordExposureImmediately: false,
             IsMachineEvent: false,
         },
-        { ContextUser: contextUser, Provider: provider },
+        options,
     );
+    // AssignmentID is '' when a non-Running test served control or the winner without persisting a row.
+    if (!assignment.AssignmentID || assignment.SplitTestStatus !== 'Running' || assignment.IsHoldout) {
+        return { Assignment: assignment, Exposure: null };
+    }
+
+    const exposure = await engine.RecordExposure(
+        { AssignmentID: assignment.AssignmentID, Channel: 'Web', IsMachineEvent: false, EmitEngagementEvent: false },
+        options,
+    );
+    if (exposure.Recorded && analyticsAllowed) {
+        // The audit event goes through the ingestion pipeline, which applies consent and persists it.
+        const queued = EngagementEventService.Instance.EnqueueEvent({
+            EventType: 'Split Test Expose',
+            Channel: 'Web',
+            VisitorID: visitorId,
+            SplitTestID: exposure.SplitTestID,
+            SplitTestVariantID: exposure.SplitTestVariantID,
+            IsMachineEvent: false,
+        });
+        if (!queued.Accepted) {
+            LogError(`Split Test Expose event not queued: ${queued.DroppedReason ?? 'unknown reason'}`);
+        }
+    }
+    return { Assignment: assignment, Exposure: exposure };
 }
 ```
+
+`ExposureCount` on the assignment row is what snapshots count as an exposure; the `'Split Test Expose'` event
+is an audit trail. A dropped or consent-skipped event therefore does not remove the subject from the
+denominator, while skipping `RecordExposure` would.
 
 ---
 
@@ -307,7 +359,7 @@ export async function AssignHeroVariant(
 | `IsMachineEvent: true` | `Recorded: false`, `SkipReason: 'MachineEvent'` |
 | Human exposure on a running test | `ExposureCount` incremented (after reloading the row), `FirstExposedAt` / `LastExposedAt` set, `'Split Test Expose'` engagement event written with a normal entity save (unless `EmitEngagementEvent: false`) |
 
-**Engagement-event writes and `AllowCreateAPI`.** `MJ: Engagement Events` ships with `AllowCreateAPI: false`, so a database provider rejects an ordinary `BaseEntity.Save()` create (`CREATE not allowed for entity MJ: Engagement Events`). The engine's built-in `'Split Test Expose'` row is written that way, so on a provider enforcing the flag the exposure count is saved and then the event write throws. Until your deployment routes that write through the supported ingestion path, record exposures with `Assign({ ..., RecordExposureImmediately: false })` followed by `RecordExposure({ AssignmentID, EmitEngagementEvent: false })`, and emit the `'Split Test Expose'` event (and every conversion event) through `EngagementEventService.EnqueueEvent` / `EnqueueBatch`, whose ingestion worker persists rows through a parameterized direct insert. See the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md).
+**Engagement-event writes and `AllowCreateAPI`.** `MJ: Engagement Events` ships with `AllowCreateAPI: false`, so a database provider rejects an ordinary `BaseEntity.Save()` create (`CREATE not allowed for entity MJ: Engagement Events`). The engine's built-in `'Split Test Expose'` row is always written that way, so on a provider enforcing the flag the exposure count is saved and then the event write throws: `RecordExposure` throws after incrementing `ExposureCount`, and `Assign` with `RecordExposureImmediately: true` throws after saving the assignment (with its exposure), so the caller gets an error instead of the arm that was persisted. Record exposures with `Assign({ ..., RecordExposureImmediately: false })` followed by `RecordExposure({ AssignmentID, EmitEngagementEvent: false })`, and emit the `'Split Test Expose'` event (and every conversion event) through `EngagementEventService.EnqueueEvent` / `EnqueueBatch`, whose ingestion worker persists rows through a parameterized direct insert. See the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md).
 
 **Conversions** are counted per goal kind. The `[FirstExposedAt, FirstExposedAt + AttributionWindowHours]` window (anchored at `AssignedAt` for holdouts) applies to the event-based kinds — `Engagement Event` and `Comms Activity`. `Entity Condition` goals count matching records for eligible subjects without that window, and `Manual` goals take the supplied counts as-is.
 
@@ -472,8 +524,12 @@ sequenceDiagram
         Edge->>Edge: Reuse mj_stv assignment cookie, else control
     else Human GET with visitor
         Edge->>Engine: Assign(Visitor, CarryoverToken from mj_stg, RecordExposureImmediately)
-        Engine-->>Edge: VariantKey, VariantID
-        Edge->>Edge: Set mj_stv cookie (only with functional-cookie consent)
+        alt Assign returns
+            Engine-->>Edge: VariantKey, VariantID
+            Edge->>Edge: Set mj_stv cookie (only with functional-cookie consent)
+        else Assign throws
+            Edge->>Edge: Reuse mj_stv assignment cookie, else control
+        end
     end
     Edge->>Renderer: RenderPageDocument(spec, VariantKey, brand, nonce)
     Renderer->>Renderer: ApplyVariantOverrides before HTML generation
@@ -486,11 +542,18 @@ Behaviour that matters in production:
 - **Variant applied before rendering.** `ApplyVariantOverrides` (in `@memberjunction/public-pages-core`) merges `IPageSpec.VariantOverrides[variantKey]` — `ReplaceBlocks`, then `HiddenBlockIDs`, then `BlockPropOverrides`, plus `Title` / `MetaDescription` — and strips `VariantOverrides` from the spec. The browser receives one arm, with no flash and no leaked alternatives.
 - **Bots always see control and are never assigned**, so crawlers neither pollute exposures nor index a random arm.
 - **`HEAD` requests are read-only**: no assignment, exposure or cookie. A human `HEAD` reuses an existing `mj_stv` assignment cookie when present, otherwise control; bots always get control.
-- **Engine failure is graceful**: an existing `mj_stv` cookie (`<SplitTestID>:<VariantKey>`) keeps the visitor on their arm; otherwise control is served and the error is logged.
+- **Engine failure is graceful**: an existing `mj_stv` cookie (`<SplitTestID>:<VariantKey>`) keeps the visitor on their arm; otherwise control is served and the error is logged. No `mj_stv` cookie is set on a failed call.
+- **The default assigner fails on shipped metadata.** The edge calls `SplitTestEngine.Instance.Assign` with `RecordExposureImmediately: true` for every human `GET` with a visitor. Because `MJ: Engagement Events` ships with `AllowCreateAPI: false`, that call saves the assignment and its exposure and then throws on the `'Split Test Expose'` save ([details](#exposure-conversions-and-machine-event-exclusion)). The visitor is then served the cookie arm or control — not necessarily the persisted arm, and never with a new `mj_stv` cookie — while every later visit increments the persisted row's `ExposureCount` before throwing again, so a treatment arm accumulates exposures from visitors who were shown control. That corrupts the results. Until the edge stops requesting immediate exposure, pass `CreatePagesEdgeRouter({ SplitTestAssigner })` an `IPagesSplitTestAssigner` that calls `Assign` with `RecordExposureImmediately: false` and then records the exposure as in [the assignment example](#sticky-assignment) (`RecordExposure` with `EmitEngagementEvent: false`, plus an ingested event when analytics is allowed).
 - **Consent-aware cookies.** The visitor and assignment cookies are only set when functional cookies are allowed.
-- **Assignment is not analytics-gated.** On a split-tested page the edge resolves a visitor and calls `Assign` with `RecordExposureImmediately: true` even when analytics consent is denied or `DNT` / `Sec-GPC` is sent, so a visitor row and an exposed assignment can still be written. Where visitor-linked processing is not permitted without consent, gate assignment yourself (serve control or a cookie-only arm) before the engine is called.
+- **Assignment is not analytics-gated.** On a split-tested page the edge resolves a visitor and calls `Assign` with `RecordExposureImmediately: true` even when analytics consent is denied or `DNT` / `Sec-GPC` is sent, so a visitor row and an exposed assignment can still be written. A custom `SplitTestAssigner` cannot prevent this: the visitor is resolved (and created) **before** the assigner runs, and the assigner's input carries no consent decision. Where visitor-linked processing is not permitted without consent, supply a consent-aware `VisitorResolver` that returns no visitor and no cookie for those requests — the edge then skips `Assign` and serves the `mj_stv` cookie arm or control — or leave split testing off those pages.
 - **Never shared-cached.** Any page with a split test is treated as personalized: `Cache-Control: private, no-store` and `Vary: Cookie, Origin`. CDN caching of split-tested HTML would serve one visitor's arm to everyone.
-- **Every arm is labelled, but not every event is attributable.** `Page View` and beacon events carry `SplitTestID` and `SplitTestVariantID` — control included — which is enough for per-arm page metrics. They do not, by themselves, produce split-test conversions: the default Pages beacon stores no `VisitorID` and no principal, and `Page View` carries a `VisitorID` only when analytics consent was granted. Conversion goals need [subject-linked events](#exposure-conversions-and-machine-event-exclusion).
+- **Variant labels are best-effort, and not every event is attributable.** `Page View` and beacon events carry the page's `SplitTestID`; `SplitTestVariantID` is set only when the edge knows the served arm's variant row:
+  - **Assigned by the engine** — the returned `VariantID`, for a control arm such as `A` exactly as for a treatment.
+  - **Served from the `mj_stv` cookie** (no visitor, `HEAD`, or engine failure) — looked up by `VariantKey` on the page's split test; `null` when the lookup fails or the key no longer exists.
+  - **Fallback control** (bots; no visitor and no cookie; engine failure without a cookie) — no `VariantKey` and `SplitTestVariantID: null`. Fallback control traffic is therefore **not** labelled as the control arm, so per-arm page metrics count only labelled rows.
+  - **Beacon events** — resolved from the page's *current* split test and the beacon's stamped `VariantKey`; `null` when the beacon carries no key or was stamped under a different test, and not stored at all for bots or visitors without analytics consent.
+
+  None of these events produce split-test conversions by themselves: the default Pages beacon stores no `VisitorID` and no principal, and `Page View` carries a `VisitorID` only when analytics consent was granted. Conversion goals need [subject-linked events](#exposure-conversions-and-machine-event-exclusion).
 
 Example page spec fragment for the `Summit 2027 Hero CTA` treatment (control `A` has no overrides):
 
@@ -537,6 +600,8 @@ The package registers four actions (`@RegisterClass(BaseAction, ...)`) so agents
 | `Split Tests: Assign Subject` | `AssignSplitTestSubjectAction` | `SplitTestID` or `Slug`, `Subject` or `SubjectKind` + `EntityID` / `RecordID` / `VisitorID`, `AnonymousVisitorID`, `CarryoverToken`, `ThrowOnInvalidCarryoverToken`, `RecordExposureImmediately`, `ExposureChannel`, `IsMachineEvent` | `AssignmentID`, `VariantID`, `VariantKey`, `CarryoverToken`, `SplitTestStatus`, `LifecycleOverridden`, `Result` |
 | `Split Tests: Compute Snapshots` | `ComputeSplitTestSnapshotsAction` | `SplitTestID` or `Slug`, `ManualGoalMetrics` | `Status`, `Killed`, `KillReason`, `Snapshots`, `Result` |
 | `Split Tests: Get Results` | `GetSplitTestResultsAction` | `SplitTestID` or `Slug`, `RecomputeIfMissing`, `ForceRecompute` | `Status`, `WinnerVariantID`, `KillReason`, `Result` |
+
+On shipped metadata leave `Split Tests: Assign Subject`'s `RecordExposureImmediately` at its default `false`: `true` makes the engine save the expose event with a plain entity save, which throws after the assignment is persisted.
 
 All four accept an optional numeric `Seed`. Inputs are validated strictly — an unparseable value returns `ResultCode: 'INVALID_PARAMETER'` instead of silently falling back to a default — and the actions never accept a caller-supplied carryover secret.
 
@@ -630,10 +695,12 @@ export async function CreateSummitHeroCtaTest(
 
 Then set `MJ: Pages.SplitTestID` on the `Summit 2027` page and add `VariantOverrides.B` to its published spec (see [Flicker-free server-side rendering](#flicker-free-server-side-rendering)).
 
-Three integrations are explicit, not automatic:
+Four integrations are explicit, not automatic:
+
+- **Page exposure on shipped metadata.** Setting `MJ: Pages.SplitTestID` puts the page on the edge's default assigner, which requests immediate exposure and fails as described in [Flicker-free server-side rendering](#flicker-free-server-side-rendering). Mount the Pages router with a `SplitTestAssigner` that assigns with `RecordExposureImmediately: false` and records the exposure separately before you start the test.
 
 - **Conversion events.** The `Form Submit`, `Page CTA` and `Checkout Start` goals count only events tied to an assigned subject. Emit them from the server-side registration and checkout handlers — which know the visitor (`mj_vk`-resolved `VisitorID`) or the signed-in principal — through `EngagementEventService`, and only when the visitor's consent allows analytics. Default Pages beacon events carry neither identity and never convert.
-- **Email carryover.** The launch email test joins the same group, but the communications pipeline does not decorate links by itself. The sending code must call `SplitTestEngine.EvaluateWithSurfaceAdapter` with a `CommsSurfaceAdapter` (or `Assign` plus `AppendCarryoverTokenToURL`) and send the returned `DecoratedLinks`, honouring `SuppressSend` for holdouts. A recipient whose browser already has an assignment on the page test keeps it (`IgnoredSticky`).
+- **Email carryover.** The launch email test joins the same group, but the communications pipeline does not decorate links by itself. The sending code must call `SplitTestEngine.EvaluateWithSurfaceAdapter` (leave its `RecordExposureImmediately` unset — a send is not an exposure) with a `CommsSurfaceAdapter` (or `Assign` plus `AppendCarryoverTokenToURL`) and send the returned `DecoratedLinks`, honouring `SuppressSend` for holdouts. A recipient whose browser already has an assignment on the page test keeps it (`IgnoredSticky`).
 - **Snapshots.** A scheduled job calls `ComputeSnapshots`; once both arms pass 200 exposures and one arm's `BayesianProbBeatBest` is at least `0.95`, `GetResults` returns it as `RecommendedWinnerVariantID` for an operator to promote.
 
 ---
@@ -644,11 +711,11 @@ Three integrations are explicit, not automatic:
 - [ ] **Set `CarryoverTokenTTLHours`** on groups so forwarded links stop carrying an arm after the campaign window.
 - [ ] **Verify tokens server-side only.** `ParseCarryoverTokenParts` is structural; trust only `VerifyCarryoverToken` (which `Assign` calls).
 - [ ] **Never CDN-cache split-tested HTML.** Keep `Cache-Control: private, no-store` and `Vary: Cookie, Origin` intact through every proxy and CDN layer.
-- [ ] **Honour consent.** Only set the `mj_stv` assignment cookie when functional cookies are allowed; analytics events follow the visitor's consent mode and DNT/GPC signals (see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)). Split-tested pages still assign and record an exposure for analytics-denied visitors — add a consent check before `Assign` if your jurisdiction requires it.
+- [ ] **Honour consent.** Only set the `mj_stv` assignment cookie when functional cookies are allowed; analytics events follow the visitor's consent mode and DNT/GPC signals (see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)). Split-tested pages still resolve a visitor, assign and record an exposure for analytics-denied visitors — if your jurisdiction forbids that, use a consent-aware `VisitorResolver` (a custom `SplitTestAssigner` runs too late) or do not split-test those pages.
 - [ ] **Keep machine traffic out.** `IsMachineEvent: true` suppresses exposure counting, but `Assign` still persists an assignment row for the subject. Detect bots, scanners and prefetchers *before* calling `Assign` and serve control without an engine call (as the Pages edge does); use `IsMachineEvent` only for traffic you could not classify up front.
 - [ ] **No personal data in keys, variants or properties.** Subject keys are derived from IDs, not emails; keep `Variant.Configuration`, exposure `Properties` and `KillReason` free of names, emails and free text from visitors.
 - [ ] **Pass the request's `ContextUser` and `Provider`** to every engine call; public edges should use a scoped, low-privilege public principal. Verify the principal your edge actually resolves: if `MJ_PAGES_CONTEXT_USER` is unset or matches no active user, the Pages edge falls back to the system user and then an active `Owner`, so split-test reads and writes run with that privilege.
-- [ ] **Write engagement events through ingestion.** `MJ: Engagement Events` has `AllowCreateAPI: false`; use `EngagementEventService` for conversions and pass `EmitEngagementEvent: false` / `RecordExposureImmediately: false` where the engine would otherwise create the expose event with a plain save.
+- [ ] **Write engagement events through ingestion.** `MJ: Engagement Events` has `AllowCreateAPI: false`; use `EngagementEventService` for conversions and expose events, call `Assign` with `RecordExposureImmediately: false` and `RecordExposure` with `EmitEngagementEvent: false`, and give the Pages router a `SplitTestAssigner` that does the same — the default one requests immediate exposure.
 - [ ] **Restrict write permissions** on `MJ: Split Tests`, `MJ: Split Test Variants`, `MJ: Split Test Goals` and `MJ: Split Test Groups` to experiment owners; status changes (kill, promote) should be auditable through Record Changes.
 - [ ] **Keep holdouts clean.** Do not send communications to the `HoldoutListID` audience; `CommsSurfaceAdapter` sets `SuppressSend` for holdout subjects — respect it in custom senders.
 - [ ] **Leave `AutoKillOnGuardrailBreach` on** for anything customer-facing, with guardrail goals on the metrics you cannot afford to regress.

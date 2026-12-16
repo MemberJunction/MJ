@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { IsValidUUID, UUIDSet } from '../../MJGlobal/dist/index.js';
+import { IsValidUUID, UUIDSet, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import { GenerateCarryoverToken, ResolveCarryoverTokenSecret, VerifyCarryoverToken } from '../../SplitTests/dist/index.js';
 import {
   MARKETING_CORE_DEMO_DOMAIN,
@@ -15,14 +15,13 @@ import {
   BuildSummitCommsAudience,
   MARKETING_CORE_ENTITY_NAMES as N,
   MARKETING_CORE_STAGES,
-  MarketingCoreCollisionError,
+  SUMMIT_PARTITION_HASH_SALT,
   buildMarketingCoreContextUser,
   buildMarketingCoreWorldEntityInfos,
   collectFixtureMetadataIds,
   runMarketingCoreSlice8Check,
 } from './marketing-core-slice8.check.mjs';
 import { createMarketingCoreWorldProvider } from './marketing-core-slice8.provider.mjs';
-import { buildForeignSplitTestSeeds } from './marketing-core-slice8.scenarios.mjs';
 
 const SOURCE_FILES = [
   new URL('../world/marketing-core-world.mjs', import.meta.url),
@@ -152,6 +151,40 @@ describe('Marketing Core world provider constraints', () => {
     await assert.rejects(() => provider.GetEntityObject('MJ: Not An Entity', user), /not found in metadata/);
   });
 
+  it('parses the whole filter before evaluating rows: empty tables and unreachable branches still reject bad syntax', async () => {
+    const provider = createMarketingCoreWorldProvider();
+    assert.equal(provider.GetTableRows(N.SplitTests).length, 0);
+    const onEmpty = await provider.RunView({ EntityName: N.SplitTests, ExtraFilter: "Slug LIKE 'x%'", ResultType: 'simple' }, user);
+    const unreachableOr = await provider.RunView(
+      { EntityName: N.People, ExtraFilter: "Name IS NOT NULL OR Name LIKE 'x%'", ResultType: 'simple' },
+      user,
+    );
+    const unreachableAnd = await provider.RunView(
+      { EntityName: N.People, ExtraFilter: "Name = 'nobody' AND (Email LIKE 'x%')", ResultType: 'simple' },
+      user,
+    );
+    const unknownInBranch = await provider.RunView({ EntityName: N.People, ExtraFilter: "Name IS NULL AND Nickname = 'x'", ResultType: 'simple' }, user);
+    for (const result of [onEmpty, unreachableOr, unreachableAnd, unknownInBranch]) assert.equal(result.Success, false);
+    assert.equal(provider.RejectedQueries.length, 4);
+    const supported = await provider.RunView({ EntityName: N.People, ExtraFilter: "(Name = 'nobody') OR Region IS NOT NULL", ResultType: 'simple' }, user);
+    assert.equal(supported.Success, true);
+    assert.equal(supported.Results.length, MARKETING_CORE_WORLD.people.length);
+  });
+
+  it('refuses a create whose primary key already exists instead of overwriting the row', async () => {
+    const provider = createMarketingCoreWorldProvider();
+    const existing = { ...provider.GetTableRows(N.People)[0] };
+    const person = await provider.GetEntityObject(N.People, user);
+    person.NewRecord();
+    person.ID = existing.ID.toUpperCase();
+    person.Name = 'Overwrite Attempt';
+    person.Email = `overwrite@${MARKETING_CORE_DEMO_DOMAIN}`;
+    assert.equal(await person.Save(), false);
+    assert.match(person.LatestResult.CompleteMessage, /PRIMARY KEY/);
+    assert.deepEqual(provider.GetTableRows(N.People)[0], existing, 'the existing row must be unchanged');
+    assert.equal(provider.GetTableRows(N.People).length, MARKETING_CORE_WORLD.people.length);
+  });
+
   it('rejects undeclared fields, missing required fields, and dangling foreign keys', async () => {
     const provider = createMarketingCoreWorldProvider();
     const detail = await provider.GetEntityObject(N.ListDetails, user);
@@ -220,14 +253,15 @@ function assertWorldRestored() {
 describe('Marketing Core cross-pillar integration check', () => {
   it('passes Brand -> BrandKit -> SplitTest -> Engagement -> Comms -> Workflow and cleans up', async () => {
     const secretBefore = ResolveCarryoverTokenSecret();
+    const viewsBefore = sharedProvider.ViewLog.length;
     const report = await runMarketingCoreSlice8Check(sharedProvider);
     assert.equal(report.passed, true);
     assert.deepEqual(report.stages, [...MARKETING_CORE_STAGES]);
-    assert.equal(report.assertionsPassed, 12);
+    assert.equal(report.assertionsPassed, 13);
     assert.deepEqual(report.cleanup.failures, []);
     assert.equal(report.cleanup.verified, true);
     assert.ok(report.cleanup.deleted > 0);
-    assert.match(report.execution.engagement, /server-side parameterized ExecuteSQL ingestion/);
+    assert.match(report.execution.engagement, /synthetic entity-validated parameterized INSERT on the in-memory fixture provider/);
     assert.match(report.execution.comms, /local consent contract/);
     assert.match(report.execution.workflow, /local enrollment contract/);
     assert.equal(report.summary.HoldoutCount, 2);
@@ -237,15 +271,72 @@ describe('Marketing Core cross-pillar integration check', () => {
     assert.equal(report.summary.Workflow, 'Northstar Onboarding');
     assertMembershipInvariants(report);
     assert.equal(ResolveCarryoverTokenSecret(), secretBefore, 'the check must never change the process carryover secret');
+    assertCleanupReadsUncached(viewsBefore);
     assertWorldRestored();
   });
 
-  it('is deterministic across repeated runs on the restored world', async () => {
+  it('partitions identically across clean runs with different markers (stable HashSalt)', async () => {
     const first = await runMarketingCoreSlice8Check(sharedProvider);
+    assertWorldRestored();
     const second = await runMarketingCoreSlice8Check(sharedProvider);
     assert.notEqual(first.runMarker, second.runMarker, 'each run gets its own marker');
+    assert.ok(SUMMIT_PARTITION_HASH_SALT.length > 0);
+    assert.deepEqual(second.membership, first.membership, 'arm, holdout, converter, audience and enrollment membership must be identical');
     assert.deepEqual(second.summary, first.summary);
     assert.deepEqual(second.assertions, first.assertions);
+    assertWorldRestored();
+  });
+
+  it('fails when persisted conversions are attributed to different people in the same arms', async () => {
+    const reassigned = { count: 0 };
+    const EngagementIngestor = async (events) => {
+      const principals = new UUIDSet(events.map((e) => e.PrincipalRecordID));
+      for (const target of firstHumanEventPerArm(events)) {
+        const replacement = armMemberNotIn(target.SplitTestVariantID, principals);
+        target.PrincipalRecordID = replacement;
+        principals.Add(replacement);
+        reassigned.count += 1;
+      }
+      await insertEventsDirect(sharedProvider, events);
+    };
+    await assert.rejects(
+      () => runMarketingCoreSlice8Check(sharedProvider, { EngagementIngestor }),
+      (err) => {
+        assert.match(err.message, /expected attribution tuples/);
+        assert.deepEqual(err.MarketingCoreCleanup.failures, []);
+        assert.equal(err.MarketingCoreCleanup.verified, true);
+        return true;
+      },
+    );
+    assert.equal(reassigned.count, 2);
+    assertWorldRestored();
+  });
+
+  it('refuses the synthetic engagement insert off the fixture provider unless the entity opts in to direct SQL', async () => {
+    sharedProvider.MarketingCoreFixture = false;
+    try {
+      await assert.rejects(
+        () => runMarketingCoreSlice8Check(sharedProvider),
+        (err) => {
+          assert.match(err.message, /AllowDirectSQLInsert/);
+          assert.match(err.message, /options\.EngagementIngestor/);
+          assert.equal(err.MarketingCoreCleanup.verified, true);
+          return true;
+        },
+      );
+      assertWorldRestored();
+      const info = sharedProvider.EntityByName(N.EngagementEvents);
+      info.AllowDirectSQLInsert = true;
+      try {
+        const report = await runMarketingCoreSlice8Check(sharedProvider);
+        assert.equal(report.passed, true);
+        assert.match(report.execution.engagement, /opts in with AllowDirectSQLInsert/);
+      } finally {
+        info.AllowDirectSQLInsert = false;
+      }
+    } finally {
+      sharedProvider.MarketingCoreFixture = true;
+    }
     assertWorldRestored();
   });
 
@@ -272,27 +363,10 @@ describe('Marketing Core cross-pillar integration check', () => {
     assert.match(report.execution.comms, /hook options.CommsAudienceSender/);
     assert.match(report.execution.workflow, /hook: options.WorkflowEnroller/);
     assert.equal(hooks.calls.ingested, 9);
+    assert.match(report.execution.engagement, /validated engagement ingestion adapter/);
     assert.ok(hooks.calls.sender >= 1);
     assertMembershipInvariants(report);
     assertWorldRestored();
-  });
-
-  it('refuses to run, and deletes nothing, when the run-owned slug already exists', async () => {
-    const tag = 'collide-01';
-    const provider = createMarketingCoreWorldProvider({
-      ExtraSeeds: buildForeignSplitTestSeeds(`${MARKETING_CORE_WORLD.splitTest.Slug}-${tag}`),
-    });
-    const before = provider.SnapshotTables();
-    await assert.rejects(
-      () => runMarketingCoreSlice8Check(provider, { RunTag: tag }),
-      (err) => {
-        assert.ok(err instanceof MarketingCoreCollisionError);
-        assert.equal(err.MarketingCoreCleanup.deleted, 0);
-        assert.deepEqual(err.MarketingCoreCleanup.failures, []);
-        return true;
-      },
-    );
-    assertSnapshotsEqual(provider.SnapshotTables(), before, 'a collision must leave the foreign records untouched');
   });
 });
 
@@ -317,25 +391,53 @@ function assertMembershipInvariants(report) {
   for (const id of report.membership.MachineOnlyIDs) assert.equal(new UUIDSet(EnrolledIDs).Has(id), false, 'bot-only principal enrolled');
 }
 
+/** Cleanup and verification reads (`ID IN (...)` filters) must all bypass the cache. */
+function assertCleanupReadsUncached(fromIndex) {
+  const cleanupReads = sharedProvider.ViewLog.slice(fromIndex).filter((v) => String(v.ExtraFilter ?? '').startsWith('ID IN ('));
+  assert.ok(cleanupReads.length > 0, 'cleanup must read the owned IDs back');
+  for (const view of cleanupReads) assert.equal(view.BypassCache, true, `cleanup read on ${view.EntityName} must bypass the cache`);
+}
+
+/** The first human conversion event of each arm (same variant ID, same count — only the person changes). */
+function firstHumanEventPerArm(events) {
+  const humans = events.filter((e) => !e.IsMachineEvent);
+  const firstA = humans[0];
+  const firstB = humans.find((e) => !UUIDsEqual(e.SplitTestVariantID, firstA.SplitTestVariantID));
+  return [firstA, firstB];
+}
+
+/** A member of the variant's arm (from the persisted assignments) whose ID is not yet used by any event. */
+function armMemberNotIn(variantId, used) {
+  const assignment = sharedProvider
+    .GetTableRows(N.SplitTestAssignments)
+    .find((a) => a.RecordID != null && UUIDsEqual(a.SplitTestVariantID, variantId) && !used.Has(a.RecordID));
+  assert.ok(assignment, 'the arm must have an unused member to reassign to');
+  return String(assignment.RecordID);
+}
+
+async function insertEventsDirect(provider, events) {
+  const user = buildMarketingCoreContextUser();
+  for (const event of events) {
+    const columns = Object.keys(event);
+    const sql = `INSERT INTO [__mj].[EngagementEvent] (${columns.map((c) => `[${c}]`).join(', ')}) VALUES (${columns.map((_, i) => `@p${i}`).join(', ')})`;
+    await provider.ExecuteSQL(sql, columns.map((c) => event[c]), { isMutation: true }, user);
+  }
+}
+
 /**
  * Test doubles standing in for merged services. The ingestor writes through the provider's server-side
  * insert; the sender reads the partition lists while they exist; the enroller keeps its own membership.
  */
 function buildHookDoubles(provider) {
   const calls = { ingested: 0, sender: 0 };
-  const user = buildMarketingCoreContextUser();
   const enrolled = new UUIDSet();
   const EngagementIngestor = async (events) => {
-    for (const event of events) {
-      const columns = Object.keys(event);
-      const sql = `INSERT INTO [__mj].[EngagementEvent] (${columns.map((c) => `[${c}]`).join(', ')}) VALUES (${columns.map((_, i) => `@p${i}`).join(', ')})`;
-      await provider.ExecuteSQL(sql, columns.map((c) => event[c]), { isMutation: true }, user);
-      calls.ingested += 1;
-    }
+    await insertEventsDirect(provider, events);
+    calls.ingested += events.length;
   };
   const CommsAudienceSender = async ({ VariantListIDs, HoldoutListID }) => {
     calls.sender += 1;
-    const listIds = Object.values(VariantListIDs).filter((id) => id !== HoldoutListID);
+    const listIds = Object.values(VariantListIDs).filter((id) => !UUIDsEqual(id, HoldoutListID));
     const rows = provider.GetTableRows(N.ListDetails).filter((d) => new UUIDSet(listIds).Has(d.ListID));
     const optedIn = new UUIDSet(MARKETING_CORE_WORLD.people.filter((p) => p.MarketingConsent === 'Opted In').map((p) => p.ID));
     return { RecipientRecordIDs: rows.map((d) => String(d.RecordID)).filter((id) => optedIn.Has(id)) };
@@ -375,7 +477,7 @@ describe('Marketing Core cleanup on isolated providers', () => {
   it('keeps the foreign brand kit published pointer and version status', () => {
     const result = runScenario('foreignBrandKitUntouched');
     assert.equal(result.passed, true);
-    assert.equal(result.pointer, 'a8b00000-0000-4000-8000-000000000001');
+    assert.ok(UUIDsEqual(result.pointer, 'a8b00000-0000-4000-8000-000000000001'), 'the foreign published pointer must be unchanged');
     assert.equal(result.status, 'Published');
   });
 
@@ -395,7 +497,7 @@ describe('Marketing Core cleanup on isolated providers', () => {
     assert.equal(result.threw, true);
     assert.match(result.message, /Injected failure at stage 'workflow'/);
     assert.equal(result.cleanup.verified, false);
-    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Read ${N.Lists} [Name IN (`)));
+    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Read ${N.Lists} [ID IN (`)));
     assert.equal(result.leftoverBrands, 1, 'independent cleanup steps still ran');
   });
 
@@ -406,5 +508,91 @@ describe('Marketing Core cleanup on isolated providers', () => {
     assert.ok(result.cleanup.failures.some((f) => f.includes('Simulated connection loss')));
     assert.equal(result.cleanup.verified, false);
     assert.equal(result.runOwnedKitsLeft, 0, 'brand cleanup still ran after the failing split-test step');
+  });
+
+  it('refuses to run, and deletes nothing, when the run-owned slug already exists', () => {
+    const result = runScenario('collisionRefused');
+    assert.equal(result.threw, true);
+    assert.equal(result.name, 'MarketingCoreCollisionError');
+    assert.equal(result.cleanup.deleted, 0);
+    assert.deepEqual(result.cleanup.failures, []);
+    assertSnapshotsEqual(result.after, result.before, 'a collision must leave the foreign records untouched');
+  });
+
+  it('keeps a same-slug test and same-name lists created after the collision check when the brand stage fails', () => {
+    const result = runScenario('concurrentCollisionBeforeBrandFailure');
+    assert.equal(result.injected, true, 'the concurrent writer must have run after the collision check');
+    assert.match(result.error.message, /Injected failure at stage 'brand'/);
+    assert.deepEqual(result.error.cleanup.failures, []);
+    assert.equal(result.error.cleanup.verified, true);
+    assert.deepEqual(result.foreign, { present: 8, total: 8 }, 'every concurrently created foreign row must survive');
+    assertSnapshotsEqual(result.after, result.restored, 'cleanup must remove only the run-owned rows');
+  });
+
+  it('keeps same-name lists created after partitioning when a full run cleans up', () => {
+    const result = runScenario('concurrentListsAfterPartition');
+    assert.equal(result.injected, true, 'the concurrent writer must have run after partitioning');
+    assert.equal(result.passed, true);
+    assert.deepEqual(result.cleanup.failures, []);
+    assert.deepEqual(result.foreign, { present: 6, total: 6 }, 'every concurrently created foreign list and member must survive');
+    assertSnapshotsEqual(result.after, result.restored, 'cleanup must remove only the run-owned rows');
+  });
+
+  it('cleans up a record whose save committed and then threw', () => {
+    const result = runScenario('saveCommitsThenThrows');
+    assert.equal(result.threw, true);
+    assert.match(result.message, /Simulated connection loss after committing MJ: Brands/);
+    assert.deepEqual(result.cleanup.failures, []);
+    assert.equal(result.cleanup.verified, true);
+    assert.ok(result.cleanup.deleted >= 1, 'the committed brand must be deleted');
+    assertSnapshotsEqual(result.after, result.before, 'the committed brand must not survive');
+  });
+
+  it('never treats a Load() that returns false as absence: cleanup reads and verifies uncached', () => {
+    const result = runScenario('loadFailsDuringCleanup');
+    assert.equal(result.threw, true);
+    assert.match(result.message, /Injected failure at stage 'workflow'/);
+    assert.deepEqual(result.cleanup.failures, []);
+    assert.equal(result.cleanup.verified, true);
+    assert.equal(result.leftoverBrands, 0, 'the run-owned brand is deleted despite Load() failing');
+    assertSnapshotsEqual(result.after, result.before, 'the world must be restored');
+  });
+
+  it('fails cleanup, and reports the survivor, when brand reads fail as well as Load()', () => {
+    const result = runScenario('loadAndReadFailDuringCleanup');
+    assert.equal(result.threw, true);
+    assert.match(result.message, /Injected failure at stage 'workflow'/);
+    assert.equal(result.leftoverBrands, 1, 'the brand survives because it could not be read');
+    assert.equal(result.cleanup.verified, false);
+    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Read ${N.Brands} [ID IN (`)), 'the failed read is reported');
+  });
+
+  it('fails loudly when the Brand Kit cache refresh silently fails and leaves a run-owned kit cached', () => {
+    const result = runScenario('brandKitCacheRefreshFails');
+    assert.equal(result.thrown, null);
+    assert.equal(result.staleCachedKits, 1, 'the silent refresh failure really left the run-owned kit cached');
+    assert.equal(result.passed, false);
+    assert.equal(result.cleanup.verified, false);
+    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Verify BrandKitEngine ${N.BrandKits} cache`)));
+  });
+
+  it('fails cleanup and cache verification when every Brand Kit read fails from the first deletion', () => {
+    const result = runScenario('brandKitReadsFailDuringCleanup');
+    assert.equal(result.passed, false);
+    assert.equal(result.cleanup.verified, false);
+    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Read ${N.BrandKits} [ID IN (`)));
+    assert.ok(result.cleanup.failures.some((f) => f.startsWith(`Verify BrandKitEngine ${N.BrandKits} cache`)));
+  });
+
+  it('refuses a second fresh provider in the same process before reading or writing it', () => {
+    const result = runScenario('sequentialFreshProviders');
+    assert.equal(result.firstPassed, true);
+    assert.equal(result.mismatch?.name, 'MarketingCoreProviderMismatchError');
+    assert.equal(result.mismatch.cleanup.deleted, 0);
+    assert.deepEqual(result.mismatch.cleanup.failures, []);
+    assert.equal(result.secondUntouched, true);
+    assert.equal(result.secondViews, 0, 'nothing may be read from the second provider');
+    assert.equal(result.engineBoundToFirst, true);
+    assert.equal(result.engineKitsMatchFirst, true, "the first provider's cache must not be refreshed from the second");
   });
 });

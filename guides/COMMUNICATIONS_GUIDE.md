@@ -296,6 +296,9 @@ fails is reported in `Outcomes` and the counts, not in `Success`.
 A send with more recipients than `AsyncThreshold` (default 100) is split into `comms.dispatch` work items of
 `ChunkSize` recipients (default 50) when a work-queue publisher is configured. The result then has
 `IsAsyncRun: true` and no `Outcomes`; read the run's `MJ: Communication Logs` rows for per-recipient results.
+Those rows cover only recipients that reached a log row: a recipient blocked by the compliance gate
+(`NoEndpoint`, `EndpointNotFound`, a suppression or a consent rule) is never logged, so it is invisible in an
+async run (see [section 16.3](#163-audience-sends-sendtoaudience) for the full list and how to account for it).
 
 ### Check before sending
 
@@ -1259,6 +1262,22 @@ domain). Individual recipients the gate blocked or the provider failed leave it 
 handed to the work queue, `Outcomes` is absent, and per-recipient results arrive later on the
 `MJ: Communication Logs` rows of `SendResult.CommunicationRunID`.
 
+Those log rows are **not** a complete per-recipient record of an async run. Some recipients are stopped before a
+log row is created, and their outcome exists only in the inline `Outcomes` that an async caller never sees:
+
+- Recipients the compliance gate blocks (`NoEndpoint`, `EndpointNotFound`, an active suppression, a consent or
+  jurisdiction rule). `EvaluateEligibility` writes no log, so a blocked recipient leaves no row.
+- Recipients whose log row could not be created or claimed (`Status: 'Failed'`, `Reason` such as
+  `LogCreationFailed`).
+- Every recipient of a chunk refused before it processed anyone (a pre-send check failed or the chunk threw).
+  Such a chunk writes no logs; its `MJ: Communication Run Chunks` row has `Status = 'Failed'` and an
+  `ErrorMessage`.
+
+A missing log row therefore proves neither delivery nor a pending send. Reconcile `TotalCount` against the run's
+logs and its `Failed` chunks, and call `EvaluateEligibility` with the same `Envelope` and recipients before the
+send when you need the blocked recipients and their reasons. (`SendToAudience` with `PreviewOnly: true` does not
+run the compliance gate, so its `WillReceiveCount` does not reveal them.)
+
 ### 16.4 Managed suppression lists (`SuppressionListService`)
 
 An `MJ: Communication Suppression Lists` row binds an `MJ: Lists` segment (`ListID`) to suppression scope:
@@ -1266,7 +1285,7 @@ An `MJ: Communication Suppression Lists` row binds an `MJ: Lists` segment (`List
 | Field | Meaning |
 |---|---|
 | `Name`, `Description` | Display |
-| `ListID` | The `MJ: Lists` segment whose active members are suppressed |
+| `ListID` | The `MJ: Lists` segment whose members are suppressed. "Member" means any `MJ: List Details` row whose `Status` is **not** `Disabled`, `Rejected` or `Error` — so `Active`, `Pending`, `Complete`, `Other` and a blank status all count, not only `Active` |
 | `Reason` | `Admin Block` or `Policy`. A `Policy` list creates `Policy` suppressions only when the sync is given a `SuppressionPolicyID`; without one, its new rows are written with `Reason = 'Admin Block'` (still `Source = 'Policy'`) |
 | `CommunicationSenderID`, `CommunicationPreferenceID`, `BaseMessageTypeID` | Optional scope copied to every suppression the list creates; `null` means all |
 | `AutoSync` | Include in `SyncAllActiveLists` |
@@ -1279,7 +1298,10 @@ An `MJ: Communication Suppression Lists` row binds an `MJ: Lists` segment (`List
 - Members that are new to the list get an active `MJ: Communication Suppressions` row with
   `CommunicationSuppressionListID` set to the list.
 - Members that left the list (or whose `MJ: List Details` status is `Disabled`, `Rejected` or `Error`) have
-  **only** rows owned by that same `CommunicationSuppressionListID` revoked (`Status = 'Revoked'`).
+  **only** rows owned by that same `CommunicationSuppressionListID` revoked (`Status = 'Revoked'`). Every other
+  status — `Active`, `Pending`, `Complete`, `Other` — keeps the record suppressed. A segment that parks
+  not-yet-approved or finished members in `Pending` or `Complete` therefore suppresses them too; move them to
+  `Disabled` (or remove the row) when they should become reachable again.
 - Rows with no `CommunicationSuppressionListID` — unsubscribes, bounces, complaints, admin blocks, policy
   blocks — and rows owned by other lists are never touched.
 - On a provider with real entity transactions, every suppression write and its
@@ -1355,7 +1377,12 @@ Recency and `Force` are handled per operation. "Stale" means older than the stor
 | `RecordPublicConsent` `'Opted Out'` | **Always applied** — clamped to the stored timestamp (the requested time is kept on the audit row as `RequestedConsentAt`) | Overwritten | Not needed |
 | `RecordPublicConsent` `'Opted In'` with `RequireDoubleOptIn` | Delegates to `InitiateDoubleOptIn` | As `InitiateDoubleOptIn` | Passed through |
 | `SyncExternalConsent` | Not applied: `Applied: false`, `Reason: 'StaleTimestamp'` — opt-outs included | Overwritten by a non-stale change; an identical state and timestamp is `NoChange` | No `Force` option |
-| `BulkImportConsent` item | Not applied to live state (counted in `SkippedStaleCount`) — opt-outs included; an audit-only row is still appended when `RecordAuditForOlderEntries` is on | Overwritten by a non-stale item | No `Force` option |
+| `BulkImportConsent` item | Not applied to live state (counted in `SkippedStaleCount`) — opt-outs included; an audit-only row is still appended when `RecordAuditForOlderEntries` is on | Overwritten by a non-stale item — **including one whose `ConsentAt` equals the stored timestamp** | No `Force` option |
+
+Staleness is a **strictly-older** comparison: a change whose timestamp equals the stored
+`max(ConsentAt, ConfirmedAt)` is not stale and is applied (only `SyncExternalConsent` short-circuits an equal
+timestamp, and only when the state is also identical). Two different decisions recorded at the same instant are
+therefore resolved by whichever write lands last, not by which one was "first".
 
 Other rules:
 
@@ -1370,25 +1397,44 @@ Other rules:
   are reported in `Errors` and never written), then replays the valid items in ascending `ConsentAt` order.
   Each item commits on its own, so the call can **partially commit**: `Success` is `false` whenever any item
   failed, while every item before and after it that succeeded stays written. Inspect `Errors` by `Index`, fix
-  those items and re-import only them. Re-importing an item that was already applied never regresses live
-  state, but it is not free: an item with the same `ConsentAt` is written again with a new audit row, and an
-  older one appends an audit-only row when `RecordAuditForOlderEntries` is on. Bridges
-  are notified once, after the loop, with each principal-preference-sender's final applied state.
+  those items and re-import only them. Within one call, items with the same `ConsentAt` for the same
+  principal, preference and sender are applied in their array order, so the last one wins. Bridges are notified
+  once, after the loop, with each principal-preference-sender's final applied state.
+- **Re-importing an applied item can reverse a later decision.** Replay is not idempotent against changes made
+  since the first import, and even an identical item is written again with a new audit row. Example: an import
+  applies `'Opted In'` with `ConsentAt` T (and no later `ConfirmedAt`); the recipient then unsubscribes
+  through `RecordPublicConsent` with a requested time earlier than T, which is clamped to T and stored as
+  `'Opted Out'` at T. Re-importing the original `'Opted In'` item at T is **not** stale (T is not strictly older
+  than T), so it overwrites the opt-out and re-subscribes the recipient. Any other write that lands at exactly
+  the item's `ConsentAt` is exposed the same way. Before replaying, re-import only the failed `Errors[].Index`
+  items, never the whole file, and for each item read the current `MJ: Communication Principal Preferences` row:
+  when its effective timestamp equals the item's `ConsentAt` and its `State` differs, reconcile the conflicting
+  decisions first (an opt-out normally wins) and drop or correct the item instead of replaying it. An item older
+  than the stored timestamp is skipped as stale and only appends an audit-only row when
+  `RecordAuditForOlderEntries` is on.
 
-The confirmation message itself is an ordinary `Transactional` send. Two details decide whether it reaches the
+The confirmation message itself is an ordinary `Transactional` send. Three details decide whether it reaches the
 right inbox and whether you can tell:
 
 - **Address the endpoint you verified, not a raw address.** An `Endpoint: { Address }` that matches no existing
   `MJ: Communication Endpoints` row for the channel silently falls back to the principal's **first** resolved
   endpoint, so a typed signup address the principal record does not hold would send the confirmation to a
   different address. Resolve the principal's endpoints with `ResolveEndpoints`, require the one whose hash
-  matches the signup address, and pass its `CommunicationEndpointID`.
+  matches the signup address, and pass its `CommunicationEndpointID`. Do this **before** calling
+  `InitiateDoubleOptIn`, which writes a `Pending` row and an audit entry as soon as it succeeds.
+- **Branch on each `InitiateDoubleOptIn` outcome separately.** `AlreadyConfirmed: true` means the row is already
+  `Opted In`; `SkippedAsStale: true` means a newer stored decision won. Neither writes anything or returns a
+  `ConfirmationURL`, and they need different handling. A successful start with no `ConfirmationURL` means the
+  `ConfirmationBaseURL` was empty: the `Pending` row and token were saved but there is no link to send.
 - **`Send().Success` is not delivery.** It is `false` only when the send could not start; a recipient the gate
   blocked or the provider failed leaves it `true`. Inspect the inline `Outcomes`, or, when `IsAsyncRun` is
-  `true`, record `CommunicationRunID` and follow the run's `MJ: Communication Logs` rows.
+  `true`, record `CommunicationRunID` and follow the run's `MJ: Communication Logs` rows — remembering that a
+  gate-blocked recipient never gets a log row (section 16.3), so a confirmation that never shows up in the logs
+  may have been blocked rather than delayed.
 
 ```typescript
 import type { UserInfo } from '@memberjunction/core';
+import type { MJCommunicationPrincipalPreferenceEntity } from '@memberjunction/core-entities';
 import { CommunicationEngine, NormalizeEndpointAddress } from '@memberjunction/communication-engine';
 import type { PrincipalRecordRef, ResolvedEndpoint, SendOutcomeStatus } from '@memberjunction/communication-types';
 
@@ -1404,6 +1450,7 @@ export interface NewsletterSignup {
 
 export type ConfirmationDispatch =
   | { Kind: 'AlreadyConfirmed' }
+  | { Kind: 'SkippedAsStale'; State?: MJCommunicationPrincipalPreferenceEntity['State'] }
   | { Kind: 'Dispatched'; Status: SendOutcomeStatus; CommunicationLogID?: string }
   | { Kind: 'QueuedAsync'; CommunicationRunID?: string };
 
@@ -1430,6 +1477,10 @@ export async function StartSummitNewsletterOptIn(
   contextUser: UserInfo,
 ): Promise<ConfirmationDispatch> {
   const engine = CommunicationEngine.Instance;
+  // Verify the typed address belongs to this principal BEFORE writing anything: a mismatch must not
+  // leave a Pending row and an audit entry behind.
+  const endpoint = await resolveSignupEndpoint(signup, contextUser);
+
   const optIn = await engine.InitiateDoubleOptIn(
     {
       Principal: signup.Principal,
@@ -1445,11 +1496,19 @@ export async function StartSummitNewsletterOptIn(
   if (!optIn.Success) {
     throw new Error(optIn.ErrorMessage ?? 'Double opt-in could not be started');
   }
-  if (optIn.AlreadyConfirmed || !optIn.ConfirmationURL) {
+  if (optIn.AlreadyConfirmed) {
+    // The row is already 'Opted In'; nothing was written and no new token was minted.
     return { Kind: 'AlreadyConfirmed' };
   }
+  if (optIn.SkippedAsStale) {
+    // The stored decision is newer than this request; nothing was written and no URL was built.
+    return { Kind: 'SkippedAsStale', State: optIn.State };
+  }
+  if (!optIn.ConfirmationURL) {
+    // A Pending row and token were saved, but no URL could be built (empty ConfirmationBaseURL).
+    throw new Error('Double opt-in started without a ConfirmationURL; check ConfirmationBaseURL');
+  }
 
-  const endpoint = await resolveSignupEndpoint(signup, contextUser);
   const sent = await engine.Send(
     {
       Envelope: { SenderID: signup.SenderID, MessageClass: 'Transactional', ChannelID: signup.EmailChannelID },
@@ -1863,13 +1922,15 @@ the router's dynamic path then verifies, normalizes and publishes for you.
       `ProviderName` path.
 - [ ] Holdouts are `ExcludeSources`, not suppressions — a holdout member should stay reachable for other sends.
 - [ ] Send results are read past `Success`: blocked and failed recipients are counted in `BlockedCount` and
-      `Outcomes`, and async runs are followed through their `CommunicationRunID`.
+      `Outcomes`, and async runs are followed through their `CommunicationRunID` — reconciling `TotalCount`
+      against the logs and `Failed` run chunks, because gate-blocked recipients leave no log row.
 - [ ] Single-recipient sends to a typed address pass a verified `CommunicationEndpointID`, never a raw
       `Address` that can fall back to another endpoint.
 - [ ] `SyncAllActiveLists` is scheduled, `Policy` lists are synced with a `SuppressionPolicyID`, and every
       result's `Success` and `Errors` are checked.
 - [ ] `BulkImportConsent` results are inspected item by item (`Errors[].Index`); failed items are re-imported
-      on their own.
+      on their own, after reconciling any item whose `ConsentAt` equals a live row's timestamp with a different
+      `State` — an equal-time replay overwrites, so it can undo a later opt-out.
 - [ ] Consent bridges answer within the 5-second timeout, map only explicitly configured preference, sender
       and channel scopes, and return `'Unknown'` for everything else.
 - [ ] Every inbound external consent change goes through `SyncExternalConsent` with its `OriginBridgeKey`.

@@ -579,11 +579,14 @@ as one read principal, resolved by the server's principal ladder (`ResolveConfig
 2. When the setting is unset or matches no active user: the **active system user**.
 3. Otherwise: the **lowest-ID active `Owner`** user.
 
-A misconfigured value is logged once (`[Pages] Configured user ... falling back to ...`) and the edge
-keeps serving as the fallback principal — which is far more privileged than a dedicated public-page
-user. Check the startup log and confirm the effective principal before going live. The edge answers
-**`503` only when the whole ladder resolves no user** (for page HTML and for the beacon). A failed
-domain, page, version or `MJ: Public Endpoints` lookup, or an unusable published spec, is a `500`.
+A value that is **set** but matches no active user is logged once, on the first request that
+resolves the principal (`[Pages] Configured user ... falling back to ...`), and the edge keeps serving
+as the fallback principal — which is far more privileged than a dedicated public-page user. An
+**unset** value is treated as "no preference": the edge falls back to the system user (or an Owner)
+**silently, with no log line**. The absence of a warning therefore does not prove the setting is in
+effect — confirm the effective principal before going live. The edge answers **`503` only when the
+whole ladder resolves no user** (for page HTML and for a well-formed beacon payload). A failed domain,
+page, version or `MJ: Public Endpoints` lookup, or an unusable published spec, is a `500`.
 
 | Route | Purpose |
 |---|---|
@@ -665,8 +668,123 @@ Before relying on `Pages: Get Page Metrics` or split-test results:
   (`EngagementEventService.EnqueueEvent` → the `engagement.ingest` work queue → its parameterized
   insert; see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)).
 - For split tests, supply a `SplitTestAssigner` (see [7.1](#71-extension-seams)) that assigns with
-  `RecordExposureImmediately: false` and records exposures through that ingestion path, so a refused
-  exposure write can never hold a visitor on control.
+  `RecordExposureImmediately: false`, then calls `SplitTestEngine.RecordExposure` with
+  `EmitEngagementEvent: false`, and enqueues the `Split Test Expose` event through that ingestion path
+  **only when** the result reports `Recorded: true`. The `RecordExposure` call is not optional: it is
+  what increments the assignment's `ExposureCount`, and snapshot denominators for non-holdout arms
+  count only assignments with `ExposureCount > 0`. An exposure that exists only as an engagement event
+  leaves the visitor out of every result. A refused or failed exposure then never holds a visitor on
+  control, because the assignment has already returned.
+
+```typescript
+import { LogError } from '@memberjunction/core';
+import { EngagementEventService, type IPagesSplitTestAssigner } from '@memberjunction/server';
+import {
+    SplitTestEngine,
+    type AssignSubjectInput,
+    type AssignSubjectResult,
+    type SplitTestExecutionOptions,
+} from '@memberjunction/split-tests';
+
+/**
+ * Assigns without the built-in exposure write, records the exposure on the assignment row (so
+ * ExposureCount feeds snapshot denominators), and enqueues the exposure event through the
+ * engagement ingestion pipeline only when an exposure was actually recorded.
+ */
+export class IngestedExposureSplitTestAssigner implements IPagesSplitTestAssigner {
+    public async Assign(input: AssignSubjectInput, options: SplitTestExecutionOptions): Promise<AssignSubjectResult> {
+        const engine = SplitTestEngine.Instance;
+        const assignment = await engine.Assign({ ...input, RecordExposureImmediately: false }, options);
+        if (input.RecordExposureImmediately === true && assignment.AssignmentID) {
+            await this.recordExposure(engine, input, assignment, options);
+        }
+        return assignment;
+    }
+
+    private async recordExposure(
+        engine: SplitTestEngine,
+        input: AssignSubjectInput,
+        assignment: AssignSubjectResult,
+        options: SplitTestExecutionOptions,
+    ): Promise<void> {
+        const channel = input.ExposureChannel ?? 'Web';
+        try {
+            const exposure = await engine.RecordExposure(
+                {
+                    AssignmentID: assignment.AssignmentID,
+                    Channel: channel,
+                    IsMachineEvent: input.IsMachineEvent === true,
+                    EmitEngagementEvent: false, // increments ExposureCount; skips the refused entity write
+                },
+                options,
+            );
+            if (!exposure.Recorded) {
+                return; // SkipReason LifecycleNotRunning, Holdout or MachineEvent: no exposure, no event
+            }
+            const queued = EngagementEventService.Instance.EnqueueEvent({
+                EventType: 'Split Test Expose',
+                Channel: channel,
+                VisitorID: input.Subject.VisitorID ?? null,
+                SplitTestID: exposure.SplitTestID,
+                SplitTestVariantID: exposure.SplitTestVariantID,
+                IsMachineEvent: false,
+                OccurredAt: exposure.LastExposedAt ?? options.Now ?? new Date(),
+            });
+            if (!queued.Accepted) {
+                LogError(`[Pages] Exposure event for assignment ${assignment.AssignmentID} dropped: ${queued.DroppedReason ?? 'unknown'}`);
+            }
+        } catch (error) {
+            // The assignment already succeeded: keep the visitor on their arm instead of falling back to control.
+            LogError(`[Pages] Exposure for assignment ${assignment.AssignmentID} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    }
+}
+```
+
+`AssignmentID` is empty when the engine served an arm without persisting an assignment, so there is
+nothing to expose. The ingestion worker re-applies the visitor's consent and erasure state before it
+persists, so an enqueued event can still be skipped — read the rows back to verify.
+
+### Consent and split tests: gate the visitor, not the assigner
+
+On a split-tested page the edge resolves a visitor for every human `GET` — even when analytics is
+denied by consent mode, `DNT` or `Sec-GPC` — and only then calls the `SplitTestAssigner` with that
+`VisitorID`. The default `DefaultPagesVisitorResolver` looks up the `mj_vk` key, creates an
+`MJ: Visitors` row for a key it has not seen, and mints a new key (and `mj_vk` cookie) when functional
+cookies are allowed. `AssignSubjectInput` carries no consent decision, so a custom assigner can
+neither see the denial nor undo the visitor that already exists.
+
+The seam that can prevent it is the `VisitorResolver`. Its `PageVisitorResolutionInput` carries
+`AnalyticsAllowed`; return `{ VisitorID: null, VisitorKeyToSet: null }` **before any lookup or
+creation** when it is `false`:
+
+```typescript
+import {
+    DefaultPagesVisitorResolver,
+    type IPagesVisitorResolver,
+    type PageVisitorResolution,
+    type PageVisitorResolutionInput,
+} from '@memberjunction/server';
+
+/** Refuses visitor identity, and every cookie that carries it, when analytics is denied. */
+export class ConsentAwarePagesVisitorResolver implements IPagesVisitorResolver {
+    private readonly inner: IPagesVisitorResolver = new DefaultPagesVisitorResolver();
+
+    public async ResolveVisitor(input: PageVisitorResolutionInput): Promise<PageVisitorResolution> {
+        if (!input.AnalyticsAllowed) {
+            return { VisitorID: null, VisitorKeyToSet: null }; // no lookup, no MJ: Visitors row, no mj_vk
+        }
+        return this.inner.ResolveVisitor(input);
+    }
+}
+```
+
+With no visitor, the edge skips the assigner entirely: it serves the arm in an existing `mj_stv`
+cookie, else control, persists no assignment or exposure, and sets no `mj_vk`, `mj_stv` or `mj_ps`
+cookie (cookies an earlier visit set are not deleted). The alternative is to run no split test on
+pages that serve such traffic. The built-in `/pages` mount accepts no options, so pass the resolver
+to an edge you mount yourself — `CreatePagesEdgeRouter({ VisitorResolver: new
+ConsentAwarePagesVisitorResolver() })` on a path of your own, with your page hostnames routed to it.
 
 ### 7.1 Extension seams
 
@@ -832,9 +950,11 @@ version it published, which `PublishedVersionID` names.
 - [ ] Domain `ResponseHeaders` are for non-security headers only; the edge's CSP, framing and caching
       headers always win.
 - [ ] Framing is denied unless the page's `MJ: Public Endpoints` row lists `AllowedFrameDomains`.
-- [ ] `MJ_PAGES_CONTEXT_USER` names an **active**, dedicated least-privilege user, and the startup
-      log shows no `[Pages] Configured user ... falling back` warning — otherwise the edge runs as
-      the system user or an `Owner`.
+- [ ] `MJ_PAGES_CONTEXT_USER` is **set** in the MJAPI process environment and names an **active**,
+      dedicated least-privilege user, and the log after the first page request shows no
+      `[Pages] Configured user ... falling back` error. Check both: a misspelled or inactive value
+      logs that error, but an **unset** value logs nothing — and in either case the edge runs as the
+      system user or an `Owner`.
 - [ ] The beacon is governed by `BuildDefaultPageEndpoint`, not your `MJ: Public Endpoints` row;
       rate-limit `/pages/_beacon` at the proxy if the default 120 requests per minute is too loose.
 - [ ] A test visit produces persisted `MJ: Engagement Events` rows on the deployed metadata, or
@@ -856,10 +976,13 @@ version it published, which `PublishedVersionID` names.
 - [ ] Page-view enrichers check `Consent.AnalyticsAllowed` before adding visitor-linked data.
 - [ ] `DNT: 1` and `Sec-GPC: 1` turn analytics off for the request (no visitor-linked page view,
       session, attribution or beacon) — do not re-enable analytics for those visitors in custom code.
-      They do **not** stop split-test processing: on a split-tested page the edge still mints or
-      reads the functional `mj_vk` key (unless the `mj_consent` cookie is `none`), resolves an
-      `MJ: Visitors` row and assigns a variant. Where visitor-linked processing is prohibited, use
-      no split test on that page or supply a consent-aware `VisitorResolver` / `SplitTestAssigner`.
+      They do **not** stop split-test processing: on a split-tested page the edge still reads an
+      existing `mj_vk` key, or mints one unless the `mj_consent` cookie is `none`, resolves (or
+      creates) an `MJ: Visitors` row and assigns a variant. Where visitor-linked processing is prohibited, use
+      no split test on that page or supply a consent-aware `VisitorResolver` that returns no visitor
+      and no cookie when `AnalyticsAllowed` is `false` (see
+      [Consent and split tests](#consent-and-split-tests-gate-the-visitor-not-the-assigner)). A custom
+      `SplitTestAssigner` cannot do this: the visitor is resolved before the assigner runs.
 - [ ] **Coordinate the two visitor identities.** The Pages edge keys visitors by its own `mj_vk`
       cookie; the engagement beacon and `CoreVisitorService` use `mj_vid`. Both store a SHA-256
       `VisitorKeyHash` on `MJ: Visitors`, but they are separate cookies, so the same browser holds

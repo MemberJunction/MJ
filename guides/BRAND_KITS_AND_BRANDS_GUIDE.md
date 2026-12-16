@@ -214,7 +214,7 @@ flowchart TD
     hasCurrent -->|yes| curOk{"Version exists, belongs to kit, Status = Published?"}
     curOk -->|no| nullC["return null (fail closed)"]
     curOk -->|yes| fromLatest["Build from current published snapshot (IsPinnedVersion = false)"]
-    hasCurrent -->|no| fromLive["Synthesize from live kit + assets (never-published kits only)"]
+    hasCurrent -->|no| fromLive["Synthesize from live kit + assets (never published, or pointer cleared)"]
 ```
 
 Key behaviours:
