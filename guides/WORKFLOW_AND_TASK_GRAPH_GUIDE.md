@@ -1111,6 +1111,11 @@ here is exported from `@memberjunction/task-graph` (`packages/TaskGraph/`) unles
 
 ![Visitors and Workflows Enrollment](./assets/marketing-core/visitors-and-workflows-enrollment.png)
 
+*Illustrative rendering, not a screen that ships with Explorer: a synthetic `MJ: Engagement Events` stream beside
+the `Northstar Onboarding` step funnel (the `WorkflowStepFunnelBucket` counts `GetStepFunnelCounts` returns) and
+one `ListDeltaEnrollmentWatcher` pass (`ListDeltaWatchResult` fields). The framework seeds no combined Marketing
+navigation or dashboard like this one; a host builds its own from the APIs below. Every name and count is synthetic.*
+
 ```mermaid
 flowchart TD
     A["EnrollAudience(request)"] --> B["Chunk subjects by count and payload bytes"]
@@ -1136,7 +1141,7 @@ flowchart TD
 |---|---|
 | `AgentID` | The Flow agent the subject runs through |
 | `SubjectEntityID`, `SubjectRecordID` | The enrolled record |
-| `EnrollmentSource` | `API` (default), `List`, `View`, `Event` or `Manual` |
+| `EnrollmentSource` | `Manual` (the column and form default), `API`, `List`, `View` or `Event`. `EnrollAudience` stamps `API` when the request names no source. |
 | `SourceListID` | The `MJ: Lists` row, for `List` enrollments |
 | `Status` | `Active`, `Waiting`, `Completed`, `Failed`, `Cancelled`, `Exited Goal`, `Exited Suppressed` |
 | `RootTaskID` | The root `Task` of the enrollment's graph, once linked |
@@ -1178,24 +1183,41 @@ of the same chunk inside the topic's TTL is reported as `Duplicate`, not enqueue
 | `EnrollAudienceResult` field | Meaning |
 |---|---|
 | `Success` | `true` only when every chunk was `Accepted` (or `Duplicate`) |
-| `BatchID` | Correlates every chunk and the worker logs; pass your own `BatchID` for idempotent re-publish |
-| `QueuedCount` | Distinct subjects in accepted chunks only |
-| `ChunkCount`, `WorkItemIDs` | Messages published |
+| `BatchID` | Correlates every chunk and the worker logs. A caller-supplied `BatchID` is used only when it is a valid UUID; anything else is silently replaced by a new random UUID, which forfeits idempotent re-publish |
+| `QueuedCount` | Distinct subjects in chunks the queue `Accepted` **or** answered `Duplicate` (an identical chunk already queued). It counts subjects handed to the queue, not enrollments created — re-enrollment de-duplication happens later, in the worker |
+| `ChunkCount` | Every chunk the request was split into, **including** rejected ones |
+| `WorkItemIDs` | Queue item IDs of the accepted and duplicate chunks only |
 | `DuplicateInRequestCount` | Subjects repeated inside the request |
-| `RejectedCount`, `RejectedChunks` | Chunks the queue refused after retryable rejections were re-published (`ErrorCode`, `ErrorMessage`, `Retryable`) |
+| `RejectedCount` | **Subjects** in chunks the queue still refused after retryable rejections were re-published |
+| `RejectedChunks` | One entry per refused **chunk**: `ChunkIndex`, `SubjectCount`, `ErrorCode`, `ErrorMessage`, `Retryable` |
 
-The originating user travels as `RequestedByUserID`, and the request's API-key restrictions travel as
-`RequesterScope`; the worker re-stamps them, so the enrollment runs with the requester's permissions, not the
-worker's. Requests carrying magic-link, support, impersonation, widget-guest or tenant scopes that cannot be
+The queue de-duplicates a chunk by `workflow.enroll:<BatchID>:<ChunkIndex>`, so a retry is idempotent only when
+it re-sends the **same** valid-UUID `BatchID` with the same subjects in the same order and the same `ChunkSize`
+and `MaxChunkPayloadBytes` — identical chunk boundaries. Generate the `BatchID` once, persist it with the job
+that owns the send, and reuse it on every retry; never let a retry mint a fresh one.
+
+Two identities take part, and each does a specific job:
+
+| Identity | What runs under it |
+|---|---|
+| **Requester** — `RequestedByUserID`, re-stamped in the worker with the request's API-key restrictions (`RequesterScope`) | The `CanCreate` permission check on `MJ: Workflow Enrollments`, and the graph start: the Flow agent is read, compiled and submitted as the requester, so the journey runs with the requester's permissions |
+| **Service user** — resolved by the worker from its own context user | Enrollment persistence: loading prior rows, the per-subject lock, inserting or resuming the row, linking `RootTaskID`, and compensation or cancellation when a start or link fails |
+
+Requests carrying magic-link, support, impersonation, widget-guest or tenant scopes that cannot be
 reproduced are refused up front. A host where no task-graph dispatcher can run (the dispatcher supports SQL
-Server only) or where graph submission is suppressed sets `EnrollmentUnavailableReason`, and `EnrollAudience`
-returns `Success: false` there instead of queuing journeys that would never advance.
+Server only) or where graph submission is suppressed calls `SetEnrollmentUnavailable(reason)` (read back through
+`EnrollmentUnavailableReason`), and `EnrollAudience` returns `Success: false` there instead of queuing journeys
+that would never advance.
 
 ### The worker: `WorkflowEnrollmentWorkHandler`
 
 MJServer registers `@RegisterClass(BaseWorkHandler, WORKFLOW_ENROLL_TOPIC)`. Each delivery is validated strictly
-(`ParseWorkflowEnrollChunkPayload`: every ID a UUID, `PublishedAt` a timestamp, a non-empty `Subjects` array)
-and handed to `ProcessEnrollmentChunk(payload, provider, user)`, which is idempotent under redelivery:
+(`ParseWorkflowEnrollChunkPayload`: `BatchID`, `AgentID`, `SubjectEntityID` and `RequestedByUserID` are UUIDs, as
+is `SourceListID` when present; `PublishedAt` is a timestamp; `Subjects` is a non-empty array) and handed to
+`ProcessEnrollmentChunk(payload, provider, user)`, which is idempotent under redelivery. Subject record IDs are
+**not** required to be UUIDs — any non-empty record key up to 450 characters is accepted (UUID-shaped keys are
+lower-cased, other keys only trimmed); only a subject's optional `EnrollmentEventID` and `DeliveryID` must be
+UUIDs.
 
 1. Resolve the requester and check it may create enrollments. A failed lookup is retryable; "not found",
    "inactive" or "denied" is permanent.
@@ -1216,8 +1238,19 @@ campaign key (`ReenrollmentKey`, default `'default'`):
 | Policy | Stored key | Blocks |
 |---|---|---|
 | `Once` (default) | `<key>` | Any earlier run of the same key (`DuplicateKey`) |
-| `Cooldown` | `<key>:cd:<window>` | A live run (`AlreadyActive`) or a run inside `CooldownHours` (`CooldownActive`). The window is taken from the chunk's `PublishedAt` (or the subject's `EventAt`), so a late redelivery is still a duplicate. |
-| `Multiple` | `<key>:run:<EnrollmentEventID or BatchID>` | Only a live run (`AlreadyActive`) |
+| `Cooldown` | `<key>:cd:<window>` | An identical stored key (`DuplicateKey`), the same delivery (`DuplicateDelivery`), a live run (`AlreadyActive`), or a run that completed or enrolled inside `CooldownHours` (`CooldownActive`) |
+| `Multiple` | `<key>:run:<EnrollmentEventID or BatchID>` | An identical stored key — the same event or batch replayed (`DuplicateKey`) — the same delivery (`DuplicateDelivery`), or a live run (`AlreadyActive`) |
+
+Two different clocks are involved under `Cooldown`. The **key window** (`<window>`) is always computed from the
+chunk's `PublishedAt`, which `EnrollAudience` stamps once per request, so a late redelivery of the same chunk
+derives the same key. The **cooldown eligibility** check uses the subject's `EventAt` when supplied (a list
+watcher passes the membership's `__mj_UpdatedAt`), else the same `PublishedAt`.
+
+The checks run in a fixed order, and the first match wins: an identical stored key → `DuplicateKey`; then the
+same delivery identity → `DuplicateDelivery`; then a resumable never-started row is resumed (unless another
+started run is live or inside the cooldown); then, for `Once`, the subject is enrolled; otherwise a live run →
+`AlreadyActive`, and under `Cooldown` a run inside the window → `CooldownActive`. So an identical key always
+reports `DuplicateKey` before any delivery, liveness or cooldown matching is considered.
 
 A unique constraint backs identical keys and the subject lock enforces the cross-key rules. Each row records its
 delivery identity in `Configuration.Custom.WorkflowEnrollmentDeliveryID` (the subject's `DeliveryID`, else the
@@ -1273,7 +1306,7 @@ the watcher on a timer.
 | `LateCommitLookbackMs` | `DEFAULT_LIST_DELTA_LATE_COMMIT_LOOKBACK_MS` = 60,000 | Re-sweep window below the cursor for late commits (`0` disables) |
 | `Provider`, `ContextUser` | - | Required |
 
-How it stays exactly-once:
+How it avoids duplicates, and how far its late-commit guarantee reaches:
 
 - It follows `MJ: List Details.__mj_UpdatedAt`, so a `Pending → Active` approval is a fresh delta. Only `Active`
   members are enqueued.
@@ -1285,6 +1318,15 @@ How it stays exactly-once:
   `Watermark: null` is absorbed as duplicates under every policy; a re-updated membership is a new delivery.
 - Each page's `BatchID` is derived from list, agent, campaign key and page content, and the watermark never
   advances past a page that was not fully enqueued (`Success: false`).
+- **Late commits are covered only within a bound.** A row's `__mj_UpdatedAt` is stamped when its statement runs
+  but becomes visible only when its transaction commits. Every read stops at `now − SettleLagMs`, and every pass
+  that resumes from a watermark first re-sweeps `[cursor − LateCommitLookbackMs, cursor)`. With passes every
+  `I` ms, a membership whose transaction commits no later than `SettleLagMs + LateCommitLookbackMs − I` after its
+  row was stamped is always enrolled. Size `LateCommitLookbackMs` above your longest membership-write
+  transaction plus the pass interval and clock skew.
+- **A commit later than that bound is missed by the delta passes.** Schedule a periodic full rescan — a pass
+  with `Watermark: null`, for example nightly — as the backstop. It is idempotent: every member it re-reads is
+  absorbed as `DuplicateKey` or `DuplicateDelivery`.
 
 `ListDeltaWatchResult` reports `DeltaCount`, `QueuedCount`, `LateCommitRescanCount`, `LateCommitQueuedCount`,
 `Batches` and the `Watermark` to persist.
@@ -1321,8 +1363,17 @@ until the visitor is identified; see the
 with a single `GROUP BY` over the enrollment base view on SQL providers (`Strategy: 'GroupBy'`) — one
 round trip whatever the enrollment count, with no stored counters to drift. It is governed like a `RunView`:
 entity read permission, the effective row filter (role RLS plus API-key filters) and field-level read
-permission apply; if the step ID field is hidden, buckets are keyed by step name. Non-SQL providers get a
-`RunView` fallback of identical shape (`Strategy: 'ViewFallback'`).
+permission apply. `AgentID` and `Status` must be readable or the call throws.
+
+`Strategy: 'ViewFallback'` means the counts were grouped in memory from a narrow `RunView` projection instead.
+That happens on providers that cannot run SQL, **and** on a SQL provider whose `GROUP BY` statement fails — the
+failure is logged and the fallback answers with the same result shape, so check `Strategy` when you need to
+know which path ran.
+
+When the caller cannot read `CurrentStepID`, it is not grouped on: every bucket's `CurrentStepID` is `null` and
+buckets are keyed by `CurrentStepName` instead (with the name hidden too, only `Status` is grouped). A lookup by
+step ID then finds nothing even when subjects are on that step, so distinguish "the step ID is not available to
+this user" from a real zero — `ResolveFunnelFieldAccess(entity, user).StepID` tells you which applies.
 
 Each `WorkflowStepFunnelBucket` has `CurrentStepID`, `CurrentStepName`, `ActiveCount`, `WaitingCount`,
 `CompletedCount`, `ExitedGoalCount`, `ExitedSuppressedCount`, `FailedCount`, `CancelledCount` and `TotalCount`;
@@ -1354,20 +1405,33 @@ A step whose preset is later unregistered renders as its base type and keeps wor
 
 ### Code examples
 
-Enroll subjects into the `Northstar Onboarding` Flow agent:
+Enroll subjects into the `Northstar Onboarding` Flow agent. The caller generates `batchID` once (for example
+with `randomUUID()`), stores it with the job that owns this send, and passes the **same** value — with the same
+`contactIDs` in the same order — on every retry, so a re-published chunk is answered `Duplicate` instead of
+being queued twice. The result is returned rather than thrown, so the batch identity is never lost after a
+partial publication:
 
 ```typescript
-import { RunView, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
+import { IsValidUUID } from '@memberjunction/global';
 import { WorkflowEnrollmentService, type EnrollAudienceResult } from '@memberjunction/task-graph';
 
+/** Keep the chunking stable across retries so every chunk keeps its de-duplication key. */
+const SUMMIT_ENROLL_CHUNK_SIZE = 500;
+
 export async function EnrollSummitAttendees(
+  batchID: string,
   contactEntityID: string,
-  contactIDs: string[],
+  contactIDs: readonly string[],
   registrationEntityID: string,
+  provider: IMetadataProvider,
   contextUser: UserInfo,
 ): Promise<EnrollAudienceResult> {
-  const agents = await new RunView().RunView<MJAIAgentEntity>(
+  if (!IsValidUUID(batchID)) {
+    throw new Error(`batchID '${batchID}' must be a UUID; a non-UUID BatchID is replaced and loses idempotency`);
+  }
+  const agents = await RunView.FromMetadataProvider(provider).RunView<MJAIAgentEntity>(
     { EntityName: 'MJ: AI Agents', ExtraFilter: `Name='Northstar Onboarding'`, ResultType: 'entity_object' },
     contextUser,
   );
@@ -1375,12 +1439,16 @@ export async function EnrollSummitAttendees(
     throw new Error(agents.ErrorMessage ?? 'Flow agent "Northstar Onboarding" not found');
   }
 
-  const result = await WorkflowEnrollmentService.Instance.EnrollAudience({
+  // On Success: false, persist result.BatchID (equal to batchID) and call again later with identical inputs.
+  // RejectedCount counts subjects; RejectedChunks lists the refused chunks.
+  return WorkflowEnrollmentService.Instance.EnrollAudience({
+    BatchID: batchID,
     AgentID: agents.Results[0].ID,
     SubjectEntityID: contactEntityID,
     Subjects: contactIDs.map((id) => ({ RecordID: id })),
     EnrollmentSource: 'API',
     ReenrollmentKey: 'summit-2027',
+    ChunkSize: SUMMIT_ENROLL_CHUNK_SIZE,
     Configuration: {
       ReenrollmentPolicy: 'Cooldown',
       CooldownHours: 24 * 30,
@@ -1389,25 +1457,23 @@ export async function EnrollSummitAttendees(
         { EventType: 'Form Submit', SourceEntityID: registrationEntityID, ExitReason: 'Registered for Summit 2027' },
       ],
     },
+    Provider: provider,
     ContextUser: contextUser,
   });
-  if (!result.Success) {
-    throw new Error(result.ErrorMessage ?? `${result.RejectedCount} subject(s) were not queued`);
-  }
-  return result;
 }
 ```
 
 Run one list-delta pass and return the watermark to persist:
 
 ```typescript
-import { Metadata, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { ListDeltaEnrollmentWatcher, type ListDeltaWatermark } from '@memberjunction/task-graph';
 
 export async function RunOnboardingListPass(
   listID: string,
   agentID: string,
   previous: ListDeltaWatermark | null,
+  provider: IMetadataProvider,
   contextUser: UserInfo,
 ): Promise<ListDeltaWatermark | null> {
   const result = await new ListDeltaEnrollmentWatcher().RunOnce({
@@ -1416,7 +1482,7 @@ export async function RunOnboardingListPass(
     Watermark: previous,
     ReenrollmentKey: 'northstar-onboarding',
     Configuration: { ReenrollmentPolicy: 'Once' },
-    Provider: Metadata.Provider,
+    Provider: provider,
     ContextUser: contextUser,
   });
   if (!result.Success) {
@@ -1427,19 +1493,36 @@ export async function RunOnboardingListPass(
 }
 ```
 
-Read the funnel for one step:
+Read the funnel for one step. `null` means the caller cannot read `CurrentStepID`, so buckets are keyed by step
+name and a count by step ID cannot be given — it is not the same answer as `0`:
 
 ```typescript
-import { Metadata, type UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { WorkflowEnrollmentService, type WorkflowStepFunnelBucket } from '@memberjunction/task-graph';
+import {
+  ResolveFunnelFieldAccess,
+  WorkflowEnrollmentService,
+  type WorkflowStepFunnelBucket,
+} from '@memberjunction/task-graph';
 
-export async function WaitingOnStep(agentID: string, stepID: string, contextUser: UserInfo): Promise<number> {
-  const funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(agentID, Metadata.Provider, contextUser);
+export async function WaitingOnStep(
+  agentID: string,
+  stepID: string,
+  provider: IMetadataProvider,
+  contextUser: UserInfo,
+): Promise<number | null> {
+  const entity = provider.EntityByName('MJ: Workflow Enrollments');
+  if (!entity) {
+    throw new Error("Entity 'MJ: Workflow Enrollments' is not in metadata");
+  }
+  if (!ResolveFunnelFieldAccess(entity, contextUser).StepID) {
+    return null; // CurrentStepID is hidden from this user; buckets are keyed by step name instead
+  }
+  const funnel = await WorkflowEnrollmentService.Instance.GetStepFunnelCounts(agentID, provider, contextUser);
   const bucket: WorkflowStepFunnelBucket | undefined = funnel.Steps.find(
     (s) => s.CurrentStepID !== null && UUIDsEqual(s.CurrentStepID, stepID),
   );
-  return bucket?.WaitingCount ?? 0;
+  return bucket?.WaitingCount ?? 0; // no bucket: nobody is on that step
 }
 ```
 

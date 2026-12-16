@@ -17,7 +17,7 @@ edge, visitor telemetry and deployment, read the
 | `@memberjunction/public-pages-core` (`packages/PublicPagesCore/`) | L0 runtime | Zero-dependency page AST, validation, sanitization, block registry, brand CSS, SSR renderer, CSP, path helpers. Runs on the server, in the browser and in tests |
 | `@memberjunction/server` — `PagesEdgeRouter` and the `Pages:` actions (`packages/MJServer/src/pages/`) | Server shell | SSR edge on MJAPI and the four Core Actions |
 | `@memberjunction/ng-pages` (`packages/Angular/Generic/pages/`) | L1 + L2 widgets | Composer workspace, block editor with WCAG audit, domain management, direct publisher |
-| `PagesResourceComponent` in [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | L3 surface | The Pages app in MJ Explorer |
+| `PagesResourceComponent` in [`@memberjunction/ng-dashboards`](../packages/Angular/Explorer/dashboards/README.md) | L3 surface | The Pages resource in MJ Explorer, registered as `PagesResource`. No application navigation item is seeded for it — the host adds one with `DriverClass: "PagesResource"` to the application that should show it |
 | [`@memberjunction/ng-public-host`](../packages/Angular/Explorer/public-host/README.md) | L3 browser shell | Hosts Open App public pages at `/p/<slug>` using the same L0 path helpers |
 
 Entity classes live in [`@memberjunction/core-entities`](../packages/MJCoreEntities/README.md):
@@ -50,9 +50,9 @@ which Pages references.
 
 ```mermaid
 erDiagram
-    PAGE_DOMAIN ||--o{ PAGE : "hosts"
+    PAGE_DOMAIN |o--o{ PAGE : "PageDomainID (optional)"
     PAGE_DOMAIN |o--o| PAGE : "DefaultPageID"
-    PAGE ||--o{ PAGE : "ParentPageID (microsite tree)"
+    PAGE |o--o{ PAGE : "ParentPageID (optional microsite parent)"
     PAGE ||--|{ PAGE_VERSION : "has versions"
     PAGE |o--o| PAGE_VERSION : "CurrentPublishedVersionID"
     PAGE_VERSION }o--o| BRAND_KIT_VERSION : "PinnedBrandKitVersionID"
@@ -138,7 +138,7 @@ export const SUMMIT_LANDING_SPEC: IPageSpec = {
                 Headline: 'Summit 2027',
                 Subheadline: 'Two days of hands-on sessions for data and platform teams.',
                 CtaLabel: 'Reserve your seat',
-                CtaHref: '#register',
+                CtaHref: '#mjp-block-register',
             },
         },
         {
@@ -174,6 +174,9 @@ export const SUMMIT_LANDING_SPEC: IPageSpec = {
 Variant `A` (the control) needs no entry: an assigned key with no override renders the base layout
 and is still attributed to its arm.
 
+Core blocks render with the element ID `mjp-block-<block ID>`, so an in-page anchor to the block
+with `ID: 'register'` is `#mjp-block-register`, not `#register`.
+
 ---
 
 ## 3. Validation and sanitization
@@ -207,7 +210,7 @@ export function LoadRenderableSpec(specJson: string): IPageSpec | null {
 | Structure | `SPEC_JSON_INVALID`, `SPEC_NOT_OBJECT`, `SCHEMA_VERSION_INVALID` / `SCHEMA_VERSION_NEWER`, `BLOCKS_NOT_ARRAY`, `BLOCK_TYPE_UNKNOWN`, `PROPS_NOT_OBJECT` |
 | Identity | Block IDs match `^[A-Za-z][A-Za-z0-9_-]{0,63}$` and are unique (`BLOCK_ID_INVALID`, `BLOCK_ID_DUPLICATE`) |
 | Bounds | `MAX_BLOCKS_PER_PAGE` (500), `MAX_BLOCK_NESTING_DEPTH` (8), `MAX_VARIANT_OVERRIDES` (26), `MAX_STRUCTURED_DATA_ITEMS` (20), variant keys up to 64 characters |
-| Variants | Overrides must target existing block IDs (`VARIANT_BLOCK_UNKNOWN`) with valid keys (`VARIANT_KEY_INVALID`) |
+| Variants | An invalid variant key is an error (`VARIANT_KEY_INVALID`) and the override is skipped. An override that names a block ID not on the page (in `BlockPropOverrides` or `HiddenBlockIDs`) is only a **warning** (`VARIANT_BLOCK_UNKNOWN`) — the spec stays valid, so check warnings before publishing |
 | Content | Script, event-handler and executable-URL content is rejected (`UNSAFE_CONTENT`) |
 | URLs | Only `https:`, `http:`, site-relative, `#`, `?`, `mailto:`, `tel:` (and base64 raster `data:image/*` for image props). `javascript:`, `vbscript:`, `data:text/html`, SVG data URLs, protocol-relative `//host` and whitespace or control-character smuggling are rejected after HTML entity decoding (`UNSAFE_URL`) |
 | Rich text | Allowlisted tags and attributes; executable containers dropped with their content; no `style` or `on*`; `rel="noopener noreferrer"` added to `target="_blank"`; output always balanced (`SanitizeRichTextHtml`). Markdown goes through `RenderMarkdownToHtml` and the same sanitizer |
@@ -296,30 +299,61 @@ const SUMMIT_BLOCKS: IBlockPlugin = {
 BlockRegistry.Default.RegisterPlugin(SUMMIT_BLOCKS);
 ```
 
-Registering a type or alias that already resolves to a different block **throws and leaves the
-registry untouched** unless `{ AllowOverride: true }` is passed; an alias may never shadow another
-block's canonical type. Register plugins at startup on every tier that renders or edits pages — the
-server edge and the composer must see the same registry, or the server will reject blocks the editor
-offered (`BLOCK_TYPE_UNKNOWN`). Use `BlockRegistry.Clone()` for an isolated registry in tests.
+Registering a single type or alias that already resolves to a different block **throws and leaves
+the registry untouched for that registration** unless `{ AllowOverride: true }` is passed; an alias
+may never shadow another block's canonical type. `RegisterPlugin` is not atomic: it registers the
+plugin's blocks and then its aliases one at a time, so when a later entry throws, the entries before
+it stay registered. Validate a plugin against a copy (`BlockRegistry.Default.Clone()`) before
+registering it on a shared registry, and use a clone for an isolated registry in tests.
+
+The browser and the server hold **separate** registries — the composer's `BlockRegistry.Default` in
+the browser bundle and the edge's in MJAPI. Register every plugin independently on each tier that
+renders or edits pages; otherwise the server rejects blocks the editor offered
+(`BLOCK_TYPE_UNKNOWN`).
 
 ### 4.2 Microsites
 
-A microsite is a tree of pages linked by `ParentPageID` on one domain. The edge resolves
-`/a/b/c` by walking slugs and requiring each child's `ParentPageID` to match its parent, so a slug
-reached by the wrong path is a 404. `BuildMicrositeNavigation` compiles the tree into navigation
-nodes with `Active` / `InActiveTrail` flags (published pages only unless `IncludeUnpublished`, depth
-capped at `MAX_NAVIGATION_DEPTH`), using a UUID-safe comparer by default:
+A microsite is a tree of pages linked by `ParentPageID` on one domain. Slugs are unique per domain,
+and the edge resolves a path as follows:
+
+- **The first segment is looked up by slug alone**, with no parent constraint. `/speakers` therefore
+  resolves a page whose slug is `speakers` even when it is a child of `summit-2027` — every page in
+  the tree is reachable at its bare slug.
+- **Each later segment must be a child of the segment before it** (adjacent-parent check), so
+  `/summit-2027/speakers` resolves only when `speakers.ParentPageID` is the `summit-2027` page, and
+  `/agenda-2027/speakers` is a 404.
+
+`BuildMicrositeNavigation` compiles the tree into navigation nodes with `Active` / `InActiveTrail`
+flags (depth capped at `MAX_NAVIGATION_DEPTH`), using a UUID-safe comparer by default. Two details of
+its input contract matter:
+
+- **`IsPublished` must be mapped explicitly.** Only an explicit `false` hides a page; an input with
+  `IsPublished` left undefined is treated as published unless you pass `IncludeUnpublished`.
+- **Each node's `Href` is `BasePath` plus the page's own slug** (`/speakers`), never the full parent
+  path. That works because of the bare-slug resolution above.
 
 ```typescript
 import { UUIDsEqual } from '@memberjunction/global';
+import type { MJPageEntity } from '@memberjunction/core-entities';
 import {
     BuildMicrositeNavigation,
     type MicrositeNavigationNode,
     type MicrositePageInput,
 } from '@memberjunction/public-pages-core';
 
-export function BuildSummitNavigation(pages: readonly MicrositePageInput[], currentPageID: string, rootPageID: string): MicrositeNavigationNode[] {
-    return BuildMicrositeNavigation(pages, {
+/** Maps page rows to navigation input, deciding `IsPublished` explicitly (undefined counts as published). */
+function toNavigationInput(page: MJPageEntity): MicrositePageInput {
+    return {
+        ID: page.ID,
+        Slug: page.Slug,
+        Label: page.Name,
+        ParentPageID: page.ParentPageID,
+        IsPublished: page.Status === 'Published' && page.CurrentPublishedVersionID !== null,
+    };
+}
+
+export function BuildSummitNavigation(pages: readonly MJPageEntity[], currentPageID: string, rootPageID: string): MicrositeNavigationNode[] {
+    return BuildMicrositeNavigation(pages.map(toNavigationInput), {
         BasePath: '/',
         CurrentPageID: currentPageID,
         RootPageID: rootPageID,
@@ -333,7 +367,9 @@ export function BuildSummitNavigation(pages: readonly MicrositePageInput[], curr
 ## 5. Brand tokens and the WCAG audit
 
 `CompileBrandKitCssVariables` turns a brand kit's `Style` (palette and typography) and `WebTokens`
-(radius, button shape, density, logo file IDs) into safe custom properties and a contrast report.
+(radius, button shape, density) into safe custom properties and a contrast report. `WebTokens` may
+also carry logo and favicon `MJ: Files` IDs, but the compiler emits no CSS variable for them — a
+block that shows a logo reads the file ID itself.
 Palette entries map to roles by name (`Primary`, `Accent`, `Background`, `Surface`, `Text`, `Muted`,
 `Border`); missing roles use `DEFAULT_PAGE_PALETTE`.
 
@@ -373,8 +409,17 @@ if (!compiled.Contrast.PassesAA) {
 ```
 
 On the server the brand comes from `BrandKitEngine` (see the
-[Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md)): publishing pins an immutable
-`MJ: Brand Kit Versions` row, and rendering uses only that pinned snapshot.
+[Brand Kits & Brands Guide](./BRAND_KITS_AND_BRANDS_GUIDE.md)) through the edge's
+`DefaultPagesBrandResolver`. Which brand a version renders with depends on its pin:
+
+| Published version | Renders with |
+|---|---|
+| Has a `PinnedBrandKitVersionID` that resolves | That immutable `MJ: Brand Kit Versions` snapshot only |
+| Has a `PinnedBrandKitVersionID` that **cannot** be resolved | Neutral default tokens (the failure is logged). It never falls back to the live kit |
+| Has **no** pin (published before pinning existed, or published while the page had no brand that was set later) | The page's **current** branding: `BrandKitID`, else `BrandID`'s kit, resolved through the engine's follow-latest rules. Later kit edits and publications change how such a page looks |
+| No pin, no `BrandKitID`, no `BrandID` | Neutral default tokens |
+
+Republish an unpinned page through `Pages: Publish Page` to give it a pin.
 
 ---
 
@@ -442,8 +487,9 @@ The output contains only the visitor's arm, one nonce-protected `<style>`, nonce
 semantic block markup with no inline `style` attributes, a skip link, and — only when islands or a
 consented beacon are present — one nonce-protected module bootstrapper. `AssignedVariantKey` is the
 arm the visitor was given; `AppliedVariantKey` is the override that was merged (null for a control
-arm with no override). Both are stamped on `<body data-variant-key>` and on the beacon so control
-traffic is attributed.
+arm with no override). Only `AssignedVariantKey` is stamped — on `<body data-variant-key>` and on the
+beacon element — so control traffic is attributed; `AppliedVariantKey` is returned on the result
+for the caller and never written into the markup.
 
 ### 6.2 The page CSP
 
@@ -454,12 +500,14 @@ traffic is attributed.
 | `default-src` | `'none'` |
 | `script-src` | `'nonce-…' 'strict-dynamic'` plus validated island origins |
 | `style-src` | `'nonce-…'` only |
-| `img-src`, `font-src` | `'self' https: data:` plus extra image origins |
+| `img-src` | `'self' https: data:` plus any extra image origins (`ImageOrigins`) |
+| `font-src` | `'self' https: data:` (extra image origins are **not** added here) |
 | `connect-src` | `'self'`, island origins, extra connect origins (the edge adds the beacon origin) |
 | `frame-src` | island origins, otherwise `'none'` |
 | `form-action` | `'self'` plus island origins |
 | `frame-ancestors` | From the endpoint's `AllowedFrameDomains`; `'none'` when empty |
 | `base-uri`, `object-src` | `'none'` |
+| `manifest-src` | `'self'` |
 
 Nonces come from `GenerateCspNonce` (128 bits, `CSP_NONCE_BYTES`). `BuildPageCspHeader` throws on a
 malformed nonce rather than emit a weak policy; `RenderPageDocument` replaces an invalid input nonce
@@ -474,15 +522,20 @@ and every island ends in `data-island-state="hydrated"` (fallback removed) or `"
 
 | Island | With an allowlisted `Src` | With no `Src` — built-in adapter |
 |---|---|---|
-| any | The module is imported; an exported `mount(el, ctx)` or `hydrate(el, ctx)` owns the island, else the `data-island-component` element is awaited (`ISLAND_DEFINE_TIMEOUT_MS`, 8 s) and mounted | — |
+| any | The module is imported; an exported `mount(el, ctx)` or `hydrate(el, ctx)` owns the island, else the `data-island-component` element is awaited (`ISLAND_DEFINE_TIMEOUT_MS`, 8 s) and mounted, else — a module with neither a mount export nor a component tag — the built-in adapter for the island kind runs | — |
 | `form` | | A native form from `Config.Fields` (or Name and Email, up to `MAX_NATIVE_FORM_FIELDS`). Submits JSON to `ActionUrl` (same origin or an allowed island origin), or raises the cancelable `mj-page-island-submit` event. Success only after a 2xx or a host `Acknowledge()`; then emits `mj-page-form-submit` and sends the `Form Submit` beacon |
 | `checkout` | | Summary card from `Config.Plan` / `Price` / `Summary`, CTA emits `mj-page-checkout-start` and the `Checkout Start` beacon |
 | `widget` | | Disclosure button (`aria-expanded`) and panel; `Widget Open` beacon |
 | `custom` | | Mounts `data-island-component` once defined (`CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS`), or immediately with `FallbackText` visible; with neither, `error` and Retry |
 
 Island DOM is built with `textContent` and `setAttribute` only — island `Config` is untrusted and
-must never contain secrets. A `Src` whose origin is not in `AllowedIslandOrigins` is dropped at
-render time (`IsIslandSourceAllowed`).
+must never contain secrets. `IsIslandSourceAllowed` decides whether a `Src` survives render:
+
+- A **root-relative** URL (`/islands/countdown.js`) is always allowed — it loads from the page's own
+  origin. A protocol-relative `//host/...` URL is not root-relative and is treated as absolute.
+- An **absolute** URL is kept only when its exact origin is in the effective `AllowedIslandOrigins`
+  (the edge's option merged with the version's list). Otherwise the `Src` is dropped and the island
+  falls back to the built-in adapter for its kind.
 
 **Form submission contract.** A native form never reports a submission it cannot prove was received.
 Without an `ActionUrl`, the host page must claim the event synchronously and acknowledge it:
@@ -518,8 +571,19 @@ With no claiming listener, no acknowledgement within `FORM_SUBMIT_ACK_TIMEOUT_MS
 ## 7. The SSR edge: `PagesEdgeRouter`
 
 MJAPI mounts the edge pre-auth at `ApiRoute(PAGES_MOUNT_PATH)` (`/pages`) through
-`CreatePagesEdgeRouter`. Every request runs on a fresh isolated provider as the principal named by
-`MJ_PAGES_CONTEXT_USER`.
+`CreatePagesEdgeRouter`. Every request runs on a fresh isolated provider (`CreateIsolatedProvider`)
+as one read principal, resolved by the server's principal ladder (`ResolveConfiguredPrincipal`):
+
+1. The **active** user whose `Name`, then whose `Email`, matches `MJ_PAGES_CONTEXT_USER`
+   (case-insensitive; deactivated matches are skipped).
+2. When the setting is unset or matches no active user: the **active system user**.
+3. Otherwise: the **lowest-ID active `Owner`** user.
+
+A misconfigured value is logged once (`[Pages] Configured user ... falling back to ...`) and the edge
+keeps serving as the fallback principal — which is far more privileged than a dedicated public-page
+user. Check the startup log and confirm the effective principal before going live. The edge answers
+**`503` only when the whole ladder resolves no user** (for page HTML and for the beacon). A failed
+domain, page, version or `MJ: Public Endpoints` lookup, or an unusable published spec, is a `500`.
 
 | Route | Purpose |
 |---|---|
@@ -538,16 +602,17 @@ sequenceDiagram
     participant K as BrandKitEngine
     participant R as RenderPageDocument
     B->>E: GET /pages/ on summit.northstar-demo.example
-    E->>E: Resolve domain, redirect, published page and version
+    E->>E: Resolve principal, domain, redirect, published page and version
+    E->>E: Resolve page or domain endpoint, else BuildDefaultPageEndpoint
     E->>G: EvaluateRequest for GET and HEAD
     G-->>E: Allowed with client identity
     E->>E: EvaluatePageConsent and LooksLikeBot
     E->>S: Assign variant for the visitor
-    E->>K: ResolveBrandKit with the pinned version ID
+    E->>K: Resolve pinned version, or live kit when unpinned
     E->>R: Spec, variant, brand, nonce, beacon
     R-->>E: HTML and CSP
     E-->>B: 200 HTML, CSP, Cache-Control, Vary Cookie and Origin
-    E->>E: Record Page View after the response
+    E->>E: Attempt Page View write after the response
 ```
 
 The full step list, consent rules, cookie inventory and caching semantics are in the
@@ -555,16 +620,53 @@ The full step list, consent rules, cookie inventory and caching semantics are in
 The essentials for page authors:
 
 - **Only `Published` pages with a current `Published` version render.** Drafts are never public.
-- **The variant is assigned before rendering**, so there is no flash of original content. Bots and
-  `HEAD` requests always see control and are never assigned.
-- **Brand renders from the pinned snapshot only.** An unresolvable pin renders neutral defaults; it
-  never follows the live kit.
-- **`Cache-Control` is `private, no-store` for any personalized response** and
-  `public, max-age=<CacheTTLSeconds>` only for cookie-invariant pages (`functional_only` consent, no
-  split test, beacon off). `Vary: Cookie, Origin` is always sent.
-- **Guard policy:** a `MJ: Public Endpoints` row with `ResourceType = 'Page'` bound to the page
-  (preferred) or its domain governs CORS, framing and rate limits; otherwise `BuildDefaultPageEndpoint`
-  applies (any origin may read, framing denied, 120 requests per minute per client).
+- **The variant is assigned before rendering**, so there is no flash of original content. Bots always
+  see control and are never assigned. `HEAD` requests never assign or record exposure: a human
+  `HEAD` reuses the visitor's existing assignment cookie (`mj_stv`) when there is one, else control.
+- **Brand follows the version's pin** (see [section 5](#5-brand-tokens-and-the-wcag-audit)): a
+  resolvable pin renders that snapshot, a broken pin renders neutral defaults and never the live
+  kit, and an unpinned version follows the page's current `BrandKitID` / `BrandID`.
+- **`Cache-Control` is `private, no-store` for any personalized response.** A cookie-invariant page
+  (`functional_only` consent, no split test, beacon off) gets `public, max-age=<CacheTTLSeconds>`
+  when the version sets a positive TTL, else `no-cache`. `Vary: Cookie, Origin` is always sent.
+
+### Guard policies: page HTML and the beacon are governed separately
+
+| Request | Endpoint policy | Guard options |
+|---|---|---|
+| Page HTML (`GET` / `HEAD`) | The `MJ: Public Endpoints` row with `ResourceType = 'Page'` bound to the page, else one bound to its domain, else `BuildDefaultPageEndpoint(page)`. This policy governs CORS, `frame-ancestors` and the rate limit | `AllowedMethods: ['GET', 'HEAD']`, `SkipWriteBotChecks: true` |
+| Beacon (`POST /pages/_beacon`) | **Always** `BuildDefaultPageEndpoint(page)` — an endpoint row bound to the page or domain does **not** apply to the beacon | `AllowedMethods: ['POST']`, `SkipWriteBotChecks: true`; machine user agents and visitors without analytics consent get `204` and nothing is recorded |
+
+`BuildDefaultPageEndpoint` allows any origin, denies framing, requires no Turnstile and allows 120
+requests per minute per client (`DEFAULT_PAGE_RATE_LIMIT`). Tightening a page's `MJ: Public
+Endpoints` row therefore tightens its HTML but not its beacon; protect the beacon path at your proxy
+or WAF if it needs stricter limits.
+
+### Engagement persistence: verify before relying on metrics
+
+The edge writes its `Page View` (after the response) and each accepted beacon event with an ordinary
+entity `Save()` on `MJ: Engagement Events`. The shipped entity metadata sets **`AllowCreateAPI:
+false`** on `MJ: Engagement Events`, and the database provider refuses an ordinary create for such an
+entity. With that metadata, the edge's built-in event writes are **not persisted** — each failure is
+logged and the HTML response is unaffected — and the edge offers no seam that replaces its writer.
+
+The same restriction affects split-tested pages. The default assigner calls `SplitTestEngine.Assign`
+with `RecordExposureImmediately` set for `GET` requests, so every non-holdout assignment — new or
+returning — records an exposure, which writes a `Split Test Expose` event through the same create
+path. When that write is refused, the assignment
+call fails and the edge falls back to the visitor's assignment cookie, else control, for that request.
+
+Before relying on `Pages: Get Page Metrics` or split-test results:
+
+- Confirm, on the deployed metadata, that a test visit actually produces `MJ: Engagement Events` rows
+  (a query or `Pages: Get Page Metrics` for the page) and that the MJAPI log shows no engagement
+  save failures.
+- Persist telemetry through the supported engagement ingestion pipeline
+  (`EngagementEventService.EnqueueEvent` → the `engagement.ingest` work queue → its parameterized
+  insert; see the [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)).
+- For split tests, supply a `SplitTestAssigner` (see [7.1](#71-extension-seams)) that assigns with
+  `RecordExposureImmediately: false` and records exposures through that ingestion path, so a refused
+  exposure write can never hold a visitor on control.
 
 ### 7.1 Extension seams
 
@@ -613,6 +715,11 @@ Hidden fields reach `PublicTrackingContext` only when their names are in the end
 
 ![MJ Pages Composer](./assets/marketing-core/mj-pages-composer.png)
 
+*Illustrative rendering of the Pages composer for the synthetic `Summit 2027 Landing` page — page
+list, block editor with variant and island badges, WCAG contrast table and sandboxed variant preview.
+The `Marketing` application bar and its sibling tabs are illustrative: no such application or
+navigation item is seeded, so the host configures where the `PagesResource` appears.*
+
 The composer is a set of Generic Angular widgets that never navigate and never import
 `@angular/router`; they read and write only through their `Provider` input and announce intent
 through outputs. All page logic comes from `@memberjunction/public-pages-core` — import its types
@@ -622,7 +729,7 @@ from there, not from `@memberjunction/ng-pages`.
 |---|---|---|---|
 | `PagesWorkspaceComponent` | `<mj-pages-workspace>` | L2 | Page list, compose / versions / domains panels, sandboxed live preview with desktop and mobile widths and variant switching, draft save, publish drawer |
 | `PageBlockEditorComponent` | `<mj-page-block-editor>` | L1 | Palette grouped by `BlockCategory`; add, move and remove blocks; prop inputs generated from each prop's `Kind`; variant overrides; live `ValidatePageSpec` diagnostics; `CompileBrandKitCssVariables` contrast table |
-| `PageDomainsPanelComponent` | `<mj-page-domains-panel>` | L2 | `MJ: Page Domains` CRUD: normalized hostname, DNS TXT record (`_mj-pages.<hostname>` with an `mj-pages-verify=` token from `GenerateVerificationToken`), SSL mode, status, default page, redirect and response-header editors |
+| `PageDomainsPanelComponent` | `<mj-page-domains-panel>` | L2 | Create and edit `MJ: Page Domains` and move them through their status lifecycle (including `Disabled`): normalized hostname, DNS TXT record (`_mj-pages.<hostname>` with an `mj-pages-verify=` token from `GenerateVerificationToken`), SSL mode, default page, redirect and response-header editors. It offers no delete; disable a domain to stop serving it |
 
 Workspace inputs: `Provider`, `SelectedPageID`, `ActivePanel` (`'compose' | 'versions' | 'domains'`),
 `PreviewVariantKey`, `Registry`. Outputs follow the cancelable `Before*` / `After*` contract:
@@ -635,8 +742,23 @@ and `CancelReason` to veto), `PagePublished`, `BeforeDraftSave` / `AfterDraftSav
 passed to `DomSanitizer.bypassSecurityTrustHtml`.
 
 **The host publishes.** `PagePublished` tells the host that the user confirmed a publish; the host
-performs it and calls `Refresh()`. In MJ Explorer, `PagesResourceComponent` (`mj-pages-resource`,
-registered as `PagesResource`) runs the `Pages: Publish Page` action over GraphQL when that action is
+performs it and then reports back. A host that embeds the workspace follows this contract:
+
+1. **While publishing**, bind the version ID to the workspace's `PublishingVersionID` input. The
+   workspace disables every publish trigger and refuses saves onto that version until it is cleared.
+2. **When the publish ends — on every outcome**, success or failure, and whichever page the workspace
+   now shows — call `NotifyPublicationSettled({ PageID, VersionID, Outcome })` with a
+   `PagePublicationOutcome`: `published`, `reconciliation-required` (the publish failed but left a
+   version `Published`; pass the `PublishedVersionID` the result names), `stale` (`STALE_PUBLICATION`)
+   or `failed`. The workspace marks that version publish-uncertain, refuses saves onto its cached
+   Draft until a fresh read confirms its status, and reloads the selected page (beneath unsaved edits
+   when there are any) or marks another page stale.
+3. **Then update the UI** only when the workspace still shows that page: `ShowPublishReconcile` when
+   unsaved edits held back the reload of a live outcome, and `ShowPublishOutcome` for the message and
+   warnings. Clear `PublishingVersionID` last.
+
+In MJ Explorer, `PagesResourceComponent` (`mj-pages-resource`, registered as `PagesResource`)
+implements this contract. It runs the `Pages: Publish Page` action over GraphQL when that action is
 installed, and otherwise falls back to `PublishPageVersionDirect(provider, user, pageID, pageVersionID)`
 from `@memberjunction/ng-pages`, which implements the same algorithm through `ProviderToUse`. A
 failed lookup or an installed action the provider cannot run fails without writing anything — it
@@ -677,8 +799,8 @@ installed; Explorer checks for `Pages: Publish Page` before running it.
 |---|---|---|---|
 | `Pages: Create Page From Brief` | `Name`, `Slug`, `PageDomainID`, `ParentPageID`, `PageKind`, `PageGoal`, `RobotsPolicy`, `BrandID`, `BrandKitID`, `Layout`, `Title`, `MetaDescription`, `Configuration`, and either `Blocks` or `Brief`, plus optional `VariantOverrides` | `PageID`, `PageVersionID`, `Slug`, `SpecJSON` | Creates a `Draft` page and a first `Draft` version. A text brief becomes a hero plus a Markdown body; a structured brief (`Headline`, `Eyebrow`, `Subheadline`, `CtaLabel`, `CtaHref`, `Stats`, `Sections`, `FAQ`, `Form`, `CTA`) maps to core blocks. The spec is validated and stored sanitized; the slug is normalized and must be unique on its domain |
 | `Pages: Clone Page As Split Variant` | `PageID` or `PageVersionID`, `VariantKey`, `CloneFromVariantKey`, `BlockPropOverrides`, `HiddenBlockIDs`, `ReplaceBlocks`, `VariantTitle`, `VariantMetaDescription`, `SplitTestID` | `PageVersionID`, `VariantKey`, `VersionNumber`, `SpecJSON`, `CreatedNewDraft`, `PendingSplitTestID` | Adds or replaces a variant override on the Draft (cloning a new Draft from the published version when none exists). On a live page a new `SplitTestID` is staged as `Configuration.Custom.PendingSplitTestID` and promoted only at publish |
-| `Pages: Publish Page` | `PageVersionID`, or `PageID` for its newest Draft | `ResultCode`, `PageID`, `PublishedVersionID`, `VersionNumber`, `PinnedBrandKitVersionID`, `PublishedAt`, `SupersededVersionIDs`, `SplitTestID`, `PromotedSplitTestID`, `UsedTransaction`, `Warnings` | Validates and re-sanitizes, pins the brand version (a page with a brand that cannot be pinned is rejected with `BRANDKIT_PIN_FAILED`), publishes, points the page at the version, promotes a staged split test, then supersedes prior versions. Runs in one entity transaction, or a compensated sequence when the provider has none |
-| `Pages: Get Page Metrics` | `PageID`, `SplitTestID`, `StartDate`, `EndDate`, `IncludeMachineEvents`, `TopN` | `Metrics`, `Views`, `Conversions`, `ConversionRate` | Aggregates `MJ: Engagement Events`: views, CTA clicks, form starts and submits, completed checkouts, conversion rate for the page's `PageGoal` (`CTA Click` counts `Page CTA`, `Form Submit` counts `Form Submit`, `Checkout Complete` counts `Checkout Complete`, `Custom` counts `Split Test Goal`), per-variant breakdown, top UTM sources and referrers. Machine events are excluded unless requested |
+| `Pages: Publish Page` | `PageVersionID`, or `PageID` for its newest Draft | `ResultCode`, `PageID`, `PublishedVersionID`, `VersionNumber`, `PinnedBrandKitVersionID`, `PublishedAt`, `SupersededVersionIDs`, `SplitTestID`, `PromotedSplitTestID`, `UsedTransaction`, `Warnings` | Validates and re-sanitizes, pins the brand version (a page with a brand that cannot be pinned is rejected with `BRANDKIT_PIN_FAILED`), publishes, points the page at the version, promotes a staged split test, then supersedes prior versions. The page writes run in one entity transaction, or a compensated sequence when the provider has none. Pinning happens **before** that write boundary: when the page's kit has never been published, it is published once (`PublishBrandKitVersion`, reported as a warning) — and that Brand Kit version stays published even if the page publication then fails |
+| `Pages: Get Page Metrics` | `PageID`, `SplitTestID`, `StartDate`, `EndDate`, `IncludeMachineEvents`, `TopN` | `Metrics`, `Views`, `Conversions`, `ConversionRate` | Aggregates `MJ: Engagement Events`: views, CTA clicks, form starts and submits, completed checkouts, conversion rate for the page's `PageGoal` (`CTA Click` counts `Page CTA`, `Form Submit` counts `Form Submit`, `Checkout Complete` counts `Checkout Complete`, `Custom` counts `Split Test Goal`), per-variant breakdown, top UTM sources and referrers. Machine events are excluded unless requested. It reads only persisted rows — see [Engagement persistence](#engagement-persistence-verify-before-relying-on-metrics) |
 
 **Publishing is concurrency-safe.** Publications of one page are serialized in-process by a lock
 shared between the action and `PublishPageVersionDirect`. Across processes, persistence-boundary
@@ -710,7 +832,14 @@ version it published, which `PublishedVersionID` names.
 - [ ] Domain `ResponseHeaders` are for non-security headers only; the edge's CSP, framing and caching
       headers always win.
 - [ ] Framing is denied unless the page's `MJ: Public Endpoints` row lists `AllowedFrameDomains`.
-- [ ] `MJ_PAGES_CONTEXT_USER` names a dedicated least-privilege user.
+- [ ] `MJ_PAGES_CONTEXT_USER` names an **active**, dedicated least-privilege user, and the startup
+      log shows no `[Pages] Configured user ... falling back` warning — otherwise the edge runs as
+      the system user or an `Owner`.
+- [ ] The beacon is governed by `BuildDefaultPageEndpoint`, not your `MJ: Public Endpoints` row;
+      rate-limit `/pages/_beacon` at the proxy if the default 120 requests per minute is too loose.
+- [ ] A test visit produces persisted `MJ: Engagement Events` rows on the deployed metadata, or
+      telemetry goes through the engagement ingestion pipeline instead (see
+      [Engagement persistence](#engagement-persistence-verify-before-relying-on-metrics)).
 - [ ] `MJ_PAGES_TRUST_FORWARDED_HOST` is enabled only behind a proxy that overwrites
       `X-Forwarded-Host`.
 - [ ] Your CDN honors origin `Cache-Control` and never caches responses that set cookies, beacons, or
@@ -725,10 +854,27 @@ version it published, which `PublishedVersionID` names.
       edge-cacheable and collect no analytics.
 - [ ] `CookieCaptureAllowlist` names only first-party cookies you are entitled to process.
 - [ ] Page-view enrichers check `Consent.AnalyticsAllowed` before adding visitor-linked data.
-- [ ] `DNT` and `Sec-GPC` are honored automatically — do not re-enable analytics for those visitors
-      in custom code.
-- [ ] Right-to-forget requests are routed to `CoreVisitorService.ForgetVisitor` (see the
-      [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)).
+- [ ] `DNT: 1` and `Sec-GPC: 1` turn analytics off for the request (no visitor-linked page view,
+      session, attribution or beacon) — do not re-enable analytics for those visitors in custom code.
+      They do **not** stop split-test processing: on a split-tested page the edge still mints or
+      reads the functional `mj_vk` key (unless the `mj_consent` cookie is `none`), resolves an
+      `MJ: Visitors` row and assigns a variant. Where visitor-linked processing is prohibited, use
+      no split test on that page or supply a consent-aware `VisitorResolver` / `SplitTestAssigner`.
+- [ ] **Coordinate the two visitor identities.** The Pages edge keys visitors by its own `mj_vk`
+      cookie; the engagement beacon and `CoreVisitorService` use `mj_vid`. Both store a SHA-256
+      `VisitorKeyHash` on `MJ: Visitors`, but they are separate cookies, so the same browser holds
+      two unrelated visitor rows until your integration merges them.
+- [ ] **The edge only reads the `mj_consent` cookie** (`all`, `analytics`, `functional` or `none`) —
+      nothing in Pages sets it. Your consent banner must write it, first-party, on every host that
+      serves pages.
+- [ ] **Erasure covers both identities.** Route right-to-forget requests to
+      `CoreVisitorService.ForgetVisitor` (see the
+      [Visitors & Engagement Events Guide](./VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md)) for the
+      `mj_vid` visitor **and** the `mj_vk` visitor (`RawVisitorKey` or `VisitorID`), and expire the
+      `mj_vk`, `mj_stv` and `mj_ps` cookies. The default Pages visitor resolver does not check a
+      visitor's `IsErased` or `TrackingConsentState`: a browser that still presents an erased
+      `mj_vk` is linked to the erased row again. Clear the cookie, or supply a `VisitorResolver`
+      that refuses erased visitors.
 
 **Publishing and automation**
 

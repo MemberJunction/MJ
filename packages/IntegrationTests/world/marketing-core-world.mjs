@@ -5,7 +5,7 @@
  * campaign across every marketing pillar:
  *
  *   Brand -> Brand Kit (published, pinned version) -> Split Test (`Summit 2027 Hero CTA`)
- *   -> Engagement Events (human + machine traffic) -> Comms audience (carryover links,
+ *   -> Visitors + Engagement Events (human + machine traffic) -> Comms audience (carryover links,
  *   holdout suppression, consent opt-outs) -> Workflow enrollment (`Northstar Onboarding`).
  *
  * Every person, email address and domain is invented. Email addresses use the reserved
@@ -34,10 +34,10 @@ export const MARKETING_CORE_WORLD = {
     EngagementEvents: 'a8000000-0000-4000-8000-00000000000b',
     Lists: 'a8000000-0000-4000-8000-00000000000c',
     ListDetails: 'a8000000-0000-4000-8000-00000000000d',
-    UserViews: 'a8000000-0000-4000-8000-00000000000e',
-    CommunicationActivities: 'a8000000-0000-4000-8000-00000000000f',
     Users: 'a8000000-0000-4000-8000-000000000010',
     People: 'a8000000-0000-4000-8000-000000000011',
+    Visitors: 'a8000000-0000-4000-8000-000000000012',
+    Files: 'a8000000-0000-4000-8000-000000000013',
   },
   roles: [{ ID: 'a8100000-0000-4000-8000-000000000001', Name: 'Marketing Operations' }],
   users: [
@@ -90,10 +90,20 @@ export const MARKETING_CORE_WORLD = {
       WebTokens: { BorderRadiusPx: 10, ButtonStyle: 'rounded', Density: 'comfortable' },
     }),
   },
+  /**
+   * Synthetic `MJ: Files` rows backing the Brand Kit assets (`MJ: Brand Kit Assets.FileID` is required).
+   * `ProviderID` is a placeholder storage-provider ID; a database-backed run seeds a matching provider row.
+   */
+  files: [
+    { ID: 'a8900000-0000-4000-8000-000000000001', Name: 'northstar-primary-logo.svg', ContentType: 'image/svg+xml', Status: 'Uploaded', ProviderID: 'a8900000-0000-4000-8000-0000000000ff' },
+    { ID: 'a8900000-0000-4000-8000-000000000002', Name: 'northstar-light-logo.svg', ContentType: 'image/svg+xml', Status: 'Uploaded', ProviderID: 'a8900000-0000-4000-8000-0000000000ff' },
+    { ID: 'a8900000-0000-4000-8000-000000000003', Name: 'summit-2027-hero-texture.png', ContentType: 'image/png', Status: 'Uploaded', ProviderID: 'a8900000-0000-4000-8000-0000000000ff' },
+  ],
   brandKitAssets: [
     {
       ID: 'a8300000-0000-4000-8000-000000000010',
       BrandKitID: 'a8300000-0000-4000-8000-000000000002',
+      FileID: 'a8900000-0000-4000-8000-000000000001',
       Name: 'Northstar Primary Logo',
       AssetType: 'Logo',
       IsPrimary: true,
@@ -103,6 +113,7 @@ export const MARKETING_CORE_WORLD = {
     {
       ID: 'a8300000-0000-4000-8000-000000000011',
       BrandKitID: 'a8300000-0000-4000-8000-000000000002',
+      FileID: 'a8900000-0000-4000-8000-000000000002',
       Name: 'Northstar Light Logo',
       AssetType: 'Logo',
       IsPrimary: false,
@@ -112,6 +123,7 @@ export const MARKETING_CORE_WORLD = {
     {
       ID: 'a8300000-0000-4000-8000-000000000012',
       BrandKitID: 'a8300000-0000-4000-8000-000000000002',
+      FileID: 'a8900000-0000-4000-8000-000000000003',
       Name: 'Summit 2027 Hero Texture',
       AssetType: 'Image',
       IsPrimary: false,
@@ -142,12 +154,44 @@ export const MARKETING_CORE_WORLD = {
     Name: 'Northstar Onboarding',
     EnrollmentListName: 'Northstar Onboarding Enrollment',
   },
+  /**
+   * Anonymous visitors seeded into `MJ: Visitors`. `VisitorKeyHash` is a synthetic placeholder digest
+   * (never a hash of a real browser key); both visitors carry granted tracking consent so the
+   * engagement stage can assign them without crossing a consent boundary.
+   */
   visitors: [
-    { ID: 'a8600000-0000-4000-8000-000000000001', Label: 'Anonymous Summit Visitor 1' },
-    { ID: 'a8600000-0000-4000-8000-000000000002', Label: 'Anonymous Summit Visitor 2' },
+    {
+      ID: 'a8600000-0000-4000-8000-000000000001',
+      VisitorKeyHash: `synthetic-visitor-key-hash-${'1'.repeat(8)}`,
+      IdentityConfidence: 'Anonymous',
+      ResolutionSource: null,
+      TrackingConsentState: 'Granted',
+      FirstSeenAt: '2027-03-01T09:00:00.000Z',
+      LastSeenAt: '2027-03-02T14:55:00.000Z',
+      IsErased: false,
+    },
+    {
+      ID: 'a8600000-0000-4000-8000-000000000002',
+      VisitorKeyHash: `synthetic-visitor-key-hash-${'2'.repeat(8)}`,
+      IdentityConfidence: 'Anonymous',
+      ResolutionSource: null,
+      TrackingConsentState: 'Granted',
+      FirstSeenAt: '2027-03-01T10:30:00.000Z',
+      LastSeenAt: '2027-03-02T14:58:00.000Z',
+      IsErased: false,
+    },
   ],
   people: buildSyntheticPeople(),
 };
+
+/** `MJ: List Details` rows placing every synthetic prospect on the `Summit 2027 Prospects` source list. */
+MARKETING_CORE_WORLD.sourceListDetails = MARKETING_CORE_WORLD.people.map((person, idx) => ({
+  ID: `a8800000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+  ListID: MARKETING_CORE_WORLD.sourceList.ID,
+  RecordID: person.ID,
+  Status: 'Active',
+  Sequence: idx,
+}));
 
 /**
  * Builds 20 deterministic synthetic prospects balanced across two regions and two tiers.
@@ -181,14 +225,27 @@ function buildSyntheticPeople() {
   return people;
 }
 
+/**
+ * Pre-existing world rows, grouped by the entity table they seed. The check treats every one of these
+ * as foreign data it must never mutate or delete; everything it writes is run-owned.
+ */
+export function marketingCoreWorldSeedTables() {
+  const w = MARKETING_CORE_WORLD;
+  return {
+    Users: w.users,
+    Files: w.files,
+    People: w.people,
+    Visitors: w.visitors,
+    Brands: [w.brand],
+    BrandKits: [w.brandKit],
+    BrandKitAssets: w.brandKitAssets,
+    SplitTestGroups: [w.splitTestGroup],
+    Lists: [w.sourceList],
+    ListDetails: w.sourceListDetails,
+  };
+}
+
 /** Number of seeded records the check expects before it creates anything of its own. */
 export function countSeededMarketingCoreWorldRecords() {
-  const w = MARKETING_CORE_WORLD;
-  return (
-    w.users.length +
-    w.people.length +
-    w.visitors.length +
-    w.brandKitAssets.length +
-    4 // brand + brandKit + splitTestGroup + sourceList
-  );
+  return Object.values(marketingCoreWorldSeedTables()).reduce((sum, rows) => sum + rows.length, 0);
 }

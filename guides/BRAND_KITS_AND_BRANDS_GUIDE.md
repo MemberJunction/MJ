@@ -1,6 +1,6 @@
 # Brand Kits & Brands Guide
 
-MemberJunction treats brand identity as governed data. A **Brand** names an identity (an organization, a product line, an event); a **Brand Kit** holds the editable design system for that identity (palette, typography, imagery rules, voice, generation guardrails, logo and font files); and a **Brand Kit Version** freezes that design system into an immutable, published snapshot that downstream surfaces can pin to. Every consumer — Explorer themes, public MJ Pages, Video Studio productions, AI copywriting and media generation — resolves branding through one cache-backed engine, `BrandKitEngine`, so they all agree on what "on brand" means and none of them can be retroactively changed by a later edit.
+MemberJunction treats brand identity as governed data. A **Brand** names an identity (an organization, a product line, an event); a **Brand Kit** holds the editable design system for that identity (palette, typography, imagery rules, voice, generation guardrails, logo and font files); and a **Brand Kit Version** freezes that design system into an immutable, published snapshot that downstream surfaces can pin to. Every consumer — Explorer themes, public MJ Pages, Video Studio productions, AI copywriting and media generation — resolves branding through one cache-backed engine, `BrandKitEngine`, so they all agree on what "on brand" means. Consumers that **pin** a published version are never retroactively changed by a later edit; consumers that **follow latest** change only when a new version is published; and consumers that read the live kit directly (such as Video Studio's kit pickers) see working-copy edits immediately — see [Consumer guarantees](#consumer-guarantees).
 
 This guide covers the data model, `BrandKitEngine` resolution and publishing, the coexistence of Video Studio's text-to-speech `Voice` with copywriting `EditorialVoice`, how `WebTokens` and palettes become CSS custom properties with a WCAG audit, the reusable `@memberjunction/ng-brand-kits` Angular components, and a production checklist.
 
@@ -35,7 +35,7 @@ Branding is consumed in places that must never drift after they ship:
 - A rendered Video Studio film carries the logo, fonts and narration voice that were in force when it was produced.
 - An AI agent writing campaign copy must apply the editorial rules (banned phrases, preferred terms, reading level) the brand owner approved — not whatever is half-edited in the live kit.
 
-So the live `MJ: Brand Kits` row is the **editable working copy**, and `MJ: Brand Kit Versions` holds **immutable snapshots**. Consumers either **pin** a specific version ID (strongest guarantee) or **follow latest** (always the current *published* snapshot, never unpublished edits).
+So the live `MJ: Brand Kits` row is the **editable working copy**, and `MJ: Brand Kit Versions` holds **immutable snapshots**. Consumers either **pin** a specific version ID (strongest guarantee), **follow latest** (the current *published* snapshot once the kit has one), or read the **live kit directly** (no snapshot guarantee). The three modes give different guarantees; see [Consumer guarantees](#consumer-guarantees).
 
 ```mermaid
 flowchart LR
@@ -45,6 +45,7 @@ flowchart LR
     v2 --> latest["Follow-latest consumers (Explorer theme, live kit pickers)"]
     v1 --> pinned["Pinned consumers (published page versions, finished productions)"]
     v2 --> pinnedNew["Newly published consumers pin Version 2"]
+    edit --> direct["Direct-live consumers (Video Studio kit pickers, kit editors) see edits immediately"]
 ```
 
 ---
@@ -55,9 +56,9 @@ All four entities live in the `__mj` schema and are generated into `@memberjunct
 
 ```mermaid
 erDiagram
-    BRAND ||--o{ BRAND : "ParentBrandID"
-    BRAND ||--o{ BRAND_KIT : "BrandID"
-    COMPANY ||--o{ BRAND_KIT : "CompanyID (legacy scope)"
+    BRAND |o--o{ BRAND : "ParentBrandID (optional)"
+    BRAND |o--o{ BRAND_KIT : "BrandID (optional)"
+    COMPANY |o--o{ BRAND_KIT : "CompanyID (optional legacy scope)"
     BRAND_KIT ||--o{ BRAND_KIT_ASSET : "BrandKitID"
     BRAND_KIT ||--o{ BRAND_KIT_VERSION : "BrandKitID"
     BRAND_KIT_VERSION |o--o| BRAND_KIT : "CurrentPublishedVersionID"
@@ -181,7 +182,7 @@ The server-side subclass [`MJBrandKitEntityServer`](../packages/MJCoreEntitiesSe
 | `GetAssets(brandKitId)` | Assets ordered by `Sequence`, then `Name`. |
 | `GetGenerationReferenceAssets(brandKitId)` | Only assets with `IsGenerationReference === true`. |
 | `ResolveBrandKit(options)` | Pinned or follow-latest snapshot resolution → `ResolvedBrandKit`. |
-| `PublishBrandKitVersion(options)` | Atomic immutable publish → `PublishBrandKitVersionResult`. |
+| `PublishBrandKitVersion(options)` | Immutable publish (atomic only on transaction-capable providers) → `PublishBrandKitVersionResult`. |
 | `GetEffectiveGenerationPolicy(kit)` | Fail-closed policy evaluation → `EffectiveBrandGenerationPolicy`. |
 
 The module also exports `LoadBrandKitThemeSync()`, which registers `BrandKitEngine.Instance` as the resolver behind `ThemeEngine.ResolveThemeWithBrandKit` in `@memberjunction/theme-engine` without creating a circular package dependency.
@@ -218,11 +219,20 @@ flowchart TD
 
 Key behaviours:
 
-- **Snapshots are authoritative.** Once a version resolves, `Style`, `Voice`, `EditorialVoice`, `GenerationPolicy`, `NeverInvent`, `WebTokens`, `CanonConceptRefs` and `AssetSnapshot` come *only* from the version's JSON. Later edits to the live kit never leak into pinned or follow-latest consumers.
+- **Snapshots are authoritative once a version resolves.** When resolution goes through a version row (pinned, or follow-latest with a non-empty `CurrentPublishedVersionID`), `Style`, `Voice`, `EditorialVoice`, `GenerationPolicy`, `NeverInvent`, `WebTokens`, `CanonConceptRefs` and `AssetSnapshot` come *only* from the version's JSON, so later edits to the live kit do not leak into that result.
 - **Pinned resolution accepts `Published`, `Superseded` and `Archived` versions** — that is the point of pinning — but rejects `Draft`.
 - **Follow-latest fails closed.** If `CurrentPublishedVersionID` points at a missing, foreign or non-`Published` row, the result is `null` rather than silently falling back to the mutable live kit.
-- **The live-kit synthesis path only applies to kits that have never been published**, preserving the behaviour of older kits and Video Studio.
+- **An empty `CurrentPublishedVersionID` synthesizes from the live kit.** The follow-latest path checks only the pointer, not the version history: a kit that was never published — or whose pointer was cleared — resolves from the mutable working copy and assets (`IsPinnedVersion = false`, `BrandKitVersion = null`). Treat a `null` `BrandKitVersion` on a follow-latest result as "unversioned" if your surface needs snapshot semantics.
+- **Pinned resolution identifies the kit from the version.** With `brandKitVersionId`, `brandId` is ignored and `brandKitId` is used only as an ownership check: when supplied, a version belonging to a different kit returns `null`. Always pass the expected `brandKitId` alongside a pinned version ID so a stale or tampered pin cannot resolve another kit's snapshot. The pinned version's owning kit must also be present in the engine cache, or resolution returns `null`.
 - **Results are deep-isolated.** All JSON payloads are cloned, and the `Brand`, `BrandKit` and `BrandKitVersion` members of `ResolvedBrandKit` are detached, read-only snapshots of the cached rows. Treat them as values: to *edit* a kit, load it with `GetEntityObject` and save it normally.
+
+### Consumer guarantees
+
+| Mode | How it resolves | Guarantee |
+|---|---|---|
+| Pinned | `ResolveBrandKit({ brandKitVersionId, brandKitId })` | The exact snapshot, immutable. `Draft` pins, foreign pins (when `brandKitId` is supplied) and pins whose kit is not cached return `null`. |
+| Follow-latest | `ResolveBrandKit({ brandKitId })` / `({ brandId })` | The current `Published` snapshot when `CurrentPublishedVersionID` is set (fails closed on a bad pointer); the **live working copy** when the pointer is empty. |
+| Direct-live | `BrandKitEngine.Instance.BrandKits`, `GetAssets`, or loading `MJ: Brand Kits` rows | No snapshot guarantee — sees every saved edit. Video Studio's kit pickers and the kit editors read this way. |
 
 `ResolvedBrandKit` fields: `Brand`, `BrandKit`, `BrandKitVersion`, `IsPinnedVersion`, `VersionNumber`, `Configuration`, `Style`, `Voice`, `EditorialVoice`, `GenerationPolicy`, `NeverInvent`, `WebTokens`, `CanonConceptRefs`, `AssetSnapshot`.
 
@@ -231,11 +241,13 @@ import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, ResolvedBrandKit } from '@memberjunction/core-entities';
 
 /**
- * Resolves branding for a surface. Pass `pinnedVersionId` when the surface was published
- * against a specific snapshot; omit it to follow the kit's current published version.
+ * Resolves branding for a surface the caller has already authorized. Pass `pinnedVersionId`
+ * when the surface was published against a specific snapshot; omit it to follow the kit's
+ * current published version. `brandKitId` is always supplied so a pin can only resolve a
+ * version that belongs to the surface's own kit.
  */
 export async function ResolveSurfaceBranding(
-    brandId: string,
+    brandKitId: string,
     pinnedVersionId: string | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -244,17 +256,17 @@ export async function ResolveSurfaceBranding(
     await engine.Config(false, contextUser, provider);
 
     const resolved = pinnedVersionId
-        ? await engine.ResolveBrandKit({ brandKitVersionId: pinnedVersionId })
-        : await engine.ResolveBrandKit({ brandId });
+        ? await engine.ResolveBrandKit({ brandKitVersionId: pinnedVersionId, brandKitId })
+        : await engine.ResolveBrandKit({ brandKitId });
 
     if (!resolved) {
-        LogError(`No resolvable brand kit for brand ${brandId} (pinned version: ${pinnedVersionId ?? 'none'})`);
+        LogError(`No resolvable brand kit ${brandKitId} (pinned version: ${pinnedVersionId ?? 'none'})`);
     }
     return resolved;
 }
 ```
 
-On the server, always pass the request's `contextUser` and provider to `Config` — never rely on the global provider in per-request code.
+On the server, always pass the request's `contextUser` and provider to `Config` — never rely on the global provider in per-request code. Note that `BrandKitEngine` is a process-wide cache: rows are loaded once (by whichever user and provider first configured it, often a system user) and `ResolveBrandKit` performs **no per-caller authorization**. Authorize the caller and validate that the kit and version IDs belong to the surface being rendered *before* resolving, and hand public clients only the rendering data they need (for example `WebTokens`, `Style` and public asset URLs, as MJ Pages does with `ToPageBrandResolution`) rather than the full `BrandKit`/`BrandKitVersion` rows.
 
 ---
 
@@ -293,19 +305,24 @@ sequenceDiagram
 ```
 
 - Concurrent publishes of the same kit through the same provider are **serialized**, so version numbers never collide.
-- The insert, the supersede updates and the pointer update are committed **atomically** — through a transaction group when the provider offers one, otherwise an entity transaction, otherwise compensating rollback of whatever was saved. A failed publish leaves the previous published version current.
+- The insert, the supersede updates and the pointer update are committed **atomically only when the provider is transaction-capable** — through a transaction group when the provider offers one, otherwise an entity transaction. On a provider with neither, the engine saves each row in turn and, on failure, runs a **compensating rollback** (restore superseded statuses, delete the new version). Compensation is not atomic: other readers can briefly observe intermediate state, and a compensation step can itself fail. When it does, `ErrorMessage` carries `(rollback errors: …)` and the failures are logged — reconcile manually by checking that exactly one version is `Published` and that `CurrentPublishedVersionID` points at it.
 - The method **never throws** for business failures; it returns `Success: false` with `ErrorMessage`.
 
 ```typescript
-import { LogError, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, UserInfo } from '@memberjunction/core';
 import { BrandKitEngine } from '@memberjunction/core-entities';
 
 /** Publishes the live Northstar Labs kit and returns the new version ID to pin. */
-export async function PublishSummitRefresh(brandKitId: string, contextUser: UserInfo): Promise<string | null> {
+export async function PublishSummitRefresh(
+    brandKitId: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<string | null> {
     const result = await BrandKitEngine.Instance.PublishBrandKitVersion({
         brandKitId,
         changeSummary: 'Summit 2027 refresh: pill buttons and comfortable density',
         publishedByUser: contextUser,
+        provider, // the request-scoped provider; omit only in single-provider processes
         configuration: {
             WebTokens: { BorderRadiusPx: 12, ButtonStyle: 'pill', Density: 'comfortable' },
         },
@@ -319,7 +336,7 @@ export async function PublishSummitRefresh(brandKitId: string, contextUser: User
 }
 ```
 
-**Pinning pattern.** When a downstream artifact is published (an MJ Pages page version, a finished production), record the `MJ: Brand Kit Versions` ID it was rendered with. `MJ: Page Versions.PinnedBrandKitVersionID` is exactly this field: the public page renderer resolves *only* that snapshot and, if it cannot, renders neutral default tokens and logs the failure rather than following the mutable live kit. See the [MJ Pages Guide](./MJ_PAGES_GUIDE.md).
+**Pinning pattern.** When a downstream artifact is published (an MJ Pages page version, a finished production), record the `MJ: Brand Kit Versions` ID it was rendered with. `MJ: Page Versions.PinnedBrandKitVersionID` is exactly this field: when a version carries a pin, the public page renderer resolves *only* that snapshot and, if it cannot, renders neutral default tokens and logs the failure rather than following the mutable live kit. Older page versions with no pin follow the page's `BrandKitID` / `BrandID` instead — a *missing* pin falls back to follow-latest, a *failed* pin never does. See the [MJ Pages Guide](./MJ_PAGES_GUIDE.md).
 
 ---
 
@@ -355,6 +372,7 @@ Returns only assets with `IsGenerationReference === true`. **These are the only 
 A list of fact categories AI must never fabricate — for example `"attendance figures"`, `"customer quotes"`, `"pricing"`. Agents receive it alongside the brief so the prompt can require that such facts come from supplied data or be omitted.
 
 ```typescript
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, EffectiveBrandGenerationPolicy, MJBrandKitAssetEntity, MJBrandKitEntity } from '@memberjunction/core-entities';
 
 export interface GenerationGate {
@@ -363,9 +381,19 @@ export interface GenerationGate {
     MayGenerateHeroImage: boolean;
 }
 
-/** Decides whether a hero image may be generated for this kit and which files may accompany the request. */
-export function EvaluateHeroImageGate(kit: MJBrandKitEntity, wantsPeople: boolean): GenerationGate {
+/**
+ * Decides whether a hero image may be generated for this kit and which files may accompany the request.
+ * `GetGenerationReferenceAssets` reads the engine cache, so the engine is configured with the
+ * caller's user and provider first — an unconfigured engine returns no reference assets.
+ */
+export async function EvaluateHeroImageGate(
+    kit: MJBrandKitEntity,
+    wantsPeople: boolean,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<GenerationGate> {
     const engine = BrandKitEngine.Instance;
+    await engine.Config(false, contextUser, provider);
     const policy = engine.GetEffectiveGenerationPolicy(kit);
     const references = engine.GetGenerationReferenceAssets(kit.ID);
     const mayGenerate = policy.AllowGeneratedImages && (!wantsPeople || policy.AllowSyntheticPeople);
@@ -390,14 +418,12 @@ Two different "voices" coexist and must not be confused:
 `Voice` keeps its original column and meaning so existing Video Studio kits and productions keep working unchanged; the version snapshot simply stores it under the unambiguous name `TTSVoice`. `EditorialVoice` was added alongside it, in the kit's extensible `Configuration`, rather than overloading the TTS column. See the [Video Studio Guide](./VIDEO_STUDIO_GUIDE.md) for how productions consume `Voice`, `NeverInvent` and reference assets.
 
 ```typescript
-import { ResolvedBrandKit } from '@memberjunction/core-entities';
+import { IBrandEditorialVoice, ResolvedBrandKit } from '@memberjunction/core-entities';
 
 /** Builds the copywriting section of an agent prompt from the resolved snapshot. Never uses TTS settings. */
 export function BuildEditorialGuidance(resolved: ResolvedBrandKit): string {
-    const editorial = resolved.EditorialVoice;
-    if (!editorial) {
-        return '';
-    }
+    // A kit can carry NeverInvent restrictions without any EditorialVoice, so never return early.
+    const editorial: IBrandEditorialVoice = resolved.EditorialVoice ?? {};
     const lines: string[] = [];
     if (editorial.VoiceDescription) lines.push(`Voice: ${editorial.VoiceDescription}`);
     if (editorial.ToneTraits?.length) lines.push(`Tone: ${editorial.ToneTraits.join(', ')}`);
@@ -484,7 +510,7 @@ export function CompileSummitPageTokens(resolved: ResolvedBrandKit): CompiledBra
 | `BrandKitGenerationPolicyEditorComponent` (`<mj-brand-kit-generation-policy-editor>`) | Component | Edits `GenerationPolicy`. Inputs: `BrandKit`, `Readonly`, `ShowSaveButton`. Outputs: `PolicySaved`, `PolicyChanged`. |
 | `CreateBrandKitAssetFromUpload`, `MintBrandKitFilePreviewUrl` | Functions | Create an `MJ: Brand Kit Assets` row from an upload event; mint preview URLs. |
 | `SuggestColorsFromRgbaPixels`, `SampleLogoColorsFromImageUrl` | Functions | k-means palette suggestions from a logo. |
-| `DeleteBrandKitWithAssets` | Function | Deletes a kit and its asset rows together. |
+| `DeleteBrandKitWithAssets` | Function | Deletes a kit's asset rows one at a time, then the kit. **Not atomic:** it stops at the first failed asset delete and returns `Success: false`, leaving earlier assets already deleted and the kit in place. Always check `Success` / `ErrorMessage` and retry or clean up. |
 | `VISUAL_GENERATION_REFERENCE_ASSET_TYPES`, `IMAGE_THUMBNAIL_ASSET_TYPES` | Constants | Asset-type sets matching the database rules. |
 
 These components are already composed in two Explorer surfaces: the `MJ: Brand Kits` entity form (assets and generation-policy panels) and Video Studio's **Brand Kits** page (`VideoStudioBrandKitsResource`). Reuse them rather than building new editors.
@@ -614,11 +640,12 @@ export async function SeedNorthstarSummit(contextUser: UserInfo, provider: IMeta
 - [ ] **Treat resolver output as read-only.** Do not mutate or `Save()` the `Brand`/`BrandKit`/`BrandKitVersion` snapshots on `ResolvedBrandKit`.
 - [ ] **Only `IsGenerationReference` assets leave the building.** Send nothing else to external image/video vendors, and audit any new generation path against `GetGenerationReferenceAssets`.
 - [ ] **Respect fail-closed policy.** Do not "repair" a malformed `GenerationPolicy` by defaulting to allowed; fix the data. `AllowSyntheticPeople` defaults to `false` deliberately.
-- [ ] **Carry `NeverInvent` into every generative prompt** that writes facts, and require supplied data for those categories.
+- [ ] **Carry `NeverInvent` into every generative prompt** that writes facts, and require supplied data for those categories — even when the kit has no `EditorialVoice`.
 - [ ] **Keep logo and font files public only when intended.** `MJ: Files` holding brand assets used on public pages need public-safe URLs (`PublicURL` in the asset snapshot); internal drafts and licensed fonts with restrictive `LicenseNotes` should not be exposed.
 - [ ] **Audit contrast before publishing.** Check `CompiledBrandKitCss.Contrast.PassesAA` for public pages and the theme engine's `BuildContrastReport` for Explorer themes; resolve warnings rather than overriding on-color tokens by hand.
 - [ ] **No personal data in brand JSON.** `Configuration`, `EditorialVoice.SampleCopySnippets` and `Brand.Configuration` are broadly readable design data — never place customer names, emails or private contact details there.
 - [ ] **Scope permissions.** Grant create/update on `MJ: Brand Kits`, `MJ: Brand Kit Assets` and `MJ: Brand Kit Versions` to brand owners only; public surfaces need read access to published versions, not the live kit.
+- [ ] **Authorize before resolving.** `BrandKitEngine` caches are process-wide and `ResolveBrandKit` does no per-caller checks. Verify the caller may see the surface, pass `brandKitId` with every pinned `brandKitVersionId`, and return only rendering data to public clients.
 - [ ] **Compare IDs with `UUIDsEqual`** (see [UUID Comparison](./UUID_COMPARISON_GUIDE.md)) — SQL Server and PostgreSQL return UUIDs in different case.
 
 ---
