@@ -292,18 +292,11 @@ export class PageBlockEditorComponent {
         if (!target) {
             return;
         }
-        if (value === undefined) {
-            if (Object.prototype.hasOwnProperty.call(target, itemKey)) {
-                delete target[itemKey];
-            }
-        } else {
-            Object.defineProperty(target, itemKey, {
-                value,
-                writable: true,
-                enumerable: true,
-                configurable: true,
-            });
+        const entries = Object.entries(target).filter(([entryKey]) => entryKey !== itemKey);
+        if (value !== undefined) {
+            entries.push([itemKey, value]);
         }
+        items[index] = Object.fromEntries(entries) as PageJsonObject;
         this.updateSelectedProp(key, items);
     }
 
