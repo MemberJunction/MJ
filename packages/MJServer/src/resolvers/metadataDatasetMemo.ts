@@ -108,6 +108,8 @@ interface LoadStatus {
 interface InFlightLoad {
     promise: Promise<LoadOutcome>;
     status: LoadStatus;
+    /** Started for a caller that asked to bypass caches: it skips the provider's caches and the stored copy. */
+    forced: boolean;
 }
 
 /**
@@ -129,6 +131,25 @@ interface LoadRequest {
     serialize: MetadataDatasetSerialize;
     generationAtStart: number;
     filters: DatasetItemFilterType[] | undefined;
+    /** Read past the provider's caches and never answer from the stored copy (a caller's bypass retry). */
+    forceRefresh: boolean;
+}
+
+/** A provider with a configurable server cache verification interval (`GenericDatabaseProvider.ServerCacheVerificationTTL`). */
+interface VerificationIntervalAware {
+    readonly ServerCacheVerificationTTL: number;
+}
+
+function IsVerificationIntervalAware(provider: object): provider is VerificationIntervalAware {
+    return 'ServerCacheVerificationTTL' in provider && typeof provider.ServerCacheVerificationTTL === 'number';
+}
+
+/**
+ * The metadata source a provider reads: its database connection and its MJ core schema. Two core
+ * schemas on one database are different sources; equivalent providers on one source share a slot.
+ */
+export function MetadataBackendIdentity(md: DatabaseProviderBase): string {
+    return `${md.InstanceConnectionString}|${md.MJCoreSchemaName}`;
 }
 
 /** A provider that reports how deep its open transaction is (`DatabaseProviderBase.TransactionDepth`). */
@@ -144,9 +165,14 @@ function IsTransactionAware(provider: object): provider is TransactionAware {
  * Keeps one serialized copy of `MJ_Metadata` per backend, request shape and wire format,
  * revalidating against `GetDatasetStatusByName` after {@link RecheckMs}.
  *
- * Slots are keyed by the provider's `InstanceConnectionString`, so providers on one database share a
- * copy and a server connected to several databases never serves one database's metadata for another.
- * A slot is created on first use; there are at most databases × shapes × formats of them.
+ * Slots are keyed by {@link MetadataBackendIdentity} (connection and MJ core schema), so providers on one
+ * source share a copy and a server connected to several databases, or to several core schemas on one
+ * database, never serves one source's metadata for another. A slot is created on first use; there are
+ * at most sources × shapes × formats of them.
+ *
+ * A caller that saw rows older than a live status (another replica answered its status read) retries
+ * with `bypassCache`: that skips the stored copy and any build already running that is not itself a
+ * bypass, and reads past the provider's own caches. Concurrent bypassing callers share one such build.
  *
  * Each wire format has its own slot, so a columnar caller is never served the JSON copy or the
  * reverse. Concurrent callers of one slot share the provider read. Two formats that are cold
@@ -202,8 +228,10 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
 
     /**
      * Serves `MJ_Metadata` for `md`'s backend in `format` and `shape` from that slot's memo within
-     * {@link RecheckMs}, revalidating on status change. `build` runs per caller under the caller's own
-     * `user` whenever any item's entity declares encrypted fields; `serialize` produces the body in `format`.
+     * {@link RecheckMs} (or the provider's shorter `ServerCacheVerificationTTL`; `0` rechecks every call),
+     * revalidating on status change. `build` runs per caller under the caller's own `user` whenever any
+     * item's entity declares encrypted fields; `serialize` produces the body in `format`. `bypassCache`
+     * is a client's retry after it saw older rows than a live status: see the class comment.
      */
     public async Serve(
         md: DatabaseProviderBase,
@@ -213,12 +241,16 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         build: MetadataDatasetBuild,
         serialize: MetadataDatasetSerialize,
         filters?: DatasetItemFilterType[],
+        bypassCache: boolean = false,
     ): Promise<MetadataDatasetResponse> {
         this.ensureBusSubscription();
-        const slot = this.slotFor(MemoKeyOf(md.InstanceConnectionString, shape, format));
+        const slot = this.slotFor(MemoKeyOf(MetadataBackendIdentity(md), shape, format));
         const effectiveFilters = shape === 'canonical' ? filters : undefined;
+        if (bypassCache) {
+            this.bypassStaleWork(slot);
+        }
         const memo = slot.memo;
-        if (memo && Date.now() - memo.checkedAt <= MetadataDatasetMemo.RecheckMs) {
+        if (memo && this.stillFresh(memo, md)) {
             if (!memo.hasSystemOnly || WellKnownUserSource.Instance.IsSystemUser(user)) {
                 return memo.value;
             }
@@ -232,6 +264,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
             serialize,
             generationAtStart: slot.generation,
             filters: effectiveFilters,
+            forceRefresh: bypassCache,
         });
         if (outcome.kind === 'no-system-user' || (outcome.hasSystemOnly && !WellKnownUserSource.Instance.IsSystemUser(user))) {
             return this.servePerCaller(md, user, effectiveFilters, build, serialize);
@@ -270,17 +303,18 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     }
 
     /**
-     * Applies a live status that some caller just read for `connection` and `shape`, in both formats:
+     * Applies a live status that some caller just read for `backend` ({@link MetadataBackendIdentity}) and
+     * `shape`, in both formats:
      * - a stored copy with another signature is dropped;
      * - a running load whose own status read returned another signature is detached, as by {@link Clear};
      * - a running load whose status read has not returned yet keeps running, and compares its signature
      *   with this one when it does (see {@link loadFromProvider}). Concurrent callers of an unchanged
      *   dataset therefore still share one build.
      */
-    public NoteLiveStatus(connection: string, shape: MemoShape, signature: string): void {
+    public NoteLiveStatus(backend: string, shape: MemoShape, signature: string): void {
         this.ensureBusSubscription();
         for (const format of WIRE_FORMATS) {
-            const slot = this.slots.get(MemoKeyOf(connection, shape, format));
+            const slot = this.slots.get(MemoKeyOf(backend, shape, format));
             if (slot) {
                 this.applyLiveStatus(slot, signature);
             }
@@ -300,6 +334,29 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         } else if (load.status.signature !== signature) {
             this.detach(slot);
         }
+    }
+
+    /**
+     * A bypassing caller: drops the stored copy and detaches a running build that is not itself a
+     * bypass, so neither answers it. A running bypass build is kept, and the caller joins it.
+     */
+    private bypassStaleWork(slot: MemoSlot): void {
+        if (slot.inFlight?.forced) {
+            return;
+        }
+        this.dropMemo(slot);
+        this.detach(slot);
+    }
+
+    /**
+     * Whether a stored copy may be served without a status read: within {@link RecheckMs}, or within the
+     * provider's `ServerCacheVerificationTTL` when that is shorter. A TTL of `0` verifies every call.
+     */
+    private stillFresh(memo: MemoEntry, md: DatabaseProviderBase): boolean {
+        const window = IsVerificationIntervalAware(md)
+            ? Math.min(MetadataDatasetMemo.RecheckMs, md.ServerCacheVerificationTTL)
+            : MetadataDatasetMemo.RecheckMs;
+        return window > 0 && Date.now() - memo.checkedAt <= window;
     }
 
     /** Moves the slot to a new generation, so its running load can neither fill it nor be joined. */
@@ -327,7 +384,7 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
                     slot.inFlight = null;
                 }
             });
-            slot.inFlight = { promise, status };
+            slot.inFlight = { promise, status, forced: request.forceRefresh };
         }
         return slot.inFlight.promise;
     }
@@ -348,13 +405,13 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
         );
         this.settleLoadStatus(slot, request, status, signature);
         const current = slot.memo;
-        if (signature && current?.signature === signature && slot.generation === request.generationAtStart) {
+        if (!request.forceRefresh && signature && current?.signature === signature && slot.generation === request.generationAtStart) {
             current.checkedAt = Date.now();
             return { kind: 'shared', value: current.value, hasSystemOnly: current.hasSystemOnly };
         }
 
         const result = await RLSSessionContext.Instance.RunWithUser(systemUser, () =>
-            md.GetDatasetByName(METADATA_DATASET_NAME, filters, systemUser),
+            md.GetDatasetByName(METADATA_DATASET_NAME, filters, systemUser, undefined, request.forceRefresh),
         );
         if (!result) {
             throw new Error(`Error retrieving Dataset: ${METADATA_DATASET_NAME}`);
@@ -575,6 +632,6 @@ export class MetadataDatasetMemo extends BaseSingleton<MetadataDatasetMemo> {
     }
 }
 
-function MemoKeyOf(connection: string, shape: MemoShape, format: MetadataWireFormat): MemoKey {
-    return `${connection}|${shape}|${format}`;
+function MemoKeyOf(backend: string, shape: MemoShape, format: MetadataWireFormat): MemoKey {
+    return `${backend}|${shape}|${format}`;
 }

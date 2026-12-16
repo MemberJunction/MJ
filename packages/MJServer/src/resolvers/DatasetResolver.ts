@@ -5,7 +5,7 @@ import { GetReadOnlyProvider } from '../util.js';
 import { PrepareDatasetItemJson } from '../generic/columnarWireFormat.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { GetImpersonationSession, IsEntityForbiddenDuringImpersonation } from '../auth/impersonationGuard.js';
-import { METADATA_DATASET_NAME, MetadataDatasetMemo, MetadataRequestShape, type MemoShape, type MetadataWireFormat } from './metadataDatasetMemo.js';
+import { METADATA_DATASET_NAME, MetadataBackendIdentity, MetadataDatasetMemo, MetadataRequestShape, type MemoShape, type MetadataWireFormat } from './metadataDatasetMemo.js';
 
 @ObjectType()
 export class DatasetResultType {
@@ -175,7 +175,14 @@ export class DatasetResolverExtended extends DatasetResolverBase {
     @Arg('DatasetName', () => String) DatasetName: string,
     @Ctx() { providers, userPayload }: AppContext,
     @Arg('ItemFilters', () => [DatasetItemFilterTypeGQL], { nullable: 'itemsAndList' }) ItemFilters?: DatasetItemFilterTypeGQL[],
-    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string
+    @Arg('WireFormat', () => String, { nullable: true }) WireFormat?: string,
+    /**
+     * A client's retry after the rows it got were older than a live status it read (on any server):
+     * the memoized `MJ_Metadata` copy and the provider's caches are skipped for this read. It applies
+     * only to the memoized `MJ_Metadata` shapes; any other read already re-verifies within the
+     * provider's `ServerCacheVerificationTTL`, so it is not offered as a way to force uncached reads.
+     */
+    @Arg('BypassCache', () => Boolean, { nullable: true }) BypassCache?: boolean
   ) {
     // Check API key scope authorization for dataset read
     await this.CheckAPIKeyScopeAuthorization('dataset:read', DatasetName, userPayload);
@@ -197,6 +204,7 @@ export class DatasetResolverExtended extends DatasetResolverBase {
           (items) => this.ProtectEncryptedFields(items, md, user, DatasetName),
           (items) => this.SerializeDatasetItems(items, format === 'columnar'),
           shape === 'canonical' ? itemFilters : undefined,
+          BypassCache === true,
         );
       }
       const result = await md.GetDatasetByName(DatasetName, itemFilters, user);
@@ -360,7 +368,7 @@ export class DatasetStatusResolver extends DatasetResolverBase {
    */
   private noteMetadataStatus(md: DatabaseProviderBase, datasetName: string, shape: MemoShape, result: ProviderDatasetStatus): void {
     if (datasetName === METADATA_DATASET_NAME && result.Success === true) {
-      MetadataDatasetMemo.Instance.NoteLiveStatus(md.InstanceConnectionString, shape, JSON.stringify(result.EntityUpdateDates));
+      MetadataDatasetMemo.Instance.NoteLiveStatus(MetadataBackendIdentity(md), shape, JSON.stringify(result.EntityUpdateDates));
     }
   }
 }

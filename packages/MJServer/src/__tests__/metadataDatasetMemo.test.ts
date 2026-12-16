@@ -103,7 +103,7 @@ class FakeProvider {
     StatusReads = 0;
     StatusFilterHistory: unknown[] = [];
     StatusReadIdentities: Array<{ ContextUser: UserInfo | undefined; RLSUser: UserInfo | null }> = [];
-    DatasetReads: Array<{ Name: string; Filters: unknown; Caller: string }> = [];
+    DatasetReads: Array<{ Name: string; Filters: unknown; Caller: string; ForceRefresh?: boolean }> = [];
     DatasetReadIdentities: Array<{ ContextUser: UserInfo | undefined; RLSUser: UserInfo | null }> = [];
     StatusSucceeds = true;
     DatasetSucceeds = true;
@@ -186,8 +186,8 @@ class FakeProvider {
         };
     }
 
-    async GetDatasetByName(name: string, filters: unknown, user: UserInfo): Promise<DatasetResultType> {
-        this.DatasetReads.push({ Name: name, Filters: filters, Caller: user.Email });
+    async GetDatasetByName(name: string, filters: unknown, user: UserInfo, _providerToUse?: unknown, forceRefresh?: boolean): Promise<DatasetResultType> {
+        this.DatasetReads.push({ Name: name, Filters: filters, Caller: user.Email, ...(forceRefresh === true ? { ForceRefresh: true } : {}) });
         this.DatasetReadIdentities.push({ ContextUser: user, RLSUser: RLSSessionContext.Instance.GetAmbientUser() });
         const emptyCodes = new Set(
             Array.isArray(filters)
@@ -336,6 +336,105 @@ describe('MJ-128: one serialized MJ_Metadata per process and wire format', () =>
         provider.Change('after-write');
         await new DatasetStatusResolver().GetDatasetStatusByName(DATASET, Context(provider, ALICE));
         expect(RowsOf(await Get(), 'Entities')[0]['Marker']).toBe('after-write');
+    });
+
+    /** A second process's memo, as another MJAPI replica behind the same load balancer has it. */
+    class Replica extends MetadataDatasetMemo {
+        public static Make(): Replica {
+            return new Replica();
+        }
+    }
+    /** The client's retry after it saw rows older than a live status: the same request, asking the server to bypass its caches. */
+    const GetBypassing = (filters?: DatasetItemFilterType[]): Promise<ServedDataset> =>
+        resolver.GetDatasetByName(DATASET, Context(provider, ALICE), filters, undefined, true);
+    const CanonicalFilters = (): DatasetItemFilterType[] => ProviderBase.QueryMetadataItemCodes.map((ItemCode) => ({ ItemCode, Filter: '1=0' }));
+
+    it('recovers on retry when status was served by B and data by A', async () => {
+        const a = MetadataDatasetMemo.Instance;
+        const b = Replica.Make();
+        const current = vi.spyOn(MetadataDatasetMemo, 'Instance', 'get');
+        current.mockReturnValue(a);
+        await Get();
+        provider.Change('after-write');
+        current.mockReturnValue(b);
+        await Status();
+        current.mockReturnValue(a);
+        // The first read on A is inside the recheck window and gets A's copy; the client's retry asks to bypass.
+        expect([Marker(await Get()), Marker(await GetBypassing())]).toContain('after-write');
+    });
+
+    it('a bypassing retry with the canonical filters gets the newer rows too', async () => {
+        const canonical = CanonicalFilters();
+        await resolver.GetDatasetByName(DATASET, Context(provider, ALICE), canonical);
+        provider.Change('after-write');
+        const served = await GetBypassing(canonical);
+        expect(Marker(served)).toBe('after-write');
+    });
+
+    it('a bypassing read asks the provider to skip its own caches and stores the fresh copy for everyone', async () => {
+        await Get();
+        provider.Change('after-write');
+        await GetBypassing();
+        expect(provider.DatasetReads.at(-1)?.ForceRefresh).toBe(true);
+        expect(Marker(await Get(BOB))).toBe('after-write');
+        expect(provider.DatasetReads).toHaveLength(2);
+    });
+
+    it('an older build that completes late neither answers the bypassing retry nor overwrites its copy', async () => {
+        const hold = Defer();
+        provider.HoldDatasetRead = hold.Promise;
+        const stale = Get();
+        await Flush();
+        provider.HoldDatasetRead = null;
+        provider.Change('after-write');
+        const retried = await GetBypassing();
+        hold.Resolve();
+        await stale;
+        expect(Marker(retried)).toBe('after-write');
+        expect(Marker(await Get())).toBe('after-write');
+    });
+
+    it('concurrent bypassing retries share one forced build', async () => {
+        await Get();
+        provider.Change('after-write');
+        const served = await Promise.all([GetBypassing(), GetBypassing(), GetBypassing()]);
+        expect(served.map(Marker)).toEqual(['after-write', 'after-write', 'after-write']);
+        expect(provider.DatasetReads).toHaveLength(2);
+    });
+
+    it('distinguishes two core schemas on one database', async () => {
+        Object.assign(provider, { MJCoreSchemaName: 'one' });
+        await Get();
+        const other = Object.assign(new FakeProvider(provider.InstanceConnectionString), { MJCoreSchemaName: 'two' });
+        other.Change('second-schema');
+        const result = await resolver.GetDatasetByName(DATASET, Context(other, ALICE));
+        expect(Marker(result)).toBe('second-schema');
+    });
+
+    it('a status read for one core schema does not supersede the other schema on the same database', async () => {
+        Object.assign(provider, { MJCoreSchemaName: 'one' });
+        await Get();
+        const other = Object.assign(new FakeProvider(provider.InstanceConnectionString), { MJCoreSchemaName: 'two' });
+        other.Change('second-schema');
+        await Status(other);
+        await Get();
+        expect(provider.DatasetReads).toHaveLength(1);
+    });
+
+    it('respects a provider configured to verify every check', async () => {
+        Object.assign(provider, { ServerCacheVerificationTTL: 0 });
+        await Get();
+        provider.Change('after-write');
+        expect(Marker(await Get())).toBe('after-write');
+    });
+
+    it('a provider verifying every check still reuses the copy while the status is unchanged', async () => {
+        Object.assign(provider, { ServerCacheVerificationTTL: 0 });
+        await Get();
+        await Get();
+        await Get();
+        expect(provider.DatasetReads).toHaveLength(1);
+        expect(provider.StatusReads).toBe(3);
     });
 
     it('reads a healthy dataset if the status probe rejects', async () => {
