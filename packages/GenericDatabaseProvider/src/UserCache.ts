@@ -198,6 +198,13 @@ export class UserCache extends BaseSingleton<UserCache> {
     /** In-flight reload, so a burst of events costs one database read. */
     private _refreshInFlight: Promise<void> | null = null;
     /**
+     * Set once the in-flight full reload has issued its user read. Before that, a change already
+     * committed is still in its snapshot, so a request for a fresh read can join it; after, it cannot.
+     */
+    private _fullReadIssued: boolean = false;
+    /** The one full reload queued behind the in-flight one ({@link requestFreshFullReload}); later requests share it. */
+    private _trailingFullReload: Promise<void> | null = null;
+    /**
      * The per-user reads and applies, one after another ({@link serializePerUserReload}). Never
      * rejects. A full reload waits for it before reading; it never waits for a full reload.
      */
@@ -1069,8 +1076,7 @@ export class UserCache extends BaseSingleton<UserCache> {
     /** Reload (the named users, or everyone), then the database check a stamp asked for, then announce. */
     private async applyPendingBatch(batch: PendingUserChangeBatch): Promise<void> {
       if (batch.Reload === null) {
-        this._fullReloadReason = batch.Reason ?? 'unspecified';
-        await this.RefreshNow();
+        await this.requestFreshFullReload(batch.Reason ?? 'unspecified');
       } else if (batch.Reload) {
         await this.RefreshUsers(batch.Reload);
       }
@@ -1286,9 +1292,46 @@ export class UserCache extends BaseSingleton<UserCache> {
           }
         } finally {
           this._refreshInFlight = null;
+          this._fullReadIssued = false;
         }
       })();
       return this._refreshInFlight;
+    }
+
+    /**
+     * A full reload whose snapshot is taken after this call: for a change that has already committed
+     * and needs every user read (an event or a {@link RefreshUsers} call it cannot name, more than
+     * {@link MaxUsersPerPartialRefresh} users, a role rename, a delta the staleness check cannot name).
+     *
+     * {@link RefreshNow} joins the read in flight, which is right for a caller that only wants the
+     * cache loaded, but that read may have taken its rows before the change: joining it would count
+     * the change as applied while the cache still lacks it. So when the read in flight has already
+     * issued its user query, this waits for it and runs one more. Every request arriving meanwhile
+     * shares that one trailing read, and it rejects when that read fails, so the caller's retry
+     * applies. A read in flight that has not issued its query yet still sees the change, so that one
+     * is joined.
+     *
+     * @param reloadAll - the host's own full reload ({@link RefreshUsers}' parameter); default
+     *        {@link RefreshNow}. The wait for the older read happens here, outside both the host's
+     *        queue and the per-user chain, so neither waits on itself.
+     */
+    private requestFreshFullReload(reason: string, reloadAll?: () => Promise<void>): Promise<void> {
+      const run = (): Promise<void> => {
+        if (reloadAll) {
+          return reloadAll();
+        }
+        this._fullReloadReason = reason;
+        return this.RefreshNow();
+      };
+      const inFlight = this._refreshInFlight;
+      if (!inFlight || !this._fullReadIssued) {
+        return run();
+      }
+      this._trailingFullReload ??= inFlight.catch(() => undefined).then(() => {
+        this._trailingFullReload = null; // a request arriving once this read is under way queues another
+        return run();
+      });
+      return this._trailingFullReload;
     }
 
     /**
@@ -1307,6 +1350,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       const stamp = await this.readDatabaseStamp(provider);
       const before = this.snapshotBeforeReload();
       const readSeq = this._readOrder.BeginRead();
+      this._fullReadIssued = true; // from here on, a change committed now may be missing from this snapshot
       const users = await this.LoadUsers(provider);
       if (!users) {
         return false;
@@ -1337,13 +1381,7 @@ export class UserCache extends BaseSingleton<UserCache> {
         return;
       }
       this.subscribeToUserChanges();
-      const everyUser = (reason: string): Promise<void> => {
-        if (reloadAll) {
-          return reloadAll();
-        }
-        this._fullReloadReason = reason;
-        return this.RefreshNow();
-      };
+      const everyUser = (reason: string): Promise<void> => this.requestFreshFullReload(reason, reloadAll);
       const wanted = [...new Set((userIDs ?? []).map((id) => UserIDKey(id)))];
       const unusable = this.partialRefreshUnusable(wanted);
       if (unusable) {
@@ -1786,8 +1824,7 @@ export class UserCache extends BaseSingleton<UserCache> {
     }
 
     private fullReloadFor(reason: string): Promise<void> {
-      this._fullReloadReason = reason;
-      return this.RefreshNow();
+      return this.requestFreshFullReload(reason);
     }
 
     /** `MaxUpdatedAt - StalenessLookbackMs` as ISO, or null without a usable watermark (none read, or empty views). */
@@ -2137,6 +2174,7 @@ export class UserCache extends BaseSingleton<UserCache> {
       this._fullReloadDeferredAfterTimeout = false;
       this._fullReloadRetriedAfterTimeout = false;
       this._timedOutWriters.clear();
+      this._trailingFullReload = null;
       this.clearDeferredRetry();
       this._wired = false;
     }
