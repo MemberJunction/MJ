@@ -13,6 +13,7 @@ import {
   UserInfo,
   LogError,
   LogStatus,
+  type BaseEntityResult,
   type DatabaseProviderBase,
   type IMetadataProvider,
   type RoleInfo,
@@ -84,8 +85,9 @@ interface ProvisionResult {
   lastName?: string;
   error?: string;
   /**
-   * True when user creation lost a race with a concurrent insert of the same user: a unique-key
-   * violation on `MJ: Users`, or the database choosing this insert as a deadlock victim.
+   * True when provisioning lost a race with a concurrent redemption inserting the same row (the new
+   * user, or an existing user's role or application assignment): a unique-key violation, or the
+   * database choosing this insert as a deadlock victim.
    */
   lostInsertRace?: boolean;
   /**
@@ -100,6 +102,12 @@ interface ProvisionResult {
  * `'ok'` means ready to commit; from `provisionAndConsume` it means committed, and `'failed'` means
  * the transaction was rolled back (or its commit failed) before the caller sees it.
  */
+/** What {@link MagicLinkService.ensureRoleAndApp} did. `LostInsertRace`: a concurrent redemption inserted the same assignment first. */
+interface AssignmentOutcome {
+  Ok: boolean;
+  LostInsertRace: boolean;
+}
+
 type RedeemTransactionOutcome =
   | { Kind: 'ok'; Provision: ProvisionResult }
   | { Kind: 'failed'; Result: RedeemMagicLinkResult; LostInsertRace?: boolean };
@@ -577,10 +585,12 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
    * the transaction on PostgreSQL), and `lookUpInvitee` runs on the shared cache/read pool before
    * acquiring a transaction connection lease.
    *
-   * If a new-user insert loses a double-submit race (a unique email key violation, or — on SQL
-   * Server — the database picking the losing insert as a deadlock victim), the first transaction
-   * rolls back and releases its provider, and this method re-checks the invitee once and retries on
-   * a fresh isolated provider as `existing` so the invite consume reports `consumed` truthfully.
+   * If an insert loses a double-submit race (a unique key violation, or — on SQL Server — the
+   * database picking the losing insert as a deadlock victim), the first transaction rolls back and
+   * releases its provider, and this method re-checks the invitee once and retries on a fresh
+   * isolated provider as `existing`. For a new user the retry's consume reports `consumed`
+   * truthfully; for an existing user lacking the role or application, the retry finds the
+   * assignment the winner committed and redeems a use when the link has one left.
    */
   private async provisionAndConsume(invite: MJMagicLinkInviteEntity, role: RoleInfo, contextUser: UserInfo): Promise<RedeemTransactionOutcome> {
     // Ensure the invite's role can ACCESS the invite's app (Application Role with
@@ -597,7 +607,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
     }
 
     const firstAttempt = await this.runTransactionWithIsolatedProvider(invite, role, contextUser, invitee);
-    if (firstAttempt.Kind === 'ok' || invitee.Kind !== 'new' || !firstAttempt.LostInsertRace) {
+    if (firstAttempt.Kind === 'ok' || invitee.Kind === 'anonymous' || !firstAttempt.LostInsertRace) {
       return firstAttempt;
     }
 
@@ -939,10 +949,10 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         LogError(`[MagicLink] WARNING: provisioning external scope onto protected account — ${detail} (provisioningGuard=warn); proceeding.`);
       }
 
-      const ok = await this.ensureRoleAndApp(existing.ID, invite.RoleID, invite.ApplicationID, contextUser, provider);
-      return ok
+      const assigned = await this.ensureRoleAndApp(existing.ID, invite.RoleID, invite.ApplicationID, contextUser, provider);
+      return assigned.Ok
         ? { success: true, userId: existing.ID, email: existing.Email, firstName: existing.FirstName ?? undefined, lastName: existing.LastName ?? undefined }
-        : { success: false, error: 'Failed to assign role/application to existing user.' };
+        : { success: false, error: 'Failed to assign role/application to existing user.', lostInsertRace: assigned.LostInsertRace };
     }
 
     return this.createScopedUser(invite, role, contextUser, provider);
@@ -1018,7 +1028,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         return {
           success: false,
           error,
-          lostInsertRace: IsLostInsertRaceError(error),
+          lostInsertRace: this.lostInsertRace(user.LatestResult) || IsLostInsertRaceError(error),
         };
       }
 
@@ -1058,7 +1068,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
    * or either write fails: inside a transaction a failed statement must end in a rollback, never in
    * a "successful" redemption whose commit quietly loses the work.
    */
-  private async ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<boolean> {
+  private async ensureRoleAndApp(userId: string, roleId: string, applicationId: string, contextUser: UserInfo, provider: DatabaseProviderBase): Promise<AssignmentOutcome> {
     try {
       const rv = RunView.FromMetadataProvider(provider);
       const quotedUserId = `'${EscapeSQLString(userId)}'`;
@@ -1071,7 +1081,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
       );
       if (!roleRes.Success || !appRes.Success) {
         LogError(`[MagicLink] Could not read the role/application assignments of user ${userId}: ${roleRes.ErrorMessage ?? appRes.ErrorMessage ?? 'unknown'}`);
-        return false;
+        return { Ok: false, LostInsertRace: false };
       }
 
       if ((roleRes.Results?.length ?? 0) === 0) {
@@ -1081,7 +1091,7 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         userRole.RoleID = roleId;
         if (!(await userRole.Save())) {
           LogError(`[MagicLink] Failed to add role to existing user: ${userRole.LatestResult?.CompleteMessage}`);
-          return false;
+          return { Ok: false, LostInsertRace: this.lostInsertRace(userRole.LatestResult) };
         }
       }
 
@@ -1094,15 +1104,24 @@ export class MagicLinkService implements IServerExtensionMagicLinkService {
         userApp.IsActive = true;
         if (!(await userApp.Save())) {
           LogError(`[MagicLink] Failed to add application to existing user: ${userApp.LatestResult?.CompleteMessage}`);
-          return false;
+          return { Ok: false, LostInsertRace: this.lostInsertRace(userApp.LatestResult) };
         }
       }
 
-      return true;
+      return { Ok: true, LostInsertRace: false };
     } catch (e) {
       LogError(e);
-      return false;
+      return { Ok: false, LostInsertRace: IsLostInsertRaceError(e instanceof Error ? e.message : String(e)) };
     }
+  }
+
+  /**
+   * Whether a failed save lost an insert race: its message reads as a unique key or deadlock
+   * victim. A failed save's message is the database's own text with the executed SQL removed, so
+   * on both SQL Server and PostgreSQL it names the unique constraint.
+   */
+  private lostInsertRace(result: BaseEntityResult | null | undefined): boolean {
+    return IsLostInsertRaceError(result?.CompleteMessage ?? '');
   }
 
   /**
