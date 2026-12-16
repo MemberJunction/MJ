@@ -129,6 +129,14 @@ export class RealtimeWhiteboardHostComponent implements OnInit, OnDestroy {
    */
   @Input() ShowAuthorship = true;
   /**
+   * Whether an agent is actually present on this board. When `false`, every agent-context affordance —
+   * the agent legend chip, the "What [Agent] sees" button, and the status footer's live-context
+   * indicator — is removed, so a people-only meeting never advertises an agent that is not there.
+   * Defaults to `true` (Notetaker Studio and the conversations realtime stack always seat an agent);
+   * the LiveKit room binds it to `AgentCount > 0`.
+   */
+  @Input() AgentActive = true;
+  /**
    * Opt back in to DOCUMENT-WIDE keyboard shortcuts.
    *
    * The host binds eleven bare single-character tool shortcuts (v h p r s t m w i c e). While

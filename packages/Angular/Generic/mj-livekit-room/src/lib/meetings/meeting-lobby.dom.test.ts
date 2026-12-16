@@ -361,7 +361,7 @@ describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)'
     expect(query(fixture, '[data-testid="greenroom-speaker-status"]')?.textContent).toContain('selected speaker');
 
     // Effect & noise filter toggles persist via UserInfoEngine.Instance.SetSettingDebounced
-    (query(fixture, '[data-testid="greenroom-bg-virtual"]') as HTMLButtonElement).click();
+    (query(fixture, '[data-testid="greenroom-bg-studio"]') as HTMLButtonElement).click();
     (query(fixture, '[data-testid="greenroom-noise-toggle"]') as HTMLButtonElement).click();
     fixture.detectChanges();
 
@@ -386,8 +386,11 @@ describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)'
       GREEN_ROOM_DEFAULTS_PREF_KEY,
       expect.stringContaining('"SpeakerDeviceID":"spk-hdmi"')
     );
-    expect(wakeLockRelease).toHaveBeenCalled();
+    // The join can still fail: the Green Room keeps its wake lock and preview until it is torn down (H1-R2).
+    expect(wakeLockRelease).not.toHaveBeenCalled();
     fixture.destroy();
+    await Promise.resolve();
+    expect(wakeLockRelease).toHaveBeenCalled();
   });
 
   it('contains zero window.localStorage or sessionStorage references in meeting-lobby.component.ts (no-localStorage)', () => {
@@ -437,7 +440,7 @@ describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)'
       expect(streamOf(lobby.EffectivePreviewCameraSource)).toBe(processed);
       expect(lobby.PreviewEffectStatus).toBe('applied');
 
-      (query(fixture, '[data-testid="greenroom-bg-virtual"]') as HTMLButtonElement).click();
+      (query(fixture, '[data-testid="greenroom-bg-studio"]') as HTMLButtonElement).click();
       await flushAsync();
       fixture.detectChanges();
       const imageEffect = effects.LastCall?.Effect;
@@ -497,16 +500,43 @@ describe('MJMeetingLobbyComponent Green Room & UserInfoEngine persistence (DOM)'
       fixture.destroy();
     });
 
-    it('releases the effects pipeline on Join', async () => {
+    it('keeps the preview and effects alive on Join until the join succeeds (H1-R2)', async () => {
       const joinEffects = new FakePreviewEffects();
       const joined = await renderLobby(joinEffects);
       joined.fixture.componentInstance.OnBackgroundModeChange('blur');
       await flushAsync();
       joined.fixture.componentInstance.OnJoin();
+      // The join may still fail: the Green Room keeps a WORKING preview.
+      expect(joinEffects.Dispose).not.toHaveBeenCalled();
+      expect(joined.fixture.componentInstance.PreviewEffectStatus).toBe('applied');
+      // The successful transition to the live room destroys the lobby, which releases everything.
+      joined.fixture.destroy();
       expect(joinEffects.Dispose).toHaveBeenCalledTimes(1);
-      // The processed stream is dropped: nothing keeps rendering the (now released) effect output.
+    });
+
+    it('ReleasePreview releases the effects pipeline explicitly', async () => {
+      const joinEffects = new FakePreviewEffects();
+      const joined = await renderLobby(joinEffects);
+      joined.fixture.componentInstance.OnBackgroundModeChange('blur');
+      await flushAsync();
+      joined.fixture.componentInstance.ReleasePreview();
+      expect(joinEffects.Dispose).toHaveBeenCalledTimes(1);
       expect(streamOf(joined.fixture.componentInstance.EffectivePreviewCameraSource)).toBe(joined.camera.Stream);
       expect(joined.fixture.componentInstance.PreviewEffectStatus).toBe('none');
+      joined.fixture.destroy();
+    });
+
+    it('ignores a second Join while the host join is in flight (Joining)', async () => {
+      const joined = await renderLobby(new FakePreviewEffects());
+      const lobby = joined.fixture.componentInstance;
+      const events: boolean[] = [];
+      lobby.JoinConfirmed.subscribe(() => events.push(true));
+      lobby.Joining = true;
+      lobby.OnJoin();
+      expect(events).toEqual([]);
+      lobby.Joining = false;
+      lobby.OnJoin();
+      expect(events).toEqual([true]);
       joined.fixture.destroy();
     });
 

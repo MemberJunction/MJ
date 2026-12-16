@@ -202,7 +202,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     hintSelect.value = 'motion';
     hintSelect.dispatchEvent(new Event('change'));
 
-    (query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement).click();
+    // MJ Meet 2.0 has ONE Share button (the dock's); the binding's share request runs the same policy + takeover path.
+    await f.componentInstance.OnRequestScreenShare();
     f.detectChanges();
 
     const dialog = query(f, '[data-testid="share-takeover-dialog"]') as HTMLElement;
@@ -217,7 +218,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
 
     // Confirm takeover starts screen share with IncludeAudio + ContentHint
-    (query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement).click();
+    // MJ Meet 2.0 has ONE Share button (the dock's); the binding's share request runs the same policy + takeover path.
+    await f.componentInstance.OnRequestScreenShare();
     f.detectChanges();
     (query(f, '[data-testid="share-takeover-confirm"]') as HTMLButtonElement).click();
     await Promise.resolve();
@@ -241,8 +243,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     });
     f.detectChanges();
 
-    const shareBtn = query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement;
-    expect(shareBtn.disabled).toBe(true);
+    // The dock's one Share control is gated off for a non-host under HostOnly.
+    expect(f.componentInstance.CanLocalShareScreen).toBe(false);
     expect(query(f, '[data-testid="mj-share-policy-locked-notice"]')).not.toBeNull();
     expect(query(f, '[data-testid="annotate-locked-badge"]')).not.toBeNull();
 

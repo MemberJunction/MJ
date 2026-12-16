@@ -96,6 +96,25 @@ const NEUTRAL_APP_COLOR = '#9E9E9E'; // Material Design Gray 500
 const DASHBOARD_EDIT_MODE_REQUEST_KEY = 'openInEditMode';
 
 /**
+ * Nav item labels an application renamed, kept so saved references (Home pins, dashboard widgets, bookmarks) that
+ * still carry the old label land on its successor. Keyed by the retired label; the value is the current label.
+ */
+export const LEGACY_NAV_ITEM_LABEL_ALIASES: Readonly<Record<string, string>> = {
+  // MJ Meet 2.0 replaced the single "Meet Home" nav item with "Meetings" (+ "Library").
+  'Meet Home': 'Meetings',
+};
+
+/** Finds a nav item by its label, falling back to {@link LEGACY_NAV_ITEM_LABEL_ALIASES} for renamed items. */
+export function FindNavItemByLabel<T extends { Label: string }>(navItems: readonly T[], label: string): T | undefined {
+  const exact = navItems.find(item => item.Label === label);
+  if (exact) {
+    return exact;
+  }
+  const successor = LEGACY_NAV_ITEM_LABEL_ALIASES[label];
+  return successor ? navItems.find(item => item.Label === successor) : undefined;
+}
+
+/**
  * Centralized navigation service that handles all navigation operations
  * with automatic shift-key detection for power user workflows
  */
@@ -1381,7 +1400,7 @@ export class NavigationService implements OnDestroy {
 
     // Find the nav item by name
     const navItems = await app.GetNavItems();
-    const navItem = navItems.find(item => item.Label === navItemName);
+    const navItem = FindNavItemByLabel(navItems, navItemName);
     if (!navItem) {
       return null;
     }
@@ -1445,7 +1464,7 @@ export class NavigationService implements OnDestroy {
     // If a specific nav item is requested
     if (navItemName) {
       const navItems = await app.GetNavItems();
-      const navItem = navItems.find(item => item.Label === navItemName);
+      const navItem = FindNavItemByLabel(navItems, navItemName);
       if (navItem) {
         // Check if there's already a tab for this nav item. Identity check
         // uses configuration.navItemName when the tab carries it — TITLES
@@ -1793,6 +1812,19 @@ export class NavigationService implements OnDestroy {
       distinctUntilChanged((a, b) => this.shallowParamsEqual(a.params, b.params)),
       filter(({ tab }) => !owner || (!!tab && this.tabShowsResource(tab, owner))),
       map(({ params }) => params)
+    );
+  }
+
+  /**
+   * Emits whether `tabId` is the workspace's active (foreground) tab: the current value on subscribe, then on every
+   * change. Plain RxJS over the workspace configuration, so it reaches cached/detached resource components too. A
+   * resource that keeps live media mounted (e.g. a minimized meeting) uses it to stop acting on keyboard input while
+   * another tab is in front.
+   */
+  public ObserveTabActive(tabId: string): Observable<boolean> {
+    return this.workspaceManager.Configuration.pipe(
+      map(config => !!tabId && config?.activeTabId === tabId),
+      distinctUntilChanged()
     );
   }
 

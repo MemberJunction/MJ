@@ -26,8 +26,10 @@ import {
  * Pure L1 presentational Angular meeting card widget rendering a {@link MeetingEmbedCardViewModel}.
  *
  * Displays live status badge, meeting title, schedule/countdown, host, security pills,
- * one-tap `tel:+1...,,PIN#` dial-in pill, and cancelable action CTAs (Start/Join, Copy Guest Link,
- * Download `.ics`, Open Replay). Zero MJ Core or Router dependencies.
+ * one-tap `tel:+1...,,PIN#` dial-in pill, an honest artifact-readiness badge, and cancelable action CTAs
+ * (Start/Join, Copy Guest Link, Download `.ics`, Open Replay). `Open Replay` shows only when playable media exists
+ * (`CanOpenReplay`); a meeting that left only notes / a summary / a transcript / a whiteboard shows `View Recap`
+ * instead, which raises the same `BeforeOpenReplay` / `AfterOpenReplay` events. Zero MJ Core or Router dependencies.
  */
 @Component({
   selector: 'mj-meeting-card-widget',
@@ -59,6 +61,20 @@ import {
           @if (vm.CountdownLabel) {
             <span class="mj-mcw__countdown" data-testid="meeting-card-countdown">
               {{ vm.CountdownLabel }}
+            </span>
+          }
+
+          @if (vm.ArtifactBadgeLabel) {
+            <!-- Honest artifact readiness: what the meeting actually left behind (video, notes only, processing, nothing). -->
+            <span
+              class="mj-mcw__artifact"
+              [class.mj-mcw__artifact--video]="vm.ArtifactBadgeKind === 'video_recap' || vm.ArtifactBadgeKind === 'audio_recap'"
+              [class.mj-mcw__artifact--notes]="vm.ArtifactBadgeKind === 'notes_only'"
+              [class.mj-mcw__artifact--processing]="vm.ArtifactBadgeKind === 'processing'"
+              [attr.data-kind]="vm.ArtifactBadgeKind"
+              data-testid="meeting-card-artifact-badge">
+              <i class="fa-solid {{ ArtifactBadgeIcon(vm) }}" aria-hidden="true"></i>
+              {{ vm.ArtifactBadgeLabel }}
             </span>
           }
         </header>
@@ -141,6 +157,20 @@ import {
               (click)="OnOpenReplayClicked(vm)">
               <i class="fa-solid fa-circle-play"></i>
               Open Replay
+            </button>
+          } @else if (vm.CanOpenRecap) {
+            <!-- No playable recording, but notes / summary / transcript / whiteboard exist: open the recap instead.
+                 Reuses the Open Replay event contract so one host handler opens either view. -->
+            <button
+              mjButton
+              type="button"
+              Variant="primary"
+              Size="sm"
+              data-testid="meeting-card-recap-btn"
+              [disabled]="Busy"
+              (click)="OnOpenReplayClicked(vm)">
+              <i class="fa-solid fa-file-lines"></i>
+              View Recap
             </button>
           }
 
@@ -254,6 +284,38 @@ import {
       font-size: 0.75rem;
       font-weight: 600;
       color: var(--mj-status-warning-text);
+    }
+
+    .mj-mcw__artifact {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3125rem;
+      margin-left: auto;
+      padding: 0.1875rem 0.5625rem;
+      border-radius: 999px;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      background: var(--mj-bg-surface-sunken);
+      border: 1px solid var(--mj-border-subtle);
+      color: var(--mj-text-muted);
+    }
+
+    .mj-mcw__artifact--video {
+      background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+      border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-border-default));
+      color: var(--mj-text-link);
+    }
+
+    .mj-mcw__artifact--notes {
+      background: color-mix(in srgb, var(--mj-agent-accent-violet) 10%, var(--mj-bg-surface));
+      border-color: color-mix(in srgb, var(--mj-agent-accent-violet) 35%, var(--mj-border-default));
+      color: var(--mj-text-violet);
+    }
+
+    .mj-mcw__artifact--processing {
+      background: var(--mj-status-info-bg);
+      border-color: var(--mj-status-info-border);
+      color: var(--mj-status-info-text);
     }
 
     .mj-mcw__title {
@@ -377,6 +439,24 @@ export class MJMeetingCardWidgetComponent {
       return;
     }
     this.AfterOpenReplay.emit(new AfterOpenReplayEventArgs(vm.MeetingID));
+  }
+
+  /** The Font Awesome icon for the card's artifact-readiness badge. */
+  public ArtifactBadgeIcon(vm: MeetingEmbedCardViewModel): string {
+    switch (vm.ArtifactBadgeKind) {
+      case 'video_recap':
+        return 'fa-film';
+      case 'audio_recap':
+        return 'fa-headphones';
+      case 'notes_only':
+        return 'fa-note-sticky';
+      case 'processing':
+        return 'fa-hourglass-half';
+      case 'no_recording':
+        return 'fa-video-slash';
+      default:
+        return 'fa-circle-info';
+    }
   }
 
   public OnDownloadIcsClicked(vm: MeetingEmbedCardViewModel): void {

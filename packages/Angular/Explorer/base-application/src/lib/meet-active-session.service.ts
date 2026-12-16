@@ -19,6 +19,11 @@ export interface MeetActiveSessionSnapshot {
   SourceDriverClass: string;
   /** Optional nav item name within the Meet app to activate on Return. */
   SourceNavItemName?: string;
+  /**
+   * The workspace tab id hosting the live room, when known. The PiP's Return activates exactly this tab, so a second
+   * Meet tab (e.g. Library) is never mistaken for the call's host.
+   */
+  SourceTabId?: string | null;
   /** Epoch ms timestamp when the call connected. */
   StartedAt: number;
   /** Whether the local microphone is currently unmuted. */
@@ -35,6 +40,10 @@ export interface MeetActiveSessionSnapshot {
   PreviewVideoStream: MediaStream | null;
   /** True when the browser Document Picture-in-Picture window is currently open. */
   DocumentPipOpen: boolean;
+  /** The AI agent's live status line (e.g. `Sage is taking notes`), shown in the compact PiP when set. */
+  AiAgentStatus?: string | null;
+  /** What the call's stage shows: participants' video, or the whiteboard. */
+  StageMode?: 'video' | 'whiteboard';
 }
 
 /** Control callbacks registered by the component hosting the live LiveKit room. */
@@ -45,6 +54,8 @@ export interface MeetActiveSessionCallbacks {
   ToggleCamera?: () => void | Promise<void>;
   /** Disconnects cleanly from the LiveKit room. */
   LeaveCall?: () => void | Promise<void>;
+  /** Brings the minimized call back on screen (the PiP's Return), once the shell has switched to the call's tab. */
+  RestoreCall?: () => void | Promise<void>;
 }
 
 /** Formats an elapsed duration in whole seconds as `MM:SS` or `H:MM:SS`. */
@@ -58,14 +69,42 @@ export function FormatMeetCallElapsed(elapsedSeconds: number): string {
   return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+/** Registration input: everything except the fields the service fills in itself. */
+export type MeetActiveSessionRegistration = Omit<MeetActiveSessionSnapshot, 'StartedAt' | 'DocumentPipOpen'> &
+  Partial<Pick<MeetActiveSessionSnapshot, 'StartedAt' | 'DocumentPipOpen'>>;
+
+/** Monotonic suffix keeping owner tokens unique even when `crypto.randomUUID` is unavailable. */
+let meetOwnerTokenSeq = 0;
+
+/**
+ * Mints a unique owner token for one call-hosting component instance. The token proves ownership of the global Meet
+ * session: only the holder may update, unregister, or toggle immersive mode for the call it registered.
+ */
+export function CreateMeetSessionOwnerToken(prefix = 'meet-owner'): string {
+  meetOwnerTokenSeq += 1;
+  const random =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${meetOwnerTokenSeq}-${random}`;
+}
+
 /**
  * Explorer-level singleton tracking the active MJ Meet LiveKit session so calls survive tab and
  * app navigation, power the global `<mj-meet-floating-pip>` overlay, and support Document PiP popout.
+ *
+ * **Single-call ownership.** Exactly one component instance owns the active call at a time, identified by the opaque
+ * `ownerToken` it registered with. A second owner's {@link RegisterSession} is refused while the first call is active,
+ * and {@link UpdateSession} / {@link SetImmersive} / {@link UnregisterSession} are strict no-ops for anyone but the
+ * owner — so one resource can never overwrite another call's PiP identity, media state or controls. Only
+ * {@link ForceClearSession} (global sign-out / shell teardown) clears a session without the owner's token.
  */
 @Injectable({ providedIn: 'root' })
 export class MeetActiveSessionService {
   private readonly state$ = new BehaviorSubject<MeetActiveSessionSnapshot | null>(null);
+  private readonly immersiveModeActive$ = new BehaviorSubject<boolean>(false);
   private callbacks: MeetActiveSessionCallbacks = {};
+  private ownerToken: string | null = null;
 
   constructor() {
     const store = GetGlobalObjectStore();
@@ -82,53 +121,99 @@ export class MeetActiveSessionService {
     return this.state$.value;
   }
 
+  /**
+   * Whether the live call is on screen in immersive mode: the Explorer shell collapses its header and tab strip and
+   * suppresses the floating chat FAB while it is `true`. Only the call's owner sets it (see {@link SetImmersive}); it
+   * clears automatically when the session is unregistered.
+   */
+  public readonly ImmersiveModeActive$: Observable<boolean> = this.immersiveModeActive$.asObservable();
+
+  /** Current immersive-mode flag (see {@link ImmersiveModeActive$}). */
+  public get ImmersiveModeActive(): boolean {
+    return this.immersiveModeActive$.value;
+  }
+
   /** True when an MJ Meet session is currently active. */
   public get HasActiveCall(): boolean {
     return this.state$.value !== null;
   }
 
-  /** Registers an active Meet session and control callbacks for shell-wide persistence. */
-  public StartSession(
-    snapshot: Omit<MeetActiveSessionSnapshot, 'StartedAt' | 'DocumentPipOpen'> &
-      Partial<Pick<MeetActiveSessionSnapshot, 'StartedAt' | 'DocumentPipOpen'>>,
+  /** True when an MJ Meet session is currently active (method form of {@link HasActiveCall}). */
+  public HasActiveSession(): boolean {
+    return this.state$.value !== null;
+  }
+
+  /** Whether `ownerToken` owns the active session. */
+  public IsSessionOwner(ownerToken: string | null | undefined): boolean {
+    return !!ownerToken && this.state$.value !== null && this.ownerToken === ownerToken;
+  }
+
+  /**
+   * Registers the active Meet session and its control callbacks. Returns `false` (and changes nothing) when a session
+   * owned by a DIFFERENT `ownerToken` is already active; the same owner may re-register (e.g. after reconnecting).
+   */
+  public RegisterSession(
+    snapshot: MeetActiveSessionRegistration,
+    ownerToken: string,
     callbacks: MeetActiveSessionCallbacks = {}
-  ): void {
+  ): boolean {
+    if (!ownerToken) {
+      return false;
+    }
+    if (this.state$.value !== null && this.ownerToken !== ownerToken) {
+      return false;
+    }
+    this.ownerToken = ownerToken;
     this.callbacks = callbacks;
     this.state$.next({
       ...snapshot,
       StartedAt: snapshot.StartedAt ?? Date.now(),
       DocumentPipOpen: snapshot.DocumentPipOpen ?? false,
     });
+    return true;
   }
 
-  /** Updates fields on the active session snapshot when one is active. */
-  public UpdateSession(patch: Partial<MeetActiveSessionSnapshot>): void {
-    const current = this.state$.value;
-    if (!current) {
-      return;
+  /** Patches the active session snapshot. A no-op (returns `false`) unless `ownerToken` owns the session. */
+  public UpdateSession(patch: Partial<MeetActiveSessionSnapshot>, ownerToken: string): boolean {
+    if (!this.IsSessionOwner(ownerToken)) {
+      return false;
     }
-    this.state$.next({ ...current, ...patch });
+    this.patchState(patch);
+    return true;
   }
 
-  /** Updates whether a Document PiP window is open for the current call. */
-  public SetDocumentPipOpen(open: boolean): void {
-    this.UpdateSession({ DocumentPipOpen: open });
+  /** Enters or leaves immersive mode for the owner's call. A no-op (returns `false`) for anyone but the owner. */
+  public SetImmersive(immersive: boolean, ownerToken: string): boolean {
+    if (!this.IsSessionOwner(ownerToken)) {
+      return false;
+    }
+    this.setImmersiveFlag(immersive);
+    return true;
   }
 
   /**
-   * Clears the active Meet session. When `sessionId` is supplied, clears only if it matches the
-   * currently active session (preventing stale component teardown from clearing a newer call).
+   * Updates whether the shell's Document PiP window is open. This is shell-owned presentation state (the PiP window
+   * belongs to the shell, not to the call host), so it needs no owner token.
    */
-  public ClearSession(sessionId?: string): void {
-    const current = this.state$.value;
-    if (!current) {
-      return;
+  public SetDocumentPipOpen(open: boolean): void {
+    this.patchState({ DocumentPipOpen: open });
+  }
+
+  /** Clears the active session. A no-op (returns `false`) unless `ownerToken` owns it. */
+  public UnregisterSession(ownerToken: string): boolean {
+    if (!this.IsSessionOwner(ownerToken)) {
+      return false;
     }
-    if (sessionId && current.SessionId !== sessionId) {
-      return;
-    }
-    this.callbacks = {};
-    this.state$.next(null);
+    this.clearState();
+    return true;
+  }
+
+  /**
+   * Clears the active session regardless of owner. Reserved for global sign-out and shell teardown, where the owning
+   * component is going away with everything else.
+   */
+  public ForceClearSession(): void {
+    this.clearState();
   }
 
   /** Invokes the active call host's microphone toggle callback. */
@@ -147,19 +232,51 @@ export class MeetActiveSessionService {
     await this.callbacks.ToggleCamera();
   }
 
-  /** Invokes the active call host's leave callback and clears session state. */
-  public async LeaveCall(): Promise<void> {
-    const current = this.state$.value;
-    if (!current) {
+  /** Asks the active call host to bring the call back on screen (after the shell focused the call's tab). */
+  public async ReturnToCall(): Promise<void> {
+    if (!this.state$.value || !this.callbacks.RestoreCall) {
       return;
     }
+    await this.callbacks.RestoreCall();
+  }
+
+  /** Invokes the active call host's leave callback, then clears the session that was active when Leave was pressed. */
+  public async LeaveCall(): Promise<void> {
+    const owner = this.ownerToken;
+    if (!this.state$.value || !owner) {
+      this.setImmersiveFlag(false);
+      return;
+    }
+    this.setImmersiveFlag(false);
     const leave = this.callbacks.LeaveCall;
     try {
       if (leave) {
         await leave();
       }
     } finally {
-      this.ClearSession(current.SessionId);
+      this.UnregisterSession(owner);
+    }
+  }
+
+  private patchState(patch: Partial<MeetActiveSessionSnapshot>): void {
+    const current = this.state$.value;
+    if (current) {
+      this.state$.next({ ...current, ...patch });
+    }
+  }
+
+  private setImmersiveFlag(active: boolean): void {
+    if (this.immersiveModeActive$.value !== active) {
+      this.immersiveModeActive$.next(active);
+    }
+  }
+
+  private clearState(): void {
+    this.callbacks = {};
+    this.ownerToken = null;
+    this.setImmersiveFlag(false);
+    if (this.state$.value !== null) {
+      this.state$.next(null);
     }
   }
 }
