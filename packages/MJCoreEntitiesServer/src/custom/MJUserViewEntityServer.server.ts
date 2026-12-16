@@ -1,4 +1,4 @@
-import { RegisterClass, CleanAndParseJSON, ScanSQLForScreening, UUIDsEqual, type SQLScreeningDialect } from "@memberjunction/global";
+import { RegisterClass, CleanAndParseJSON, NormalizeUUID, ScanSQLForScreening, UUIDMap, UUIDSet, UUIDsEqual, type SQLScreeningDialect } from "@memberjunction/global";
 import { BaseEntity, CompositeFilterSQLCompiler, EntityInfo, EntitySaveOptions, ExtractAlternateBaseViewFromDisplayState, FieldSecuritySQLGate, LogError, IMetadataProvider, Metadata, RequiresRuntimeFilterCompilation, ValidationErrorInfo, ValidationErrorType, ValidationResult, type FilterNode } from "@memberjunction/core";
 import { ComputeUserViewFingerprintAsync, MJUserViewEntityExtended } from '@memberjunction/core-entities'
 import { AIPromptParams } from "@memberjunction/ai-core-plus";
@@ -27,6 +27,30 @@ interface SmartFilterResponse {
     whereClause: string;
     orderByClause?: string;
     userExplanationMessage: string;
+}
+
+/**
+ * An IS-A ancestor or descendant discovered relative to the target entity of a Smart Filter view.
+ */
+interface IsARelativeEntry {
+    readonly Entity: EntityInfo;
+    readonly Relationship: 'parent' | 'subtype';
+}
+
+/**
+ * Shared immutable inputs and mutable accumulators for building a Smart Filter's `relatedViewsDescription`.
+ */
+interface RelatedViewBuildContext {
+    readonly entityInfo: EntityInfo;
+    readonly rootViewLabel: string;
+    readonly md: IMetadataProvider;
+    readonly user: MJUserViewEntityServer['ContextCurrentUser'];
+    readonly processedViews: string[];
+    readonly entityByBaseView: Map<string, EntityInfo>;
+    readonly processedEntityIds: UUIDSet;
+    readonly isaRelativeById: UUIDMap<IsARelativeEntry>;
+    readonly readableIsARelatives: readonly IsARelativeEntry[];
+    readonly lines: string[];
 }
 
 /**
@@ -756,7 +780,7 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
         }
 
         // Build related views description filtered by CanRead & FLS
-        const relatedViewsDescription = this.BuildRelatedViewsDescription(entityInfo, md, processedViews, actingUser);
+        const relatedViewsDescription = this.BuildRelatedViewsDescription(entityInfo, md, processedViews, actingUser, effectiveBaseView);
 
         // Build lists fields gated by MJ: Lists CanRead and field-level security
         const listsReadable = listsEntity ? this.canUserReadEntity(listsEntity, actingUser) : false;
@@ -827,60 +851,431 @@ export class MJUserViewEntityServer extends MJUserViewEntityExtended  {
     /**
      * Builds the description of related views for the prompt template, omitting any related entity
      * the acting user cannot read and omitting any FLS-denied fields from both root FKs and related entities.
+     *
+     * Also traverses the target entity's IS-A ancestors (`ParentChain`) and descendants (`ChildEntities` BFS)
+     * — never siblings or cousins — so subqueries can reach relationships attached to an IS-A parent or subtype
+     * that shares the root's primary key `ID`. Traversal is fail-closed in both directions: an unreadable
+     * intermediate IS-A entity stops traversal beyond it.
      */
     protected BuildRelatedViewsDescription(
         entityInfo: EntityInfo,
         md: IMetadataProvider,
         processedViews: string[],
-        actingUser?: this['ContextCurrentUser']
+        actingUser?: this['ContextCurrentUser'],
+        effectiveBaseView?: string
     ): string {
         const user = actingUser ?? this.resolveActingUser(md);
-        const entityByBaseView = this.indexEntitiesByBaseView(md);
+        const ctx = this.buildRelatedViewContext(entityInfo, md, processedViews, user, effectiveBaseView);
 
-        // Filter out FLS-denied root FK fields before deriving FK target views
-        const readableRootFields = this.getReadableFields(entityInfo, user);
-        const fkeyFields = readableRootFields.filter(f => f.RelatedEntity && f.RelatedEntity.length > 0);
-        const fkeyBaseViewsDistinct = fkeyFields
+        this.collectRootForeignKeyViews(ctx);
+        this.collectRootRelatedEntityViews(ctx);
+        this.collectIsARelativeViews(ctx);
+
+        return ctx.lines.join('\n');
+    }
+
+    private buildRelatedViewContext(
+        entityInfo: EntityInfo,
+        md: IMetadataProvider,
+        processedViews: string[],
+        user: this['ContextCurrentUser'],
+        effectiveBaseView: string | undefined
+    ): RelatedViewBuildContext {
+        const readableIsARelatives = this.collectReadableIsARelatives(entityInfo, user);
+        const entityByBaseView = this.indexEntitiesByBaseView(md);
+        const processedEntityIds = this.seedProcessedEntityIds(entityInfo, processedViews, entityByBaseView);
+        const isaRelativeById = new UUIDMap<IsARelativeEntry>();
+        for (const rel of readableIsARelatives) {
+            isaRelativeById.Set(rel.Entity.ID, rel);
+        }
+        return {
+            entityInfo,
+            rootViewLabel: effectiveBaseView?.trim() || entityInfo.BaseView,
+            md,
+            user,
+            processedViews,
+            entityByBaseView,
+            processedEntityIds,
+            isaRelativeById,
+            readableIsARelatives,
+            lines: [],
+        };
+    }
+
+    private appendFormattedViewLine(
+        ctx: RelatedViewBuildContext,
+        entity: EntityInfo,
+        viewKeyForProcessedViews: string | null | undefined,
+        includeFkHints: boolean
+    ): void {
+        const isaEntry = NormalizeUUID(entity.ID) ? ctx.isaRelativeById.Get(entity.ID) : undefined;
+        const line = this.formatRelatedViewLine(ctx, entity, isaEntry, includeFkHints);
+        if (!line) {
+            return;
+        }
+        if (viewKeyForProcessedViews && ctx.processedViews.indexOf(viewKeyForProcessedViews) === -1) {
+            ctx.processedViews.push(viewKeyForProcessedViews);
+        }
+        if (NormalizeUUID(entity.ID)) {
+            ctx.processedEntityIds.Add(entity.ID);
+        }
+        ctx.lines.push(line);
+    }
+
+    private emitIsAEntityView(
+        ctx: RelatedViewBuildContext,
+        entity: EntityInfo,
+        includeFkHints: boolean
+    ): void {
+        if (!NormalizeUUID(entity.ID) || ctx.processedEntityIds.Has(entity.ID)) {
+            return;
+        }
+        if (!this.canUserReadEntity(entity, ctx.user)) {
+            return;
+        }
+        this.appendFormattedViewLine(ctx, entity, entity.BaseView, includeFkHints);
+    }
+
+    /**
+     * Pass 1: outgoing FK target views from readable root fields. Preserves exact pre-existing root
+     * lookup and `processedViews` deduplication so non-IS-A entities remain byte-identical.
+     */
+    private collectRootForeignKeyViews(ctx: RelatedViewBuildContext): void {
+        const readableRootFields = this.getReadableFields(ctx.entityInfo, ctx.user);
+        const fkeyBaseViewsDistinct = readableRootFields
+            .filter(f => f.RelatedEntity && f.RelatedEntity.length > 0)
             .map(f => f.RelatedEntityBaseView)
             .filter((v, i, a) => Boolean(v) && a.indexOf(v) === i);
 
-        // Build fkey views description
-        const fkeyViewsDesc = fkeyBaseViewsDistinct.map(v => {
-            if (processedViews.indexOf(v) === -1) {
-                const e = entityByBaseView.get(v.trim().toLowerCase()) ?? md.Entities.find(ent => ent.BaseView === v);
-                if (e && this.canUserReadEntity(e, user)) {
-                    const readableFields = this.getReadableFields(e, user);
-                    if (readableFields.length === 0) {
-                        return '';
-                    }
-                    processedViews.push(v);
-                    return `* ${e.SchemaName}.${e.BaseView}: ${readableFields.map(ef => `${ef.Name} (${ef.Type})`).join(',')}`;
-                }
+        for (const v of fkeyBaseViewsDistinct) {
+            if (ctx.processedViews.indexOf(v) !== -1) {
+                continue;
             }
-            return '';
-        }).filter(s => s.length > 0).join('\n');
-
-        // Build related entities views description
-        const relatedEntitiesDesc = entityInfo.RelatedEntities.map(r => {
-            const e = md.Entities.find(ent => ent.Name === r.RelatedEntity);
-            if (e && processedViews.indexOf(e.BaseView) === -1 && this.canUserReadEntity(e, user)) {
-                const readableFields = this.getReadableFields(e, user);
-                if (readableFields.length === 0) {
-                    return '';
-                }
-                processedViews.push(e.BaseView);
-                return `* ${e.SchemaName}.${e.BaseView}: ${readableFields.map(ef => {
-                    let ret: string = `${ef.Name} (${ef.Type})`;
-                    if (ef.RelatedEntity && this.isForeignKeyTargetReadable(ef.RelatedEntity, ef.RelatedEntityBaseView, entityByBaseView, md, user)) {
-                        ret += ` (fkey to ${ef.RelatedEntityBaseView})`;
-                    }
-                    return ret;
-                }).join(',')}`;
+            const e = ctx.entityByBaseView.get(v.trim().toLowerCase());
+            if (!e || !this.canUserReadEntity(e, ctx.user)) {
+                continue;
             }
-            return '';
-        }).filter(s => s.length > 0).join('\n');
+            this.appendFormattedViewLine(ctx, e, v, false);
+        }
+    }
 
-        return [fkeyViewsDesc, relatedEntitiesDesc].filter(s => s.length > 0).join('\n');
+    /**
+     * Pass 2: direct incoming `RelatedEntities` of the root entity. Preserves exact pre-existing
+     * order and deduplication while enriching IS-A relatives and shared-ID FK hints.
+     */
+    private collectRootRelatedEntityViews(ctx: RelatedViewBuildContext): void {
+        for (const rel of ctx.entityInfo.RelatedEntities) {
+            const e = ctx.md.Entities.find(ent => ent.Name === rel.RelatedEntity);
+            if (!e || ctx.processedViews.indexOf(e.BaseView) !== -1 || !this.canUserReadEntity(e, ctx.user)) {
+                continue;
+            }
+            this.appendFormattedViewLine(ctx, e, e.BaseView, true);
+        }
+    }
+
+    /**
+     * Pass 3: ancestor-derived views (`ParentChain`), then descendant-derived views (`ChildEntities`).
+     * Uses all `entityInfo.Fields` names (including FLS-denied ones) so ancestor FK expansion never
+     * leaks a target whose inherited FK is FLS-denied on the root.
+     */
+    private collectIsARelativeViews(ctx: RelatedViewBuildContext): void {
+        if (ctx.readableIsARelatives.length === 0) {
+            return;
+        }
+        const allRootFieldNamesLower = new Set<string>(
+            ctx.entityInfo.Fields.map(f => f.Name.trim().toLowerCase())
+        );
+        const orderedRelatives = [
+            ...ctx.readableIsARelatives.filter(r => r.Relationship === 'parent'),
+            ...ctx.readableIsARelatives.filter(r => r.Relationship === 'subtype'),
+        ];
+        for (const isaEntry of orderedRelatives) {
+            this.emitIsAEntityView(ctx, isaEntry.Entity, true);
+            if (isaEntry.Relationship === 'parent') {
+                this.collectAncestorForeignKeyViews(ctx, isaEntry.Entity, allRootFieldNamesLower);
+            }
+            this.collectIsAIncomingRelatedViews(ctx, isaEntry);
+        }
+    }
+
+    /**
+     * Emits an ancestor's outgoing FK target views only when the root entity does not already declare
+     * that field name (covering stale cross-app IS-A metadata where a subtype lacks a parent FK column)
+     * and the target is not a sibling/cousin subtype.
+     */
+    private collectAncestorForeignKeyViews(
+        ctx: RelatedViewBuildContext,
+        isaEntity: EntityInfo,
+        allRootFieldNamesLower: Set<string>
+    ): void {
+        const readableIsaFields = this.getReadableFields(isaEntity, ctx.user);
+        for (const field of readableIsaFields) {
+            if (field.IsPrimaryKey || !field.RelatedEntity || field.RelatedEntity.length === 0) {
+                continue;
+            }
+            if (allRootFieldNamesLower.has(field.Name.trim().toLowerCase())) {
+                continue;
+            }
+            const target = this.resolveForeignKeyTarget(
+                field.RelatedEntityID,
+                field.RelatedEntity,
+                field.RelatedEntityBaseView,
+                ctx.entityByBaseView,
+                ctx.md
+            );
+            if (!target || this.isSiblingOrCousinSubtype(target, isaEntity, ctx.entityInfo, ctx.isaRelativeById)) {
+                continue;
+            }
+            this.emitIsAEntityView(ctx, target, true);
+        }
+    }
+
+    /**
+     * Emits incoming `RelatedEntities` of an IS-A ancestor or descendant, resolving by `RelatedEntityID`
+     * first and skipping sibling/cousin subtypes branching off an ancestor.
+     */
+    private collectIsAIncomingRelatedViews(
+        ctx: RelatedViewBuildContext,
+        isaEntry: IsARelativeEntry
+    ): void {
+        for (const rel of isaEntry.Entity.RelatedEntities) {
+            const relatedEntity = this.resolveEntityByIdOrName(ctx.md, rel.RelatedEntityID, rel.RelatedEntity);
+            if (!relatedEntity) {
+                continue;
+            }
+            if (
+                isaEntry.Relationship === 'parent' &&
+                this.isSiblingOrCousinSubtype(relatedEntity, isaEntry.Entity, ctx.entityInfo, ctx.isaRelativeById)
+            ) {
+                continue;
+            }
+            this.emitIsAEntityView(ctx, relatedEntity, true);
+        }
+    }
+
+    /**
+     * Returns true when `candidate` is an IS-A subtype branching off `ancestor` (a sibling or cousin
+     * of `rootEntity`) rather than `rootEntity` itself or one of `rootEntity`'s own IS-A relatives.
+     */
+    private isSiblingOrCousinSubtype(
+        candidate: EntityInfo,
+        ancestor: EntityInfo,
+        rootEntity: EntityInfo,
+        isaRelativeById: UUIDMap<IsARelativeEntry>
+    ): boolean {
+        if (!candidate.ParentID) {
+            return false;
+        }
+        if (UUIDsEqual(candidate.ID, rootEntity.ID) || isaRelativeById.Has(candidate.ID)) {
+            return false;
+        }
+        if (UUIDsEqual(candidate.ParentID, ancestor.ID)) {
+            return true;
+        }
+        return candidate.ParentChain.some(p => UUIDsEqual(p.ID, ancestor.ID));
+    }
+
+    private seedProcessedEntityIds(
+        rootEntity: EntityInfo,
+        processedViews: string[],
+        entityByBaseView: Map<string, EntityInfo>
+    ): UUIDSet {
+        const ids = new UUIDSet();
+        if (NormalizeUUID(rootEntity.ID)) {
+            ids.Add(rootEntity.ID);
+        }
+        for (const viewName of processedViews) {
+            if (!viewName) {
+                continue;
+            }
+            const existing = entityByBaseView.get(viewName.trim().toLowerCase());
+            if (existing && NormalizeUUID(existing.ID)) {
+                ids.Add(existing.ID);
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Collects readable IS-A ancestors (via `EntityInfo.ParentChain`) and descendants (via BFS over
+     * `EntityInfo.ChildEntities`), failing closed in both directions so an unreadable intermediate node
+     * stops traversal past it. Never traverses siblings or cousins.
+     */
+    private collectReadableIsARelatives(
+        entityInfo: EntityInfo,
+        user: this['ContextCurrentUser']
+    ): IsARelativeEntry[] {
+        const result: IsARelativeEntry[] = [];
+        const visited = new UUIDSet();
+        if (NormalizeUUID(entityInfo.ID)) {
+            visited.Add(entityInfo.ID);
+        }
+        this.collectReadableAncestors(entityInfo, user, visited, result);
+        this.collectReadableDescendants(entityInfo, user, visited, result);
+        return result;
+    }
+
+    private collectReadableAncestors(
+        entityInfo: EntityInfo,
+        user: this['ContextCurrentUser'],
+        visited: UUIDSet,
+        result: IsARelativeEntry[]
+    ): void {
+        for (const parent of entityInfo.ParentChain) {
+            if (!NormalizeUUID(parent.ID) || visited.Has(parent.ID)) {
+                break;
+            }
+            visited.Add(parent.ID);
+            if (!this.canUserReadEntity(parent, user)) {
+                break;
+            }
+            result.push({ Entity: parent, Relationship: 'parent' });
+        }
+    }
+
+    private collectReadableDescendants(
+        entityInfo: EntityInfo,
+        user: this['ContextCurrentUser'],
+        visited: UUIDSet,
+        result: IsARelativeEntry[]
+    ): void {
+        const queue: EntityInfo[] = [...entityInfo.ChildEntities];
+        while (queue.length > 0) {
+            const child = queue.shift()!;
+            if (!NormalizeUUID(child.ID) || visited.Has(child.ID)) {
+                continue;
+            }
+            visited.Add(child.ID);
+            if (!this.canUserReadEntity(child, user)) {
+                continue;
+            }
+            result.push({ Entity: child, Relationship: 'subtype' });
+            queue.push(...child.ChildEntities);
+        }
+    }
+
+    private resolveEntityByIdOrName(
+        md: IMetadataProvider | undefined,
+        entityId: string | null | undefined,
+        entityName: string | null | undefined
+    ): EntityInfo | undefined {
+        if (!md) {
+            return undefined;
+        }
+        if (entityId) {
+            const byId = md.EntityByID(entityId);
+            if (byId) {
+                return byId;
+            }
+        }
+        if (entityName) {
+            return md.EntityByName(entityName);
+        }
+        return undefined;
+    }
+
+    private resolveForeignKeyTarget(
+        relatedEntityId: string | null | undefined,
+        relatedEntityName: string | null | undefined,
+        relatedEntityBaseView: string | null | undefined,
+        entityByBaseView: Map<string, EntityInfo>,
+        md: IMetadataProvider | undefined
+    ): EntityInfo | undefined {
+        if (relatedEntityId) {
+            const byId = this.resolveEntityByIdOrName(md, relatedEntityId, undefined);
+            if (byId) {
+                return byId;
+            }
+        }
+        if (relatedEntityBaseView) {
+            const byView = entityByBaseView.get(relatedEntityBaseView.trim().toLowerCase());
+            if (byView) {
+                return byView;
+            }
+        }
+        if (relatedEntityName) {
+            return this.resolveEntityByIdOrName(md, undefined, relatedEntityName);
+        }
+        return undefined;
+    }
+
+    /**
+     * For an IS-A relative's own view, omits columns inherited across the IS-A link via
+     * `ParentEntityFieldNames` (`entity.ParentEntityFieldNames` for subtypes; `rootEntity.ParentEntityFieldNames`
+     * for ancestors), preserving each table's own `__mj_*` timestamps, virtual fields, and primary keys.
+     * Because `ParentEntityFieldNames` is derived from unfiltered `AllParentFields`, any inherited column
+     * that is FLS-denied on the root is also omitted from the ancestor's line.
+     */
+    private filterRelativeOwnFields(
+        entity: EntityInfo,
+        rootEntity: EntityInfo,
+        isaEntry: IsARelativeEntry | undefined,
+        readableFields: EntityInfo['Fields']
+    ): EntityInfo['Fields'] {
+        if (!isaEntry) {
+            return readableFields;
+        }
+        const sourceFieldNames = isaEntry.Relationship === 'subtype'
+            ? entity.ParentEntityFieldNames
+            : rootEntity.ParentEntityFieldNames;
+        const inheritedLower = new Set<string>(
+            Array.from(sourceFieldNames, name => name.trim().toLowerCase())
+        );
+        const filtered = readableFields.filter(
+            ef => ef.IsPrimaryKey || !inheritedLower.has(ef.Name.trim().toLowerCase())
+        );
+        return filtered.length > 0 ? filtered : readableFields;
+    }
+
+    private formatRelatedViewLine(
+        ctx: RelatedViewBuildContext,
+        entity: EntityInfo,
+        isaEntry: IsARelativeEntry | undefined,
+        includeFkHints: boolean
+    ): string {
+        let readableFields = this.getReadableFields(entity, ctx.user);
+        if (readableFields.length === 0) {
+            return '';
+        }
+        readableFields = this.filterRelativeOwnFields(entity, ctx.entityInfo, isaEntry, readableFields);
+        const headerTag = isaEntry
+            ? ` [IS-A ${isaEntry.Relationship} of ${ctx.rootViewLabel}; shares the same ID]`
+            : '';
+        const fieldText = readableFields
+            .map(ef => this.formatRelatedViewField(ctx, ef, includeFkHints))
+            .join(',');
+        return `* ${entity.SchemaName}.${entity.BaseView}${headerTag}: ${fieldText}`;
+    }
+
+    private formatRelatedViewField(
+        ctx: RelatedViewBuildContext,
+        ef: EntityInfo['Fields'][number],
+        includeFkHints: boolean
+    ): string {
+        const base = `${ef.Name} (${ef.Type})`;
+        if (!includeFkHints || !ef.RelatedEntity) {
+            return base;
+        }
+        if (ctx.isaRelativeById.Size === 0) {
+            return this.isForeignKeyTargetReadable(ef.RelatedEntity, ef.RelatedEntityBaseView, ctx.entityByBaseView, ctx.md, ctx.user)
+                ? `${base} (fkey to ${ef.RelatedEntityBaseView})`
+                : base;
+        }
+        const fkTarget = this.resolveForeignKeyTarget(
+            ef.RelatedEntityID,
+            ef.RelatedEntity,
+            ef.RelatedEntityBaseView,
+            ctx.entityByBaseView,
+            ctx.md
+        );
+        const readable = fkTarget ? this.canUserReadEntity(fkTarget, ctx.user) : true;
+        if (!readable || !ef.RelatedEntityBaseView) {
+            return base;
+        }
+        const suffix = fkTarget && ctx.isaRelativeById.Has(fkTarget.ID)
+            ? `; same ID as ${ctx.rootViewLabel}`
+            : '';
+        return `${base} (fkey to ${ef.RelatedEntityBaseView}${suffix})`;
     }
 
     private resolveActingUser(md: IMetadataProvider | undefined): this['ContextCurrentUser'] {
