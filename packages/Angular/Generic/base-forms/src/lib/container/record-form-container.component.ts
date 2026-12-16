@@ -1138,6 +1138,16 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.cdr.markForCheck();
   }
 
+  /**
+   * Accessible label and hover tooltip for the compact Hide/Show empty More
+   * sections icon toggle.
+   */
+  public MoreEmptyToggleLabel(emptyCount: number): string {
+    const verb = this.HideEmptyMoreItems ? 'Show' : 'Hide';
+    const noun = emptyCount === 1 ? 'section' : 'sections';
+    return `${verb} ${emptyCount} empty ${noun}`;
+  }
+
   public OnMoreHeaderReset(event: MouseEvent): void {
     event.stopPropagation();
     this.MoreFilterText = '';

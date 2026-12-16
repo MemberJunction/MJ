@@ -620,16 +620,21 @@ mj-collapsible-panel.mj-form-role-more {
 
 .mj-forms-chrome-rail-more-controls {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
   gap: 4px;
-  padding: 2px 4px 6px;
+  padding: 2px 4px 4px;
 }
 
 .mj-forms-chrome-rail-more-filter {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 6px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 6px;
   background: var(--mj-bg-surface-sunken);
   border: 1px solid var(--mj-border-subtle);
   border-radius: var(--mj-radius-sm);
@@ -693,22 +698,26 @@ mj-collapsible-panel.mj-form-role-more {
 .mj-forms-chrome-rail-more-empty-toggle {
   display: inline-flex;
   align-items: center;
-  align-self: flex-start;
-  gap: 5px;
-  padding: 2px 6px;
-  border: 1px solid transparent;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--mj-border-subtle);
   border-radius: var(--mj-radius-sm);
-  background: transparent;
+  background: var(--mj-bg-surface-sunken);
   color: var(--mj-text-muted);
   font: inherit;
   font-size: var(--mj-text-xs);
   cursor: pointer;
-  transition: background var(--mj-transition-base, 0.15s) ease, color var(--mj-transition-base, 0.15s) ease;
+  transition: background var(--mj-transition-base, 0.15s) ease, color var(--mj-transition-base, 0.15s) ease, border-color var(--mj-transition-base, 0.15s) ease;
 }
 
 .mj-forms-chrome-rail-more-empty-toggle:hover {
   background: var(--mj-bg-surface-hover);
   color: var(--mj-text-primary);
+  border-color: var(--mj-border-default);
 }
 
 .mj-forms-chrome-rail-more-empty-toggle.is-hiding {

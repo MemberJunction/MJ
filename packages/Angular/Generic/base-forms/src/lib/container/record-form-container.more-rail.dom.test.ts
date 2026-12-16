@@ -282,7 +282,7 @@ describe('MjRecordFormContainerComponent (DOM) — Left-Rail More UX', () => {
     expect(moreLabels(f).length).toBe(10);
   });
 
-  it('toggles Hide empty (N) / Show N empty while preserving populated items, active item, and System Metadata', () => {
+  it('renders a compact icon-only Hide/Show empty toggle alongside the filter input and preserves populated, active, and System Metadata items', () => {
     const f = mountPeopleMoreRail({
       'deal-team': 3,
       activitySyncExclusions: 0,
@@ -299,19 +299,87 @@ describe('MjRecordFormContainerComponent (DOM) — Left-Rail More UX', () => {
     f.componentInstance.OnChromeGroupActivate('mJBizAppsContactCenterCallerCredentials');
     f.detectChanges();
 
-    const toggle = f.nativeElement.querySelector('.mj-forms-chrome-rail-more-empty-toggle') as HTMLButtonElement;
+    const controls = f.nativeElement.querySelector('.mj-forms-chrome-rail-more-controls') as HTMLElement;
+    expect(controls).not.toBeNull();
+    const filterInput = controls.querySelector('.mj-forms-chrome-rail-more-filter-input') as HTMLInputElement;
+    const toggle = controls.querySelector('.mj-forms-chrome-rail-more-empty-toggle') as HTMLButtonElement;
+    expect(filterInput).not.toBeNull();
     expect(toggle).not.toBeNull();
-    expect(toggle.textContent?.trim()).toBe('Hide empty (7)');
+
+    // Icon-only button: no visible text content
+    expect(toggle.textContent?.trim()).toBe('');
+    expect(toggle.getAttribute('title')).toBe('Hide 7 empty sections');
+    expect(toggle.getAttribute('aria-label')).toBe('Hide 7 empty sections');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.classList.contains('is-hiding')).toBe(false);
+    expect(toggle.querySelector('i')?.classList.contains('fa-eye-slash')).toBe(true);
+    expect(toggle.querySelector('i')?.classList.contains('fa-eye')).toBe(false);
 
     toggle.click();
     f.detectChanges();
-    expect(toggle.textContent?.trim()).toBe('Show 7 empty');
+    expect(toggle.textContent?.trim()).toBe('');
+    expect(toggle.getAttribute('title')).toBe('Show 7 empty sections');
+    expect(toggle.getAttribute('aria-label')).toBe('Show 7 empty sections');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle.classList.contains('is-hiding')).toBe(true);
+    expect(toggle.querySelector('i')?.classList.contains('fa-eye')).toBe(true);
+    expect(toggle.querySelector('i')?.classList.contains('fa-eye-slash')).toBe(false);
     expect(moreLabels(f)).toEqual(['Deal team', 'Caller Credentials', 'System Metadata']);
 
     toggle.click();
     f.detectChanges();
-    expect(toggle.textContent?.trim()).toBe('Hide empty (7)');
+    expect(toggle.getAttribute('title')).toBe('Hide 7 empty sections');
+    expect(toggle.getAttribute('aria-label')).toBe('Hide 7 empty sections');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle.classList.contains('is-hiding')).toBe(false);
+    expect(toggle.querySelector('i')?.classList.contains('fa-eye-slash')).toBe(true);
     expect(moreLabels(f).length).toBe(10);
+  });
+
+  it('uses singular tooltip and aria-label when exactly 1 empty section can be hidden', () => {
+    const f = mountPeopleMoreRail({
+      'deal-team': 3,
+      activitySyncExclusions: 1,
+      mJBizAppsContactCenterCallerCredentials: 1,
+      mJBizAppsContactCenterHumanAgents: 2,
+      mJBizAppsMarketplaceInquiries: 1,
+      mJBizAppsMarketplaceInquiryMessages: 1,
+      mJBizAppsMarketplaceListingOutcomes: 1,
+      mJBizAppsTasksMeetingAgendaItems: 1,
+      mJBizAppsTasksTaskCheckIns: 0,
+    });
+
+    const toggle = f.nativeElement.querySelector('.mj-forms-chrome-rail-more-empty-toggle') as HTMLButtonElement;
+    expect(toggle).not.toBeNull();
+    expect(toggle.textContent?.trim()).toBe('');
+    expect(toggle.getAttribute('title')).toBe('Hide 1 empty section');
+    expect(toggle.getAttribute('aria-label')).toBe('Hide 1 empty section');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+
+    toggle.click();
+    f.detectChanges();
+    expect(toggle.getAttribute('title')).toBe('Show 1 empty section');
+    expect(toggle.getAttribute('aria-label')).toBe('Show 1 empty section');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('omits the empty-toggle icon button when EmptyCount is 0 while keeping the filter input', () => {
+    const f = mountPeopleMoreRail({
+      'deal-team': 3,
+      activitySyncExclusions: 1,
+      mJBizAppsContactCenterCallerCredentials: 1,
+      mJBizAppsContactCenterHumanAgents: 2,
+      mJBizAppsMarketplaceInquiries: 1,
+      mJBizAppsMarketplaceInquiryMessages: 1,
+      mJBizAppsMarketplaceListingOutcomes: 1,
+      mJBizAppsTasksMeetingAgendaItems: 1,
+      mJBizAppsTasksTaskCheckIns: 1,
+    });
+
+    const controls = f.nativeElement.querySelector('.mj-forms-chrome-rail-more-controls') as HTMLElement;
+    expect(controls).not.toBeNull();
+    expect(controls.querySelector('.mj-forms-chrome-rail-more-filter-input')).not.toBeNull();
+    expect(controls.querySelector('.mj-forms-chrome-rail-more-empty-toggle')).toBeNull();
   });
 
   it('resolves human display names in SectionManagerItems and matches toolbar search by domain/title', () => {

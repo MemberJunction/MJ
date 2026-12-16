@@ -504,13 +504,15 @@
                       </div>
                     }
                     @if (moreRail.ShowEmptyToggle) {
+                      @let emptyToggleLabel = MoreEmptyToggleLabel(moreRail.EmptyCount);
                       <button type="button"
                               class="mj-forms-chrome-rail-more-empty-toggle"
                               [class.is-hiding]="HideEmptyMoreItems"
                               [attr.aria-pressed]="HideEmptyMoreItems"
+                              [title]="emptyToggleLabel"
+                              [attr.aria-label]="emptyToggleLabel"
                               (click)="OnToggleHideEmptyMore($event)">
                         <i [class]="HideEmptyMoreItems ? 'fa-regular fa-eye' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
-                        <span>{{ HideEmptyMoreItems ? ('Show ' + moreRail.EmptyCount + ' empty') : ('Hide empty (' + moreRail.EmptyCount + ')') }}</span>
                       </button>
                     }
                   </div>
