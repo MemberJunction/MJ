@@ -96,7 +96,7 @@ const ALGORITHM_ALIASES: Readonly<Record<string, string>> = {
 /** An `MJ: ML Algorithms` row an experiment's algorithm name resolved to. */
 export type ResolvedAlgorithm = Pick<MJMLAlgorithmEntity, 'ID' | 'DriverClass'>;
 /** The `MJ: ML Algorithms` columns an algorithm name is matched on. */
-export type AlgorithmRow = Pick<MJMLAlgorithmEntity, 'ID' | 'Name' | 'DriverClass'>;
+export type AlgorithmRow = Pick<MJMLAlgorithmEntity, 'ID' | 'Name' | 'DriverClass' | 'ProblemTypes'>;
 
 /** Inputs for {@link PredictiveStudioPipelineBuilder.Build}. */
 export interface BuildPredictionInput {
@@ -310,7 +310,7 @@ export class PredictiveStudioPipelineBuilder {
   ): Promise<{ readonly Pipeline: MJMLTrainingPipelineEntity; readonly Candidates: readonly CandidateSpec[] }> {
     const entity = this.preparePipelineConfig(config, provider);
     const approved = PredictiveStudioPipelineBuilder.ApprovedExperiments(spec);
-    const algorithms = await this.resolveAlgorithms([config.algorithmName, ...approved.map((e) => e.AlgorithmName)], provider, user);
+    const algorithms = await this.resolveAlgorithms([config.algorithmName, ...approved.map((e) => e.AlgorithmName)], config.problemType, provider, user);
     const candidates = PredictiveStudioPipelineBuilder.BuildCandidateSpecs(approved, algorithms);
     if (approved.some((e) => (e.FeatureSet || []).length > 0)) {
       LogStatus('PredictiveStudioPipelineBuilder: per-experiment feature sets are not candidates of one search; every candidate uses the pipeline feature schema.');
@@ -381,24 +381,51 @@ export class PredictiveStudioPipelineBuilder {
 
   /**
    * The `MJ: ML Algorithms` row an algorithm name means. Tolerant of LLM naming variation: the display `Name` or the
-   * `DriverClass` matches case- and separator-insensitively, and common short names (`rf`, `xgb`, `linear`, …) are
-   * read as the algorithm they name. Two different rows that both match are refused rather than one being picked.
+   * `DriverClass` matches case- and separator-insensitively, common short names (`rf`, `xgb`, `linear`, …) are read as
+   * the algorithm they name, and sklearn-style suffixes (`Regressor`, `Classifier`) are stripped only when the full
+   * normalized name has no match. When `problemType` is provided, rows whose comma-separated `ProblemTypes` lacks it
+   * are excluded before matching. Two different rows that both match are refused rather than one being picked.
    *
    * @throws Error listing the available algorithms when nothing matches, or naming both rows when two match
    */
-  public static MatchAlgorithm(algorithmName: string, rows: readonly AlgorithmRow[]): ResolvedAlgorithm {
+  public static MatchAlgorithm(algorithmName: string, rows: readonly AlgorithmRow[], problemType?: string): ResolvedAlgorithm {
+    const normalizedProblemType = problemType?.trim().toLowerCase();
+    const eligible = normalizedProblemType
+      ? rows.filter((a) =>
+          (a.ProblemTypes || '')
+            .split(',')
+            .map((p) => p.trim().toLowerCase())
+            .includes(normalizedProblemType),
+        )
+      : rows;
     const normalized = PredictiveStudioPipelineBuilder.normalizeName(algorithmName);
     const want = ALGORITHM_ALIASES[normalized] || normalized;
-    const matches = rows.filter((a) => PredictiveStudioPipelineBuilder.normalizeName(a.Name) === want || PredictiveStudioPipelineBuilder.normalizeName(a.DriverClass) === want);
+    let matches = PredictiveStudioPipelineBuilder.findMatchingAlgorithms(want, eligible);
     if (matches.length === 0) {
-      const available = rows.map((a) => a.Name).join(', ');
-      throw new Error(`Algorithm '${algorithmName}' was not found in MJ: ML Algorithms. Available: ${available || '(none)'}.`);
+      const stripped = normalized.replace(/(regressor|classifier)$/, '');
+      if (stripped.length > 0 && stripped !== normalized) {
+        matches = PredictiveStudioPipelineBuilder.findMatchingAlgorithms(ALGORITHM_ALIASES[stripped] || stripped, eligible);
+      }
+    }
+    if (matches.length === 0) {
+      const available = eligible.map((a) => a.Name).join(', ');
+      const scope = normalizedProblemType ? ` for problem type '${problemType}'` : '';
+      throw new Error(`Algorithm '${algorithmName}' was not found in MJ: ML Algorithms${scope}. Available: ${available || '(none)'}.`);
     }
     if (matches.length > 1) {
       const named = matches.map((a) => `'${a.Name}' (${a.DriverClass}, ${NormalizeUUID(a.ID)})`).join(' and ');
       throw new Error(`Algorithm '${algorithmName}' matches more than one MJ: ML Algorithms row: ${named}; name the algorithm by one of them.`);
     }
     return { ID: matches[0].ID, DriverClass: matches[0].DriverClass };
+  }
+
+  /** Rows whose normalized `Name` or `DriverClass` equals `want`. */
+  private static findMatchingAlgorithms(want: string, rows: readonly AlgorithmRow[]): AlgorithmRow[] {
+    return rows.filter(
+      (a) =>
+        PredictiveStudioPipelineBuilder.normalizeName(a.Name) === want ||
+        PredictiveStudioPipelineBuilder.normalizeName(a.DriverClass) === want,
+    );
   }
 
   /** The resolved algorithm of a name, which {@link resolveAlgorithms} resolved before any row was written. */
@@ -508,13 +535,13 @@ export class PredictiveStudioPipelineBuilder {
 
   /**
    * Resolve each distinct algorithm name once over one read of `MJ: ML Algorithms` (keys are the names as written in
-   * the plan), so a bad name fails before any row is written.
+   * the plan), filtered to `problemType`, so a bad or incompatible name fails before any row is written.
    */
-  private async resolveAlgorithms(names: readonly string[], provider: IMetadataProvider, user: UserInfo): Promise<ReadonlyMap<string, ResolvedAlgorithm>> {
+  private async resolveAlgorithms(names: readonly string[], problemType: string, provider: IMetadataProvider, user: UserInfo): Promise<ReadonlyMap<string, ResolvedAlgorithm>> {
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<AlgorithmRow>({ EntityName: 'MJ: ML Algorithms', Fields: ['ID', 'Name', 'DriverClass'], ResultType: 'simple' }, user);
+    const res = await rv.RunView<AlgorithmRow>({ EntityName: 'MJ: ML Algorithms', Fields: ['ID', 'Name', 'DriverClass', 'ProblemTypes'], ResultType: 'simple' }, user);
     if (!res.Success) throw new Error(`Loading MJ: ML Algorithms failed: ${res.ErrorMessage}`);
-    return new Map([...new Set(names)].map((name) => [name, PredictiveStudioPipelineBuilder.MatchAlgorithm(name, res.Results)] as const));
+    return new Map([...new Set(names)].map((name) => [name, PredictiveStudioPipelineBuilder.MatchAlgorithm(name, res.Results, problemType)] as const));
   }
 
   /**
