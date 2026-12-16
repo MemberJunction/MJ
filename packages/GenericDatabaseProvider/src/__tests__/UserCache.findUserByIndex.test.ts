@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DatabaseProviderBase, UserInfo } from '@memberjunction/core';
 import { UserCache } from '../UserCache.js';
 
@@ -59,12 +59,13 @@ function inLiteralsOf(where: string): string[] {
     return values;
 }
 
-/** `vwUsers` and `vwUserRoles`. `CaseSensitive` controls whether direct `Email` predicates ignore case. */
+/** `vwUsers` and `vwUserRoles`. `CaseSensitive` and `WidthInsensitive` control how `Email` predicates match. */
 class FakeDatabase {
     public Users = new Map<string, UserRow>();
     public Roles: RoleRow[] = [];
     public Statements: string[] = [];
     public CaseSensitive = false;
+    public WidthInsensitive = false;
     private clock = Date.UTC(2026, 11, 1);
 
     private tick(): Date {
@@ -110,15 +111,21 @@ class FakeDatabase {
             return users.map((u) => ({ ...u }));
         }
         let hit: (u: UserRow) => boolean;
+        const normalizeWidth = (s: string): string => (this.WidthInsensitive ? s.normalize('NFKC') : s);
+        const sameEmail = (a: string, b: string): boolean => {
+            const left = normalizeWidth(a);
+            const right = normalizeWidth(b);
+            return this.CaseSensitive ? left === right : left.toLowerCase() === right.toLowerCase();
+        };
         if (where.startsWith('LOWER([Email]) = ') || where.startsWith('LOWER("Email") = ')) {
-            const value = literalOf(sql);
-            hit = (u) => u.Email.toLowerCase() === value;
+            const value = normalizeWidth(literalOf(sql));
+            hit = (u) => normalizeWidth(u.Email.toLowerCase()) === value;
         } else if (where.startsWith('[Email] IN (') || where.startsWith('"Email" IN (')) {
             const candidates = inLiteralsOf(where);
-            hit = (u) => candidates.some((c) => (this.CaseSensitive ? u.Email === c : u.Email.toLowerCase() === c.toLowerCase()));
+            hit = (u) => candidates.some((c) => sameEmail(u.Email, c));
         } else if (where.startsWith('[Email] = ') || where.startsWith('"Email" = ')) {
             const value = literalOf(sql);
-            hit = (u) => (this.CaseSensitive ? u.Email === value : u.Email.toLowerCase() === value.toLowerCase());
+            hit = (u) => sameEmail(u.Email, value);
         } else if (where.startsWith('[ID] = ') || where.startsWith('"ID" = ')) {
             const value = literalOf(sql);
             hit = (u) => u.ID.toLowerCase() === value.toLowerCase();
@@ -267,5 +274,102 @@ describe('MJ-133 UserCache.FindUser reads an uncached user through UQ_User_Email
         const match = /\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*public async FindUser/.exec(source);
         expect(match).not.toBeNull();
         expect(match![0]).not.toContain('one indexed row read');
+    });
+
+    it('FindUser with ReportReadErrors rejects on a failed read and remembers no miss', async () => {
+        const activeProvider = fakeProvider();
+        await cache.Refresh(activeProvider);
+        db.Statements = [];
+        const execSpy = vi.spyOn(activeProvider, 'ExecuteSQL');
+
+        // 1. Thrown error rejects and remembers no miss
+        execSpy.mockRejectedValueOnce(new Error('connection lost'));
+        await expect(cache.FindUser({ Email: 'late@example.org' }, { ReportReadErrors: true })).rejects.toThrow('connection lost');
+
+        // 2. Undefined result set on indexed read rejects and remembers no miss
+        execSpy.mockResolvedValueOnce(undefined as unknown as Row[]); // test double: simulate driver returning no result set
+        await expect(cache.FindUser({ Email: 'other@example.org' }, { ReportReadErrors: true })).rejects.toThrow();
+
+        // 3. Undefined result set on LOWER() fallback also rejects and remembers no miss
+        execSpy.mockResolvedValueOnce([]).mockResolvedValueOnce(undefined as unknown as Row[]);
+        await expect(cache.FindUser({ Email: 'fallback@example.org' }, { ReportReadErrors: true })).rejects.toThrow();
+
+        // None of those addresses were remembered as misses: once rows exist, plain FindUser finds them.
+        db.PutUser(D, 'late@example.org');
+        const foundLate = await cache.FindUser({ Email: 'late@example.org' });
+        expect(foundLate?.ID).toBe(D);
+        db.PutUser('55555555-5555-4555-8555-555555555555', 'other@example.org');
+        expect((await cache.FindUser({ Email: 'other@example.org' }))?.Email).toBe('other@example.org');
+        db.PutUser('66666666-6666-4666-8666-666666666666', 'fallback@example.org');
+        expect((await cache.FindUser({ Email: 'fallback@example.org' }))?.Email).toBe('fallback@example.org');
+
+        // Default behavior without ReportReadErrors still resolves to undefined on read errors.
+        execSpy.mockRejectedValueOnce(new Error('transient'));
+        expect(await cache.FindUser({ Email: 'default-err@example.org' })).toBeUndefined();
+    });
+
+    it('a row the database matched under a width-insensitive collation is not accepted', async () => {
+        db.WidthInsensitive = true;
+        const beforeUsers = [...cache.Users];
+
+        const user = await cache.FindUser({ Email: 'ａｄａ@example.org' });
+
+        expect(user).toBeUndefined();
+        expect(cache.Users).toHaveLength(beforeUsers.length);
+        expect(cache.Users[0]).toBe(beforeUsers[0]);
+        expect(db.Statements[0]).toBe(BY_INDEX(['ａｄａ@example.org']));
+    });
+
+    it('the LOWER fallback\'s rows are checked the same way', async () => {
+        db.Users.clear();
+        db.Roles = [];
+        await cache.Refresh(fakeProvider('pg'));
+        db.Statements = [];
+        db.CaseSensitive = true;
+        db.WidthInsensitive = true;
+        db.PutUser(D, 'Ada@Example.org');
+
+        const user = await cache.FindUser({ Email: 'ａｄａ@example.org' });
+
+        expect(user).toBeUndefined();
+        expect(cache.UserByID(D)).toBeUndefined();
+        expect(cache.Users).toHaveLength(0);
+        expect(db.Statements).toEqual([
+            BY_INDEX(['ａｄａ@example.org'], 'pg'),
+            BY_LOWER('ａｄａ@example.org', 'pg'),
+            ROLES_OF(D, 'pg'),
+        ]);
+    });
+
+    it('an ID lookup ignores a row with a different ID', async () => {
+        const activeProvider = fakeProvider();
+        await cache.Refresh(activeProvider);
+        db.Statements = [];
+        const beforeUsers = [...cache.Users];
+        const adaRow = db.Users.get(A)!;
+        const execSpy = vi.spyOn(activeProvider, 'ExecuteSQL').mockImplementation(async (sql: string) => {
+            if (sql.includes(`[ID] = '${D}'`)) {
+                return [{ ...adaRow }];
+            }
+            return db.Execute(sql);
+        });
+
+        const user = await cache.FindUser({ ID: D });
+
+        expect(user).toBeUndefined();
+        expect(cache.UserByID(D)).toBeUndefined();
+        expect(cache.Users).toHaveLength(beforeUsers.length);
+        expect(cache.Users[0]).toBe(beforeUsers[0]);
+        expect(execSpy).toHaveBeenCalled();
+    });
+
+    it('uses the first qualifying row when earlier rows from the read do not match', async () => {
+        db.WidthInsensitive = true;
+        db.PutUser(D, 'ａｄａ@example.org');
+
+        const user = await cache.FindUser({ Email: 'ａｄａ@example.org' });
+
+        expect(user?.ID).toBe(D);
+        expect(cache.UserByID(D)?.Email).toBe('ａｄａ@example.org');
     });
 });

@@ -20,6 +20,12 @@ export interface FindUserOptions {
      * window would otherwise be created a second time.
      */
     IgnoreRecentMiss?: boolean;
+    /**
+     * Reject when the database read fails (throws or resolves to `undefined`) instead of returning
+     * `undefined`, and do not record a remembered miss. Use on paths (such as invite redemption)
+     * that must fail closed rather than treating a transient read failure as an absent user.
+     */
+    ReportReadErrors?: boolean;
 }
 
 /** What the live array held when a full reload began reading. */
@@ -662,7 +668,8 @@ export class UserCache extends BaseSingleton<UserCache> {
      * that the database does not have either is remembered as absent for {@link MissRetryIntervalMs},
      * so a bad credential cannot turn into a query per request.
      *
-     * @param options - `IgnoreRecentMiss` reads the database even inside the remembered-miss window.
+     * @param options - `IgnoreRecentMiss` reads the database even inside the remembered-miss window;
+     *                  `ReportReadErrors` rejects instead of returning `undefined` when the database read fails.
      * @returns The user, or undefined when neither the cache nor the database has it.
      */
     public async FindUser(criteria: { ID?: string; Email?: string }, options?: FindUserOptions): Promise<UserInfo | undefined> {
@@ -683,8 +690,14 @@ export class UserCache extends BaseSingleton<UserCache> {
         const readSeq = this._readOrder.BeginRead();
         const indexedWhere = this.indexedEmailWhere(this._provider, criteria);
         const byIndex = indexedWhere ? await this.LoadUsers(this._provider, indexedWhere) : undefined;
+        if (indexedWhere && byIndex === undefined && options?.ReportReadErrors) {
+          throw new Error('UserCache.FindUser: the database read returned no result');
+        }
         const loaded = byIndex?.[0] ? byIndex : await this.LoadUsers(this._provider, this.whereFor(criteria));
-        const user = loaded?.[0];
+        if (loaded === undefined && options?.ReportReadErrors) {
+          throw new Error('UserCache.FindUser: the database read returned no result');
+        }
+        const user = this.firstMatchingUser(loaded, criteria);
         if (!user) {
           this.rememberMiss(key);
           return undefined;
@@ -700,6 +713,9 @@ export class UserCache extends BaseSingleton<UserCache> {
         return user;
       } catch (e) {
         LogError(`UserCache.FindUser failed: ${e instanceof Error ? e.message : String(e)}`);
+        if (options?.ReportReadErrors) {
+          throw e;
+        }
         return undefined;
       }
     }
@@ -732,6 +748,27 @@ export class UserCache extends BaseSingleton<UserCache> {
         return this.UserByID(criteria.ID);
       }
       return criteria.Email ? this.UserByEmail(criteria.Email) : undefined;
+    }
+
+    /**
+     * Picks the first loaded row that matches `criteria` under JavaScript semantics, rejecting
+     * rows that only matched because of a width-insensitive database collation.
+     */
+    private firstMatchingUser(
+      rows: readonly UserInfo[] | undefined,
+      criteria: { ID?: string; Email?: string },
+    ): UserInfo | undefined {
+      if (!rows || rows.length === 0) {
+        return undefined;
+      }
+      if (criteria.ID) {
+        return rows.find((row) => UUIDsEqual(row.ID, criteria.ID));
+      }
+      const expectedEmail = UserEmailKey(criteria.Email);
+      if (!expectedEmail) {
+        return undefined;
+      }
+      return rows.find((row) => UserEmailKey(row.Email) === expectedEmail);
     }
 
     private missKey(criteria: { ID?: string; Email?: string }): string | null {
