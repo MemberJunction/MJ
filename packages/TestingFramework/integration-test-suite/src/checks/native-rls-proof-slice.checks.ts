@@ -66,6 +66,7 @@ import {
     AssertRLSBlockOrTriggerRejection,
 } from './rls-ownership-triggers-hardening.helpers.js';
 import { RunIntentionalUnstampedProbe } from './rls-test-assertions.helpers.js';
+import { AssertFixtureLoginCapability } from './rls-fixture-login.js';
 import {
     ANALYST_ROLE_ID,
     BuildProofPersonas,
@@ -143,6 +144,9 @@ function summarizeLatencies(samples: number[]): { P50Ms: number; P95Ms: number; 
 const NativeRLSProofLifecycle: BundleLifecycle = {
     Setup: async (ctx: IntegrationCheckContext): Promise<void> => {
         const provider = ctx.Provider as GenericDatabaseProvider;
+        if (provider instanceof SQLServerDataProvider) {
+            await AssertFixtureLoginCapability(provider.ConfigData.ConnectionPool, 'IT217');
+        }
         personas = BuildProofPersonas();
         harness = await CreateNativeRLSProofHarness(provider);
     },

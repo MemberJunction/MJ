@@ -144,6 +144,7 @@ export class MJEntityFormComponent extends BaseFormComponent {
             { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
             { sectionKey: 'mJMetadataOverrides', sectionName: 'Metadata Overrides', isExpanded: false },
             { sectionKey: 'mJCommunicationEndpoints', sectionName: 'Communication Endpoints', isExpanded: false },
+            { sectionKey: 'mJMeetings', sectionName: 'Meetings', isExpanded: false },
             { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false },
             { sectionKey: 'mJPublicEndpoints', sectionName: 'Public Endpoints', isExpanded: false },
             { sectionKey: 'mJVisitors', sectionName: 'Visitors', isExpanded: false },

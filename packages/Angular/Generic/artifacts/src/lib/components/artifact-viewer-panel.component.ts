@@ -512,6 +512,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
   private destroy$ = new Subject<void>();
   private artifactLoadToken = 0;
+  private versionSelectionToken = 0;
 
   public Artifact: MJArtifactEntity | null = null;
 
@@ -530,6 +531,12 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    * conversation scope it lists only the versions on the path.
    */
   private artifactVersionIds: string[] = [];
+
+  /** The live room follows the newest artifact version, even when it is on another conversation branch. */
+  public get IsHistoricalVersion(): boolean {
+    const latestId = this.artifactVersionIds[0] ?? this.AllVersions[0]?.ID;
+    return !!latestId && !!this.artifactVersion?.ID && !UUIDsEqual(this.artifactVersion.ID, latestId);
+  }
 
   /** @deprecated Use {@link AllVersions}. */
   public get allVersions(): MJArtifactVersionEntity[] {
@@ -959,25 +966,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   private async switchToVersionNumber(newVersionNumber: number): Promise<void> {
     // Check if we have metadata for this version (AllVersions has lightweight metadata)
     const targetVersion = this.AllVersions.find(v => v.VersionNumber === newVersionNumber);
-    if (targetVersion) {
-      this.SelectedVersionNumber = (targetVersion.VersionNumber as number) || 1;
-      this.ScopeNotice = null;
-
-      // Load full content for the selected version
-      const fullVersion = await this.loadVersionContent(targetVersion.ID);
-      if (fullVersion) {
-        this.artifactVersion = fullVersion;
-        this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
-      }
-
-      // Load attributes and collection data in parallel
-      await Promise.all([
-        this.loadVersionAttributes(),
-        this.loadCollectionAssociations(),
-        this.loadLinksData()
-      ]);
-
-      this.cdr.detectChanges();
+    if (targetVersion && !this.isLoading) {
+      await this.SelectVersion(targetVersion);
     } else {
       // Need to reload to get this version (shouldn't normally happen)
       await this.loadArtifact(newVersionNumber);
@@ -985,6 +975,8 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   ngOnDestroy() {
+    this.artifactLoadToken++;
+    this.versionSelectionToken++;
     this.destroy$.next();
     this.destroy$.complete();
   }
@@ -994,6 +986,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private clearLoadedArtifactState(): void {
+    this.versionSelectionToken++;
     this.Artifact = null;
     this.artifactVersion = null;
     this.AllVersions = [];
@@ -1422,14 +1415,15 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   private async loadVersionAttributes(artifactId: string = this.artifactId, loadToken: number = this.artifactLoadToken): Promise<void> {
-    const isCurrentLoad = () => this.isCurrentArtifactLoad(artifactId, loadToken);
-    if (!this.artifactVersion) return;
+    const version = this.artifactVersion;
+    const isCurrentLoad = () => this.isCurrentArtifactLoad(artifactId, loadToken) && this.artifactVersion === version;
+    if (!version) return;
 
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJArtifactVersionAttributeEntity>({
         EntityName: 'MJ: Artifact Version Attributes',
-        ExtraFilter: `ArtifactVersionID='${this.artifactVersion.ID}'`,
+        ExtraFilter: `ArtifactVersionID='${version.ID}'`,
         ResultType: 'simple'
       }, this.CurrentUser);
       if (!isCurrentLoad()) {
@@ -1741,7 +1735,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
    * inline-editable viewer plugin emits `ContentCommitted`.
    */
   public async OnPluginContentCommitted(serializedContent: string): Promise<void> {
-    if (!this.Artifact || !this.CurrentUser || !this.canEdit) {
+    if (!this.Artifact || !this.CurrentUser || !this.canEdit || this.IsHistoricalVersion) {
       return;
     }
     try {
@@ -1751,7 +1745,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       // Check whether the plugin itself already saved the new version row in the database, plus
       // the unscoped MAX(VersionNumber) so nextVersionNum never collides with another branch's version.
-      const [{ visibleVersions }, unscopedMaxCheck] = await Promise.all([
+      const [{ allVersions, visibleVersions }, unscopedMaxCheck] = await Promise.all([
         this.loadScopedVersionSnapshot(this.Artifact.ID, scope),
         rv.RunView<{ ID: string; VersionNumber: number }>(
           {
@@ -1777,6 +1771,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         const newestInDb = visibleVersions[0];
         if ((newestInDb.VersionNumber || 0) > currentMaxVersion) {
           this.AllVersions = visibleVersions;
+          this.artifactVersionIds = versionIdsOf(allVersions);
           this.applyVersionScope(this.activeScope);
           const fullNewest = newestInDb.ID ? await this.loadVersionContent(newestInDb.ID) : null;
           const activeVer = fullNewest ?? newestInDb;
@@ -1840,6 +1835,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.artifactVersion = newVer;
         this.SelectedVersionNumber = nextVersionNum;
         this.AllVersions = [newVer, ...this.AllVersions];
+        this.artifactVersionIds.unshift(newVer.ID);
         this.JsonContent = this.formatJSON(serializedContent);
         this.emitVersionSavedEvent(
           newVer.ID,
@@ -2151,17 +2147,23 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   async SelectVersion(version: MJArtifactVersionEntity): Promise<void> {
-    this.SelectedVersionNumber = (version.VersionNumber as number) || 1;
+    const selection = ++this.versionSelectionToken;
     this.ShowVersionDropdown = false;
     this.IsCompareMode = false;
-    this.ScopeNotice = null;
 
-    // Load full content for the selected version (allVersions only has metadata)
+    // Keep the label and the document together until the requested content is available.
     const fullVersion = await this.loadVersionContent(version.ID);
-    if (fullVersion) {
-      this.artifactVersion = fullVersion;
-      this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
+    if (selection !== this.versionSelectionToken) return;
+    if (!fullVersion) {
+      this.notificationService.CreateSimpleNotification(`Could not load v${version.VersionNumber}.`, 'error');
+      return;
     }
+
+    this.ScopeNotice = null;
+    this.SelectedVersionNumber = fullVersion.VersionNumber || 1;
+    this.artifactVersion = fullVersion;
+    this.JsonContent = this.formatJSON(fullVersion.Content || '{}');
+    this.cdr.detectChanges();
 
     // Load attributes and collection data in parallel
     await Promise.all([
@@ -2170,7 +2172,9 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
       this.loadLinksData()
     ]);
 
-    this.cdr.detectChanges();
+    if (selection === this.versionSelectionToken) {
+      this.cdr.detectChanges();
+    }
   }
 
   /** @deprecated Use {@link SelectVersion}. */
@@ -2409,6 +2413,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
             this.artifactVersion = restoredVer;
             this.SelectedVersionNumber = restoredVersionNum;
             this.AllVersions = [restoredVer, ...this.AllVersions.filter(v => !UUIDsEqual(v.ID, restoredVer.ID))];
+            this.artifactVersionIds.unshift(restoredVer.ID);
             this.applyVersionScope(this.activeScope);
             this.JsonContent = this.formatJSON(restoredVer.Content || '{}');
             this.IsCompareMode = false;
@@ -2489,6 +2494,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
         this.artifactVersion = restoredVer;
         this.SelectedVersionNumber = nextVersionNum;
         this.AllVersions = [restoredVer, ...this.AllVersions];
+        this.artifactVersionIds.unshift(restoredVer.ID);
         this.applyVersionScope(this.activeScope);
         this.JsonContent = this.formatJSON(restoredVer.Content || '{}');
         this.IsCompareMode = false;

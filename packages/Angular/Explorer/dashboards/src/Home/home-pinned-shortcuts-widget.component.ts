@@ -24,6 +24,7 @@ import { ActionPinConfiguration, HomeAppPinnedItem, HomeAppPinService, Navigatio
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
 import { HOME_PINNED_SHORTCUTS_WIDGET_CLASS, StripMarkdownPreview } from './home-layered-layout';
+import { FindHomeApp } from './home-app-lookup';
 import { DashboardIdOfPin, FindDashboard, ResolvePinResourceType } from './home-pinned-dashboards';
 
 /** Default maximum number of pinned shortcut tiles displayed inside the Home Pinned section. */
@@ -458,12 +459,14 @@ export class HomePinnedShortcutsWidgetComponent extends BaseDashboardPart {
         if (resourceType === 'Custom') {
             const appName = readString(config['appName']) ?? pin.ApplicationName;
             const navItemName = readString(config['navItemName']);
-            if (!appName) return;
+            if (!appName && !pin.ApplicationID) return;
+            // Seeded pins may store `appName: 'chat'` for the `Chat` app, so match by ID or case-insensitive name.
+            const app = FindHomeApp(this.appManager?.GetAllApps() ?? [], appName, pin.ApplicationID);
             if (this.NavigationRequested.observers.length > 0 && navItemName) {
-                this.RequestOpenNavItem(navItemName, appName);
+                const requestAppName = app?.Name ?? appName;
+                if (requestAppName) this.RequestOpenNavItem(navItemName, requestAppName);
                 return;
             }
-            const app = this.appManager?.GetAllApps().find(a => a.Name === appName);
             if (app && this.navigationService) {
                 void this.navigationService.SwitchToApp(app.ID, navItemName ?? undefined);
             }

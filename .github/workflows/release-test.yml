@@ -78,17 +78,9 @@ jobs:
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-
-      - name: Set up node
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/mj-setup
         with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          create-explorer-env: 'false'
 
       # Restore-only (test.yml's backstop is the canonical writer). Without this
       # the job pays a ~11-minute cold build that pushed the old 30-min timeout
@@ -181,20 +173,11 @@ jobs:
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
 
-      - name: Set up pnpm
+      - name: Set up workspace
         if: steps.prereq.outputs.READY == 'true'
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-
-      - name: Set up node
-        if: steps.prereq.outputs.READY == 'true'
-        uses: actions/setup-node@v7
+        uses: ./.github/actions/mj-setup
         with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        if: steps.prereq.outputs.READY == 'true'
-        run: pnpm install --frozen-lockfile
+          create-explorer-env: 'false'
 
       - name: Install Playwright browser
         if: steps.prereq.outputs.READY == 'true'
@@ -362,23 +345,15 @@ jobs:
           ref: ${{ inputs.branch || github.sha }}
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
-
-      - name: Set up node
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/mj-setup
         with:
-          node-version: 24
-          cache: 'pnpm'
+          create-explorer-env: 'false'
 
       - name: Validate Citizen Builder template sync and shell syntax
         run: |
           node .github/scripts/check-citizen-builder-template.mjs --self-test
           node .github/scripts/check-citizen-builder-template.mjs
           bash -n citizen-builder/scripts/*.sh
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Restore turbo build cache
         uses: actions/cache/restore@v6
