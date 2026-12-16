@@ -57,6 +57,7 @@ import {
     CoreVisitorService,
     EvaluateVisitorConsent,
     HashVisitorKey,
+    InvalidateDirectSqlEntityCaches,
     IsValidVisitorKeyHash,
     MAX_VISITOR_KEY_LENGTH,
     type ResolvedVisitorPrincipal,
@@ -1656,7 +1657,6 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
 
         try {
             await provider.ExecuteSQL(sql, params, { isMutation: true }, contextUser);
-            return { Status: 'persisted', EventID: recordId };
         } catch (err) {
             const details = extractErrorDetails(err);
             if (isDuplicateKeyError(details.Message, details.Code)) {
@@ -1668,6 +1668,8 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             }
             return { Status: 'transient_error', Message: details.Message };
         }
+        await InvalidateDirectSqlEntityCaches(ENGAGEMENT_EVENTS_ENTITY, provider);
+        return { Status: 'persisted', EventID: recordId };
     }
 
     private async loadJurisdictionCodesForVisitors(

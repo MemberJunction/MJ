@@ -9,6 +9,7 @@ import {
     type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitTask,
     type PostCommitToken,
     type RunViewParams,
     type RunViewResult,
@@ -3755,5 +3756,415 @@ describe('Shared provider transaction isolation in CoreVisitorService / realtime
         expect(createIndependentSpy).toHaveBeenCalledTimes(1);
         expect(releaseSpy).toHaveBeenCalledTimes(1);
         expect(detachSpy).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('Direct ExecuteSQL cache invalidation for MJ: Visitors and MJ: Engagement Events', () => {
+    interface DirectSqlCacheReproProvider extends IMetadataProvider, IRunViewProvider {
+        PlatformKey: string;
+        ConfigData: { MJCoreSchemaName: string };
+        QuoteIdentifier(col: string): string;
+        QuoteSchemaAndView(schema: string, table: string): string;
+        BuildParameterPlaceholder(idx: number): string;
+        InvalidateRunViewDedupCache(entityNames?: readonly string[]): void;
+        CapturePostCommitToken?: () => PostCommitToken;
+        RunAfterCommit?: (task: PostCommitTask, description?: string, token?: PostCommitToken) => void;
+        ExecuteSQL<T = Record<string, unknown>>(
+            sql: string,
+            params?: unknown[],
+            options?: { isMutation?: boolean },
+            contextUser?: UserInfo,
+        ): Promise<T[]>;
+    }
+
+    it('invalidates LocalCacheManager slots after UpdateConsentState and ForgetVisitor direct SQL mutations', async () => {
+        await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), {
+            enabled: true,
+            maxSizeBytes: 16 * 1024 * 1024,
+        });
+        await LocalCacheManager.Instance.ClearAll();
+
+        const visitorId = crypto.randomUUID();
+        const eventId = crypto.randomUUID();
+        const rawKey = 'mj_vid_cache_invalidation_probe';
+        const visitors = new Map<string, Record<string, unknown>>([
+            [
+                visitorId,
+                {
+                    ID: visitorId,
+                    VisitorKeyHash: HashVisitorKey(rawKey),
+                    IdentityConfidence: 'Anonymous',
+                    TrackingConsentState: 'Granted',
+                    Configuration: null,
+                    EnrichmentProfile: null,
+                    IsErased: false,
+                },
+            ],
+        ]);
+        const events = new Map<string, Record<string, unknown>>([
+            [
+                eventId,
+                {
+                    ID: eventId,
+                    VisitorID: visitorId,
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    PageURL: 'https://www.northstar.example/pricing?email=pii@example.com',
+                    Properties: JSON.stringify({ email: 'pii@example.com' }),
+                    SessionID: 'sess-pii-1',
+                    ClickID: 'gclid-pii-1',
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    IsMachineEvent: false,
+                },
+            ],
+        ]);
+
+        const entities = new Map<string, EntityInfo>([
+            [
+                'mj: visitors',
+                new EntityInfo({
+                    ID: crypto.randomUUID(),
+                    Name: 'MJ: Visitors',
+                    SchemaName: '__mj',
+                    BaseTable: 'Visitor',
+                    AllowCaching: true,
+                    Status: 'Active',
+                    EntityFields: [{ ID: 'v-pk', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+                }),
+            ],
+            [
+                'mj: engagement events',
+                new EntityInfo({
+                    ID: crypto.randomUUID(),
+                    Name: 'MJ: Engagement Events',
+                    SchemaName: '__mj',
+                    BaseTable: 'EngagementEvent',
+                    AllowCaching: true,
+                    Status: 'Active',
+                    EntityFields: [{ ID: 'e-pk', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+                }),
+            ],
+        ]);
+
+        let provider!: DirectSqlCacheReproProvider;
+        const wrapVisitor = (state: Record<string, unknown>): Record<string, unknown> => {
+            const host: Record<string, unknown> = {
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => undefined,
+                Save: async () => {
+                    visitors.set(String(state.ID), { ...state });
+                    await LocalCacheManager.Instance.InvalidateEntityCaches('MJ: Visitors', provider);
+                    return true;
+                },
+            };
+            return new Proxy(host, {
+                get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                set: (t, p: string, v: unknown) => {
+                    if (p in t) t[p] = v;
+                    else state[p] = v;
+                    return true;
+                },
+            });
+        };
+
+        const partial: Partial<DirectSqlCacheReproProvider> = {
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: Array.from(entities.values()),
+            EntityByName: (name: string) => entities.get(name.trim().toLowerCase()),
+            QuoteIdentifier: (col: string) => `[${col}]`,
+            QuoteSchemaAndView: (schema: string, table: string) => `[${schema}].[${table}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            InvalidateRunViewDedupCache: () => undefined,
+            GetEntityObject: async <T,>() => wrapVisitor({}) as T,
+            ExecuteSQL: async <T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> => {
+                if (sql.includes('[Visitor]') && sql.includes('[TrackingConsentState]')) {
+                    const row = visitors.get(String(params[3]));
+                    if (!row || row.IsErased) return [{ UpdatedCount: 0 } as T];
+                    row.TrackingConsentState = params[0];
+                    row.JurisdictionID = params[1];
+                    row.Configuration = params[2];
+                    return [{ UpdatedCount: 1 } as T];
+                }
+                if (sql.includes('[EngagementEvent]')) {
+                    let updated = 0;
+                    for (const ev of events.values()) {
+                        if (params.map((p) => String(p).toLowerCase()).includes(String(ev.VisitorID).toLowerCase())) {
+                            ev.PrincipalEntityID = null;
+                            ev.PrincipalRecordID = null;
+                            ev.Properties = null;
+                            ev.SessionID = null;
+                            ev.ClickID = null;
+                            if (typeof ev.PageURL === 'string' && ev.PageURL.includes('?')) {
+                                ev.PageURL = ev.PageURL.slice(0, ev.PageURL.indexOf('?'));
+                            }
+                            updated++;
+                        }
+                    }
+                    return [{ UpdatedCount: updated } as T];
+                }
+                return [{ UpdatedCount: 0 } as T];
+            },
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const fp = LocalCacheManager.Instance.GenerateRunViewFingerprint(params, 'mem://repro');
+                if (!params.BypassCache) {
+                    const cached = await LocalCacheManager.Instance.GetRunViewResult(fp);
+                    if (cached) {
+                        const rows = (cached.results as Record<string, unknown>[]).map((r) =>
+                            params.ResultType === 'entity_object' && params.EntityName === 'MJ: Visitors'
+                                ? wrapVisitor({ ...r })
+                                : { ...r },
+                        );
+                        return {
+                            Success: true,
+                            Results: rows as T[],
+                            TotalRowCount: rows.length,
+                            RowCount: rows.length,
+                            UserViewObject: null,
+                            ExecutionTime: 0,
+                            ErrorMessage: '',
+                        };
+                    }
+                }
+                const rawRows =
+                    params.EntityName === 'MJ: Visitors'
+                        ? Array.from(visitors.values())
+                              .filter((v) => (params.ExtraFilter ?? '').toLowerCase().includes(String(v.ID).toLowerCase()))
+                              .map((v) => ({ ...v }))
+                        : params.EntityName === 'MJ: Engagement Events'
+                          ? Array.from(events.values())
+                                .filter((e) => (params.ExtraFilter ?? '').toLowerCase().includes(String(e.VisitorID).toLowerCase()))
+                                .map((e) => ({ ...e }))
+                          : [];
+                if (!params.BypassCache && params.EntityName) {
+                    await LocalCacheManager.Instance.SetRunViewResult(fp, params, rawRows, '', undefined, rawRows.length, provider);
+                }
+                const out =
+                    params.ResultType === 'entity_object' && params.EntityName === 'MJ: Visitors'
+                        ? rawRows.map((r) => wrapVisitor({ ...r }))
+                        : rawRows;
+                return {
+                    Success: true,
+                    Results: out as T[],
+                    TotalRowCount: out.length,
+                    RowCount: out.length,
+                    UserViewObject: null,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        };
+        provider = partial as DirectSqlCacheReproProvider;
+
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        // 1. Warm LocalCacheManager for both MJ: Visitors and MJ: Engagement Events
+        const warmedVisitor = await CoreVisitorService.Instance.FindVisitorByID(visitorId, user, provider);
+        expect(warmedVisitor?.TrackingConsentState).toBe('Granted');
+        const warmedEvents = await provider.RunView<Record<string, unknown>>(
+            { EntityName: 'MJ: Engagement Events', ExtraFilter: `VisitorID = '${visitorId}'`, ResultType: 'simple' },
+            user,
+        );
+        expect(warmedEvents.Results[0].Properties).toContain('pii@example.com');
+
+        // 2. Consent opt-out via direct SQL CAS must invalidate MJ: Visitors cache
+        await CoreVisitorService.Instance.UpdateConsentState(
+            { VisitorID: visitorId, TrackingConsentState: 'Denied' },
+            user,
+            provider,
+        );
+        const postOptOutVisitor = await CoreVisitorService.Instance.FindVisitorByID(visitorId, user, provider);
+        expect(postOptOutVisitor?.TrackingConsentState).toBe('Denied');
+
+        // 3. ForgetVisitor direct SQL event anonymization must invalidate MJ: Engagement Events cache
+        const forgetRes = await CoreVisitorService.Instance.ForgetVisitor({ VisitorID: visitorId }, user, provider);
+        expect(forgetRes.Success).toBe(true);
+        const postForgetEvents = await provider.RunView<Record<string, unknown>>(
+            { EntityName: 'MJ: Engagement Events', ExtraFilter: `VisitorID = '${visitorId}'`, ResultType: 'simple' },
+            user,
+        );
+        expect(postForgetEvents.Results[0].Properties).toBeNull();
+        expect(postForgetEvents.Results[0].PageURL).toBe('https://www.northstar.example/pricing');
+    });
+
+    it('invalidates RunView dedup cache across all Visitor direct SQL paths and schedules post-commit invalidation inside open transactions', async () => {
+        await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), {
+            enabled: true,
+            maxSizeBytes: 16 * 1024 * 1024,
+        });
+        await LocalCacheManager.Instance.ClearAll();
+
+        const visitorId = crypto.randomUUID();
+        const sourceId = crypto.randomUUID();
+        const usersEntityId = crypto.randomUUID();
+        const visitorRow: Record<string, unknown> = {
+            ID: visitorId,
+            VisitorKeyHash: HashVisitorKey('mj_vid_all_sql_paths_tgt'),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            Configuration: null,
+            EnrichmentProfile: null,
+            FirstSeenAt: new Date('2026-12-10T00:00:00.000Z'),
+            LastSeenAt: new Date('2026-12-10T00:00:00.000Z'),
+            FirstTouchAttribution: null,
+            LastTouchAttribution: null,
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            MergedIntoVisitorID: null,
+            IsErased: false,
+        };
+        const sourceRow: Record<string, unknown> = {
+            ID: sourceId,
+            VisitorKeyHash: HashVisitorKey('mj_vid_all_sql_paths_src'),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            Configuration: null,
+            EnrichmentProfile: null,
+            FirstSeenAt: new Date('2026-12-09T00:00:00.000Z'),
+            LastSeenAt: new Date('2026-12-09T00:00:00.000Z'),
+            FirstTouchAttribution: null,
+            LastTouchAttribution: null,
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            MergedIntoVisitorID: null,
+            IsErased: false,
+        };
+        const rowsById = new Map<string, Record<string, unknown>>([
+            [visitorId, visitorRow],
+            [sourceId, sourceRow],
+        ]);
+        const visitorsEntity = new EntityInfo({
+            ID: crypto.randomUUID(),
+            Name: 'MJ: Visitors',
+            SchemaName: '__mj',
+            BaseTable: 'Visitor',
+            AllowCaching: true,
+            Status: 'Active',
+            EntityFields: [{ ID: 'v-pk', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+        });
+
+        const dedupCalls: Array<readonly string[] | undefined> = [];
+        const postCommitTasks: Array<{ Task: PostCommitTask; Token?: PostCommitToken }> = [];
+        let activeEpoch: number | null = null;
+
+        const wrapRow = (state: Record<string, unknown>): Record<string, unknown> => {
+            const host: Record<string, unknown> = {
+                LatestResult: { CompleteMessage: '' },
+                NewRecord: () => undefined,
+                Save: async () => true,
+            };
+            return new Proxy(host, {
+                get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                set: (t, p: string, v: unknown) => {
+                    if (p in t) t[p] = v;
+                    else state[p] = v;
+                    return true;
+                },
+            });
+        };
+
+        const partial: Partial<DirectSqlCacheReproProvider> = {
+            PlatformKey: 'postgresql',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: [visitorsEntity],
+            EntityByName: (name: string) => (name.trim().toLowerCase() === 'mj: visitors' ? visitorsEntity : undefined),
+            QuoteIdentifier: (col: string) => `"${col}"`,
+            QuoteSchemaAndView: (schema: string, table: string) => `"${schema}"."${table}"`,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            InvalidateRunViewDedupCache: (names?: readonly string[]) => {
+                dedupCalls.push(names);
+            },
+            CapturePostCommitToken: (): PostCommitToken =>
+                activeEpoch != null ? { Epoch: activeEpoch, FrameIds: [1] } : { Epoch: null, FrameIds: [] },
+            RunAfterCommit: (task: PostCommitTask, _desc?: string, token?: PostCommitToken) => {
+                postCommitTasks.push({ Task: task, Token: token });
+            },
+            GetEntityObject: async <T,>() => wrapRow({}) as T,
+            ExecuteSQL: async <T = Record<string, unknown>>(): Promise<T[]> => [{ UpdatedCount: 1 } as T],
+            RunView: async <T,>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const filter = params.ExtraFilter ?? '';
+                const matched = Array.from(rowsById.values()).filter((r) => {
+                    const idMatch = filter.match(/^ID\s*=\s*'([^']+)'$/i);
+                    if (idMatch) return UUIDsEqual(String(r.ID), idMatch[1]);
+                    const hashMatch = filter.match(/^VisitorKeyHash\s*=\s*'([^']+)'$/i);
+                    if (hashMatch) return String(r.VisitorKeyHash).toLowerCase() === hashMatch[1].toLowerCase();
+                    return false;
+                });
+                return {
+                    Success: true,
+                    Results: matched.map((r) => wrapRow({ ...r }) as T),
+                    TotalRowCount: matched.length,
+                    RowCount: matched.length,
+                    UserViewObject: null,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        };
+        const provider = partial as DirectSqlCacheReproProvider;
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        // 1. Enrichment conditional SQL -> invalidates MJ: Visitors dedup cache
+        await CoreVisitorService.Instance.RecordEnrichment(
+            { VisitorID: visitorId, EnrichmentProfile: { Provider: 'Clearbit', CompanyName: 'Northstar' } },
+            user,
+            provider,
+        );
+        // 2. Identity promotion conditional SQL -> invalidates MJ: Visitors dedup cache
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: visitorId, Principal: { EntityID: usersEntityId, RecordID: 'u-sql-cache' }, ResolutionSource: 'Login' },
+            user,
+            provider,
+        );
+        // 3. Touch attribution conditional SQL -> invalidates MJ: Visitors dedup cache
+        await CoreVisitorService.Instance.ApplyTouchAttributionIfNotErased(
+            visitorId,
+            { CapturedAt: '2026-12-12T00:00:00.000Z', PageURL: 'https://northstar.example/demo' },
+            new Date('2026-12-12T00:00:00.000Z'),
+            user,
+            provider,
+        );
+        // 4. GetOrCreateVisitor visit CAS SQL -> invalidates MJ: Visitors dedup cache
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                RawVisitorKey: 'mj_vid_all_sql_paths_tgt',
+                SeenAt: new Date('2026-12-13T00:00:00.000Z'),
+                Attribution: { PageURL: 'https://northstar.example/pricing' },
+            },
+            user,
+            provider,
+        );
+
+        expect(dedupCalls.filter((c) => c?.includes('MJ: Visitors')).length).toBeGreaterThanOrEqual(4);
+        expect(postCommitTasks).toHaveLength(0);
+
+        // 5. MergeVisitorIdentity inside an open caller-owned transaction -> schedules RunAfterCommit invalidation
+        //    so a slot re-warmed before COMMIT is evicted once COMMIT runs.
+        activeEpoch = 42;
+        const mergeRes = await CoreVisitorService.Instance.MergeVisitorIdentity(
+            { SourceVisitorID: sourceId, TargetVisitorID: visitorId },
+            user,
+            provider,
+        );
+        expect(mergeRes.Success).toBe(true);
+        expect(postCommitTasks.length).toBeGreaterThanOrEqual(2);
+        expect(postCommitTasks[0].Token?.Epoch).toBe(42);
+
+        // Simulate a concurrent reader re-warming LocalCacheManager from the pool BEFORE COMMIT
+        const viewParams: RunViewParams = {
+            EntityName: 'MJ: Visitors',
+            ExtraFilter: `ID = '${visitorId}'`,
+            ResultType: 'simple',
+        };
+        const fp = LocalCacheManager.Instance.GenerateRunViewFingerprint(viewParams, 'mem://post-commit-repro');
+        await LocalCacheManager.Instance.SetRunViewResult(fp, viewParams, [{ ...visitorRow, IdentityConfidence: 'Anonymous' }], '', undefined, 1, provider);
+        expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).not.toBeNull();
+
+        // Execute post-commit hooks -> re-warmed slot must be invalidated!
+        for (const entry of postCommitTasks) {
+            await entry.Task();
+        }
+        expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).toBeNull();
     });
 });

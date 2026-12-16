@@ -4,9 +4,13 @@ import express, { type Application } from 'express';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
+    InMemoryLocalStorageProvider,
+    LocalCacheManager,
     UserInfo,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitTask,
+    type PostCommitToken,
     type RunViewParams,
     type RunViewResult,
 } from '@memberjunction/core';
@@ -2108,5 +2112,155 @@ describe('Case-sensitive non-UUID PrincipalRecordID isolation under CI SQL colla
         await expect(CoreVisitorService.Instance.FindVisitorsForPrincipal({ EntityID: usersEntityId, RecordID: '   ' }, user, provider)).resolves.toEqual([]);
         await expect(EngagementEventService.Instance.QueryRetroactiveAttribution({ Principal: { EntityID: 'not-a-uuid', RecordID: 'Key-Abc' } }, user, provider)).resolves.toEqual([]);
         await expect(EngagementEventService.Instance.QueryRetroactiveAttribution({ Principal: { EntityID: usersEntityId, RecordID: '   ' } }, user, provider)).resolves.toEqual([]);
+    });
+});
+
+describe('Direct SQL EngagementEvent insert cache invalidation (TestRatchet)', () => {
+    interface DirectInsertCacheProvider extends IMetadataProvider, IRunViewProvider {
+        PlatformKey: string;
+        ConfigData: { MJCoreSchemaName: string };
+        QuoteIdentifier(col: string): string;
+        QuoteSchemaAndView(schema: string, table: string): string;
+        BuildParameterPlaceholder(idx: number): string;
+        InvalidateRunViewDedupCache(entityNames?: readonly string[]): void;
+        CapturePostCommitToken(): PostCommitToken;
+        RunAfterCommit(task: PostCommitTask, description?: string, token?: PostCommitToken): void;
+        ExecuteSQL<T = Record<string, unknown>>(
+            sql: string,
+            params?: unknown[],
+            options?: { isMutation?: boolean },
+            contextUser?: UserInfo,
+        ): Promise<T[]>;
+    }
+
+    it('invalidates LocalCacheManager, RunView dedup cache, and schedules post-commit invalidation after direct EngagementEvent SQL inserts', async () => {
+        await LocalCacheManager.Instance.Initialize(new InMemoryLocalStorageProvider(), {
+            enabled: true,
+            maxSizeBytes: 16 * 1024 * 1024,
+        });
+        await LocalCacheManager.Instance.ClearAll();
+
+        const eventsEntity = new EntityInfo({
+            ID: crypto.randomUUID(),
+            Name: 'MJ: Engagement Events',
+            SchemaName: '__mj',
+            BaseTable: 'EngagementEvent',
+            AllowCreateAPI: false,
+            AllowCaching: true,
+            Status: 'Active',
+            EntityFields: [{ ID: 'e-pk', Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+        });
+        const dedupCalls: Array<readonly string[] | undefined> = [];
+        const postCommitTasks: Array<{ Task: PostCommitTask; Token?: PostCommitToken }> = [];
+        let activeEpoch: number | null = 99;
+        const insertedIds: string[] = [];
+
+        let provider!: DirectInsertCacheProvider;
+        const partial: Partial<DirectInsertCacheProvider> = {
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            Entities: [eventsEntity],
+            EntityByName: (name: string) => (name.trim().toLowerCase() === 'mj: engagement events' ? eventsEntity : undefined),
+            QuoteIdentifier: (col: string) => `[${col}]`,
+            QuoteSchemaAndView: (schema: string, table: string) => `[${schema}].[${table}]`,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            InvalidateRunViewDedupCache: (names?: readonly string[]) => {
+                dedupCalls.push(names);
+            },
+            CapturePostCommitToken: (): PostCommitToken =>
+                activeEpoch != null ? { Epoch: activeEpoch, FrameIds: [1] } : { Epoch: null, FrameIds: [] },
+            RunAfterCommit: (task: PostCommitTask, _desc?: string, token?: PostCommitToken) => {
+                postCommitTasks.push({ Task: task, Token: token });
+            },
+            GetEntityObject: async <T,>(): Promise<T> => {
+                const state: Record<string, unknown> = { EntityInfo: eventsEntity };
+                const host: Record<string, unknown> = {
+                    EntityInfo: eventsEntity,
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => undefined,
+                    Validate: () => ({ Success: true, Errors: [] }),
+                    Save: async () => true,
+                };
+                return new Proxy(host, {
+                    get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) t[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                }) as T;
+            },
+            ExecuteSQL: async <T = Record<string, unknown>>(_sql: string, params: unknown[] = []): Promise<T[]> => {
+                insertedIds.push(String(params[0]));
+                return [] as T[];
+            },
+            RunView: async <T,>(): Promise<RunViewResult<T>> => ({
+                Success: true,
+                Results: [],
+                TotalRowCount: 0,
+                RowCount: 0,
+                UserViewObject: null,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            }),
+        };
+        provider = partial as DirectInsertCacheProvider;
+
+        const viewParams: RunViewParams = {
+            EntityName: 'MJ: Engagement Events',
+            ExtraFilter: "EventType = 'Page View'",
+            ResultType: 'simple',
+        };
+        const fp = LocalCacheManager.Instance.GenerateRunViewFingerprint(viewParams, 'mem://eng-insert-repro');
+        await LocalCacheManager.Instance.SetRunViewResult(fp, viewParams, [], '', undefined, 0, provider);
+        expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).not.toBeNull();
+
+        const user = new UserInfo(null, { ID: crypto.randomUUID(), Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+        const batchResult = await EngagementEventService.Instance.ProcessIngestBatch(
+            [
+                {
+                    EventID: crypto.randomUUID(),
+                    EventType: 'Page View',
+                    Channel: 'Web',
+                    VisitorID: null,
+                    VisitorKeyHash: null,
+                    PrincipalEntityID: null,
+                    PrincipalRecordID: null,
+                    SourceEntityID: null,
+                    SourceRecordID: null,
+                    SplitTestID: null,
+                    SplitTestVariantID: null,
+                    CampaignCode: null,
+                    UTMSource: null,
+                    UTMMedium: null,
+                    UTMCampaign: null,
+                    UTMTerm: null,
+                    UTMContent: null,
+                    ClickID: null,
+                    ReferrerHost: null,
+                    PageURL: 'https://northstar.example/home',
+                    SessionID: null,
+                    IsMachineEvent: false,
+                    Properties: null,
+                    OccurredAt: new Date().toISOString(),
+                    JurisdictionCode: 'US',
+                    GlobalPrivacyControl: false,
+                },
+            ],
+            user,
+            provider,
+        );
+
+        expect(batchResult.PersistedCount).toBe(1);
+        expect(insertedIds).toHaveLength(1);
+        expect(dedupCalls.some((c) => c?.includes('MJ: Engagement Events'))).toBe(true);
+        expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).toBeNull();
+        expect(postCommitTasks).toHaveLength(1);
+        expect(postCommitTasks[0].Token?.Epoch).toBe(99);
+
+        // Re-warm before outer commit -> post-commit task clears it again
+        await LocalCacheManager.Instance.SetRunViewResult(fp, viewParams, [], '', undefined, 0, provider);
+        await postCommitTasks[0].Task();
+        expect(await LocalCacheManager.Instance.GetRunViewResult(fp)).toBeNull();
     });
 });

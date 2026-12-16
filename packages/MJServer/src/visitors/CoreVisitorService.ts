@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import {
     CompositeKey,
     DatabaseProviderBase,
+    LocalCacheManager,
     LogError,
     LogStatus,
     RunInEntityTransaction,
@@ -26,6 +27,7 @@ import {
     type EntityTransactionScope,
     type IMetadataProvider,
     type IRunViewProvider,
+    type PostCommitTask,
     type PostCommitToken,
     type UserInfo,
 } from '@memberjunction/core';
@@ -610,6 +612,11 @@ interface EntityTransactionCapableProvider {
 
 interface AmbientTransactionCapableProvider {
     CapturePostCommitToken?: () => PostCommitToken | undefined;
+    RunAfterCommit?: (task: PostCommitTask, description?: string, token?: PostCommitToken) => void;
+}
+
+interface RunViewDedupInvalidatableProvider {
+    InvalidateRunViewDedupCache?: (entityNames?: readonly string[]) => void;
 }
 
 interface IndependentInstanceCapableProvider {
@@ -620,6 +627,63 @@ interface IndependentInstanceCapableProvider {
 
 const ownedIsolatedProviders = new WeakSet<IMetadataProvider>();
 const isolatedParentProviders = new WeakMap<IMetadataProvider, IMetadataProvider>();
+
+function invalidateProviderRunViewDedupCache(
+    provider: IMetadataProvider,
+    entityNames: readonly string[],
+): void {
+    if (typeof provider !== 'object' || provider === null || !('InvalidateRunViewDedupCache' in provider)) {
+        return;
+    }
+    const candidate = provider as IMetadataProvider & RunViewDedupInvalidatableProvider;
+    if (typeof candidate.InvalidateRunViewDedupCache === 'function') {
+        candidate.InvalidateRunViewDedupCache(entityNames);
+    }
+}
+
+/**
+ * Invalidates server-side `RunView` dedup-linger caches and `LocalCacheManager` entity slots after a
+ * successful direct `ExecuteSQL(..., { isMutation: true })` write that bypasses `BaseEntity.Save()`.
+ *
+ * When invoked inside an open transaction (`CapturePostCommitToken()?.Epoch != null`), also registers a
+ * post-commit `RunAfterCommit` invalidation so any slot re-warmed from the pool before the outer `COMMIT`
+ * lands is invalidated again once the mutation commits.
+ */
+export async function InvalidateDirectSqlEntityCaches(
+    entityName: string,
+    provider: IMetadataProvider,
+): Promise<void> {
+    const postCommitToken = captureActivePostCommitToken(provider);
+    const parentProvider = isolatedParentProviders.get(provider);
+
+    invalidateProviderRunViewDedupCache(provider, [entityName]);
+    if (parentProvider) {
+        invalidateProviderRunViewDedupCache(parentProvider, [entityName]);
+    }
+
+    if (LocalCacheManager.Instance.IsInitialized) {
+        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, provider);
+    }
+
+    if (postCommitToken !== undefined) {
+        const txProvider = provider as IMetadataProvider & AmbientTransactionCapableProvider;
+        if (typeof txProvider.RunAfterCommit === 'function') {
+            txProvider.RunAfterCommit(
+                async () => {
+                    invalidateProviderRunViewDedupCache(provider, [entityName]);
+                    if (parentProvider) {
+                        invalidateProviderRunViewDedupCache(parentProvider, [entityName]);
+                    }
+                    if (LocalCacheManager.Instance.IsInitialized) {
+                        await LocalCacheManager.Instance.InvalidateEntityCaches(entityName, parentProvider ?? provider);
+                    }
+                },
+                `Invalidate direct-SQL caches for ${entityName}`,
+                postCommitToken,
+            );
+        }
+    }
+}
 
 function captureActivePostCommitToken(provider: IMetadataProvider): PostCommitToken | undefined {
     if (typeof provider !== 'object' || provider === null || !('CapturePostCommitToken' in provider)) {
@@ -1533,7 +1597,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     /** Ensures a concurrent `Denied`, `Unknown` reset, `GlobalPrivacyControl`, or denied category is never overwritten by a stale write. */
@@ -1841,7 +1909,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     /**
@@ -2320,7 +2392,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     private async updateVisitorMergeTargetConditionalSql(
@@ -2364,7 +2440,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     private async updateVisitorMergeSourceConditionalSql(
@@ -2394,7 +2474,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     /**
@@ -2945,7 +3029,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     /** Re-applies concurrent GPC/Denied/Unknown opt-out signals that raced `target.Save()` and re-checks concurrent erasure. */
@@ -3833,7 +3921,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             { isMutation: true },
             contextUser,
         );
-        return Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        const updated = Number(rows?.[0]?.UpdatedCount ?? 0) > 0;
+        if (updated) {
+            await InvalidateDirectSqlEntityCaches(VISITORS_ENTITY, provider);
+        }
+        return updated;
     }
 
     private clearVisitorPiiFields(visitor: MJVisitorEntity): void {
@@ -3903,18 +3995,24 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const tableRef = provider.QuoteSchemaAndView(schema, baseTable);
             let totalUpdated = 0;
 
-            for (let offset = 0; offset < uniqueIDs.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
-                const batch = uniqueIDs.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
-                const sql = buildAnonymizeEngagementEventsSQL(provider, tableRef, batch.length, keyColumn, clearVisitorLink);
-                const rows = await provider.ExecuteSQL<{ UpdatedCount?: number | string }>(
-                    sql,
-                    batch,
-                    { isMutation: true },
-                    contextUser,
-                );
-                const countVal = Number(rows?.[0]?.UpdatedCount ?? 0);
-                if (Number.isFinite(countVal) && countVal > 0) {
-                    totalUpdated += countVal;
+            try {
+                for (let offset = 0; offset < uniqueIDs.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
+                    const batch = uniqueIDs.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
+                    const sql = buildAnonymizeEngagementEventsSQL(provider, tableRef, batch.length, keyColumn, clearVisitorLink);
+                    const rows = await provider.ExecuteSQL<{ UpdatedCount?: number | string }>(
+                        sql,
+                        batch,
+                        { isMutation: true },
+                        contextUser,
+                    );
+                    const countVal = Number(rows?.[0]?.UpdatedCount ?? 0);
+                    if (Number.isFinite(countVal) && countVal > 0) {
+                        totalUpdated += countVal;
+                    }
+                }
+            } finally {
+                if (totalUpdated > 0) {
+                    await InvalidateDirectSqlEntityCaches(ENGAGEMENT_EVENTS_ENTITY, provider);
                 }
             }
             return totalUpdated;
