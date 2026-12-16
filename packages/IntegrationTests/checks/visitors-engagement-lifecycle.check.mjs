@@ -161,6 +161,50 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.equal(pausedRes.status, 403);
         recordAssertion('public-edge-guard-fail-closed-verified');
 
+        // 1b. Boundary validation on /engagement/consent and /engagement/forget (invalid UUIDs and non-boolean ConsentCategories)
+        const badConsentJurRes = await fetch(`${baseUrl}/engagement/consent`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: allowedOrigin,
+                cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+            },
+            body: JSON.stringify({ TrackingConsentState: 'Denied', JurisdictionID: 'not-a-uuid' }),
+        });
+        assert.equal(badConsentJurRes.status, 400);
+        assert.equal((await badConsentJurRes.json()).errorCode, 'invalid_jurisdiction_id');
+
+        const badConsentCatRes = await fetch(`${baseUrl}/engagement/consent`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: allowedOrigin,
+                [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+            },
+            body: JSON.stringify({
+                TrackingConsentState: 'Granted',
+                ConsentCategories: { analytics: 'false', enrichment: 'false' },
+            }),
+        });
+        assert.equal(badConsentCatRes.status, 400);
+        assert.equal(badConsentCatRes.headers.get('set-cookie'), null);
+        assert.equal((await badConsentCatRes.json()).errorCode, 'invalid_consent_categories');
+
+        const badForgetAppRes = await fetch(`${baseUrl}/engagement/forget`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: allowedOrigin,
+                cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+            },
+            body: JSON.stringify({ ApplicationID: 'not-a-uuid' }),
+        });
+        assert.equal(badForgetAppRes.status, 400);
+        assert.equal((await badForgetAppRes.json()).errorCode, 'invalid_application_id');
+        recordAssertion('consent-and-forget-boundary-validation-verified');
+
         // 2. Anonymous desktop visits (human + bot scanner) via /engagement/events
         const baseNowMs = Date.now();
         const desktopFirstIso = new Date(baseNowMs - 4 * 60 * 60 * 1000).toISOString();
@@ -734,6 +778,49 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             });
             assert.equal(pausedRes.status, 403);
             recordAssertion('db-public-edge-guard-fail-closed');
+
+            const dbBadJurRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Denied', JurisdictionID: 'not-a-uuid' }),
+            });
+            assert.equal(dbBadJurRes.status, 400);
+            assert.equal((await dbBadJurRes.json()).errorCode, 'invalid_jurisdiction_id');
+
+            const dbBadCatRes = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({
+                    TrackingConsentState: 'Granted',
+                    ConsentCategories: { analytics: 'false' },
+                }),
+            });
+            assert.equal(dbBadCatRes.status, 400);
+            assert.equal(dbBadCatRes.headers.get('set-cookie'), null);
+            assert.equal((await dbBadCatRes.json()).errorCode, 'invalid_consent_categories');
+
+            const dbBadAppRes = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: allowedOrigin,
+                    cookie: `${VISITOR_COOKIE_NAME}=${desktopCookie}`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                },
+                body: JSON.stringify({ ApplicationID: 'not-a-uuid' }),
+            });
+            assert.equal(dbBadAppRes.status, 400);
+            assert.equal((await dbBadAppRes.json()).errorCode, 'invalid_application_id');
+            recordAssertion('db-consent-and-forget-boundary-validation');
 
             // 2. Desktop (2 human + 1 Barracuda link-scanner), Mobile (sendBeacon text/plain), EU DE (unconsented)
             const dbNowMs = Date.now();
