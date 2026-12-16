@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, ChangeDetect
 import { CdkOverlayOrigin, type ConnectedPosition } from '@angular/cdk/overlay';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { BaseEntity, BaseEntityEvent, UserInfo, RunView, RunQuery, CompositeKey, LogStatusEx, TransformSimpleObjectToEntityObject, DataSnapshot } from '@memberjunction/core';
-import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, type MJUserSettingEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
+import { MJConversationEntity, MJConversationDetailEntity, type MJUserEntity, type MJUserSettingEntity, MJAIAgentRunEntity, MJArtifactEntity, MJTaskEntity, type MJAIAgentConfigurationEntity, ArtifactMetadataEngine, ConversationEngine, ShouldReplaceDetailAgentRun, CONVERSATIONS_FORK_AUTHORIZATION, CONVERSATIONS_FORKING_SETTING_KEY, UserInfoEngine, ConversationDetailComplete, RatingJSON, ArtifactJSON, ConversationBranchRow, WorkflowSaveOperation, type WorkflowSaveInput, type ConversationScope, type CreateForkInput, type MJConversationBranchEntity, type ForkPoint, type ForkKind, type ForkParticipant, type ForkSummary } from '@memberjunction/core-entities';
 import { MJAIAgentEntityExtended, MJAIAgentRunEntityExtended, CaptureDataSnapshotCommand, AppContextSnapshot, ConversationUtility, OpenResourceCommand, type ExecuteAgentResult, type WorkflowSpec, type TaskGraphSpec } from "@memberjunction/ai-core-plus";
 import { ActionableCommandRequest, UICommandHandlerService } from '../../services/ui-command-handler.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -1294,7 +1294,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         IconClass: this.conversationManagerAgent.IconClass,
       };
     }
-    const agents = AIEngineBase.Instance?.Agents;
+    let agents: MJAIAgentEntityExtended[] | undefined;
+    try {
+      agents = AIEngineBase.Instance?.ReadableAgents;
+    } catch {
+      // Permission-constrained users may lack AI Agents read access; fall back to message metadata below.
+    }
     const found = agents?.find(a => UUIDsEqual(a.ID, agentId));
     if (found) {
       return {
@@ -1815,7 +1820,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (!container || typeof ResizeObserver === 'undefined') {
       return;
     }
-    const observer = new ResizeObserver(() => this.CheckScroll());
+    const observer = new ResizeObserver(() => {
+      if (this.readerAtBottom && Date.now() >= (this.bottomFollowSuppressedUntil ?? 0)) {
+        container.scrollTop = container.scrollHeight;
+      }
+      this.CheckScroll();
+    });
     observer.observe(container);
     for (const child of Array.from(container.children)) {
       observer.observe(child);
@@ -2190,6 +2200,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.ShowScrollToBottomIcon = value;
   }
   private scrollToBottom = false;
+  private scrollToBottomScheduled = false;
+  private scrollToBottomRafHandle: number | null = null;
+  private scrollToBottomSettleHandle: ReturnType<typeof setTimeout> | null = null;
+  private scrollToBottomRetryHandle: ReturnType<typeof setTimeout> | null = null;
+  private scrollToBottomInitialPassDone = false;
   /**
    * Whether the reader was at (within a few px of) the bottom at the last scroll event.
    * An in-place message update only follows the tail for a reader who is already there;
@@ -3347,6 +3362,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       await this.refreshAfterPaging(conversationId!);
     }
     this.cdr.detectChanges();
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
     const scrollOutcome = this.messageListComponent?.ScrollToDateTarget(period) ?? 'empty';
     const finalOutcome = CombineDateJumpOutcome(scrollOutcome, pagesLoaded >= DATE_JUMP_MAX_PAGES);
 
@@ -4233,20 +4252,33 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         );
 
       if (lastNonSageAgent?.AgentID) {
-        // Check if this agent supports attachments
-        if (AIEngineBase.Instance.AgentSupportsAttachments(lastNonSageAgent.AgentID)) {
-          agentIdForLimits = lastNonSageAgent.AgentID;
+        try {
+          // Check if this agent supports attachments
+          if (AIEngineBase.Instance?.AgentSupportsAttachments(lastNonSageAgent.AgentID)) {
+            agentIdForLimits = lastNonSageAgent.AgentID;
+          }
+        } catch {
+          // Permission-constrained users may lack AI Agents / AI Models read access; fall back below.
         }
       }
     }
 
     // Get limits from the determined agent
     if (agentIdForLimits) {
-      const limits = AIEngineBase.Instance.GetAgentAttachmentLimits(agentIdForLimits);
-      this.EnableAttachments = limits.enabled;
-      this.MaxAttachments = limits.maxAttachments;
-      this.MaxAttachmentSizeBytes = limits.maxAttachmentSizeBytes;
-      this.AcceptedFileTypes = limits.acceptedFileTypes;
+      try {
+        const limits = AIEngineBase.Instance?.GetAgentAttachmentLimits(agentIdForLimits);
+        if (limits) {
+          this.EnableAttachments = limits.enabled;
+          this.MaxAttachments = limits.maxAttachments;
+          this.MaxAttachmentSizeBytes = limits.maxAttachmentSizeBytes;
+          this.AcceptedFileTypes = limits.acceptedFileTypes;
+        } else {
+          this.EnableAttachments = false;
+        }
+      } catch {
+        // Permission-constrained users may lack AI Agents / AI Models read access (match initializeAttachmentSupport).
+        this.EnableAttachments = false;
+      }
     } else {
       this.EnableAttachments = false;
     }
@@ -4264,15 +4296,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       if (viewport && turn && this.belongsToView(turn)) viewport.scrollTop = viewport.scrollHeight;
     }
     if (this.scrollToBottom) {
-      this.scrollToBottom = false;
-      setTimeout(() => {
-        if (Date.now() < this.bottomFollowSuppressedUntil) {
-          return;
-        }
-        this.ScrollToBottomNow();
-        // Check scroll state after scrolling to bottom
-        this.CheckScroll();
-      }, 100);
+      this.scheduleScrollToBottom(false);
     }
     if (this.pendingTurnStartMessageId) {
       const messageId = this.pendingTurnStartMessageId;
@@ -4295,6 +4319,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     this.firstTurn = undefined;
     this.scrollResizeObserver?.disconnect();
     this.scrollResizeObserver = null;
+    this.cancelScheduledScrollToBottom();
     // Stop polling when component is destroyed
     this.agentStateService.stopPolling();
     if (this.forkSummaryRefreshTimer) {
@@ -5178,18 +5203,24 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
       return;
     }
-    const engineAgents = AIEngineBase.Instance?.Agents ?? [];
+    const engineAgents = AIEngineBase.Instance?.ReadableAgents ?? [];
     const agents =
       this.conversationManagerAgent &&
       !engineAgents.some(a => UUIDsEqual(a.ID, this.conversationManagerAgent?.ID))
         ? [this.conversationManagerAgent, ...engineAgents]
         : engineAgents;
+    let presets: MJAIAgentConfigurationEntity[] = [];
+    try {
+      presets = AIEngineBase.Instance?.AgentConfigurations ?? [];
+    } catch {
+      // Permission-constrained users (e.g. Space Participant) may lack MJ: AI Agent Configurations read access.
+    }
     this.HandoffsByDetailId = BuildHandoffsByDetailId({
       Messages: this.messages ?? [],
       AgentRunsByDetailId: this.AgentRunsByDetailId,
       HandoffSteps: Array.from(stepsMap.values()),
       Agents: agents,
-      Presets: AIEngineBase.Instance?.AgentConfigurations ?? [],
+      Presets: presets,
     });
   }
 
@@ -6766,7 +6797,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       const label = participant.Name ?? 'Someone';
       return { Kind: 'User', ID: participant.ID, Label: label, Initials: ForkInitials(label), ImageURL: known?.imageUrl ?? null, IconClass: known?.iconClass ?? null };
     }
-    const agent = AIEngineBase.Instance?.Agents?.find(a => UUIDsEqual(a.ID, participant.ID));
+    const agent = AIEngineBase.Instance?.ReadableAgents?.find(a => UUIDsEqual(a.ID, participant.ID));
     const label = participant.Name ?? agent?.Name ?? 'Agent';
     return { Kind: 'Agent', ID: participant.ID, Label: label, Initials: ForkInitials(label), ImageURL: agent?.LogoURL ?? null, IconClass: agent?.IconClass ?? null };
   }
@@ -6830,7 +6861,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (this.homeConversationService.IsHomeConversationForAgent(this.conversation.ID, targetAgentId)) {
       return null;
     }
-    const agent = AIEngineBase.Instance.Agents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
+    const agent = AIEngineBase.Instance?.ReadableAgents?.find((a) => UUIDsEqual(a.ID, targetAgentId));
     return {
       AgentID: agent?.ID ?? targetAgentId,
       AgentName: agent?.Name?.trim() || 'Agent',
@@ -8346,6 +8377,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Called when the user clicks "Jump to message" in the pins panel.
    */
   async OnJumpToMessage(messageId: string): Promise<void> {
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
+
     // Delegated to the list rather than queried here. A `[data-message-id]` lookup only finds
     // MOUNTED messages, and a pin is by definition often far above the viewport — exactly the
     // region the list unmounts into spacers — so this button silently did nothing for any pin
@@ -8369,6 +8405,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // The paging loop deliberately skipped the per-page peripheral rebuild — pay it once,
     // here, before asking the list for element positions.
     await this.refreshAfterPaging(this.ConversationId!);
+    this.scrollToBottom = false;
+    this.readerAtBottom = false;
+    this.bottomFollowSuppressedUntil = Date.now() + 1500;
+    this.cancelScheduledScrollToBottom();
     if (!this.scrollToMessageOrThreadRoot(messageId)) {
       MJNotificationService.Instance.CreateSimpleNotification('Could not find that message in this conversation', 'info', 3000);
     }
@@ -8415,7 +8455,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (row) {
       // The bottom-follow of the load that just ended must not scroll away from the row.
       this.scrollToBottom = false;
+      this.readerAtBottom = false;
       this.bottomFollowSuppressedUntil = Date.now() + 1500;
+      this.cancelScheduledScrollToBottom();
     }
     if (!row || !this.scrollToMessageOrThreadRoot(row.ID, 'search-hit-highlight', 2000)) {
       MJNotificationService.Instance.CreateSimpleNotification('Could not find that message in this conversation', 'info', 3000);
@@ -10533,19 +10575,33 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   ScrollToBottomNow(retryCount: number = 0): void {
+    if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+      return;
+    }
+    if (this.scrollToBottomRetryHandle != null) {
+      clearTimeout(this.scrollToBottomRetryHandle);
+      this.scrollToBottomRetryHandle = null;
+    }
     try {
       if (!this.scrollContainer) {
         if (retryCount < 10) {
-          setTimeout(() => this.ScrollToBottomNow(retryCount + 1), 50);
+          this.scrollToBottomRetryHandle = setTimeout(() => {
+            this.scrollToBottomRetryHandle = null;
+            this.ScrollToBottomNow(retryCount + 1);
+          }, 50);
         }
         return;
       }
 
       const element = this.scrollContainer.nativeElement;
       if (element.scrollHeight === 0 && retryCount < 10) {
-        setTimeout(() => this.ScrollToBottomNow(retryCount + 1), 50);
+        this.scrollToBottomRetryHandle = setTimeout(() => {
+          this.scrollToBottomRetryHandle = null;
+          this.ScrollToBottomNow(retryCount + 1);
+        }, 50);
       } else if (element.scrollHeight > 0) {
         element.scrollTop = element.scrollHeight;
+        this.readerAtBottom = true;
       }
     } catch (err) {
       console.error('Error scrolling to bottom:', err);
@@ -10592,12 +10648,75 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * a conversation from the composer sends the first message while the initial load is still
    * in flight.
    */
+  /** Cancels any queued rAF / 100ms settle / retry handles for bottom scrolling. */
+  private cancelScheduledScrollToBottom(): void {
+    this.scrollToBottomScheduled = false;
+    this.scrollToBottomInitialPassDone = false;
+    if (this.scrollToBottomRafHandle != null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.scrollToBottomRafHandle);
+      }
+      this.scrollToBottomRafHandle = null;
+    }
+    if (this.scrollToBottomSettleHandle != null) {
+      clearTimeout(this.scrollToBottomSettleHandle);
+      this.scrollToBottomSettleHandle = null;
+    }
+    if (this.scrollToBottomRetryHandle != null) {
+      clearTimeout(this.scrollToBottomRetryHandle);
+      this.scrollToBottomRetryHandle = null;
+    }
+  }
+
+  /**
+   * Schedules a next-frame + 100ms settle scroll to the bottom without waiting for an ancestor
+   * change-detection pass (`ngAfterViewChecked` does not fire on this component when an `OnPush`
+   * host is not dirty and `OnMessageSent` calls `this.cdr.detectChanges()`).
+   * When `reschedule` is true (e.g. a new message arrives during the 100ms window), cancels any
+   * pending passes and starts a fresh rAF + 100ms settle cycle.
+   */
+  private scheduleScrollToBottom(reschedule: boolean = false): void {
+    if (this.scrollToBottomScheduled && !reschedule) {
+      return;
+    }
+    this.cancelScheduledScrollToBottom();
+    this.scrollToBottomScheduled = true;
+    if (typeof requestAnimationFrame === 'function') {
+      this.scrollToBottomRafHandle = requestAnimationFrame(() => {
+        this.scrollToBottomRafHandle = null;
+        if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+          return;
+        }
+        this.scrollToBottomInitialPassDone = true;
+        this.ScrollToBottomNow();
+        this.CheckScroll();
+      });
+    }
+    this.scrollToBottomSettleHandle = setTimeout(() => {
+      this.scrollToBottomSettleHandle = null;
+      this.scrollToBottomScheduled = false;
+      this.scrollToBottom = false;
+      const initialPassDone = this.scrollToBottomInitialPassDone;
+      this.scrollToBottomInitialPassDone = false;
+      if (this.destroy$?.closed || Date.now() < (this.bottomFollowSuppressedUntil ?? 0)) {
+        return;
+      }
+      // On the 100ms settle pass, only re-pin if the reader has not scrolled away since rAF.
+      if (initialPassDone && !this.readerAtBottom) {
+        return;
+      }
+      this.ScrollToBottomNow();
+      this.CheckScroll();
+    }, 100);
+  }
+
   private followTranscript(change: 'load' | 'new' | 'update' | 'stream', message?: MJConversationDetailEntity): void {
     if (message && this.collapsedThreadRootId(message) !== null) {
       return;
     }
     if (change === 'load') {
       this.scrollToBottom = true;
+      this.scheduleScrollToBottom(true);
       return;
     }
     if (change === 'stream') {
@@ -10633,6 +10752,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.bottomFollowSuppressedUntil = 0;
       }
       this.scrollToBottom = true;
+      this.scheduleScrollToBottom(true);
     }
   }
 

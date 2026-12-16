@@ -446,3 +446,102 @@ describe('disabled file drops', () => {
         expect(processFile).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('HasMyAgentsInScope evaluation and reset (MJ-P1-3)', () => {
+    function mount(providers: ComposerTriggerProvider[]): ComponentFixture<MentionEditorComponent> {
+        const user = new UserInfo();
+        user.ID = 'u-scope';
+        user.Name = 'Scope Tester';
+        return renderComponentFixture(MentionEditorComponent, {
+            imports: [CommonModule, MJEmptyStateComponent],
+            declarations: [MentionEditorComponent, MentionDropdownComponent],
+            inputs: { currentUser: user, TriggerProviders: providers },
+        });
+    }
+
+    async function typeText(f: ComponentFixture<MentionEditorComponent>, textValue: string): Promise<void> {
+        const editor = f.componentInstance.editorRef.nativeElement;
+        editor.textContent = textValue;
+        const textNode = editor.firstChild as Text;
+        const range = document.createRange();
+        range.setStart(textNode, textValue.length);
+        range.collapse(true);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+    }
+
+    it('detects personal agents past the 50-item maxSuggestions cap via full-scope probe and resets on CloseMentionDropdown', async () => {
+        const sharedBatch: MentionSuggestion[] = Array.from({ length: 50 }, (_, idx) => ({
+            type: 'agent',
+            id: `shared-${idx}`,
+            name: `Shared ${idx}`,
+            displayName: `Shared ${idx}`,
+            isMyAgent: false,
+        }));
+        const myAgent: MentionSuggestion = {
+            type: 'agent',
+            id: 'mine-1',
+            name: 'My Personal Agent',
+            displayName: 'My Personal Agent',
+            isMyAgent: true,
+        };
+        class LargeAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'large-at';
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return [myAgent];
+                }
+                return sharedBatch.slice(0, req.MaxResults);
+            }
+        }
+
+        const f = mount([new LargeAtProvider()]);
+        await typeText(f, '@');
+        // UI suggestions stay capped at 50, but HasMyAgentsInScope probes past the cap
+        expect(f.componentInstance.MentionSuggestions.length).toBe(50);
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        f.componentInstance.MentionPopulationFilter = 'my-agents';
+        f.componentInstance.HasMyAgentsInScope = false;
+        f.componentInstance.CloseMentionDropdown();
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+    });
+
+    it('uses provider HasMyAgentsInScope capability when present and clears active my-agents filter when false', async () => {
+        let hasPersonal = true;
+        class CapabilityAtProvider extends ComposerTriggerProvider {
+            public override readonly TriggerChar = '@';
+            public override readonly Key = 'cap-at';
+            public HasMyAgentsInScope(): boolean {
+                return hasPersonal;
+            }
+            public override async GetSuggestions(req: ComposerSuggestionRequest): Promise<MentionSuggestion[]> {
+                if (req.PopulationFilter === 'my-agents') {
+                    return [];
+                }
+                return [agentSuggestion];
+            }
+        }
+
+        const provider = new CapabilityAtProvider();
+        const f = mount([provider]);
+        await typeText(f, '@');
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(true);
+
+        // Scope flips to no personal agents while my-agents filter is active
+        hasPersonal = false;
+        f.componentInstance.OnMentionPopulationFilterChanged('my-agents');
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        await f.whenStable();
+
+        expect(f.componentInstance.HasMyAgentsInScope).toBe(false);
+        expect(f.componentInstance.MentionPopulationFilter).toBe('all');
+        expect(f.componentInstance.MentionSuggestions).toEqual([agentSuggestion]);
+    });
+});
