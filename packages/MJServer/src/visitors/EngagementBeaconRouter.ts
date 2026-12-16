@@ -182,6 +182,12 @@ export interface EngagementBeaconGuardOptions {
     /** Optional expected Turnstile hostnames for post-body verification. */
     ExpectedTurnstileHostnames?: readonly string[];
     /**
+     * Explicit route-level origin allowlist used ONLY to negotiate browser `OPTIONS` preflights when
+     * `X-MJ-Public-Key` / `X-Public-Endpoint-Key` is carried in a header (and therefore omitted by browsers
+     * during preflight). Non-allowlisted origins remain strictly fail-closed (`403 cors_origin_denied`).
+     */
+    PreflightAllowedOrigins?: readonly string[];
+    /**
      * When the edge cannot determine the caller's country (`CountryCode` null — no trusted geo header),
      * treat the request as an opt-in jurisdiction: no `mj_vid` is minted on `/events` / `/beacon`, the
      * ingestion worker persists those events (keyed or keyless) only for a visitor with an explicit `Granted`
@@ -584,6 +590,7 @@ function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): Publ
             }),
         TurnstileVerifier: options.TurnstileVerifier,
         HoneypotSecret: options.HoneypotSecret,
+        PreflightAllowedOrigins: options.PreflightAllowedOrigins,
         DefaultRateLimitPolicy: {
             WindowMs: DEFAULT_EDGE_RATE_LIMIT_WINDOW_MS,
             MaxRequests: DEFAULT_EDGE_RATE_LIMIT_MAX_REQUESTS,
@@ -611,6 +618,9 @@ export function CreatePublicEdgeGuardMiddleware(
             const result = await guard.EvaluateRequest(req as PublicHttpRequestLike, {
                 AllowedMethods: ['POST', 'OPTIONS'],
                 SkipWriteBotChecks: true,
+                ...(options.PreflightAllowedOrigins !== undefined
+                    ? { PreflightAllowedOrigins: options.PreflightAllowedOrigins }
+                    : {}),
                 Provider: (await resolveRequestProvider(req)) ?? undefined,
             });
             applyGuardResultHeaders(res, result);
@@ -633,7 +643,7 @@ function applyGuardResultHeaders(res: Response, result: PublicEdgeGuardResult): 
         res.setHeader(headerName, headerVal);
     }
     const allowOrigin = result.Headers['Access-Control-Allow-Origin'];
-    if (result.Allowed && result.Endpoint && !result.Endpoint.AllowAnyOrigin && allowOrigin && allowOrigin !== '*') {
+    if (result.Allowed && allowOrigin && allowOrigin !== '*' && !result.Endpoint?.AllowAnyOrigin) {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
     }
 }

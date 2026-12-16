@@ -2368,3 +2368,84 @@ describe('EngagementBeaconRouter — untrusted proxy & Cloudflare header spoofin
         });
     });
 });
+
+describe('EngagementBeaconRouter — header-keyed credentialed CORS OPTIONS preflight (TestRatchet)', () => {
+    it('emits 204 with Access-Control-Allow-Origin and Access-Control-Allow-Credentials: true when browser omits X-MJ-Public-Key on OPTIONS preflight', async () => {
+        const guard = new PublicEdgeGuard({
+            PreflightAllowedOrigins: ['https://marketing.example.com'],
+            EndpointResolver: new PublicEndpointResolver({
+                LoadByPublicKey: async (key) =>
+                    key === 'pk_live_preflight'
+                        ? {
+                              ID: 'ep-pf',
+                              PublicKey: 'pk_live_preflight',
+                              Slug: null,
+                              ResourceType: 'Page',
+                              ResourceTypeDetails: null,
+                              ResourceEntityID: '',
+                              ResourceRecordID: '',
+                              Status: 'Active',
+                              AllowAnyOrigin: false,
+                              AllowedOrigins: JSON.stringify(['https://marketing.example.com']),
+                              AllowedFrameDomains: null,
+                              RequireTurnstile: false,
+                              Configuration: null,
+                          }
+                        : null,
+            }),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+        const app = express();
+        MountEngagementBeaconRoute(app, { Guard: guard });
+
+        await withServer(app, async (baseUrl) => {
+            const preflight = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://marketing.example.com',
+                    'access-control-request-method': 'POST',
+                    'access-control-request-headers': 'content-type, x-mj-public-key',
+                },
+            });
+            expect(preflight.status).toBe(204);
+            expect(preflight.headers.get('access-control-allow-origin')).toBe('https://marketing.example.com');
+            expect(preflight.headers.get('access-control-allow-credentials')).toBe('true');
+        });
+    });
+
+    it('supports PreflightAllowedOrigins on EngagementBeaconGuardOptions while failing closed with 403 cors_origin_denied for unlisted origins', async () => {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            PreflightAllowedOrigins: ['https://marketing.example.com'],
+        });
+
+        await withServer(app, async (baseUrl) => {
+            const allowedPreflight = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://marketing.example.com',
+                    'access-control-request-method': 'POST',
+                    'access-control-request-headers': 'content-type, x-mj-public-key',
+                },
+            });
+            expect(allowedPreflight.status).toBe(204);
+            expect(allowedPreflight.headers.get('access-control-allow-origin')).toBe('https://marketing.example.com');
+            expect(allowedPreflight.headers.get('access-control-allow-credentials')).toBe('true');
+
+            const deniedPreflight = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'OPTIONS',
+                headers: {
+                    origin: 'https://evil.attacker.invalid',
+                    'access-control-request-method': 'POST',
+                    'access-control-request-headers': 'content-type, x-mj-public-key',
+                },
+            });
+            expect(deniedPreflight.status).toBe(403);
+            expect(((await deniedPreflight.json()) as { errorCode: string }).errorCode).toBe('cors_origin_denied');
+            expect(deniedPreflight.headers.get('access-control-allow-origin')).toBeNull();
+            expect(deniedPreflight.headers.get('access-control-allow-credentials')).toBeNull();
+        });
+    });
+});

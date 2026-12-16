@@ -44,4 +44,6 @@ export const EngagementBeaconSchema = z.object({
   trustProxyHeaders: ZodBooleanWithTransforms().default(false),
   /** Trust Cloudflare headers (`CF-Connecting-IP` and `CF-IPCountry`) when behind a trusted Cloudflare proxy (default false, fail-closed). */
   trustCloudflareHeaders: ZodBooleanWithTransforms().default(false),
+  /** Optional explicit origin allowlist used for header-keyed cross-origin `OPTIONS` preflight negotiation on `/engagement/*`. */
+  preflightAllowedOrigins: z.array(z.string()).optional(),
 }).passthrough();

@@ -85,6 +85,7 @@ describe('EngagementBeaconSchema', () => {
             cookieDomain: '.example.com',
             trustProxyHeaders: 'true',
             trustCloudflareHeaders: '1',
+            preflightAllowedOrigins: ['https://marketing.example.com'],
         });
         expect(parsed.requireOptInWhenJurisdictionUnknown).toBe(false);
         expect(parsed.returnVisitorKeyInResponse).toBe(true);
@@ -93,5 +94,6 @@ describe('EngagementBeaconSchema', () => {
         expect(parsed.cookieDomain).toBe('.example.com');
         expect(parsed.trustProxyHeaders).toBe(true);
         expect(parsed.trustCloudflareHeaders).toBe(true);
+        expect(parsed.preflightAllowedOrigins).toEqual(['https://marketing.example.com']);
     });
 });
