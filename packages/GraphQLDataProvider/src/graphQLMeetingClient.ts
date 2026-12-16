@@ -229,6 +229,8 @@ export interface CreateMeetingGuestInviteResult {
   InviteID?: string;
   RedemptionUrl?: string;
   ExpiresAt?: string;
+  /** Whether the invite email was actually delivered (`false`: share `RedemptionUrl` another way). */
+  EmailSent?: boolean | null;
 }
 
 /** Credentials submitted by an external guest on `/meet/:code` to begin pre-admission verification. */
@@ -320,6 +322,8 @@ export interface UpdateMeetingInput {
   ScreenSharePolicy?: string;
   LockState?: string;
   Participants?: MeetingParticipantInput[];
+  /** Agents (`MJ: AI Agents.ID`) to remove from the roster (`Participants` only upserts). */
+  RemoveAgentIDs?: string[];
 }
 
 /** File attachment descriptor stored inside an `MJ: Meeting Chat Messages` record. */
@@ -418,6 +422,17 @@ export interface MeetingResult {
   Success: boolean;
   ErrorMessage?: string;
   Meeting?: MeetingInfo;
+}
+
+/**
+ * Optional start-time settings for {@link GraphQLMeetingClient.StartMeeting}. The host's per-meeting AI co-host
+ * behavior maps onto these bridge turn settings; omitted fields keep the server defaults (`Active` / `Auto`).
+ */
+export interface StartMeetingInput {
+  /** Bridge turn mode for the meeting's scheduled agents: `Passive`, `Active` or `Hybrid`. */
+  AgentTurnMode?: string;
+  /** How scheduled agents decide they were addressed: `Auto`, `ModelSide` or `Regex`. */
+  AgentTurnAddressing?: string;
 }
 
 /** Response returned when starting or reclaiming a live meeting with the caller's LiveKit access token. */
@@ -642,9 +657,24 @@ export class GraphQLMeetingClient {
     }
   }
 
-  public async StartMeeting(meetingID: string): Promise<StartMeetingResult> {
+  public async StartMeeting(meetingID: string, options?: StartMeetingInput | null): Promise<StartMeetingResult> {
     try {
-      const mutation = gql`
+      const hasOptions = Boolean(options?.AgentTurnMode || options?.AgentTurnAddressing);
+      const mutation = hasOptions
+        ? gql`
+        mutation StartMeeting($meetingID: String!, $options: StartMeetingInput) {
+          StartMeeting(meetingID: $meetingID, options: $options) {
+            Success
+            ErrorMessage
+            RoomName
+            ClientToken
+            Meeting {
+              ${MEETING_FIELDS}
+            }
+          }
+        }
+      `
+        : gql`
         mutation StartMeeting($meetingID: String!) {
           StartMeeting(meetingID: $meetingID) {
             Success
@@ -657,7 +687,16 @@ export class GraphQLMeetingClient {
           }
         }
       `;
-      const result = await this._dataProvider.ExecuteGQL(mutation, { meetingID });
+      const variables: Record<string, unknown> = hasOptions
+        ? {
+            meetingID,
+            options: {
+              ...(options?.AgentTurnMode ? { AgentTurnMode: options.AgentTurnMode } : {}),
+              ...(options?.AgentTurnAddressing ? { AgentTurnAddressing: options.AgentTurnAddressing } : {}),
+            },
+          }
+        : { meetingID };
+      const result = await this._dataProvider.ExecuteGQL(mutation, variables);
       return (result?.StartMeeting ?? { Success: false, ErrorMessage: 'No response' }) as StartMeetingResult;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -1319,6 +1358,7 @@ export class GraphQLMeetingClient {
             InviteID
             RedemptionUrl
             ExpiresAt
+            EmailSent
           }
         }
       `;
@@ -1373,33 +1413,42 @@ export class GraphQLMeetingClient {
     }
   }
 
-  /** Lists ordered `MJ: Meeting Recording Segments` for a meeting (strictly host/participant-authorized server-side). */
+  /**
+   * Lists ordered `MJ: Meeting Recording Segments` for a meeting (strictly host/participant-authorized server-side).
+   * A lookup failure (transport or server error) THROWS: an empty array always means "nothing was recorded", so a recap
+   * can tell a missing recording from a failed lookup and offer Retry.
+   */
   public async MeetingRecordingSegments(meetingID: string): Promise<MeetingRecordingSegmentInfo[]> {
-    try {
-      const query = gql`
-        query MeetingRecordingSegments($meetingID: String!) {
-          MeetingRecordingSegments(meetingID: $meetingID) {
-            ID
-            MeetingID
-            FileID
-            EgressID
-            SegmentIndex
-            RecordingMode
-            Status
-            StartedAt
-            EndedAt
-            DurationSeconds
-            FileSizeBytes
-            MimeType
-            ErrorMessage
-          }
+    const query = gql`
+      query MeetingRecordingSegments($meetingID: String!) {
+        MeetingRecordingSegments(meetingID: $meetingID) {
+          ID
+          MeetingID
+          FileID
+          EgressID
+          SegmentIndex
+          RecordingMode
+          Status
+          StartedAt
+          EndedAt
+          DurationSeconds
+          FileSizeBytes
+          MimeType
+          ErrorMessage
         }
-      `;
-      const result = await this._dataProvider.ExecuteGQL(query, { meetingID });
-      return (result?.MeetingRecordingSegments ?? []) as MeetingRecordingSegmentInfo[];
+      }
+    `;
+    let result: Record<string, unknown>;
+    try {
+      result = await this._dataProvider.ExecuteGQL(query, { meetingID });
     } catch (error) {
       LogError(`GraphQLMeetingClient.MeetingRecordingSegments error: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
+      throw error;
     }
+    const segments = result?.MeetingRecordingSegments;
+    if (!Array.isArray(segments)) {
+      throw new Error('Recording lookup returned no data.');
+    }
+    return segments as MeetingRecordingSegmentInfo[];
   }
 }

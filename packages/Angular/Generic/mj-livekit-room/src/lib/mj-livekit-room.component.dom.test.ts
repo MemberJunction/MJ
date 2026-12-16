@@ -647,15 +647,16 @@ describe('MJLiveKitRoomComponent: End meeting for everyone (DOM)', () => {
     expect(room.ChatMessages[0].ID).toBe(serverId);
   });
 
-  it('projects the in-room controls as one action strip inside the room footer, above the control bar', () => {
+  it("projects the in-room controls into the dock's More popover, never as a second toolbar row", () => {
     const f = render('mtg-1');
     const strip = f.nativeElement.querySelector('[data-testid="mj-action-strip"]') as HTMLElement | null;
     expect(strip).not.toBeNull();
-    expect(strip?.closest('.lk-room__footer')).not.toBeNull();
+    expect(strip?.closest('[data-testid="lk-more-popover"]')).not.toBeNull();
     expect(strip?.querySelector('[data-testid="mj-agents-control"]')).not.toBeNull();
-    const footer = strip?.closest('.lk-room__footer') as HTMLElement;
-    const children = Array.from(footer.children);
-    expect(children.indexOf(strip as HTMLElement)).toBeLessThan(children.findIndex((c) => c.tagName.toLowerCase() === 'mj-livekit-control-bar'));
+    const footer = strip?.closest('.lk-room__footer') as HTMLElement | null;
+    if (footer) {
+      expect(Array.from(footer.children)).not.toContain(strip);
+    }
   });
 
   it('ends only the room when it belongs to no meeting', async () => {
@@ -838,6 +839,8 @@ describe('MJLiveKitRoomComponent: the add-agent voice list (DOM)', () => {
     f.componentInstance.Token = 'token';
     f.componentInstance.ResolvedRoomName = 'room-1';
     f.componentInstance.ShowAgentsPanel = true;
+    // MJ Meet 2.0: the model & voice pickers live in the add form's collapsible tuning section.
+    f.componentInstance.ShowModelVoiceTuning = true;
     f.componentInstance.OnAddModelPicked('model-a');
     await settle(f);
     return f;

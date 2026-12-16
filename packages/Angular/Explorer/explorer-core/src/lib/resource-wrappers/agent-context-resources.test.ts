@@ -96,6 +96,8 @@ vi.mock('@memberjunction/ng-shared', () => ({
 vi.mock('@memberjunction/ng-base-application', () => ({
   ApplicationManager: class {},
   BaseApplication: class {},
+  MEET_APPLICATION_ID: '4FBD1C76-BE86-448D-815F-42100DCEC010',
+  CreateMeetSessionOwnerToken: (prefix = 'meet-owner') => `${prefix}-test`,
 }));
 
 vi.mock('@memberjunction/ng-base-forms', () => ({
@@ -153,6 +155,8 @@ vi.mock('@memberjunction/ng-mj-livekit-room', () => ({
   ParseTurnMode: vi.fn(),
   TURN_ADDRESSING_OPTIONS: [],
   TURN_MODE_OPTIONS: [],
+  MEET_MEMORY_FILTERS: [],
+  MEET_HOME_RECENT_MEMORY_COUNT: 5,
 }));
 
 vi.mock('@memberjunction/ai-engine-base', () => ({

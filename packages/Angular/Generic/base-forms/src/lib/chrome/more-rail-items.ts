@@ -241,6 +241,7 @@ export function ResolveMoreRailItem(input: ResolveMoreRailItemInput): MoreRailIt
     const domain = isAlwaysMore ? '' : resolveItemDomain(input.Relationship, input.Contribution, relatedEntity);
     const tooltip = FormatMoreRailTooltip(title, domain);
     const rowCount = input.RowCount;
+    const isDefaultFieldPanel = (input.ProjectedPanel?.Variant ?? input.DomPanel?.Variant) === 'default';
     const relatedEntityName = relatedEntity?.Name
         ?? input.Relationship?.RelatedEntity
         ?? contributionEntityName(input.Contribution);
@@ -254,7 +255,7 @@ export function ResolveMoreRailItem(input: ResolveMoreRailItemInput): MoreRailIt
         Domain: domain,
         Tooltip: tooltip,
         RowCount: rowCount,
-        IsKnownEmpty: !isAlwaysMore && rowCount === 0,
+        IsKnownEmpty: !isAlwaysMore && !isDefaultFieldPanel && rowCount === 0,
         IsAlwaysMore: isAlwaysMore,
         ...(relatedEntityName ? { RelatedEntityName: relatedEntityName } : {}),
     };
@@ -329,7 +330,8 @@ export function OrganizeMoreRailItems(input: OrganizeMoreRailInput): OrganizedMo
     const filtered = filter
         ? ordered.filter((item) => MatchesMoreRailFilter(item, filter))
         : ordered;
-    const visible = hideEmpty
+    // Smart search-through-empty: when a filter is active, surface matching empty items too.
+    const visible = hideEmpty && filter.length === 0
         ? filtered.filter((item) => !isHideableEmpty(item, activeKey))
         : filtered;
 

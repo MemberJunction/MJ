@@ -50,6 +50,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
   template: `
     <div class="mj-lk-controls" role="region" aria-label="Meeting controls">
       <div class="mj-lk-controls__actions">
+        @if (ShowMediaControls) {
         <button
           mjButton
           type="button"
@@ -96,8 +97,9 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
           <option value="detail">Text / Slides (detail)</option>
           <option value="motion">Video (motion)</option>
         </select>
+        }
 
-        @if (CanModerate) {
+        @if (CanModerate && ShowSharePolicyControls) {
           <select
             class="mj-lk-controls__select"
             aria-label="Screen share policy"
@@ -122,7 +124,9 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
             <i class="fa-solid" [class.fa-lock-open]="AllowAnnotations" [class.fa-lock]="!AllowAnnotations" aria-hidden="true"></i>
             <span>{{ AllowAnnotations ? 'Annotations open' : 'Annotations locked' }}</span>
           </button>
+        }
 
+        @if (CanModerate) {
           @if (MuteAllHandler) {
             <button
               mjButton
@@ -184,7 +188,7 @@ export type LiveKitServerMuteHandler = (participantIdentity: string) => Promise<
         }
       </div>
 
-      @if (!CanShareScreen) {
+      @if (!CanShareScreen && ShowMediaControls) {
         <p class="mj-lk-controls__policy-notice" role="status" data-testid="share-policy-notice">
           <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
           <span>Screen sharing is restricted to the meeting host.</span>
@@ -502,6 +506,14 @@ export class LiveKitMeetingControlsComponent implements OnDestroy {
   @Input() public CanReclaimHost = false;
   /** Server-backed Reclaim Host actuator (`MeetingResolver.ReclaimHost`). */
   @Input() public ReclaimHostHandler?: () => Promise<void>;
+  /**
+   * Show the local media controls (Raise hand, Share screen, share audio and content hint). A host that already offers
+   * these in its own dock (MJ Meet's room, whose dock has the one Share button) sets `false`, so a room never shows two
+   * Share buttons.
+   */
+  @Input() public ShowMediaControls = true;
+  /** Show the host's share-policy select and annotation lock (off when the host renders them elsewhere). */
+  @Input() public ShowSharePolicyControls = true;
 
   /** Fires whenever local or remote participant hand-raise state changes. */
   @Output() public HandRaiseChanged = new EventEmitter<LiveKitHandRaiseChangeEvent>();
