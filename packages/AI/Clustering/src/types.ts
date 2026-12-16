@@ -62,16 +62,20 @@ export interface ClusterInputVector {
 export type VectorChunk = ClusterInputVector[];
 
 /**
- * Driver-specific runtime options passed via {@link ClusterConfig.DriverOptions}.
- * Used by {@link RemoteEMeansClusterDriver} and custom registered drivers.
+ * Driver-specific runtime options passed via {@link ClusterConfig.DriverOptions} or the
+ * {@link RemoteEMeansClusterDriver} constructor. Used by {@link RemoteEMeansClusterDriver}
+ * and custom registered drivers.
  *
- * Secret credentials such as `ApiKey` are stripped by {@link ClusteringEngine.SaveAnalysis}
- * before `ClusterConfig` is persisted to database records.
+ * Credentials and server-trust-boundary fields (`ApiKey`, `ServiceUrl`, `AllowedHosts`, and
+ * `AllowServiceUrlOverride`) are stripped by {@link ClusteringEngine.SaveAnalysis} and
+ * {@link ClusteringEngine.ParsePersistedConfig} so persisted `ClusterConfig` rows never
+ * control outbound service destinations. `AllowedHosts` and `AllowServiceUrlOverride` are
+ * server-side-only constructor/env settings and are ignored when passed in `DriverOptions`.
  */
 export interface RemoteEMeansConfig {
-    /** Base URL of the external clustering service (for example, `'http://localhost:8090'`). */
+    /** Base URL of the external clustering service (server constructor/env trusted; caller overrides fail closed without server opt-in). */
     ServiceUrl?: string;
-    /** Optional bearer token or API key for remote service authentication (redacted prior to DB persistence). */
+    /** Optional bearer token or API key for remote service authentication (stripped prior to DB persistence/rehydration). */
     ApiKey?: string;
     /** Optional HTTP header name for API key authentication (defaults to `'Authorization'` with `Bearer` prefix). */
     AuthHeaderName?: string;
@@ -79,7 +83,7 @@ export interface RemoteEMeansConfig {
     TimeoutMs?: number;
     /** Number of vectors uploaded per HTTP streaming chunk (defaults to `2_000`). */
     BatchSize?: number;
-    /** Maximum transient retry attempts on 5xx, 429, or network failures (defaults to `2`). */
+    /** Maximum transient retry attempts on 5xx, 429, or network failures for setup/chunks (defaults to `2`; `/finalize` is never retried). */
     MaxRetries?: number;
     /** Training epoch budget (`nepochs`) forwarded to the remote e-means solver (defaults to `5`). */
     Epochs?: number;
@@ -87,9 +91,9 @@ export interface RemoteEMeansConfig {
     BatchLaw?: 'auto' | 'quality' | 'throughput';
     /** Encode uploaded vector chunks as compact little-endian Float32 frames (`application/octet-stream`, defaults to `true`). */
     BinaryUpload?: boolean;
-    /** Explicit opt-in allowing `ClusterConfig.DriverOptions.ServiceUrl` to override `MJ_EMEANS_SERVICE_URL`. */
+    /** Server-side-only constructor opt-in allowing `ClusterConfig.DriverOptions.ServiceUrl` outside the configured server origin (ignored in `DriverOptions` and never persisted). */
     AllowServiceUrlOverride?: boolean;
-    /** Optional allowlist of permitted hostnames (or `host:port` entries) for dynamic `ServiceUrl` validation. */
+    /** Server-side-only constructor allowlist of permitted hostnames (or `host:port` entries) for dynamic `ServiceUrl` validation (ignored in `DriverOptions` and never persisted). */
     AllowedHosts?: string[];
 }
 

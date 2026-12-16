@@ -53,7 +53,7 @@ export MJ_EMEANS_API_KEY=your-shared-secret
 export MJ_EMEANS_ALLOWED_HOSTS=emeans-service.internal:8090
 ```
 
-When `MJ_EMEANS_SERVICE_URL` (or server constructor `ServiceUrl` / `AllowedHosts` / `AllowServiceUrlOverride`) is configured, `ClusteringEngine.ResolveDriver()` automatically routes K-Means runs exceeding `LargeScaleThreshold` (`50,000` by default) to `RemoteEMeansClusterDriver`. When no server-side URL/allowlist/override is configured, `IsConfigured()` returns `false` (caller-supplied `ClusterConfig.DriverOptions.ServiceUrl` fails closed) and `ClusteringEngine` falls back seamlessly to `InProcessClusterDriver`.
+When `MJ_EMEANS_SERVICE_URL` or constructor `ServiceUrl` is configured (or when `MJ_EMEANS_ALLOWED_HOSTS` / constructor `AllowedHosts` / constructor `AllowServiceUrlOverride` permits a caller-supplied `ClusterConfig.DriverOptions.ServiceUrl`), `ClusteringEngine.ResolveDriver()` automatically routes K-Means runs exceeding `LargeScaleThreshold` (`50,000` by default) to `RemoteEMeansClusterDriver`. When no server-side URL/allowlist/override is configured, `IsConfigured()` returns `false` (caller-supplied `ClusterConfig.DriverOptions.ServiceUrl` fails closed) and `ClusteringEngine` falls back seamlessly to `InProcessClusterDriver`.
 
 ## HTTP API Reference
 

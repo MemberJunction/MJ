@@ -1,7 +1,8 @@
 /**
  * @fileoverview Remote streaming {@link BaseClusterAlgorithm} driver targeting an optional
- * URL-configured Python Faiss e-means HTTP service (`MJ_EMEANS_SERVICE_URL` or
- * `ClusterConfig.DriverOptions.ServiceUrl`).
+ * server-configured Python Faiss e-means HTTP service (`MJ_EMEANS_SERVICE_URL` or constructor
+ * `ServiceUrl`, with optional server-side `MJ_EMEANS_ALLOWED_HOSTS` / constructor
+ * `AllowedHosts` or `AllowServiceUrlOverride` guarding per-call `DriverOptions.ServiceUrl`).
  *
  * Streams bounded vector chunks incrementally via the remote session protocol
  * (`POST /v1/sessions` -> `POST /v1/sessions/:id/chunks` -> `POST /v1/sessions/:id/finalize`)
@@ -154,8 +155,10 @@ const REMOTE_EMEANS_CAPABILITIES: ClusterDriverCapabilities = Object.freeze({
 /**
  * Remote streaming clustering driver registered under `'RemoteEMeans'`.
  *
- * Connects to an optional standalone Python Faiss e-means service configured via
- * `MJ_EMEANS_SERVICE_URL` or `ClusterConfig.DriverOptions.ServiceUrl`. Implements both
+ * Connects to an optional standalone Python Faiss e-means service configured on the server
+ * via `MJ_EMEANS_SERVICE_URL` or constructor `ServiceUrl` (caller-supplied
+ * `ClusterConfig.DriverOptions.ServiceUrl` fails closed unless permitted by the server origin,
+ * server `AllowedHosts`, or constructor `AllowServiceUrlOverride`). Implements both
  * {@link ClusterStream} (true incremental streaming from `AsyncIterable<VectorChunk>`) and
  * {@link DoCluster} (chunked slicing over in-memory arrays) using the same binary Float32
  * session protocol.
