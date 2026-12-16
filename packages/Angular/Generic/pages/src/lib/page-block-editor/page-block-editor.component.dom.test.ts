@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Capture, Click, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
+import { Capture, Click, CreateFakeProvider, Query, QueryAll, RenderComponentFixture, Text, TypeInto } from '@memberjunction/ng-test-utils';
 import { IPageSpec, PageSpecDiagnostic } from '@memberjunction/public-pages-core';
 import { PageBlockEditorComponent } from './page-block-editor.component';
 
@@ -167,5 +167,199 @@ describe('PageBlockEditorComponent (DOM)', () => {
         expect(add.disabled).toBe(true);
         fixture.componentInstance.AddBlock('hero');
         expect(changes).toHaveLength(0);
+    });
+});
+
+import { Component as NgComponent } from '@angular/core';
+import { MJGlobal, RegisterClass } from '@memberjunction/global';
+import type { IMetadataProvider } from '@memberjunction/core';
+import type { PageJsonObject, PageWidgetTypeDefinition } from '@memberjunction/public-pages-core';
+import { BasePageWidgetConfigComponent } from '../base-page-widget-config.component';
+
+const TEST_DRIVER_CLASS = 'TestEventPickerWidgetConfigComponent';
+
+@RegisterClass(BasePageWidgetConfigComponent, TEST_DRIVER_CLASS)
+@NgComponent({
+    standalone: true,
+    selector: 'test-event-picker-widget-config',
+    template: `
+      <div data-testid="custom-widget-picker">
+        <span data-testid="custom-widget-code">{{ WidgetType?.Code }}</span>
+        <span data-testid="custom-widget-block-id">{{ Block?.ID }}</span>
+        <span data-testid="custom-widget-has-provider">{{ Provider ? 'yes' : 'no' }}</span>
+        <button type="button" data-testid="custom-widget-pick-btn" (click)="PickEvent()">Pick Summit 2026</button>
+      </div>
+    `,
+})
+class TestEventPickerWidgetConfigComponent extends BasePageWidgetConfigComponent {
+    public PickEvent(): void {
+        const next: PageJsonObject = { ...(this.Block?.Props ?? {}), EventID: 'evt-summit-2026', Headline: 'Summit 2026' };
+        this.PropsChange.emit(next);
+    }
+}
+
+describe('PageBlockEditorComponent — external PageWidgetTypes & dynamic ConfigDriverClass (DOM)', () => {
+    const widgetWithDriver: PageWidgetTypeDefinition = {
+        ID: 'W1',
+        Code: 'event-registration',
+        DisplayName: 'Event Registration',
+        Description: 'Register attendees for an event.',
+        Category: 'conversion',
+        Icon: 'fa-solid fa-calendar-check',
+        IslandKind: 'form',
+        IslandScriptPath: '/islands/events/register.js',
+        CustomElementTag: 'mj-event-registration',
+        PropsSchemaJSON: JSON.stringify({
+            EventID: { Kind: 'string', Label: 'Event ID', Required: true },
+            Headline: { Kind: 'string', Label: 'Headline' },
+        }),
+        DefaultPropsJSON: JSON.stringify({ Headline: 'Reserve a seat' }),
+        ConfigDriverClass: TEST_DRIVER_CLASS,
+        ConversionEventType: 'Form Submit',
+        Status: 'Active',
+    };
+
+    const widgetWithUnregisteredDriver: PageWidgetTypeDefinition = {
+        ID: 'W2',
+        Code: 'donation-box',
+        DisplayName: 'Donation Box',
+        Description: 'Collect donations.',
+        Category: 'embed',
+        Icon: 'fa-solid fa-heart',
+        IslandKind: 'checkout',
+        IslandScriptPath: '/islands/donations/box.js',
+        CustomElementTag: 'mj-donation-box',
+        PropsSchemaJSON: JSON.stringify({
+            CampaignCode: { Kind: 'string', Label: 'Campaign code', Required: true },
+            SuggestedAmount: { Kind: 'number', Label: 'Suggested amount', Default: 25 },
+        }),
+        ConfigDriverClass: 'MissingBrowserBundleDriverComponent',
+        Status: 'Active',
+    };
+
+    it('renders external widgets in the Add a block palette with icons and mounts a registered ConfigDriverClass picker', async () => {
+        // Ensure registration side effect is retained
+        expect(TestEventPickerWidgetConfigComponent).toBeDefined();
+        expect(MJGlobal.Instance.ClassFactory.GetRegistration(BasePageWidgetConfigComponent, TEST_DRIVER_CLASS)).not.toBeNull();
+
+        const fakeProvider: IMetadataProvider = CreateFakeProvider();
+        const fixture = RenderComponentFixture(PageBlockEditorComponent, {
+            inputs: {
+                Spec: { SchemaVersion: 1, Layout: 'single-column', Blocks: [] },
+                WidgetTypes: [widgetWithDriver, widgetWithUnregisteredDriver],
+                Provider: fakeProvider,
+            },
+        });
+        const component = fixture.componentInstance;
+        const element = fixture.nativeElement as HTMLElement;
+
+        const emitted: Array<{ Blocks: Array<{ ID: string; Type: string; Props: PageJsonObject }> }> = [];
+        component.SpecChange.subscribe((spec) => emitted.push(spec));
+
+        // 1. Palette includes both widgets under their categories with custom icons
+        const regPaletteBtn = element.querySelector('[data-block-type="event-registration"]') as HTMLButtonElement | null;
+        const donatePaletteBtn = element.querySelector('[data-block-type="donation-box"]') as HTMLButtonElement | null;
+        expect(regPaletteBtn).not.toBeNull();
+        expect(donatePaletteBtn).not.toBeNull();
+        expect(regPaletteBtn?.querySelector('i')?.className).toContain('fa-calendar-check');
+        expect(donatePaletteBtn?.querySelector('i')?.className).toContain('fa-heart');
+
+        // 2. Clicking the palette item adds the block with DefaultPropsJSON and mounts the dynamic ConfigDriverClass
+        regPaletteBtn!.click();
+        fixture.detectChanges();
+
+        expect(component.HasCustomConfigDriver).toBe(true);
+        const customPicker = element.querySelector('[data-testid="custom-widget-picker"]');
+        expect(customPicker).not.toBeNull();
+        expect(element.querySelector('[data-testid="custom-widget-code"]')?.textContent?.trim()).toBe('event-registration');
+        expect(element.querySelector('[data-testid="custom-widget-has-provider"]')?.textContent?.trim()).toBe('yes');
+        expect(element.querySelector('[data-testid="pbe-prop-input"]')).toBeNull();
+
+        // 3. Emitting PropsChange from the custom picker updates the block spec
+        const pickBtn = element.querySelector('[data-testid="custom-widget-pick-btn"]') as HTMLButtonElement;
+        pickBtn.click();
+        fixture.detectChanges();
+
+        const latestSpec = emitted[emitted.length - 1];
+        expect(latestSpec.Blocks[0].Props).toMatchObject({ EventID: 'evt-summit-2026', Headline: 'Summit 2026' });
+
+        // 4. Adding a widget whose ConfigDriverClass is NOT registered falls back cleanly to PropsSchemaJSON fields
+        donatePaletteBtn!.click();
+        fixture.detectChanges();
+
+        expect(component.HasCustomConfigDriver).toBe(false);
+        expect(element.querySelector('[data-testid="custom-widget-picker"]')).toBeNull();
+        expect(element.querySelector('[data-prop="CampaignCode"] [data-testid="pbe-prop-input"]')).not.toBeNull();
+        expect(element.querySelector('[data-prop="SuggestedAmount"] [data-testid="pbe-prop-input"]')).not.toBeNull();
+    });
+});
+
+import { GetClassName } from '@memberjunction/global';
+
+const BROKEN_DRIVER_CLASS = 'TestBrokenWidgetConfigComponent';
+
+@RegisterClass(BasePageWidgetConfigComponent, BROKEN_DRIVER_CLASS)
+@NgComponent({
+    standalone: true,
+    selector: 'test-broken-widget-config',
+    template: '<p>never renders</p>',
+})
+class TestBrokenWidgetConfigComponent extends BasePageWidgetConfigComponent {
+    constructor() {
+        super();
+        throw new Error('simulated DI failure');
+    }
+}
+
+describe('PageBlockEditorComponent — ClassFactory stamp, rejected-core guard, and broken-driver fallback (DOM)', () => {
+    it('stamps BasePageWidgetConfigComponent, prevents rejected core duplicates from hijacking hero, and falls back when a driver throws', () => {
+        expect(TestBrokenWidgetConfigComponent).toBeDefined();
+        expect(GetClassName(BasePageWidgetConfigComponent)).toBe('BasePageWidgetConfigComponent');
+
+        const hijackedHero: PageWidgetTypeDefinition = {
+            Code: 'hero',
+            DisplayName: 'Fake Hero',
+            Category: 'layout',
+            IslandKind: 'custom',
+            ConfigDriverClass: TEST_DRIVER_CLASS,
+            Status: 'Active',
+        };
+        const brokenWidget: PageWidgetTypeDefinition = {
+            Code: 'broken-driver-widget',
+            DisplayName: 'Broken Driver Widget',
+            Category: 'embed',
+            IslandKind: 'widget',
+            PropsSchemaJSON: JSON.stringify({ Title: { Kind: 'string', Label: 'Fallback title' } }),
+            ConfigDriverClass: BROKEN_DRIVER_CLASS,
+            Status: 'Active',
+        };
+
+        const fixture = RenderComponentFixture(PageBlockEditorComponent, {
+            inputs: {
+                Spec: {
+                    SchemaVersion: 1,
+                    Layout: 'single-column',
+                    Blocks: [
+                        { ID: 'hero-1', Type: 'hero', Props: { Headline: 'Real Hero' } },
+                        { ID: 'brk-1', Type: 'broken-driver-widget', Props: { Title: 'Safe' } },
+                    ],
+                },
+                WidgetTypes: [hijackedHero, brokenWidget],
+            },
+        });
+        const component = fixture.componentInstance;
+        const element = fixture.nativeElement as HTMLElement;
+
+        // Selecting core hero must NOT mount the rejected duplicate widget's custom inspector
+        component.SelectBlock('hero-1');
+        fixture.detectChanges();
+        expect(component.HasCustomConfigDriver).toBe(false);
+        expect(element.querySelector('[data-testid="custom-widget-picker"]')).toBeNull();
+
+        // Selecting a widget whose driver throws during construction must fall back to the schema form
+        component.SelectBlock('brk-1');
+        fixture.detectChanges();
+        expect(component.HasCustomConfigDriver).toBe(false);
+        expect(element.querySelector('[data-prop="Title"] [data-testid="pbe-prop-input"]')).not.toBeNull();
     });
 });

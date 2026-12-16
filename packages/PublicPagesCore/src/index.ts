@@ -15,6 +15,7 @@ export * from './brand-css.js';
 export * from './paths.js';
 export * from './block-registry.js';
 export * from './core-blocks.js';
+export * from './widget-types.js';
 export * from './validator.js';
 export * from './variants.js';
 export * from './navigation.js';

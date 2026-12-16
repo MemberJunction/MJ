@@ -1,6 +1,23 @@
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, inject, Input, Output } from '@angular/core';
+import {
+    ChangeDetectionStrategy,
+    ChangeDetectorRef,
+    Component,
+    ComponentRef,
+    EventEmitter,
+    inject,
+    Input,
+    OnDestroy,
+    Output,
+    Type,
+    ViewChild,
+    ViewContainerRef,
+} from '@angular/core';
+import { LogError, type IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
 import {
     BlockRegistry,
+    BuildBlockRegistryWithWidgets,
+    ClonePageJson,
     CompileBrandKitCssVariables,
     ContrastReport,
     IBlockDefinition,
@@ -15,8 +32,10 @@ import {
     PageJsonObject,
     PageJsonValue,
     PageSpecDiagnostic,
+    PageWidgetTypeDefinition,
     ValidatePageSpec,
 } from '@memberjunction/public-pages-core';
+import { BasePageWidgetConfigComponent } from '../base-page-widget-config.component';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import {
     AddBlockToSpec,
@@ -42,6 +61,7 @@ import {
     PropValueAsText,
     RemoveBlockFromSpec,
     RemoveVariantOverride,
+    ReplaceBlockProps,
     SetBlockProp,
     SetVariantBlockHidden,
     SetVariantBlockPropOverrides,
@@ -64,13 +84,29 @@ import {
     styleUrls: ['./page-block-editor.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class PageBlockEditorComponent {
+export class PageBlockEditorComponent implements OnDestroy {
     private readonly cdr = inject(ChangeDetectorRef);
 
     private _spec: IPageSpec = CreateEmptyPageSpec();
+    private _baseRegistry: BlockRegistry = BlockRegistry.Default;
     private _registry: BlockRegistry = BlockRegistry.Default;
+    private _widgetTypes: PageWidgetTypeDefinition[] = [];
+    private registeredWidgetsByCode = new Map<string, PageWidgetTypeDefinition>();
+    private _provider: IMetadataProvider | undefined;
+    private _readonly = false;
     private _brandStyle: IBrandKitStyleInput | null = null;
     private _brandWebTokens: IBrandWebTokensInput | null = null;
+    private widgetConfigHost: ViewContainerRef | undefined;
+    private widgetConfigRef: ComponentRef<BasePageWidgetConfigComponent> | null = null;
+    private widgetConfigSub: { unsubscribe(): void } | null = null;
+    private mountedDriverClass: string | null = null;
+    private mountedBlockID: string | null = null;
+
+    @ViewChild('widgetConfigHost', { read: ViewContainerRef })
+    set WidgetConfigHost(value: ViewContainerRef | undefined) {
+        this.widgetConfigHost = value;
+        this.syncWidgetConfigComponent();
+    }
 
     /** The spec being edited. The editor works on its own copy; edits arrive via `SpecChange`. */
     @Input()
@@ -85,12 +121,31 @@ export class PageBlockEditorComponent {
     /** Block registry backing the palette and prop schemas. Defaults to `BlockRegistry.Default`. */
     @Input()
     set Registry(value: BlockRegistry | null | undefined) {
-        this._registry = value ?? BlockRegistry.Default;
-        this.Palette = BuildBlockPalette(this._registry);
-        this.refreshDerivedState();
+        this._baseRegistry = value ?? BlockRegistry.Default;
+        this.rebuildEffectiveRegistry();
     }
     get Registry(): BlockRegistry {
         return this._registry;
+    }
+
+    /** External `MJ: Page Widget Types` definitions hydrated into the palette and inspector. */
+    @Input()
+    set WidgetTypes(value: PageWidgetTypeDefinition[] | null | undefined) {
+        this._widgetTypes = value ? [...value] : [];
+        this.rebuildEffectiveRegistry();
+    }
+    get WidgetTypes(): PageWidgetTypeDefinition[] {
+        return this._widgetTypes;
+    }
+
+    /** Optional metadata provider forwarded to custom `BasePageWidgetConfigComponent` inspectors. */
+    @Input()
+    set Provider(value: IMetadataProvider | undefined) {
+        this._provider = value;
+        this.pushInputsToMountedConfig();
+    }
+    get Provider(): IMetadataProvider | undefined {
+        return this._provider;
     }
 
     /** BrandKit style (palette + typography) audited for WCAG contrast. */
@@ -114,7 +169,14 @@ export class PageBlockEditorComponent {
     }
 
     /** When true every control is disabled (for example a published version). */
-    @Input() Readonly = false;
+    @Input()
+    set Readonly(value: boolean) {
+        this._readonly = value;
+        this.pushInputsToMountedConfig();
+    }
+    get Readonly(): boolean {
+        return this._readonly;
+    }
 
     /** Emits a fresh spec copy after every edit. */
     @Output() SpecChange = new EventEmitter<IPageSpec>();
@@ -134,6 +196,12 @@ export class PageBlockEditorComponent {
     public VariantError: string | null = null;
     /** Per-input JSON parse errors keyed by `<blockID>.<propKey>` (or `variant.<key>.<blockID>`). */
     public JsonErrors: Record<string, string> = {};
+    /** True when the selected block is currently rendered via a registered `ConfigDriverClass`. */
+    public HasCustomConfigDriver = false;
+
+    public ngOnDestroy(): void {
+        this.destroyWidgetConfigComponent();
+    }
 
     // ── Derived view state ────────────────────────────────────────────────────────────────────
 
@@ -215,6 +283,7 @@ export class PageBlockEditorComponent {
     public SelectBlock(blockID: string): void {
         this.SelectedBlockID = IsSameBlockID(this.SelectedBlockID, blockID) ? null : blockID;
         this.refreshSelectedFields();
+        this.syncWidgetConfigComponent();
         this.cdr.markForCheck();
     }
 
@@ -430,7 +499,135 @@ export class PageBlockEditorComponent {
             this.SelectedBlockID = null;
         }
         this.refreshSelectedFields();
+        this.syncWidgetConfigComponent();
         this.refreshContrast();
+    }
+
+    private rebuildEffectiveRegistry(): void {
+        this.registeredWidgetsByCode = new Map<string, PageWidgetTypeDefinition>();
+        if (this._widgetTypes.length > 0) {
+            const hydrated = BuildBlockRegistryWithWidgets(this._widgetTypes, this._baseRegistry, { IncludeDeprecated: true });
+            this._registry = hydrated;
+            for (const widget of this._widgetTypes) {
+                const code = typeof widget.Code === 'string' ? widget.Code.trim() : '';
+                if (!code || this._baseRegistry.Has(code)) {
+                    continue;
+                }
+                const canonical = hydrated.ResolveType(code);
+                if (canonical && canonical.toLowerCase() === code.toLowerCase() && !this.registeredWidgetsByCode.has(canonical)) {
+                    this.registeredWidgetsByCode.set(canonical, widget);
+                }
+            }
+        } else {
+            this._registry = this._baseRegistry;
+        }
+        this.Palette = BuildBlockPalette(this._registry);
+        this.refreshDerivedState();
+    }
+
+    /** Returns the registered external `PageWidgetTypeDefinition` matching `block`, or `null`. */
+    private resolveSelectedWidgetType(block: IPageBlock | null): PageWidgetTypeDefinition | null {
+        if (!block || this.registeredWidgetsByCode.size === 0) {
+            return null;
+        }
+        const canonical = this._registry.ResolveType(block.Type);
+        return canonical ? (this.registeredWidgetsByCode.get(canonical) ?? null) : null;
+    }
+
+    /** Mounts, updates, or tears down the dynamic `BasePageWidgetConfigComponent` for the selected block. */
+    private syncWidgetConfigComponent(): void {
+        const block = this.SelectedBlock;
+        const widgetType = this.resolveSelectedWidgetType(block);
+        const driverClass = widgetType?.ConfigDriverClass?.trim() || null;
+        const registration = driverClass
+            ? MJGlobal.Instance.ClassFactory.GetRegistration(BasePageWidgetConfigComponent, driverClass)
+            : null;
+        const componentType: Type<BasePageWidgetConfigComponent> | null = registration?.SubClass ?? null;
+
+        if (!block || !widgetType || !driverClass || !componentType) {
+            this.destroyWidgetConfigComponent();
+            return;
+        }
+
+        if (!this.widgetConfigHost) {
+            this.HasCustomConfigDriver = true;
+            return;
+        }
+
+        if (this.widgetConfigRef && this.mountedDriverClass === driverClass && IsSameBlockID(this.mountedBlockID, block.ID)) {
+            this.HasCustomConfigDriver = true;
+            this.applyConfigInputs(this.widgetConfigRef, block, widgetType);
+            return;
+        }
+
+        this.destroyWidgetConfigComponent();
+        try {
+            const ref = this.widgetConfigHost.createComponent(componentType);
+            this.widgetConfigRef = ref;
+            this.mountedDriverClass = driverClass;
+            this.mountedBlockID = block.ID;
+            this.HasCustomConfigDriver = true;
+            this.applyConfigInputs(ref, block, widgetType);
+            this.widgetConfigSub = ref.instance.PropsChange.subscribe((nextProps: PageJsonObject) => {
+                if (!this.Readonly && this.mountedBlockID) {
+                    this.commit(ReplaceBlockProps(this._spec, this.mountedBlockID, nextProps));
+                }
+            });
+            ref.changeDetectorRef.detectChanges();
+        } catch (error) {
+            LogError(`[PageBlockEditor] Failed to initialize widget config driver '${driverClass}'; falling back to schema form: ${error instanceof Error ? error.message : String(error)}`);
+            this.destroyWidgetConfigComponent();
+            this.cdr.markForCheck();
+        }
+    }
+
+    private pushInputsToMountedConfig(): void {
+        const block = this.SelectedBlock;
+        const widgetType = this.resolveSelectedWidgetType(block);
+        if (this.widgetConfigRef && block && widgetType) {
+            this.applyConfigInputs(this.widgetConfigRef, block, widgetType);
+        }
+    }
+
+    private applyConfigInputs(
+        ref: ComponentRef<BasePageWidgetConfigComponent>,
+        block: IPageBlock,
+        widgetType: PageWidgetTypeDefinition,
+    ): void {
+        const clonedProps = ClonePageJson(block.Props);
+        const clonedBlock: IPageBlock = { ...block, Props: clonedProps };
+        this.trySetComponentInput(ref, 'Block', clonedBlock);
+        this.trySetComponentInput(ref, 'Props', clonedProps);
+        this.trySetComponentInput(ref, 'WidgetType', widgetType);
+        this.trySetComponentInput(ref, 'Provider', this._provider);
+        this.trySetComponentInput(ref, 'Readonly', this._readonly);
+        ref.changeDetectorRef.markForCheck();
+    }
+
+    private trySetComponentInput<K extends keyof BasePageWidgetConfigComponent>(
+        ref: ComponentRef<BasePageWidgetConfigComponent>,
+        name: K,
+        value: BasePageWidgetConfigComponent[K],
+    ): void {
+        try {
+            ref.setInput(name, value);
+        } catch {
+            // Subclass may omit an optional input decorator; fall back to direct property assignment.
+            ref.instance[name] = value;
+        }
+    }
+
+    private destroyWidgetConfigComponent(): void {
+        this.widgetConfigSub?.unsubscribe();
+        this.widgetConfigSub = null;
+        if (this.widgetConfigRef) {
+            this.widgetConfigRef.destroy();
+            this.widgetConfigRef = null;
+        }
+        this.widgetConfigHost?.clear();
+        this.mountedDriverClass = null;
+        this.mountedBlockID = null;
+        this.HasCustomConfigDriver = false;
     }
 
     private refreshSelectedFields(): void {

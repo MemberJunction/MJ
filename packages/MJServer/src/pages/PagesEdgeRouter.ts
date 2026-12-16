@@ -99,7 +99,7 @@ export const DEFAULT_PAGE_RATE_LIMIT = Object.freeze({ WindowMs: 60_000, MaxRequ
  * submissions and checkout starts). `Page View` is server-recorded only; completed checkouts and
  * split-test goals come from trusted server paths, never from an unauthenticated beacon.
  */
-export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Widget Open', 'Video Play'];
+export const BEACON_EVENT_TYPES: readonly PageEngagementEventInput['EventType'][] = ['Page CTA', 'Form Start', 'Form View', 'Form Submit', 'Checkout Start', 'Widget Open', 'Video Play', 'Custom'];
 
 /** Per-request isolated data context. */
 export interface PagesRequestContext {
@@ -119,6 +119,8 @@ export interface PagesEdgeRouterOptions {
     VisitorResolver?: IPagesVisitorResolver;
     PageViewEnrichers?: readonly IPageViewEnricher[];
     Registry?: BlockRegistry;
+    /** TTL in ms for caching the DB-hydrated `MJ: Page Widget Types` registry on this router (0 disables caching). */
+    WidgetTypesCacheTtlMs?: number;
     /** Honor `X-Forwarded-Host` (only behind a proxy that overwrites it). Default false. */
     TrustForwardedHost?: boolean;
     /** Absolute or site-relative beacon URL (default `/pages/_beacon`). */
@@ -166,6 +168,7 @@ export class PagesEdgeRouter {
     private readonly visitorResolver: IPagesVisitorResolver;
     private readonly enrichers: readonly IPageViewEnricher[];
     private readonly registry: BlockRegistry;
+    private readonly widgetTypesCacheTtlMs: number;
     private readonly beaconURL: string;
     private readonly pendingWrites = new Set<Promise<void>>();
 
@@ -176,6 +179,7 @@ export class PagesEdgeRouter {
         this.visitorResolver = options.VisitorResolver ?? new DefaultPagesVisitorResolver();
         this.enrichers = options.PageViewEnrichers ?? [];
         this.registry = options.Registry ?? BlockRegistry.Default;
+        this.widgetTypesCacheTtlMs = options.WidgetTypesCacheTtlMs ?? PagesDataAccess.DEFAULT_WIDGET_TYPES_CACHE_TTL_MS;
         this.beaconURL = options.BeaconURL ?? `${PAGES_MOUNT_PATH}${PAGES_BEACON_PATH}`;
     }
 
@@ -188,6 +192,11 @@ export class PagesEdgeRouter {
         router.get('/', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: [] }));
         router.get('/*path', (req, res) => this.HandlePage(req, res, { ExplicitHost: null, Segments: readWildcard(req) }));
         return router;
+    }
+
+    /** Invalidates the cached `MJ: Page Widget Types` block registry on this router and data layer. */
+    public InvalidateWidgetTypesCache(): void {
+        PagesDataAccess.InvalidateWidgetTypesCache();
     }
 
     /** Resolves when every queued engagement write has settled (tests, graceful shutdown). */
@@ -217,14 +226,15 @@ export class PagesEdgeRouter {
         if (domain && this.applyDomainRedirect(res, domain, target.Segments)) {
             return;
         }
-        const resolved = await this.resolvePublishedPage(data, domain, target.Segments);
+        const registry = await this.resolveRegistry(data);
+        const resolved = await this.resolvePublishedPage(data, domain, target.Segments, registry);
         const endpoint = await this.resolveEndpoint(data, resolved);
         const guard = await this.guard.EvaluateRequest(req, { Endpoint: endpoint, SkipWriteBotChecks: true, AllowedMethods: ['GET', 'HEAD'], Provider: context.Provider });
         if (!guard.Allowed || guard.PreflightHandled) {
             this.sendGuardDecision(res, guard);
             return;
         }
-        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname });
+        await this.renderAllowed(req, res, { Data: data, Context: context, Resolved: resolved, Endpoint: endpoint, Guard: guard, Hostname: hostname, Registry: registry });
     }
 
     private async renderAllowed(req: Request, res: Response, state: RenderState): Promise<void> {
@@ -308,7 +318,15 @@ export class PagesEdgeRouter {
     }
 
     /** Resolves the page (domain default page for `/`, nested microsite slugs otherwise) and its published version. */
-    private async resolvePublishedPage(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[]): Promise<ResolvedPage> {
+    private async resolveRegistry(data: PagesDataAccess): Promise<BlockRegistry> {
+        return data.BuildHydratedBlockRegistry(this.registry, {
+            CacheTtlMs: this.widgetTypesCacheTtlMs,
+            Now: this.now(),
+            IncludeDeprecated: true,
+        });
+    }
+
+    private async resolvePublishedPage(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[], registry: BlockRegistry): Promise<ResolvedPage> {
         let page = segments.length === 0 ? await this.resolveRootPage(data, domain) : await this.resolveSlugPath(data, domain, segments);
         for (let rereads = 0; ; rereads++) {
             if (!page || page.Status !== 'Published' || !page.CurrentPublishedVersionID) {
@@ -316,7 +334,7 @@ export class PagesEdgeRouter {
             }
             const version = await data.LoadVersion(page.CurrentPublishedVersionID);
             if (version && version.Status === 'Published' && UUIDsEqual(version.PageID, page.ID)) {
-                return this.toResolvedPage(domain, page, version);
+                return this.toResolvedPage(domain, page, version, registry);
             }
             // The page and its version are separate reads: a publish that commits between them
             // supersedes the version we were pointed at. Re-read the page and follow its new pointer.
@@ -328,8 +346,8 @@ export class PagesEdgeRouter {
         }
     }
 
-    private toResolvedPage(domain: MJPageDomainEntity | null, page: MJPageEntity, version: MJPageVersionEntity): ResolvedPage {
-        const parsed = ParseAndSanitizePageSpec(version.SpecJSON, { Registry: this.registry });
+    private toResolvedPage(domain: MJPageDomainEntity | null, page: MJPageEntity, version: MJPageVersionEntity, registry: BlockRegistry): ResolvedPage {
+        const parsed = ParseAndSanitizePageSpec(version.SpecJSON, { Registry: registry });
         if (!parsed.Spec) {
             LogError(`[Pages] Published version ${version.ID} has an unusable SpecJSON: ${parsed.Validation.Errors.map((e) => e.Code).join(', ')}`);
             throw new PageHttpError(500, 'This page is temporarily unavailable.');
@@ -529,7 +547,7 @@ export class PagesEdgeRouter {
             },
             AllowedIslandOrigins: islandOrigins,
             FrameAncestors: state.Endpoint.AllowedFrameDomains,
-            Registry: this.registry,
+            Registry: state.Registry,
             PageID: page.ID,
         });
         const beaconOrigin = NormalizeCspOrigin(this.beaconURL);
@@ -538,6 +556,7 @@ export class PagesEdgeRouter {
             FrameAncestors: state.Endpoint.AllowedFrameDomains,
             AllowedIslandOrigins: islandOrigins,
             ConnectOrigins: beaconOrigin ? [beaconOrigin] : [],
+            AllowSameOriginFrames: doc.Islands.length > 0,
         });
         return { Html: doc.Html, Csp: csp };
     }
@@ -719,6 +738,7 @@ interface RenderState {
     Endpoint: ResolvedPublicEndpoint;
     Guard: PublicEdgeGuardResult;
     Hostname: string | null;
+    Registry: BlockRegistry;
 }
 
 interface RenderInputs {
