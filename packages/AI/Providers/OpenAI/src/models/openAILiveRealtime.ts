@@ -1568,7 +1568,7 @@ export class OpenAILiveRealtime extends BaseRealtimeModel {
      */
     public async ExchangeWebRtcSdp(
         offerSdp: string,
-        sessionConfig?: RealtimeConfigRecord
+        sessionConfig?: Record<string, unknown>
     ): Promise<{ answerSdp: string; sessionId: string; prebillSeconds: number }> {
         const scrubbedSessionConfig = sessionConfig ? ScrubRealtimeSharedConfigKeys(sessionConfig) : undefined;
         const payload = {

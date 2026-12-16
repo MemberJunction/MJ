@@ -146,9 +146,16 @@ export interface StartAudioOnlyRecordingStorageParams {
   RoomName: string;
   /** Encoded audio container format (`'OGG'` default, or `'MP4'`). */
   FileType?: RecordingFileType;
-  /** Optional relative object key filename (e.g. `'call-audio.ogg'`); defaults to `<timestamp>.<ogg|mp4>`. */
+  /**
+   * Optional relative filename stem/name (e.g. `'call-audio.ogg'`); a unique timestamp+sequence suffix is
+   * appended before the extension so repeated recordings in the same room never overwrite each other.
+   * Defaults to `<timestamp>-<seq>.<ogg|mp4>`.
+   */
   FileName?: string;
-  /** When true, best-effort correlates `EgressID` onto an existing Meeting-Room Conversation. */
+  /**
+   * @deprecated Track egresses are independent of the room's full recording and never stamp or clear
+   * `Conversation.RecordingFileID` / `Conversation.EgressID`. Ignored.
+   */
   CorrelateConversation?: boolean;
   /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
   E2EEEnabled?: boolean;
@@ -164,7 +171,10 @@ export interface StartTrackRecordingStorageParams {
   FileExtension?: string;
   /** When true, omits LiveKit's JSON manifest sidecar alongside the recorded track file. */
   DisableManifest?: boolean;
-  /** When true, best-effort correlates `EgressID` onto an existing Meeting-Room Conversation. */
+  /**
+   * @deprecated Track egresses are independent of the room's full recording and never stamp or clear
+   * `Conversation.RecordingFileID` / `Conversation.EgressID`. Ignored.
+   */
   CorrelateConversation?: boolean;
   /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
   E2EEEnabled?: boolean;
@@ -711,7 +721,7 @@ export async function StartAudioOnlyRoomRecording(
   }
   const fileType: RecordingFileType = params.FileType ?? 'OGG';
   const ext = fileType === 'OGG' ? 'ogg' : 'mp4';
-  const leafName = params.FileName ? sanitizeFileNameSegment(params.FileName) : `${Date.now()}.${ext}`;
+  const leafName = buildUniqueAudioRecordingLeafName(params.FileName, ext);
   const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
   const info = await new LiveKitEgressService().StartRoomRecording({
     RoomName: params.RoomName,
@@ -751,9 +761,8 @@ export async function StartTrackEgressRecording(
     Filepath: storage.StorageKey(`${safeRoom}/tracks/${safeTrack}-${Date.now()}.${ext}`),
     DisableManifest: params.DisableManifest,
   });
-  if (params.CorrelateConversation) {
-    void CorrelateRecordingStart(params.RoomName, info.EgressID, contextUser, provider);
-  }
+  // Never correlate track egresses onto the room Conversation: CorrelateRecordingStart clears RecordingFileID
+  // and overwrites EgressID, which would clobber an active or completed room composite/audio recording.
   return info;
 }
 
@@ -810,6 +819,28 @@ function readConfigString(values: AccountStorageConfig['Values'], field: string,
 function optionalConfigString(values: AccountStorageConfig['Values'], field: string): string | undefined {
   const value = values[field];
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+}
+
+let audioRecordingLeafCounter = 0;
+
+/**
+ * Builds a collision-free recording leaf filename. Even when a fixed `FileName` (such as `'call-audio.ogg'`)
+ * is supplied, a timestamp and monotonic counter suffix are inserted before the extension so repeated starts
+ * in the same room never overwrite previous objects in storage.
+ */
+function buildUniqueAudioRecordingLeafName(fileName: string | undefined, defaultExt: string): string {
+  const uniqueSuffix = `${Date.now()}-${++audioRecordingLeafCounter}`;
+  if (!fileName) {
+    return `${uniqueSuffix}.${defaultExt}`;
+  }
+  const cleaned = sanitizeFileNameSegment(fileName);
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < cleaned.length - 1) {
+    const stem = cleaned.slice(0, dotIdx);
+    const ext = cleaned.slice(dotIdx + 1);
+    return `${stem}-${uniqueSuffix}.${ext}`;
+  }
+  return `${cleaned}-${uniqueSuffix}.${defaultExt}`;
 }
 
 /** Sanitizes a single filename leaf while preserving a single dot extension. */

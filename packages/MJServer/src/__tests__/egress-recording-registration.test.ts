@@ -82,6 +82,12 @@ import {
   StartTrackEgressRecording,
   StopAndRegisterEgressRecording,
 } from '../resolvers/meetingRecordingStorage';
+import { WireLiveKitWebhookEgressHandler } from '../rest/LiveKitWebhookHandler';
+import {
+  E2EERecordingUnsupportedError,
+  LiveKitWebhookDispatcher,
+  LiveKitWebhookParser,
+} from '@memberjunction/livekit-room-server';
 
 // ── Fakes ──────────────────────────────────────────────────────────────────
 
@@ -291,7 +297,7 @@ describe('Canonical Egress Recording Registration', () => {
       expect(created.file[0].fields.Name).toMatch(/^Audio Recording — call-room-20 — /);
     });
 
-    it('registers a per-track recording into MJ: Files with TrackID metadata and optional ConversationID stamping', async () => {
+    it('registers a per-track recording into MJ: Files with TrackID metadata and never stamps Conversations', async () => {
       const { provider, created } = makeProvider();
       const result = await RegisterEgressRecordingFile(
         {
@@ -308,13 +314,11 @@ describe('Canonical Egress Recording Registration', () => {
 
       expect(result.Success).toBe(true);
       expect(result.RecordingFileID).toBe('file-rec-1');
-      expect(result.ConversationID).toBe('conv-explicit-9');
+      expect(result.ConversationID).toBeUndefined();
       expect(result.ContentType).toBe('audio/ogg');
 
       expect(created.file[0].fields.Name).toMatch(/^Track Recording \(TR_caller\) — call-room-30 — /);
-      expect(created.conversation[0].loadedID).toBe('conv-explicit-9');
-      expect(created.conversation[0].fields.RecordingFileID).toBe('file-rec-1');
-      expect(created.conversation[0].fields.EgressID).toBe('eg-trk-1');
+      expect(created.conversation).toHaveLength(0);
     });
 
     it('treats case-differing canonical and sink UUIDs as identical (no copy across SQL Server/PG casing)', async () => {
@@ -428,7 +432,7 @@ describe('Canonical Egress Recording Registration', () => {
           RoomName: 'call-room-2',
           RecordingMode: 'AudioOnly',
           FileType: 'MP4',
-          Filepath: 'tenant-1/call-room-2/voice.mp4',
+          Filepath: expect.stringMatching(/^tenant-1\/call-room-2\/voice-\d+-\d+\.mp4$/),
         }),
       );
 
@@ -465,6 +469,339 @@ describe('Canonical Egress Recording Registration', () => {
       expect(result.RecordingFileID).toBe('file-rec-1');
       expect(result.ContentType).toBe('audio/ogg');
       expect(created.file[0].fields.ProviderKey).toBe('tenant-1/call-room-1/tracks/TR_1.ogg');
+    });
+
+    it('generates distinct storage keys when StartAudioOnlyRoomRecording is called twice with the same FileName', async () => {
+      await StartAudioOnlyRoomRecording({ RoomName: 'call-room-dup', FileType: 'OGG', FileName: 'call-audio.ogg' }, user, {} as IMetadataProvider);
+      const firstPath = h.startRoomRecording.mock.calls.at(-1)?.[0]?.Filepath;
+      await StartAudioOnlyRoomRecording({ RoomName: 'call-room-dup', FileType: 'OGG', FileName: 'call-audio.ogg' }, user, {} as IMetadataProvider);
+      const secondPath = h.startRoomRecording.mock.calls.at(-1)?.[0]?.Filepath;
+
+      expect(firstPath).toMatch(/^tenant-1\/call-room-dup\/call-audio-\d+-\d+\.ogg$/);
+      expect(secondPath).toMatch(/^tenant-1\/call-room-dup\/call-audio-\d+-\d+\.ogg$/);
+      expect(secondPath).not.toBe(firstPath);
+    });
+
+    it('refuses E2EE rooms and sanitizes traversal/template paths across all three recording starters', async () => {
+      await expect(
+        StartMeetingRoomRecording('room-e2ee', user, {} as IMetadataProvider, undefined, { E2EEEnabled: true }),
+      ).rejects.toBeInstanceOf(E2EERecordingUnsupportedError);
+      await expect(
+        StartAudioOnlyRoomRecording({ RoomName: 'room-e2ee', E2EEEnabled: true }, user, {} as IMetadataProvider),
+      ).rejects.toBeInstanceOf(E2EERecordingUnsupportedError);
+      await expect(
+        StartTrackEgressRecording({ RoomName: 'room-e2ee', TrackID: 'TR_1', E2EEEnabled: true }, user, {} as IMetadataProvider),
+      ).rejects.toBeInstanceOf(E2EERecordingUnsupportedError);
+      expect(h.startRoomRecording).not.toHaveBeenCalled();
+      expect(h.startTrackRecording).not.toHaveBeenCalled();
+
+      await StartMeetingRoomRecording('../evil/{room_name}', user, {} as IMetadataProvider);
+      const meetingPath = h.startRoomRecording.mock.calls.at(-1)?.[0]?.Filepath ?? '';
+      expect(meetingPath).not.toContain('..');
+      expect(meetingPath).not.toContain('{');
+      expect(meetingPath).not.toContain('}');
+
+      await StartAudioOnlyRoomRecording(
+        { RoomName: '../evil/{room}', FileName: '../../{time}..audio.ogg', FileType: 'OGG' },
+        user,
+        {} as IMetadataProvider,
+      );
+      const audioPath = h.startRoomRecording.mock.calls.at(-1)?.[0]?.Filepath ?? '';
+      expect(audioPath).not.toContain('..');
+      expect(audioPath).not.toContain('{');
+      expect(audioPath).not.toContain('}');
+
+      await StartTrackEgressRecording(
+        { RoomName: '../evil/{room}', TrackID: '../{track_id}', FileExtension: '../ogg' },
+        user,
+        {} as IMetadataProvider,
+      );
+      const trackPath = h.startTrackRecording.mock.calls.at(-1)?.[0]?.Filepath ?? '';
+      expect(trackPath).not.toContain('..');
+      expect(trackPath).not.toContain('{');
+      expect(trackPath).not.toContain('}');
+    });
+
+    it('is safe to retry RegisterEgressRecordingFile without a meeting conversation and rejects invalid ConversationID before creating an orphan file', async () => {
+      const filesByKey = new Map<string, { ID: string; ProviderID: string; ProviderKey: string }>();
+      let seq = 0;
+      const createdFiles: FakeEntity[] = [];
+
+      h.runView.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: Files') {
+          const match = /ProviderKey='([^']+)'/.exec(params.ExtraFilter ?? '');
+          const hit = match ? filesByKey.get(match[1]) : undefined;
+          return { Success: true, Results: hit ? [{ ID: hit.ID }] : [] };
+        }
+        return { Success: true, Results: [] };
+      });
+
+      const retryProvider = {
+        RunView: h.runView,
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Files') {
+            const f = new FakeEntity('file', true, true);
+            f.ID = `file-retry-${++seq}`;
+            const origSave = f.Save.bind(f);
+            f.Save = async () => {
+              const ok = await origSave();
+              if (ok && f.fields.ProviderKey && f.fields.ProviderID) {
+                filesByKey.set(f.fields.ProviderKey, {
+                  ID: f.ID,
+                  ProviderID: f.fields.ProviderID,
+                  ProviderKey: f.fields.ProviderKey,
+                });
+              }
+              return ok;
+            };
+            createdFiles.push(f);
+            return f;
+          }
+          // Non-existent conversation for the bad-ID check
+          return new FakeEntity('conversation', true, false);
+        }),
+      } as unknown as IMetadataProvider;
+
+      // Retry without meeting conversation reuses existing MJ: Files row
+      const first = await RegisterEgressRecordingFile(
+        { EgressID: 'eg-r1', RoomName: 'room-r1', OutputLocation: 'tenant-1/room-r1/clip.ogg', RecordingMode: 'AudioOnly' },
+        user,
+        retryProvider,
+      );
+      const second = await RegisterEgressRecordingFile(
+        { EgressID: 'eg-r1', RoomName: 'room-r1', OutputLocation: 'tenant-1/room-r1/clip.ogg', RecordingMode: 'AudioOnly' },
+        user,
+        retryProvider,
+      );
+      expect(first.Success).toBe(true);
+      expect(second.Success).toBe(true);
+      expect(second.RecordingFileID).toBe(first.RecordingFileID);
+      expect(createdFiles).toHaveLength(1);
+
+      // Invalid explicit ConversationID fails BEFORE creating any MJ: Files row
+      const badConv = await RegisterEgressRecordingFile(
+        { EgressID: 'eg-r2', RoomName: 'room-r2', OutputLocation: 'tenant-1/room-r2/clip2.ogg', RecordingMode: 'AudioOnly' },
+        user,
+        retryProvider,
+        { ConversationID: 'missing-conv-id' },
+      );
+      expect(badConv.Success).toBe(false);
+      expect(createdFiles).toHaveLength(1);
+    });
+
+    it('keeps composite room recording intact when a track egress starts, ends via webhook, and stops in the same room', async () => {
+      interface InMemoryConv {
+        ID: string;
+        ExternalID: string;
+        Type: string;
+        RecordingFileID: string | null;
+        EgressID: string | null;
+      }
+      interface InMemorySeg {
+        ID: string;
+        MeetingID: string;
+        EgressID: string;
+        FileID: string | null;
+        SegmentIndex: number;
+        RecordingMode: string;
+        Status: string;
+      }
+      interface InMemoryFile {
+        ID: string;
+        ProviderID: string;
+        ProviderKey: string;
+        ContentType: string;
+      }
+
+      const conv: InMemoryConv = {
+        ID: 'conv-room-combo',
+        ExternalID: 'room-combo-1',
+        Type: 'Meeting Room',
+        RecordingFileID: null,
+        EgressID: null,
+      };
+      const segments: InMemorySeg[] = [];
+      const files: InMemoryFile[] = [];
+      let fileSeq = 0;
+      let segSeq = 0;
+
+      h.runView.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        const filter = params.ExtraFilter ?? '';
+        if (params.EntityName === 'MJ: Meetings') {
+          return { Success: true, Results: filter.includes('room-combo-1') ? [{ ID: 'mtg-combo-1' }] : [] };
+        }
+        if (params.EntityName === 'MJ: Meeting Recording Segments') {
+          const egMatch = /EgressID='([^']+)'/.exec(filter);
+          if (egMatch) {
+            const seg = segments.find((s) => s.EgressID === egMatch[1]);
+            return { Success: true, Results: seg ? [seg] : [] };
+          }
+          return { Success: true, Results: segments.slice().sort((a, b) => b.SegmentIndex - a.SegmentIndex).slice(0, 1) };
+        }
+        if (params.EntityName === 'MJ: Conversations') {
+          if (filter.includes("EgressID='")) {
+            const m = /EgressID='([^']+)'/.exec(filter);
+            return { Success: true, Results: m && conv.EgressID === m[1] ? [conv] : [] };
+          }
+          return { Success: true, Results: filter.includes('room-combo-1') ? [conv] : [] };
+        }
+        if (params.EntityName === 'MJ: Files') {
+          const keyMatch = /ProviderKey='([^']+)'/.exec(filter);
+          const hit = keyMatch ? files.find((f) => f.ProviderKey === keyMatch[1]) : undefined;
+          return { Success: true, Results: hit ? [{ ID: hit.ID }] : [] };
+        }
+        return { Success: true, Results: [] };
+      });
+
+      const comboProvider = {
+        RunView: h.runView,
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Files') {
+            const row: InMemoryFile = { ID: `file-combo-${++fileSeq}`, ProviderID: '', ProviderKey: '', ContentType: '' };
+            return {
+              get ID() { return row.ID; },
+              NewRecord() {},
+              set Name(_v: string) {},
+              set ContentType(v: string) { row.ContentType = v; },
+              set ProviderID(v: string) { row.ProviderID = v; },
+              set ProviderKey(v: string) { row.ProviderKey = v; },
+              set Status(_v: string) {},
+              async Save() {
+                files.push(row);
+                return true;
+              },
+            };
+          }
+          if (entityName === 'MJ: Meeting Recording Segments') {
+            const seg: InMemorySeg = {
+              ID: `seg-combo-${++segSeq}`,
+              MeetingID: '',
+              EgressID: '',
+              FileID: null,
+              SegmentIndex: 1,
+              RecordingMode: 'Composite',
+              Status: 'Recording',
+            };
+            let existingRef: InMemorySeg | null = null;
+            return {
+              get ID() { return existingRef ? existingRef.ID : seg.ID; },
+              get SegmentIndex() { return existingRef ? existingRef.SegmentIndex : seg.SegmentIndex; },
+              set SegmentIndex(v: number) { (existingRef ?? seg).SegmentIndex = v; },
+              set MeetingID(v: string) { (existingRef ?? seg).MeetingID = v; },
+              set EgressID(v: string) { (existingRef ?? seg).EgressID = v; },
+              set RecordingMode(v: string) { (existingRef ?? seg).RecordingMode = v; },
+              set Status(v: string) { (existingRef ?? seg).Status = v; },
+              set FileID(v: string | null) { (existingRef ?? seg).FileID = v; },
+              set StartedAt(_v: Date) {},
+              set EndedAt(_v: Date) {},
+              set DurationSeconds(_v: number | null) {},
+              set FileSizeBytes(_v: number | null) {},
+              set MimeType(_v: string) {},
+              set ErrorMessage(_v: string | null) {},
+              NewRecord() { existingRef = null; },
+              async Load(id: string) {
+                existingRef = segments.find((s) => s.ID === id) ?? null;
+                return existingRef !== null;
+              },
+              async Save() {
+                if (!existingRef) {
+                  segments.push(seg);
+                }
+                return true;
+              },
+            };
+          }
+          // MJ: Conversations
+          return {
+            get ID() { return conv.ID; },
+            get RecordingFileID() { return conv.RecordingFileID; },
+            set RecordingFileID(v: string | null) { conv.RecordingFileID = v; },
+            get EgressID() { return conv.EgressID; },
+            set EgressID(v: string | null) { conv.EgressID = v; },
+            async Load(id: string) { return id === conv.ID; },
+            async Save() { return true; },
+          };
+        }),
+      } as unknown as IMetadataProvider;
+
+      // Wire real webhook handler over in-memory store
+      WireLiveKitWebhookEgressHandler({
+        GetSystemUser: () => user,
+        GetProvider: () => comboProvider,
+      });
+
+      const parserComposite = new LiveKitWebhookParser(undefined, {
+        receive: async () => ({
+          id: 'evt-comp-end',
+          event: 'egress_ended',
+          room: { name: 'room-combo-1' },
+          egressInfo: {
+            egressId: 'EG_COMP_MAIN',
+            roomName: 'room-combo-1',
+            status: 3,
+            request: { case: 'roomComposite', value: { audioOnly: false } },
+            fileResults: [{ location: 'tenant-1/room-combo-1/seg-1.mp4', size: 100000 }],
+          } as unknown as NonNullable<Awaited<ReturnType<LiveKitWebhookParser['Parse']>>['Egress']>,
+        }),
+      });
+      const compositeEvent = await parserComposite.Parse('{}');
+      const compDispatch = await LiveKitWebhookDispatcher.Instance.Dispatch(compositeEvent);
+      expect(compDispatch.DispatchedTargets).toContain('egress_ended');
+      const compositeFileId = conv.RecordingFileID;
+      expect(compositeFileId).toBeTruthy();
+      expect(conv.EgressID).toBe('EG_COMP_MAIN');
+      expect(segments).toHaveLength(1);
+      expect(segments[0].RecordingMode).toBe('Composite');
+
+      // Starting a track egress (even with CorrelateConversation: true) must NOT clear Conversation.RecordingFileID
+      await StartTrackEgressRecording(
+        { RoomName: 'room-combo-1', TrackID: 'TR_agent_1', CorrelateConversation: true },
+        user,
+        comboProvider,
+      );
+      expect(conv.RecordingFileID).toBe(compositeFileId);
+      expect(conv.EgressID).toBe('EG_COMP_MAIN');
+
+      // Track egress ends via webhook -> must NOT overwrite Conversation or create a MeetingRecordingSegment
+      const parserTrack = new LiveKitWebhookParser(undefined, {
+        receive: async () => ({
+          id: 'evt-track-end',
+          event: 'egress_ended',
+          room: { name: 'room-combo-1' },
+          egressInfo: {
+            egressId: 'EG_TRACK_AGENT',
+            roomName: 'room-combo-1',
+            status: 3,
+            request: { case: 'track', value: { trackId: 'TR_agent_1' } },
+            fileResults: [{ location: 'tenant-1/room-combo-1/tracks/TR_agent_1.ogg', size: 12000 }],
+          } as unknown as NonNullable<Awaited<ReturnType<LiveKitWebhookParser['Parse']>>['Egress']>,
+        }),
+      });
+      const trackEvent = await parserTrack.Parse('{}');
+      const trackDispatch = await LiveKitWebhookDispatcher.Instance.Dispatch(trackEvent);
+      expect(trackDispatch.DispatchedTargets).toContain('egress_ended');
+      expect(conv.RecordingFileID).toBe(compositeFileId);
+      expect(conv.EgressID).toBe('EG_COMP_MAIN');
+      expect(segments).toHaveLength(1);
+      const trackFileFromWebhook = files.find((f) => f.ProviderKey === 'tenant-1/room-combo-1/tracks/TR_agent_1.ogg');
+      expect(trackFileFromWebhook).toBeDefined();
+
+      // Calling StopAndRegisterEgressRecording for the same track output must reuse the same MJ: Files row
+      h.stopRecording.mockResolvedValueOnce({
+        EgressID: 'EG_TRACK_AGENT',
+        RoomName: 'room-combo-1',
+        Status: 'EGRESS_COMPLETE',
+        OutputLocation: 'tenant-1/room-combo-1/tracks/TR_agent_1.ogg',
+        OutputSizeBytes: 12000,
+      });
+      const stopResult = await StopAndRegisterEgressRecording(
+        { EgressID: 'EG_TRACK_AGENT', RecordingMode: 'PerTrack', TrackID: 'TR_agent_1' },
+        user,
+        comboProvider,
+      );
+      expect(stopResult.Success).toBe(true);
+      expect(stopResult.RecordingFileID).toBe(trackFileFromWebhook?.ID);
+      expect(files.filter((f) => f.ProviderKey === 'tenant-1/room-combo-1/tracks/TR_agent_1.ogg')).toHaveLength(1);
     });
   });
 });

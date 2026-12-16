@@ -1988,7 +1988,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * @param participants The current roster from the driver.
      */
     private evaluateRoomOccupancy(active: ActiveBridgeSession, participants: BridgeParticipantInfo[]): void {
-        if (participants.length === 0 && !active.Bridge.IsReady) {
+        if (participants.length === 0 && active.Bridge.ReadinessState === 'failed') {
             if (active.LeaveGraceTimer) {
                 clearTimeout(active.LeaveGraceTimer);
                 active.LeaveGraceTimer = undefined;
@@ -3711,14 +3711,18 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             throw new RangeError('SuppressInboundAudioDuringGreeting.ReadyTimeoutMs must be a finite positive number');
         }
         const maxBufferedFrames = raw.MaxBufferedFrames ?? DEFAULT_GREETING_BUFFER_MAX_FRAMES;
-        if (typeof maxBufferedFrames !== 'number' || !Number.isFinite(maxBufferedFrames) || maxBufferedFrames <= 0) {
-            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite positive number');
+        if (typeof maxBufferedFrames !== 'number' || !Number.isFinite(maxBufferedFrames)) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
+        }
+        const flooredMaxBufferedFrames = Math.floor(maxBufferedFrames);
+        if (flooredMaxBufferedFrames < 1) {
+            throw new RangeError('SuppressInboundAudioDuringGreeting.MaxBufferedFrames must be a finite integer >= 1');
         }
         return {
             Mode: raw.Mode ?? 'drop',
             MaxDurationMs: maxDurationMs,
             ReadyTimeoutMs: readyTimeoutMs,
-            MaxBufferedFrames: Math.floor(maxBufferedFrames),
+            MaxBufferedFrames: flooredMaxBufferedFrames,
             GreetingInstructions: raw.GreetingInstructions,
             OnTriggerGreeting: raw.OnTriggerGreeting,
         };
@@ -3906,7 +3910,15 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                     verboseOnly: true,
                 });
             }
-            active.RealtimeSession.SendInput(frame);
+            try {
+                active.RealtimeSession.SendInput(frame);
+            } catch (err) {
+                LogError(
+                    `[AIBridgeEngine] Failed to flush buffered inbound audio frame on bridge ${active.SessionBridgeID}: ` +
+                        `${err instanceof Error ? err.message : String(err)}`,
+                );
+                break;
+            }
         }
     }
 

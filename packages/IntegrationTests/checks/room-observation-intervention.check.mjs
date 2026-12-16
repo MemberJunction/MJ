@@ -387,6 +387,20 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
             const participantUpdateCalls = [];
             const subscriptionCalls = [];
             const participantsSvc = new LiveKitParticipantService(lkConfig, {
+                getParticipant: async (_room, identity) => ({
+                    identity,
+                    kind: identity === 'sip-caller-1' ? LIVEKIT_PARTICIPANT_KIND_SIP : 0,
+                    permission: {
+                        canSubscribe: true,
+                        canPublish: false,
+                        canPublishData: false,
+                        canPublishSources: [],
+                        hidden: identity === 'obs-jordan',
+                        recorder: false,
+                        canUpdateMetadata: false,
+                        canSubscribeMetrics: false,
+                    },
+                }),
                 updateParticipant: async (room, identity, options) => {
                     participantUpdateCalls.push({ room, identity, options });
                     return { identity, name: room };
@@ -414,6 +428,8 @@ export async function runRoomObservationInterventionCheck(dbOverride = null) {
             assert.equal(bargePromote.Success, true);
             assert.equal(participantUpdateCalls.length, 1);
             assert.equal(participantUpdateCalls[0].options.permission.canPublish, true);
+            assert.equal(participantUpdateCalls[0].options.permission.canSubscribe, true);
+            assert.equal(participantUpdateCalls[0].options.permission.hidden, false);
 
             const sipWhisperAttempt = await participantsSvc.UpdateTrackSubscriptions({
                 RoomName: sipRoom,

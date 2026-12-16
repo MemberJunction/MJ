@@ -927,6 +927,11 @@ export abstract class BaseRealtimeSession implements IRealtimeSession {
         return this.readinessGate.Wait(timeoutMs, signal);
     }
 
+    /** Current readiness lifecycle state (`'pending' | 'ready' | 'failed'`) for subclasses. */
+    protected get readinessState(): RealtimeReadinessState {
+        return this.readinessGate.State;
+    }
+
     /** Marks the session readiness gate as pending until {@link markReady} or {@link failReadiness} is called. */
     protected deferReadiness(): void {
         this.readinessGate.Reset();
@@ -1217,7 +1222,7 @@ export abstract class BaseRealtimeModel extends BaseModel {
      */
     public async ExchangeWebRtcSdp?(
         _offerSdp: string,
-        _sessionConfig?: RealtimeConfigRecord
+        _sessionConfig?: Record<string, unknown>
     ): Promise<{ answerSdp: string; sessionId: string; prebillSeconds: number }>;
 }
 

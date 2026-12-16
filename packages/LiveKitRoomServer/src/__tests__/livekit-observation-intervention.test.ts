@@ -46,8 +46,11 @@ function decodePayload(jwt: string): DecodedJwtPayload {
 
 function makeParticipantClient(options?: {
   participants?: ParticipantInfo[];
+  getParticipantResult?: ParticipantInfo;
+  failGetParticipant?: Error;
   failUpdateParticipant?: Error;
   failUpdateSubscriptions?: Error;
+  omitReadMethods?: boolean;
 }) {
   const updateParticipant = vi.fn(async (room: string, identity: string) => {
     if (options?.failUpdateParticipant) {
@@ -60,17 +63,32 @@ function makeParticipantClient(options?: {
       throw options.failUpdateSubscriptions;
     }
   });
-  const listParticipants = options?.participants
-    ? vi.fn(async () => options.participants ?? [])
-    : undefined;
+  const getParticipant =
+    options?.omitReadMethods
+      ? undefined
+      : options?.getParticipantResult || options?.failGetParticipant
+        ? vi.fn(async () => {
+            if (options?.failGetParticipant) {
+              throw options.failGetParticipant;
+            }
+            return options.getParticipantResult!;
+          })
+        : undefined;
+  const listParticipants =
+    options?.omitReadMethods
+      ? undefined
+      : options?.participants
+        ? vi.fn(async () => options.participants ?? [])
+        : undefined;
 
   const client: ParticipantUpdateClientLike = {
     updateParticipant,
     updateSubscriptions,
+    ...(getParticipant ? { getParticipant } : {}),
     ...(listParticipants ? { listParticipants } : {}),
   };
 
-  return { client, updateParticipant, updateSubscriptions, listParticipants };
+  return { client, updateParticipant, updateSubscriptions, getParticipant, listParticipants };
 }
 
 describe('LiveKit Room Observation & Intervention Primitives', () => {
@@ -133,8 +151,23 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
   });
 
   describe('LiveKitParticipantService.UpdateParticipantPermissions (barge promotion / demotion)', () => {
-    it('promotes a hidden observer to publish audio and become visible for barge', async () => {
-      const { client, updateParticipant } = makeParticipantClient();
+    it('promotes a hidden observer to publish audio and become visible while preserving canSubscribe', async () => {
+      const existing = new ParticipantInfo({
+        identity: 'observer-user-1',
+        permission: {
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        },
+      });
+      const { client, updateParticipant, getParticipant } = makeParticipantClient({
+        getParticipantResult: existing,
+      });
       const service = new LiveKitParticipantService(CONFIG, client);
 
       const result = await service.UpdateParticipantPermissions({
@@ -146,17 +179,38 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       });
 
       expect(result).toEqual({ Success: true });
+      expect(getParticipant).toHaveBeenCalledWith('call-room-1', 'observer-user-1');
       expect(updateParticipant).toHaveBeenCalledWith('call-room-1', 'observer-user-1', {
         permission: {
+          canSubscribe: true,
           canPublish: true,
+          canPublishData: false,
           canPublishSources: [TrackSource.MICROPHONE],
           hidden: false,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
         },
       });
     });
 
-    it('demotes a participant back to silent hidden observation', async () => {
-      const { client, updateParticipant } = makeParticipantClient();
+    it('demotes a participant back to silent hidden observation while preserving canSubscribe', async () => {
+      const existing = new ParticipantInfo({
+        identity: 'observer-user-1',
+        permission: {
+          canSubscribe: true,
+          canPublish: true,
+          canPublishData: false,
+          canPublishSources: [TrackSource.MICROPHONE],
+          hidden: false,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        },
+      });
+      const { client, updateParticipant } = makeParticipantClient({
+        getParticipantResult: existing,
+      });
       const service = new LiveKitParticipantService(CONFIG, client);
 
       const result = await service.UpdateParticipantPermissions({
@@ -169,15 +223,98 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       expect(result).toEqual({ Success: true });
       expect(updateParticipant).toHaveBeenCalledWith('call-room-1', 'observer-user-1', {
         permission: {
+          canSubscribe: true,
           canPublish: false,
+          canPublishData: false,
+          canPublishSources: [TrackSource.MICROPHONE],
           hidden: true,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
         },
       });
     });
 
+    it('preserves hidden and canSubscribe on shorter partial updates and falls back to listParticipants', async () => {
+      const existing = new ParticipantInfo({
+        identity: 'observer-user-1',
+        permission: {
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        },
+      });
+      const { client, updateParticipant, listParticipants } = makeParticipantClient({
+        participants: [existing],
+      });
+      const service = new LiveKitParticipantService(CONFIG, client);
+
+      const result = await service.UpdateParticipantPermissions({
+        RoomName: 'call-room-1',
+        Identity: 'observer-user-1',
+        CanPublish: true,
+      });
+
+      expect(result).toEqual({ Success: true });
+      expect(listParticipants).toHaveBeenCalledWith('call-room-1');
+      expect(updateParticipant).toHaveBeenCalledWith('call-room-1', 'observer-user-1', {
+        permission: {
+          canSubscribe: true,
+          canPublish: true,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          canUpdateMetadata: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        },
+      });
+    });
+
+    it('fails closed when current participant permissions cannot be read and never calls updateParticipant', async () => {
+      const { client: noReadClient, updateParticipant: updateNoRead } = makeParticipantClient({
+        omitReadMethods: true,
+      });
+      const noReadResult = await new LiveKitParticipantService(CONFIG, noReadClient).UpdateParticipantPermissions({
+        RoomName: 'call-room-1',
+        Identity: 'observer-user-1',
+        CanPublish: true,
+      });
+      expect(noReadResult.Success).toBe(false);
+      expect(updateNoRead).not.toHaveBeenCalled();
+
+      const { client: errClient, updateParticipant: updateErr } = makeParticipantClient({
+        failGetParticipant: new Error('livekit rpc unavailable'),
+      });
+      const errResult = await new LiveKitParticipantService(CONFIG, errClient).UpdateParticipantPermissions({
+        RoomName: 'call-room-1',
+        Identity: 'observer-user-1',
+        CanPublish: true,
+      });
+      expect(errResult.Success).toBe(false);
+      expect(errResult.ErrorMessage).toContain('livekit rpc unavailable');
+      expect(updateErr).not.toHaveBeenCalled();
+
+      const { client: noPermClient, updateParticipant: updateNoPerm } = makeParticipantClient({
+        getParticipantResult: new ParticipantInfo({ identity: 'observer-user-1' }),
+      });
+      const noPermResult = await new LiveKitParticipantService(CONFIG, noPermClient).UpdateParticipantPermissions({
+        RoomName: 'call-room-1',
+        Identity: 'observer-user-1',
+        CanPublish: true,
+      });
+      expect(noPermResult.Success).toBe(false);
+      expect(updateNoPerm).not.toHaveBeenCalled();
+    });
+
     it('returns NotInRoom when LiveKit responds with not_found', async () => {
       const { client } = makeParticipantClient({
-        failUpdateParticipant: new TwirpError('Not Found', 'missing participant', 404, 'not_found'),
+        failGetParticipant: new TwirpError('Not Found', 'missing participant', 404, 'not_found'),
       });
       const service = new LiveKitParticipantService(CONFIG, client);
 

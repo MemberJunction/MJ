@@ -10,10 +10,14 @@
  */
 
 import { EgressStatus, WebhookReceiver } from 'livekit-server-sdk';
+import type { MeetingRecordingMode } from './livekit-egress-service';
 import { LiveKitTokenService, type LiveKitServerConfig } from './livekit-token-service';
 import { LIVEKIT_PARTICIPANT_KIND_SIP, LIVEKIT_SIP_ATTRIBUTES } from './livekit-sip-service';
 import { RoomAudioPlayer } from './room-audio/room-audio-player';
 import { LiveKitAgentRoomCoordinator } from './livekit-agent-room-coordinator';
+
+/** Egress request classification extracted from LiveKit's `EgressInfo.request` oneof. */
+export type WebhookEgressType = 'room_composite' | 'track' | 'track_composite' | 'participant' | 'web' | 'replay';
 
 /** Reduced egress metadata extracted from a verified LiveKit webhook payload. */
 export interface WebhookEgressInfo {
@@ -27,6 +31,12 @@ export interface WebhookEgressInfo {
   IsCompleted: boolean;
   /** True when the egress failed, aborted, hit limits, or reported a non-empty error string. */
   IsFailed: boolean;
+  /** LiveKit egress job kind extracted from `EgressInfo.request`, when present. */
+  EgressType?: WebhookEgressType;
+  /** Canonical MJ recording mode derived from `EgressInfo.request`, when present. */
+  RecordingMode?: MeetingRecordingMode;
+  /** LiveKit track SID (`TR_...`) for per-track or track-composite egress jobs, when present. */
+  TrackID?: string;
   /** Best-effort storage location/object key reported in `fileResults[0]` or `file`. */
   OutputLocation?: string;
   /** File size in bytes when present in the webhook payload. */
@@ -63,6 +73,21 @@ export interface WebhookEgressPayloadLike {
   roomName?: string;
   status?: number;
   error?: string;
+  request?:
+    | { case: 'roomComposite'; value?: { audioOnly?: boolean } }
+    | { case: 'track'; value?: { trackId?: string } }
+    | { case: 'trackComposite'; value?: { audioTrackId?: string; videoTrackId?: string } }
+    | { case: 'participant'; value?: { identity?: string } }
+    | { case: 'web'; value?: { url?: string } }
+    | { case: 'replay'; value?: { replayId?: string } }
+    | { case: 'egress'; value?: object }
+    | { case?: undefined; value?: undefined };
+  roomComposite?: { audioOnly?: boolean };
+  track?: { trackId?: string };
+  trackComposite?: { audioTrackId?: string; videoTrackId?: string };
+  participant?: { identity?: string };
+  web?: { url?: string };
+  replay?: { replayId?: string };
   file?: { filename?: string; location?: string; size?: number | bigint; duration?: number | bigint };
   fileResults?: Array<{ filename?: string; location?: string; size?: number | bigint; duration?: number | bigint }>;
 }
@@ -81,6 +106,48 @@ export interface WebhookReceiverLike {
 /** Divisor converting LiveKit protobuf nanosecond durations into integer milliseconds. */
 const NANOSECONDS_PER_MILLISECOND = 1_000_000;
 
+function extractEgressRequestKind(egressInfo: WebhookEgressPayloadLike): {
+  EgressType?: WebhookEgressType;
+  RecordingMode?: MeetingRecordingMode;
+  TrackID?: string;
+} {
+  const req = egressInfo.request;
+  if (req?.case === 'track' || (!req?.case && egressInfo.track)) {
+    const trackId = (req?.case === 'track' ? req.value?.trackId : egressInfo.track?.trackId)?.trim() || undefined;
+    return {
+      EgressType: 'track',
+      RecordingMode: 'PerTrack',
+      ...(trackId ? { TrackID: trackId } : {}),
+    };
+  }
+  if (req?.case === 'trackComposite' || (!req?.case && egressInfo.trackComposite)) {
+    const val = req?.case === 'trackComposite' ? req.value : egressInfo.trackComposite;
+    const trackId = (val?.audioTrackId || val?.videoTrackId)?.trim() || undefined;
+    return {
+      EgressType: 'track_composite',
+      RecordingMode: 'PerTrack',
+      ...(trackId ? { TrackID: trackId } : {}),
+    };
+  }
+  if (req?.case === 'roomComposite' || (!req?.case && egressInfo.roomComposite)) {
+    const audioOnly = req?.case === 'roomComposite' ? req.value?.audioOnly === true : egressInfo.roomComposite?.audioOnly === true;
+    return {
+      EgressType: 'room_composite',
+      RecordingMode: audioOnly ? 'AudioOnly' : 'Composite',
+    };
+  }
+  if (req?.case === 'participant' || (!req?.case && egressInfo.participant)) {
+    return { EgressType: 'participant' };
+  }
+  if (req?.case === 'web' || (!req?.case && egressInfo.web)) {
+    return { EgressType: 'web' };
+  }
+  if (req?.case === 'replay' || (!req?.case && egressInfo.replay)) {
+    return { EgressType: 'replay' };
+  }
+  return {};
+}
+
 function extractEgressInfo(egressInfo: WebhookEgressPayloadLike | undefined, fallbackRoomName: string): WebhookEgressInfo | undefined {
   if (!egressInfo?.egressId) {
     return undefined;
@@ -97,6 +164,7 @@ function extractEgressInfo(egressInfo: WebhookEgressPayloadLike | undefined, fal
     status === EgressStatus.EGRESS_ABORTED ||
     status === EgressStatus.EGRESS_LIMIT_REACHED;
   const isCompleted = !isFailed && status === EgressStatus.EGRESS_COMPLETE;
+  const requestKind = extractEgressRequestKind(egressInfo);
 
   return {
     EgressID: egressInfo.egressId,
@@ -104,6 +172,7 @@ function extractEgressInfo(egressInfo: WebhookEgressPayloadLike | undefined, fal
     Status: status,
     IsCompleted: isCompleted,
     IsFailed: isFailed,
+    ...requestKind,
     ...(outputLocation ? { OutputLocation: outputLocation } : {}),
     ...(rawSize !== undefined && Number.isFinite(rawSize) ? { OutputSizeBytes: rawSize } : {}),
     ...(rawDurationNs !== undefined && Number.isFinite(rawDurationNs)

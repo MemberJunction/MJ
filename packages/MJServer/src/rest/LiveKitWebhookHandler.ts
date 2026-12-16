@@ -67,16 +67,21 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
       const contextUser = resolveSystemUser();
       const roomName = egress.RoomName || event.RoomName;
 
+      const isTrackEgress = egress.EgressType === 'track' || egress.EgressType === 'track_composite' || egress.RecordingMode === 'PerTrack';
+      const recordingMode = egress.RecordingMode ?? (isTrackEgress ? 'PerTrack' : undefined);
+
       if (egress.IsFailed && !egress.IsCompleted) {
         const failureReason = egress.Error ?? `LiveKit egress ${egress.EgressID} ended with failure status ${egress.Status}.`;
         LogError(`[LiveKitWebhook] egress_ended failed for room "${roomName}" (egress ${egress.EgressID}): ${failureReason}`);
         let segmentID: string | undefined;
         let segmentIndex: number | undefined;
-        if (contextUser) {
+        if (contextUser && !isTrackEgress) {
           const failOutcome = await registerFn(
             {
               EgressID: egress.EgressID,
               RoomName: roomName,
+              ...(recordingMode ? { RecordingMode: recordingMode } : {}),
+              ...(egress.TrackID ? { TrackID: egress.TrackID } : {}),
               IsFailed: true,
               ErrorMessage: failureReason,
             },
@@ -113,6 +118,8 @@ export function WireLiveKitWebhookEgressHandler(options: WireLiveKitWebhookEgres
           OutputLocation: egress.OutputLocation,
           OutputSizeBytes: egress.OutputSizeBytes,
           OutputDurationMs: egress.OutputDurationMs,
+          ...(recordingMode ? { RecordingMode: recordingMode } : {}),
+          ...(egress.TrackID ? { TrackID: egress.TrackID } : {}),
         },
         contextUser,
         resolveProvider(),

@@ -615,7 +615,10 @@ export async function runRoomHandoffContextCheck(dbOverride = null) {
             }),
             'local-instance'
         );
-        assert.equal(tamperedReplicated, null);
+        assert.notEqual(tamperedReplicated, null);
+        assert.equal(tamperedReplicated.Offer.OfferID, 'offer-tampered');
+        assert.equal(tamperedReplicated.Offer.Status, 'Pending');
+        assert.equal(tamperedReplicated.Offer.HandoffContext, undefined);
         recordAssertion('adversarial-raw-transcript-and-duplication-guards-verified');
 
         return {

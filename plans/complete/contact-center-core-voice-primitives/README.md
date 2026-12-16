@@ -2,7 +2,7 @@
 > - [Realtime Bridges Guide](../../../guides/REALTIME_BRIDGES_GUIDE.md)
 > - [Real-Time Co-Agents Guide](../../../guides/REALTIME_CO_AGENTS_GUIDE.md)
 > - [Realtime Session Capture & Recording Guide](../../../guides/REALTIME_SESSION_CAPTURE_GUIDE.md)
-> - [LiveKit SIP Whisper Technical Spike Specification](../../../.mj/specs/livekit-sip-whisper-spike.md)
+> - [LiveKit SIP Whisper Technical Spike Specification](./livekit-sip-whisper-spike.md)
 
 # Contact Center Core Voice Primitives Archive
 

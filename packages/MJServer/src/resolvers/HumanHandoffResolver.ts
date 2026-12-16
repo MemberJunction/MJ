@@ -230,8 +230,8 @@ export function ParseReplicatedHandoffOfferUpdate(raw: string, localServerId: st
     try {
       validatedContext = ValidateHandoffContext(rawOffer.Context);
     } catch (err) {
-      LogError('Rejected replicated handoff offer update with invalid HandoffContext', undefined, err);
-      return null;
+      LogError('Dropped invalid HandoffContext on replicated handoff offer update; preserving validated offer status', undefined, err);
+      validatedContext = undefined;
     }
   }
   const offerView: HandoffOfferView = {

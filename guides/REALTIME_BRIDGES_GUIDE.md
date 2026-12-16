@@ -349,13 +349,16 @@ public OnMedia(handler: (frame: BridgeMediaFrame) => void): void {
 `applyContext(ctx)` (a protected helper) captures the provider's `SupportedFeatures` and name onto the
 instance so `RequireFeature` and capability-error messages work. **Call it first in `Connect`.**
 
-For asynchronous connection readiness, `BaseRealtimeBridge` exposes `IsReady` and
+For asynchronous connection readiness, `BaseRealtimeBridge` exposes `IsReady`, `ReadinessState` (`'pending' | 'ready' | 'failed'`), and
 `WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void>` backed by `BridgeReadinessGate`
-(`packages/AI/RealtimeBridge/Base/src/readiness-gate.ts`). **Required driver obligation (breaking for
-custom subclasses):** `BaseRealtimeBridge` starts in `'pending'` readiness (`IsReady === false`), so
-every concrete driver MUST bracket `Connect`, `Disconnect`, and endpoint-ended handlers with the
-protected generation-guarded helpers `beginConnectAttempt()`, `completeConnectAttempt(generation)`,
-and `endConnectAttempt(reason?, generation?)` (or `markReady()`, `failReady(error)`):
+(`packages/AI/RealtimeBridge/Base/src/readiness-gate.ts`). **Driver lifecycle obligation (backward-compatible
+with existing custom subclasses):** `BaseRealtimeBridge` starts in `'pending'` readiness (`IsReady === false`),
+and `AIBridgeEngine.evaluateRoomOccupancy` only triggers immediate empty-room teardown when
+`ReadinessState === 'failed'` (so legacy custom subclasses that do not yet call the readiness helpers stay
+`'pending'` and retain the normal 15 s empty-room grace behavior). Concrete drivers should still bracket
+`Connect`, `Disconnect`, and endpoint-ended handlers with the protected generation-guarded helpers
+`beginConnectAttempt()`, `completeConnectAttempt(generation)`, and `endConnectAttempt(reason?, generation?)`
+(or `markReady()`, `failReady(error)`):
 
 - Call `const generation = this.beginConnectAttempt()` at the top of `Connect` (the **only** lifecycle
   hook that resets readiness back to `'pending'`).
@@ -1011,17 +1014,24 @@ intervene (**whisper** or **barge**) without coupling core packages to contact-c
    (`RoomObservationAuthContext`, `RoomObservationAuthorizationResult`, `RoomObservationGrantedPermissions`).
    When no authorizer is registered, `AuthorizeRoomObservation` **fails closed**.
 3. **Permission elevation & feature-gated track subscriptions (`LiveKitParticipantService`)**:
-   - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` updates live `ParticipantPermission`
-     flags (`CanPublish`, `CanSubscribe`, `CanPublishData`, `CanPublishSources`, `Hidden`) — for example
-     promoting a silent observer to barge (`CanPublish: true`) or demoting back to silent observation.
+   - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` performs a read-merge-write
+     (`getParticipant`, falling back to `listParticipants`; failing closed if current permissions cannot
+     be read) and sends the full merged `ParticipantPermission` set to LiveKit's atomic
+     `updateParticipant` API so omitted flags (`canSubscribe`, `hidden`, etc.) are never zeroed — for
+     example promoting a silent observer to barge (`CanPublish: true, Hidden: false`) or demoting back
+     to silent observation (`CanPublish: false, Hidden: true`).
    - `UpdateTrackSubscriptions(UpdateTrackSubscriptionsParams)` wraps `RoomServiceClient.updateSubscriptions`
      to control per-track delivery (`Subscribe: true | false`) and **fails closed by default**
      (`EnableSipWhisper: false`, opt-in only via `LIVEKIT_ENABLE_SIP_WHISPER === 'true'`) for SIP
      participants (`TargetParticipantKind === 'sip'` or `LIVEKIT_PARTICIPANT_KIND_SIP`) and unverified
      targets. Identity lookup via `listParticipants` uses strict case-sensitive matching and denies if any
-     case-colliding participant in the room is a SIP participant. See
-     [`.mj/specs/livekit-sip-whisper-spike.md`](../.mj/specs/livekit-sip-whisper-spike.md) for the live
-     SIP verification checklist required before enabling `LIVEKIT_ENABLE_SIP_WHISPER`.
+     case-colliding participant in the room is a SIP participant. **Whisper publish warning:** the
+     `LIVEKIT_ENABLE_SIP_WHISPER` gate only blocks `UpdateTrackSubscriptions` (unsubscribing a SIP caller);
+     granting `CanPublish: true` via `UpdateParticipantPermissions` immediately delivers the observer's
+     audio to **all** participants in the room (including SIP callers). When the gate is off, applications
+     MUST NOT grant publish permission for a whisper while a SIP caller is in the room. See
+     [`plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md`](../plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md)
+     for the live SIP verification checklist required before enabling `LIVEKIT_ENABLE_SIP_WHISPER`.
 4. **Structured interaction audit & operations metrics exclusion (`@memberjunction/telephony-adapters` &
    `@memberjunction/ng-dashboards`)**:
    - `InteractionLifecycleService.RecordObservationTransition` and `RecordRoomObservationTransition` audit
@@ -1103,7 +1113,7 @@ Summary of the shipped realtime bridge architecture and remaining deployment ada
 | Telephony bridge drivers & adapters | `packages/AI/RealtimeBridge/Base/src/base-telephony-bridge.ts`, `packages/AI/RealtimeBridge/Providers/{Twilio,Vonage,RingCentral}/src/`, `packages/TelephonyAdapters/src/telephony/` |
 | LiveKit driver (MJ-native room) | `packages/AI/RealtimeBridge/Providers/LiveKit/src/livekit-bridge.ts`, `livekit-sdk.ts`, `livekit-meeting-controls.ts` |
 | LiveKit room coordinator, tokens, participant permissions, auth, egress | `packages/LiveKitRoomServer/src/livekit-agent-room-coordinator.ts`, `livekit-token-service.ts`, `livekit-participant-service.ts`, `room-authorization.ts`, `livekit-egress-service.ts` |
-| LiveKit SIP whisper spike & fail-closed gate policy | `.mj/specs/livekit-sip-whisper-spike.md` |
+| LiveKit SIP whisper spike & fail-closed gate policy | `plans/complete/contact-center-core-voice-primitives/livekit-sip-whisper-spike.md` |
 | Human handoff engine, offer registry & `ValidateHandoffContext` | `packages/LiveKitRoomServer/src/room-handoff/room-handoff-engine.ts`, `handoff-offer-registry.ts`, `handoff-types.ts` |
 | Human handoff GraphQL resolver & client | `packages/MJServer/src/resolvers/HumanHandoffResolver.ts`, `packages/GraphQLDataProvider/src/graphQLHandoffClient.ts` |
 | Observation audit & dashboard metrics exclusion | `packages/TelephonyAdapters/src/telephony/interactionLifecycle.ts`, `packages/Angular/Explorer/dashboards/src/TelephonyOperations/telephony-operations-agent-context.ts` |

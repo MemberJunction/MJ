@@ -182,21 +182,25 @@ per-track LiveKit egress recordings can therefore be captured for the room and r
     `fileResults` yet), those three fields are `undefined`.
 - **Storage & Registration (`packages/MJServer/src/resolvers/meetingRecordingStorage.ts` and
   `meetingRecordingRegistration.ts`, invoked from `RealtimeBridgeResolver`)**:
-  - **On start**: `StartMeetingRoomRecording` (supports `StartMeetingRecordingOptions`: `RecordingMode?: MeetingRecordingMode`, `FileType?`, `Layout?`, `E2EEEnabled?`, plus `PauseMeetingRoomRecording` and `ResumeMeetingRoomRecording`), `StartAudioOnlyRoomRecording`, and `StartTrackEgressRecording` build the egress sink and driver-aligned object keys from the configured recording storage account (below) so egress writes under the exact key that account's MJStorage driver reads. Best-effort `CorrelateRecordingStart(roomName, egressID)` stamps `Conversation.EgressID` onto the room's Meeting-Room Conversation *if it exists*, skipping silently if the conversation does not exist yet. Recording start never fails on correlation.
+  - **On start**: `StartMeetingRoomRecording` (supports `StartMeetingRecordingOptions`: `RecordingMode?: MeetingRecordingMode`, `FileType?`, `Layout?`, `E2EEEnabled?`, plus `PauseMeetingRoomRecording` and `ResumeMeetingRoomRecording`), `StartAudioOnlyRoomRecording`, and `StartTrackEgressRecording` (all re-exported from `@memberjunction/server`) build the egress sink and driver-aligned object keys from the configured recording storage account (below) so egress writes under the exact key that account's MJStorage driver reads. Best-effort `CorrelateRecordingStart(roomName, egressID)` stamps `Conversation.EgressID` onto the room's Meeting-Room Conversation *if it exists* for room recordings (`StartMeetingRoomRecording` / `StartAudioOnlyRoomRecording`), skipping silently if the conversation does not exist yet; `StartTrackEgressRecording` never correlates onto the Conversation so per-track egress starts never clear `Conversation.RecordingFileID`. Recording start never fails on correlation.
   - **On stop / completion (`StopAndRegisterEgressRecording` / `RegisterEgressRecordingFile` /
     `RegisterMeetingRecordingFile`)**:
     1. `RegisterEgressRecordingFile(egress: EgressRecordingResult, contextUser, options?)` is the shared
        canonical registration path across `'Composite'`, `'AudioOnly'`, and `'PerTrack'`
-       (`MeetingRecordingMode`) egress outputs. It resolves the target `MJStorage` account, creates the
-       `MJ: Files` row (`ProviderID`, `ProviderKey` = `OutputLocation`, `Status = 'Uploaded'`, MIME type
-       inferred via `ResolveRecordingContentType` — `'video/mp4'`, `'audio/ogg'`, `'audio/mp4'`, or explicit
+       (`MeetingRecordingMode`) egress outputs. It resolves the target `MJStorage` account, looks up any
+       existing `MJ: Files` row by `(ProviderID, ProviderKey)` for retry safety (and validates any explicit
+       `options.ConversationID` before creating a file row), creates the `MJ: Files` row if absent
+       (`ProviderID`, `ProviderKey` = `OutputLocation`, `Status = 'Uploaded'`, MIME type inferred via
+       `ResolveRecordingContentType` — `'video/mp4'`, `'audio/ogg'`, `'audio/mp4'`, or explicit
        `ContentType` — pointing directly at the egress output with no byte copy by default), and returns
        `EgressRecordingRegistrationResult` (`Success`, `RecordingFileID`, `ConversationID`, `ProviderID`,
        `ProviderKey`, `ContentType`).
-    2. When `options.ConversationID` is supplied or `options.ResolveMeetingConversation` is `true`, it stamps
-       `RecordingFileID` (and `EgressID` if unset) onto the target `MJ: Conversations` row — resolving by
-       `EgressID`, falling back to room name (`ExternalID` + `Type='Meeting Room'`), or creating one scoped
-       `Application`.
+    2. For room recordings (`'Composite'` / `'AudioOnly'`), when `options.ConversationID` is supplied or
+       `options.ResolveMeetingConversation` is `true`, it stamps `RecordingFileID` (and `EgressID`) onto
+       the target `MJ: Conversations` row — resolving by `EgressID`, falling back to room name (`ExternalID`
+       + `Type='Meeting Room'`), or creating one scoped `Application` — and maintains `MJ: Meeting Recording
+       Segments` rows when a parent meeting exists. Per-track (`'PerTrack'`) egresses **never** stamp
+       `MJ: Conversations` and **never** create or mutate `MJ: Meeting Recording Segments`.
     3. `RegisterMeetingRecordingFile` (invoked by `RealtimeBridgeResolver.StopLiveKitRecording`) delegates
        directly to `RegisterEgressRecordingFile` with `ResolveMeetingConversation: true`, surfacing
        `LiveKitRecordingResult.RecordingFileID`.

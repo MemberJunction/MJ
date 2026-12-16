@@ -10,6 +10,15 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 import { UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { MJGlobal } from '@memberjunction/global';
+import {
+    BaseRealtimeBridge,
+    type BridgeConnectResult,
+    type BridgeMediaFrame,
+    type BridgeParticipantInfo,
+    type BridgeTextEvent,
+    type RealtimeBridgeContext,
+} from '@memberjunction/ai-bridge-base';
 import {
     BaseRealtimeSession,
     type IRealtimeSession,
@@ -697,5 +706,160 @@ describe('AIBridgeEngine — SuppressInboundAudioDuringGreeting', () => {
                 }),
             ),
         ).rejects.toThrow(RangeError);
+
+        await expect(
+            bridgeEngine().StartBridgeSession(
+                baseParams(session, makeBridgeRow(), {
+                    SuppressInboundAudioDuringGreeting: { Mode: 'buffer', MaxBufferedFrames: 0.5 },
+                }),
+            ),
+        ).rejects.toThrow(RangeError);
+    });
+
+    it('catches and logs synchronous SendInput errors thrown while flushing buffered audio on failsafe timer', async () => {
+        const session = new GreetingMockSession({ DeferredReady: true });
+        session.SendInput = vi.fn(() => {
+            throw new Error('socket closed during buffer flush');
+        });
+        const active = await bridgeEngine().StartBridgeSession(
+            baseParams(session, makeBridgeRow(), {
+                SuppressInboundAudioDuringGreeting: {
+                    Mode: 'buffer',
+                    MaxDurationMs: 1000,
+                    GreetingInstructions: 'Hello.',
+                },
+            }),
+        );
+
+        active.Bridge.SendMedia('audio-in', { Track: 'audio-in', Bytes: bytes(42) });
+        await expect(vi.advanceTimersByTimeAsync(1000)).resolves.toBeDefined();
+        expect(session.SendInput).toHaveBeenCalledTimes(1);
+    });
+});
+
+class LegacyNoReadinessBridge extends BaseRealtimeBridge {
+    private participantsHandler?: (participants: BridgeParticipantInfo[]) => void;
+    public Disconnected = false;
+
+    public override async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
+        this.applyContext(ctx);
+        // Deliberately NEVER calls beginConnectAttempt / markReady / endConnectAttempt (old-style custom driver)
+        return { BotParticipantID: 'legacy-bot-1', ExternalConnectionID: 'legacy-conn-1' };
+    }
+    public override async Disconnect(): Promise<void> {
+        this.Disconnected = true;
+    }
+    public override SendMedia(_track: string, _frame: BridgeMediaFrame): void {}
+    public override SendText(_text: string): void {}
+    public override OnMedia(_handler: (track: string, frame: BridgeMediaFrame) => void): void {}
+    public override OnText(_handler: (event: BridgeTextEvent) => void): void {}
+    public override OnParticipantChange(handler: (participants: BridgeParticipantInfo[]) => void): void {
+        this.participantsHandler = handler;
+    }
+    public EmitParticipants(participants: BridgeParticipantInfo[]): void {
+        this.participantsHandler?.(participants);
+    }
+}
+
+class ModernCleanEndBridge extends BaseRealtimeBridge {
+    private participantsHandler?: (participants: BridgeParticipantInfo[]) => void;
+    public Disconnected = false;
+
+    public override async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
+        const gen = this.beginConnectAttempt();
+        this.applyContext(ctx);
+        this.completeConnectAttempt(gen);
+        return { BotParticipantID: 'modern-bot-1', ExternalConnectionID: 'modern-conn-1' };
+    }
+    public override async Disconnect(): Promise<void> {
+        this.Disconnected = true;
+        this.endConnectAttempt();
+    }
+    public SimulateRoomEndedCleanly(): void {
+        // Clean end with no error -> ready transitions to failed via endConnectAttempt()
+        this.endConnectAttempt();
+    }
+    public override SendMedia(_track: string, _frame: BridgeMediaFrame): void {}
+    public override SendText(_text: string): void {}
+    public override OnMedia(_handler: (track: string, frame: BridgeMediaFrame) => void): void {}
+    public override OnText(_handler: (event: BridgeTextEvent) => void): void {}
+    public override OnParticipantChange(handler: (participants: BridgeParticipantInfo[]) => void): void {
+        this.participantsHandler = handler;
+    }
+    public EmitParticipants(participants: BridgeParticipantInfo[]): void {
+        this.participantsHandler?.(participants);
+    }
+}
+
+describe('AIBridgeEngine room occupancy backward compatibility (legacy vs modern drivers)', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.clearAllMocks();
+        runViewMock.mockResolvedValue({ Success: true, Results: [] });
+        (AIBridgeEngine.Instance as unknown as { emptyGraceMs: number }).emptyGraceMs = 15_000;
+    });
+
+    afterEach(async () => {
+        for (const active of [...bridgeEngine().ActiveSessions]) {
+            await bridgeEngine().StopBridgeSession(active.SessionBridgeID, 'HostEnded');
+        }
+        vi.useRealTimers();
+    });
+
+    it('keeps legacy custom BaseRealtimeBridge drivers alive on empty roster before join and applies the 15s grace timer after last human leaves', async () => {
+        const legacyBridge = new LegacyNoReadinessBridge();
+        const factorySpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValueOnce(legacyBridge as never);
+        try {
+            const session = new GreetingMockSession();
+            const row = makeBridgeRow();
+            const active = await bridgeEngine().StartBridgeSession({
+                ...baseParams(session, row),
+                Provider: makeBridgeProviderEntity({ AudioIn: true, AudioOut: true, SpeakerDiarization: true }),
+            });
+            const isActive = () => bridgeEngine().ActiveSessions.some((s) => s.SessionBridgeID === active.SessionBridgeID);
+
+            // Empty roster BEFORE any human joins must NOT stop a legacy driver
+            legacyBridge.EmitParticipants([]);
+            await vi.advanceTimersByTimeAsync(1_000);
+            expect(isActive()).toBe(true);
+            expect(legacyBridge.Disconnected).toBe(false);
+
+            // Human joins, then leaves -> must wait the 15s grace period rather than stopping immediately
+            legacyBridge.EmitParticipants([{ ExternalId: 'human-1', DisplayName: 'Caller', IsAgent: false }]);
+            legacyBridge.EmitParticipants([]);
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(isActive()).toBe(true);
+            expect(legacyBridge.Disconnected).toBe(false);
+
+            // After the 15s grace window elapses, auto-leave stops cleanly
+            await vi.advanceTimersByTimeAsync(10_500);
+            expect(isActive()).toBe(false);
+            expect(legacyBridge.Disconnected).toBe(true);
+        } finally {
+            factorySpy.mockRestore();
+        }
+    });
+
+    it('stops immediately on empty roster when a modern driver ended cleanly (ready -> failed via endConnectAttempt)', async () => {
+        const modernBridge = new ModernCleanEndBridge();
+        const factorySpy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValueOnce(modernBridge as never);
+        try {
+            const session = new GreetingMockSession();
+            const row = makeBridgeRow();
+            const active = await bridgeEngine().StartBridgeSession({
+                ...baseParams(session, row),
+                Provider: makeBridgeProviderEntity({ AudioIn: true, AudioOut: true, SpeakerDiarization: true }),
+            });
+            const isActive = () => bridgeEngine().ActiveSessions.some((s) => s.SessionBridgeID === active.SessionBridgeID);
+
+            modernBridge.SimulateRoomEndedCleanly();
+            modernBridge.EmitParticipants([]);
+            await vi.advanceTimersByTimeAsync(50);
+
+            expect(isActive()).toBe(false);
+            expect(modernBridge.Disconnected).toBe(true);
+        } finally {
+            factorySpy.mockRestore();
+        }
     });
 });

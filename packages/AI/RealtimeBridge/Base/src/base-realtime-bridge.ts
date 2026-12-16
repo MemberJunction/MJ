@@ -3,7 +3,7 @@ import { UserInfo } from '@memberjunction/core';
 import { BridgeCapabilityNotSupportedError } from './capability-errors';
 import { BridgeAvatarFailure, BridgeMediaFrame, BridgeMediaTrackKind, BridgeParticipantInfo, BridgeVideoSourceEnd } from './media-tracks';
 import { IBridgeMeetingControlsEventSource } from './channel-plane';
-import { BridgeReadinessGate } from './readiness-gate';
+import { BridgeReadinessGate, type BridgeReadinessState } from './readiness-gate';
 
 /**
  * Closed configuration value accepted across the bridge driver boundary.
@@ -156,6 +156,15 @@ export abstract class BaseRealtimeBridge {
     /** Whether this bridge instance has finished connecting and is currently ready. */
     public get IsReady(): boolean {
         return this.readinessGate.IsReady;
+    }
+
+    /**
+     * Current readiness lifecycle state (`'pending' | 'ready' | 'failed'`).
+     * Legacy custom subclasses that never invoke readiness helpers remain `'pending'`; drivers that
+     * connected and then ended/disconnected (or failed during connect) transition to `'failed'`.
+     */
+    public get ReadinessState(): BridgeReadinessState {
+        return this.readinessGate.State;
     }
 
     /**

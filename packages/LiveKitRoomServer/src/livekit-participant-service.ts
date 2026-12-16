@@ -90,6 +90,9 @@ export interface ParticipantUpdateClientLike {
         canPublishData?: boolean;
         canPublishSources?: TrackSource[];
         hidden?: boolean;
+        canUpdateMetadata?: boolean;
+        canSubscribeMetrics?: boolean;
+        canManageAgentSession?: boolean;
       };
     },
   ) => Promise<Partial<ParticipantInfo> | ParticipantInfo | void>;
@@ -341,12 +344,17 @@ export class LiveKitParticipantService {
       return { Success: false, ErrorMessage: 'RoomName and Identity are required.' };
     }
 
-    const permission = this.buildPermissionPatch(params);
-    if (Object.keys(permission).length === 0) {
+    const patch = this.buildPermissionPatch(params);
+    if (Object.keys(patch).length === 0) {
       return { Success: false, ErrorMessage: 'At least one permission field must be specified.' };
     }
 
     return this.runRoomServiceOperation(roomName, identity, async () => {
+      const current = await this.readCurrentParticipantPermission(roomName, identity);
+      if (!current.Ok) {
+        return current.Result;
+      }
+      const permission = this.mergeParticipantPermission(current.Permission, patch);
       await this.client.updateParticipant(roomName, identity, { permission });
       return { Success: true };
     });
@@ -734,6 +742,79 @@ export class LiveKitParticipantService {
       permission.hidden = params.Hidden;
     }
     return permission;
+  }
+
+  /**
+   * Reads a participant's current `ParticipantPermission` from LiveKit (`getParticipant`, falling back to
+   * `listParticipants`). Fails closed when neither read method exists, the participant is absent, or LiveKit
+   * omits `permission`.
+   */
+  private async readCurrentParticipantPermission(
+    roomName: string,
+    identity: string,
+  ): Promise<{ Ok: true; Permission: ParticipantPermission } | { Ok: false; Result: ParticipantUpdateResult }> {
+    let participant: ParticipantInfo | undefined;
+    if (typeof this.client.getParticipant === 'function') {
+      participant = await this.client.getParticipant(roomName, identity);
+    } else if (typeof this.client.listParticipants === 'function') {
+      const participants = await this.client.listParticipants(roomName);
+      participant = participants.find((p) => p.identity === identity);
+      if (!participant) {
+        return {
+          Ok: false,
+          Result: { Success: false, NotInRoom: true, ErrorMessage: `${identity} is not in room ${roomName}.` },
+        };
+      }
+    } else {
+      return {
+        Ok: false,
+        Result: {
+          Success: false,
+          ErrorMessage: 'RoomServiceClient.getParticipant or listParticipants is required to read current permissions before updating.',
+        },
+      };
+    }
+
+    if (!participant?.permission) {
+      return {
+        Ok: false,
+        Result: {
+          Success: false,
+          ErrorMessage: `Current permissions for ${identity} in room ${roomName} could not be read.`,
+        },
+      };
+    }
+    return { Ok: true, Permission: participant.permission };
+  }
+
+  /**
+   * Merges requested permission changes onto the participant's full current `ParticipantPermission` set so
+   * LiveKit's atomic permission replacement never zeroes omitted fields (such as `canSubscribe` or `hidden`).
+   * Preserves existing `canUpdateMetadata` without ever escalating it.
+   */
+  private mergeParticipantPermission(
+    current: ParticipantPermission,
+    patch: Partial<ParticipantPermission>,
+  ): {
+    canSubscribe: boolean;
+    canPublish: boolean;
+    canPublishData: boolean;
+    canPublishSources: TrackSource[];
+    hidden: boolean;
+    canUpdateMetadata: boolean;
+    canSubscribeMetrics: boolean;
+    canManageAgentSession: boolean;
+  } {
+    return {
+      canSubscribe: patch.canSubscribe ?? current.canSubscribe ?? false,
+      canPublish: patch.canPublish ?? current.canPublish ?? false,
+      canPublishData: patch.canPublishData ?? current.canPublishData ?? false,
+      canPublishSources: patch.canPublishSources ?? [...(current.canPublishSources ?? [])],
+      hidden: patch.hidden ?? current.hidden ?? false,
+      canUpdateMetadata: current.canUpdateMetadata ?? false,
+      canSubscribeMetrics: current.canSubscribeMetrics ?? false,
+      canManageAgentSession: current.canManageAgentSession ?? false,
+    };
   }
 
   /** Evaluates the fail-closed SIP whisper feature gate for `UpdateTrackSubscriptions`. */

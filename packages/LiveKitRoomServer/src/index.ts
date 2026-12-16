@@ -109,6 +109,7 @@ export {
   type LiveKitRoomWebhookEvent,
   type WebhookEgressInfo,
   type WebhookEgressPayloadLike,
+  type WebhookEgressType,
   type WebhookReceiverLike,
 } from './livekit-webhook';
 

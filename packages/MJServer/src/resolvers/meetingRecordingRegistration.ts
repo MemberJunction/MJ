@@ -210,14 +210,16 @@ export async function RegisterEgressRecordingFile(
 ): Promise<EgressRecordingRegistrationResult> {
   try {
     const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
-    const existingSegment = options?.ResolveMeetingConversation
+    const isPerTrack = NormalizeRecordingMode(egress.RecordingMode) === 'PerTrack';
+    const resolveMeetingConversation = Boolean(options?.ResolveMeetingConversation) && !isPerTrack;
+    const existingSegment = resolveMeetingConversation
       ? await findRecordingSegmentByEgressID(egress.EgressID, systemUser, provider)
       : null;
 
     // Handle failed/aborted egress cleanly by marking the segment Failed with ErrorMessage.
     if (egress.IsFailed && (!egress.OutputLocation || egress.OutputLocation.trim() === '')) {
       const failureReason = egress.ErrorMessage ?? `LiveKit egress ${egress.EgressID} failed.`;
-      const failedSegment = options?.ResolveMeetingConversation
+      const failedSegment = resolveMeetingConversation
         ? await upsertRecordingSegmentOutcome(
             egress,
             existingSegment,
@@ -284,7 +286,8 @@ export async function RegisterEgressRecordingFile(
     }
 
     let conversationID: string | null = null;
-    if (options?.ResolveMeetingConversation) {
+    let explicitConversationEntity: MJConversationEntity | null = null;
+    if (resolveMeetingConversation) {
       const resolved = await resolveMeetingConversationWithRecording(egress, contextUser, provider);
       conversationID = resolved.ConversationID;
       if (!conversationID) {
@@ -308,8 +311,16 @@ export async function RegisterEgressRecordingFile(
           };
         }
       }
-    } else if (options?.ConversationID && options.ConversationID.trim() !== '') {
+    } else if (!isPerTrack && options?.ConversationID && options.ConversationID.trim() !== '') {
+      // Validate explicit ConversationID BEFORE creating any MJ: Files row so a bad ID never leaves an orphan file.
       conversationID = options.ConversationID.trim();
+      explicitConversationEntity = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+      if (!(await explicitConversationEntity.Load(conversationID))) {
+        return {
+          Success: false,
+          ErrorMessage: `Could not load conversation ${conversationID} to associate with the recording.`,
+        };
+      }
     }
 
     const mode = NormalizeRecordingMode(egress.RecordingMode ?? existingSegment?.RecordingMode);
@@ -323,7 +334,10 @@ export async function RegisterEgressRecordingFile(
       };
     }
 
-    const fileID = await createRecordingFileRow(egress, fileLocation.ProviderID, fileLocation.ProviderKey, contentType, contextUser, provider);
+    const existingFileID = await findRecordingFileByProviderKey(fileLocation.ProviderID, fileLocation.ProviderKey, contextUser, provider);
+    const fileID =
+      existingFileID ??
+      (await createRecordingFileRow(egress, fileLocation.ProviderID, fileLocation.ProviderKey, contentType, contextUser, provider));
     if (!fileID) {
       return {
         Success: false,
@@ -332,7 +346,7 @@ export async function RegisterEgressRecordingFile(
       };
     }
 
-    const segOutcome = options?.ResolveMeetingConversation
+    const segOutcome = resolveMeetingConversation
       ? await upsertRecordingSegmentOutcome(
           egress,
           existingSegment,
@@ -343,7 +357,14 @@ export async function RegisterEgressRecordingFile(
       : null;
 
     if (conversationID) {
-      const stamped = await stampConversationRecording(conversationID, fileID, egress.EgressID, contextUser, provider);
+      const stamped = await stampConversationRecording(
+        conversationID,
+        fileID,
+        egress.EgressID,
+        contextUser,
+        provider,
+        explicitConversationEntity ?? undefined,
+      );
       if (!stamped) {
         return {
           Success: false,
@@ -607,7 +628,14 @@ async function resolveFileLocation(
 
   // OPTIONAL "copy into Box": a separate canonical provider IS configured and differs from the sink —
   // read the bytes from the sink and upload them into the canonical provider, then point there.
-  const canonicalKey = await CopyEgressOutputToCanonical(outputLocation, sinkAccountID, canonicalProviderID, contextUser, contentType);
+  const canonicalKey = await CopyEgressOutputToCanonical(
+    outputLocation,
+    sinkAccountID,
+    canonicalProviderID,
+    contextUser,
+    contentType,
+    egress.EgressID,
+  );
   if (!canonicalKey.Success) {
     return { Success: false, ErrorMessage: canonicalKey.ErrorMessage, ProviderID: '', ProviderKey: '' };
   }
@@ -632,6 +660,7 @@ export async function CopyEgressOutputToCanonical(
   canonicalProviderID: string,
   contextUser: UserInfo,
   mimeType: string = 'video/mp4',
+  egressID?: string,
 ): Promise<CanonicalCopyResult> {
   const engine = FileStorageEngine.Instance;
   const canonicalAccountID = ResolveStorageAccountForProvider(canonicalProviderID);
@@ -647,7 +676,8 @@ export async function CopyEgressOutputToCanonical(
   const bytes = await sinkDriver.GetObject({ fullPath: outputLocation });
 
   const fallbackExt = mimeType.includes('ogg') ? 'ogg' : 'mp4';
-  const fileName = outputLocation.split('/').pop() || `recording-${Date.now()}.${fallbackExt}`;
+  const safeEgressSuffix = egressID?.trim() ? egressID.trim().replace(/[^A-Za-z0-9_-]/g, '_') : String(Date.now());
+  const fileName = outputLocation.split('/').pop() || `recording-${safeEgressSuffix}.${fallbackExt}`;
   const uploaded = await engine.UploadFile({
     content: bytes,
     fileName,
@@ -684,6 +714,33 @@ function buildRecordingFileName(egress: EgressRecordingResult): string {
     default:
       return `Meeting Recording — ${egress.RoomName} — ${dateStamp}`;
   }
+}
+
+/** Looks up an existing `MJ: Files` row matching `(ProviderID, ProviderKey)` so registration retries are idempotent. */
+async function findRecordingFileByProviderKey(
+  providerID: string,
+  providerKey: string,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<string | null> {
+  if (!providerID || !providerKey || !provider || !('RunView' in provider) || typeof provider.RunView !== 'function') {
+    return null;
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const res = await rv.RunView<{ ID: string }>(
+    {
+      EntityName: FILES_ENTITY,
+      ExtraFilter: `ProviderID='${EscapeSQLString(providerID)}' AND ProviderKey='${EscapeSQLString(providerKey)}'`,
+      Fields: ['ID'],
+      OrderBy: '__mj_CreatedAt DESC',
+      MaxRows: 1,
+      SkipTotalRowCount: true,
+      BypassCache: true,
+      ResultType: 'simple',
+    },
+    contextUser,
+  );
+  return res.Success && res.Results.length > 0 ? res.Results[0].ID : null;
 }
 
 /** Creates the `MJ: Files` row pointing at the recording (no byte copy in the default path). */
@@ -942,18 +999,22 @@ function inferMimeType(outputLocation: string | undefined, mode: MeetingRecordin
   return RecordingMimeTypeForMode(mode);
 }
 
-/** Loads the Conversation and stamps `RecordingFileID` (+ `EgressID` if unset), then saves. */
+/** Loads the Conversation (or uses an already-loaded entity) and stamps `RecordingFileID` (+ `EgressID`), then saves. */
 async function stampConversationRecording(
   conversationID: string,
   fileID: string,
   egressID: string,
   contextUser: UserInfo,
   provider: IMetadataProvider,
+  preloadedConversation?: MJConversationEntity,
 ): Promise<boolean> {
-  const conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
-  if (!(await conversation.Load(conversationID))) {
-    LogError(`registerMeetingRecordingFile: could not load conversation ${conversationID} to stamp the recording.`);
-    return false;
+  let conversation = preloadedConversation;
+  if (!conversation) {
+    conversation = await provider.GetEntityObject<MJConversationEntity>(CONVERSATION_ENTITY, contextUser);
+    if (!(await conversation.Load(conversationID))) {
+      LogError(`registerMeetingRecordingFile: could not load conversation ${conversationID} to stamp the recording.`);
+      return false;
+    }
   }
   conversation.RecordingFileID = fileID;
   conversation.EgressID = egressID;

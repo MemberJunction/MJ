@@ -178,32 +178,34 @@ describe('HumanHandoffResolver HandoffContext propagation', () => {
     expect(nullContextParsed).not.toBeNull();
     expect(nullContextParsed?.Offer.Context).toBeUndefined();
 
-    // Tampered cluster payload with raw transcript array or duplicated Summary must be rejected
-    expect(
-      ParseReplicatedHandoffOfferUpdate(
-        JSON.stringify({
-          UserID: 'U1',
-          Kind: 'offered',
-          Offer: { ...BASE_VIEW, Context: { Messages: ['raw'] } },
-          SourceServerId: 'other',
-        }),
-        'local',
-      ),
-    ).toBeNull();
+    // Rolling-upgrade / invalid Context must drop Context while preserving the validated offer Status
+    const badMessagesParsed = ParseReplicatedHandoffOfferUpdate(
+      JSON.stringify({
+        UserID: 'U1',
+        Kind: 'updated',
+        Offer: { ...BASE_VIEW, Status: 'Accepted', Context: { Messages: ['raw'] } },
+        SourceServerId: 'other',
+      }),
+      'local',
+    );
+    expect(badMessagesParsed).not.toBeNull();
+    expect(badMessagesParsed?.Offer.Status).toBe('Accepted');
+    expect(badMessagesParsed?.Offer.Context).toBeUndefined();
 
-    expect(
-      ParseReplicatedHandoffOfferUpdate(
-        JSON.stringify({
-          UserID: 'U1',
-          Kind: 'offered',
-          Offer: { ...BASE_VIEW, Context: { Summary: 'dup' } },
-          SourceServerId: 'other',
-        }),
-        'local',
-      ),
-    ).toBeNull();
+    const unknownFieldParsed = ParseReplicatedHandoffOfferUpdate(
+      JSON.stringify({
+        UserID: 'U1',
+        Kind: 'updated',
+        Offer: { ...BASE_VIEW, Status: 'Accepted', Context: { FutureVersionField: true } },
+        SourceServerId: 'other',
+      }),
+      'local',
+    );
+    expect(unknownFieldParsed).not.toBeNull();
+    expect(unknownFieldParsed?.Offer.Status).toBe('Accepted');
+    expect(unknownFieldParsed?.Offer.Context).toBeUndefined();
 
-    // Unknown Status values must be rejected rather than cast unchecked
+    // Unknown Status values must still be rejected rather than cast unchecked
     expect(
       ParseReplicatedHandoffOfferUpdate(
         JSON.stringify({
