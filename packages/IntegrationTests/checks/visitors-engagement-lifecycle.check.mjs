@@ -1157,59 +1157,94 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             recordAssertion('db-retroactive-attribution-and-bot-filtering');
 
             // 8. Warm RunView cache on MJ: Visitors & MJ: Engagement Events, then run GDPR ForgetVisitor via HTTP /engagement/forget
-            const dbVerifyRv = RunView.FromMetadataProvider(provider);
-            const preForgetEvents = await dbVerifyRv.RunView(
-                {
-                    EntityName: 'MJ: Engagement Events',
-                    ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
-                    ResultType: 'simple',
-                },
-                systemUser,
-            );
-            assert.equal(preForgetEvents.Success, true);
-            assert.equal(preForgetEvents.Results.length, 4);
+            //    Also verify that a live sibling ProviderBase instance sees RunView dedup mutation version bumps via MJGlobal remote-invalidate fan-out.
+            const siblingObserver =
+                typeof provider.CreateIndependentInstance === 'function'
+                    ? await provider.CreateIndependentInstance()
+                    : null;
+            const siblingVisitorsVersionBefore =
+                siblingObserver && typeof siblingObserver.GetEntityMutationVersion === 'function'
+                    ? siblingObserver.GetEntityMutationVersion('MJ: Visitors')
+                    : null;
+            const siblingEventsVersionBefore =
+                siblingObserver && typeof siblingObserver.GetEntityMutationVersion === 'function'
+                    ? siblingObserver.GetEntityMutationVersion('MJ: Engagement Events')
+                    : null;
+            try {
+                const dbVerifyRv = RunView.FromMetadataProvider(provider);
+                const preForgetEvents = await dbVerifyRv.RunView(
+                    {
+                        EntityName: 'MJ: Engagement Events',
+                        ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
+                        ResultType: 'simple',
+                    },
+                    systemUser,
+                );
+                assert.equal(preForgetEvents.Success, true);
+                assert.equal(preForgetEvents.Results.length, 4);
 
-            const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
-                method: 'POST',
-                headers: {
-                    'content-type': 'application/json',
-                    origin: allowedOrigin,
-                    cookie: `${VISITOR_COOKIE_NAME}=${mobileCookie}`,
-                    [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
-                },
-                body: JSON.stringify({}),
-            });
-            assert.equal(forgetRes.status, 200);
-            assert.ok((forgetRes.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
-            const forgetJson = await forgetRes.json();
-            assert.equal(forgetJson.visitorsErased, 2);
-            assert.equal(forgetJson.eventsAnonymized, 4);
+                const forgetRes = await fetch(`${baseUrl}/engagement/forget`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        origin: allowedOrigin,
+                        cookie: `${VISITOR_COOKIE_NAME}=${mobileCookie}`,
+                        [PUBLIC_ENDPOINT_KEY_HEADER]: activeKey,
+                    },
+                    body: JSON.stringify({}),
+                });
+                assert.equal(forgetRes.status, 200);
+                assert.ok((forgetRes.headers.get('set-cookie') ?? '').includes('Max-Age=0'));
+                const forgetJson = await forgetRes.json();
+                assert.equal(forgetJson.visitorsErased, 2);
+                assert.equal(forgetJson.eventsAnonymized, 4);
 
-            const erasedDesktop = await CoreVisitorService.Instance.FindVisitorByID(desktopVisitor.ID, systemUser, provider);
-            const erasedMobile = await CoreVisitorService.Instance.FindVisitorByID(mobileVisitor.ID, systemUser, provider);
-            assert.equal(erasedDesktop.IsErased, true);
-            assert.equal(erasedDesktop.EnrichmentProfile, null);
-            assert.equal(erasedDesktop.PrincipalRecordID, null);
-            assert.equal(erasedMobile.IsErased, true);
-            assert.equal(erasedMobile.PrincipalRecordID, null);
+                if (siblingObserver && siblingVisitorsVersionBefore !== null && siblingEventsVersionBefore !== null) {
+                    assert.ok(
+                        siblingObserver.GetEntityMutationVersion('MJ: Visitors') > siblingVisitorsVersionBefore,
+                        'Sibling ProviderBase must observe MJ: Visitors dedup invalidation after /engagement/forget',
+                    );
+                    assert.ok(
+                        siblingObserver.GetEntityMutationVersion('MJ: Engagement Events') > siblingEventsVersionBefore,
+                        'Sibling ProviderBase must observe MJ: Engagement Events dedup invalidation after /engagement/forget',
+                    );
+                }
 
-            const dbAnonEvents = await dbVerifyRv.RunView(
-                {
-                    EntityName: 'MJ: Engagement Events',
-                    ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
-                    ResultType: 'simple',
-                },
-                systemUser,
-            );
-            assert.equal(dbAnonEvents.Success, true);
-            assert.equal(dbAnonEvents.Results.length, 4);
-            for (const evRow of dbAnonEvents.Results) {
-                assert.equal(evRow.PrincipalEntityID, null);
-                assert.equal(evRow.PrincipalRecordID, null);
-                assert.equal(evRow.Properties, null);
-                assert.equal(evRow.SessionID, null);
-                assert.equal(evRow.ClickID, null);
-                assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+                const erasedDesktop = await CoreVisitorService.Instance.FindVisitorByID(desktopVisitor.ID, systemUser, provider);
+                const erasedMobile = await CoreVisitorService.Instance.FindVisitorByID(mobileVisitor.ID, systemUser, provider);
+                assert.equal(erasedDesktop.IsErased, true);
+                assert.equal(erasedDesktop.EnrichmentProfile, null);
+                assert.equal(erasedDesktop.PrincipalRecordID, null);
+                assert.equal(erasedMobile.IsErased, true);
+                assert.equal(erasedMobile.PrincipalRecordID, null);
+
+                const dbAnonEvents = await dbVerifyRv.RunView(
+                    {
+                        EntityName: 'MJ: Engagement Events',
+                        ExtraFilter: `VisitorID IN ('${EscapeSQLString(desktopVisitor.ID)}', '${EscapeSQLString(mobileVisitor.ID)}')`,
+                        ResultType: 'simple',
+                    },
+                    systemUser,
+                );
+                assert.equal(dbAnonEvents.Success, true);
+                assert.equal(dbAnonEvents.Results.length, 4);
+                for (const evRow of dbAnonEvents.Results) {
+                    assert.equal(evRow.PrincipalEntityID, null);
+                    assert.equal(evRow.PrincipalRecordID, null);
+                    assert.equal(evRow.Properties, null);
+                    assert.equal(evRow.SessionID, null);
+                    assert.equal(evRow.ClickID, null);
+                    assert.equal(String(evRow.PageURL ?? '').includes('?'), false);
+                }
+            } finally {
+                if (siblingObserver) {
+                    if (typeof siblingObserver.ReleaseIndependentInstance === 'function') {
+                        await siblingObserver.ReleaseIndependentInstance();
+                    }
+                    if (typeof siblingObserver.DetachInvalidationListeners === 'function') {
+                        siblingObserver.DetachInvalidationListeners();
+                    }
+                }
             }
 
             // 9. Shared-provider transaction isolation: a concurrent ForgetVisitor outside an overlapping outer transaction
