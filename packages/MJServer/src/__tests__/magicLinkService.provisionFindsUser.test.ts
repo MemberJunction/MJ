@@ -182,6 +182,8 @@ let isoProviders: FakeTransactionalProvider[];
 let commitError: Error | null;
 /** Runs once the commit has succeeded, before `CommitTransaction` returns. */
 let afterCommit: (() => void) | null;
+/** Optional per-save hook; throwing or returning `false` aborts the save. */
+let onSave: ((entityName: string, entity: FakeEntity, tx: FakeTransactionalProvider) => Promise<boolean | undefined>) | null;
 
 interface FakeEntity {
     ID?: string;
@@ -242,6 +244,12 @@ class FakeTransactionalProvider {
                 entity.ID = `${entityName}-${isoProviders.indexOf(this)}`;
             },
             Save: async () => {
+                if (onSave) {
+                    const handled = await onSave(entityName, entity, this);
+                    if (handled === false) {
+                        return false;
+                    }
+                }
                 if (failSaves.delete(entityName)) {
                     entity.LatestResult = { CompleteMessage: `${entityName} save refused` };
                     return false;
@@ -373,6 +381,7 @@ beforeEach(async () => {
     isoProviders = [];
     commitError = null;
     afterCommit = null;
+    onSave = null;
     isolated.create = async (): Promise<object> => {
         const p = new FakeTransactionalProvider();
         isoProviders.push(p);
@@ -817,6 +826,108 @@ describe('MJ-132 RedeemInvite spends the use only when provisioning succeeds', (
         expect(results.filter((r) => r.success)).toHaveLength(maxUses);
         expect(results.filter((r) => !r.success).map((r) => r.errorCode)).toEqual(['consumed', 'consumed']);
         expect(inviteRow.UseCount).toBe(maxUses);
+        expect(isoProviders.every((p) => p.TransactionDepth === 0)).toBe(true);
+    });
+
+    it('completes the shared read before holding a transaction lease', async () => {
+        const lookup = vi.spyOn(cache, 'FindUser').mockImplementationOnce(async () => {
+            await Promise.resolve();
+            events.push('lookup-finished');
+            return undefined;
+        });
+        await redeem();
+        expect(lookup).toHaveBeenCalledOnce();
+        expect(events.filter(e => e === 'begin' || e === 'lookup-finished'))
+            .toEqual(['lookup-finished', 'begin']);
+    });
+
+    it('a failed invitee lookup returns server_error and opens no transaction', async () => {
+        vi.spyOn(cache, 'FindUser').mockRejectedValueOnce(new Error('database read failed'));
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'server_error' }));
+        expect(events).not.toContain('begin');
+        expect(isoProviders).toEqual([]);
+        expect(inviteRow.UseCount).toBe(0);
+    });
+
+    it('a second submit for a new user that lost the race reports consumed', async () => {
+        let firstCommitDone!: () => void;
+        const firstCommitted = new Promise<void>((resolve) => {
+            firstCommitDone = resolve;
+        });
+        let firstUserTx: FakeTransactionalProvider | null = null;
+        afterCommit = () => {
+            db.PutUser('MJ: Users-0', NEW_EMAIL);
+            db.Grant('MJ: Users-0', INVITED_ROLE);
+            firstCommitDone();
+        };
+        onSave = async (entityName, _entity, tx) => {
+            if (entityName !== 'MJ: Users') {
+                return undefined;
+            }
+            if (!firstUserTx) {
+                firstUserTx = tx;
+                return undefined;
+            }
+            // Wait until the winning transaction commits the new user (just as the unique index lock does).
+            await firstCommitted;
+            throw new Error("Violation of UNIQUE KEY constraint 'UQ_User_Email'. Cannot insert duplicate key in object '__mj.User'.");
+        };
+
+        const results = await Promise.all([redeem(), redeem()]);
+
+        expect(results.map((r) => (r.success ? 'success' : r.errorCode))).toEqual(['success', 'consumed']);
+        expect(inviteRow.UseCount).toBe(1);
+        expect(isoProviders).toHaveLength(3); // first winner, loser's rolled-back insert attempt, loser's fresh retry
+        expect(isoProviders.every((p) => p.TransactionDepth === 0)).toBe(true);
+    });
+
+    it('a unique-key failure reported by Save() returning false also triggers the single retry', async () => {
+        onSave = async (entityName, entity) => {
+            if (entityName !== 'MJ: Users') {
+                return undefined;
+            }
+            // Another process created the user and consumed the single-use invite concurrently.
+            db.PutUser(D, NEW_EMAIL);
+            db.Grant(D, INVITED_ROLE);
+            inviteRow.UseCount = 1;
+            entity.LatestResult = {
+                CompleteMessage: "Cannot insert duplicate key row in object '__mj.User' with unique index 'UQ_User_Email'.",
+            };
+            return false;
+        };
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'consumed' }));
+        expect(inviteRow.UseCount).toBe(1);
+        expect(isoProviders).toHaveLength(2);
+        expect(isoProviders[0].RollbackTransaction).toHaveBeenCalledTimes(1);
+        expect(isoProviders[0].ReleaseIndependentInstance).toHaveBeenCalledTimes(1);
+        expect(isoProviders[1].RollbackTransaction).toHaveBeenCalledTimes(1);
+        expect(isoProviders[1].ReleaseIndependentInstance).toHaveBeenCalledTimes(1);
+    });
+
+    it('a deadlock-victim failure on the new-user insert also triggers the single retry', async () => {
+        onSave = async (entityName) => {
+            if (entityName !== 'MJ: Users') {
+                return undefined;
+            }
+            // SQL Server can pick the loser of a concurrent same-email insert as a deadlock victim (1205)
+            // instead of reporting UQ_User_Email; the winner has committed the user and consumed the invite.
+            db.PutUser(D, NEW_EMAIL);
+            db.Grant(D, INVITED_ROLE);
+            inviteRow.UseCount = 1;
+            throw new Error('Transaction (Process ID 71) was deadlocked on lock resources with another process and has been chosen as the deadlock victim. Rerun the transaction.');
+        };
+
+        const result = await redeem();
+
+        expect(result).toEqual(expect.objectContaining({ success: false, errorCode: 'consumed' }));
+        expect(inviteRow.UseCount).toBe(1);
+        expect(isoProviders).toHaveLength(2);
         expect(isoProviders.every((p) => p.TransactionDepth === 0)).toBe(true);
     });
 });

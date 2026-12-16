@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vite
 // data-provider and communication stacks in at module load. Stub those out;
 // @memberjunction/core stays real (Metadata, RunView, LogError).
 vi.mock('@memberjunction/generic-database-provider', () => ({
-  UserCache: { Instance: { Users: [] } },
+  UserCache: { Instance: { Users: [], FindUser: async (): Promise<undefined> => undefined, SYSTEM_USER_ID: 'inviter-1' }, SYSTEM_USER_ID: 'inviter-1' },
 }));
 vi.mock('@memberjunction/communication-engine', () => ({
   CommunicationEngine: { Instance: {} },
