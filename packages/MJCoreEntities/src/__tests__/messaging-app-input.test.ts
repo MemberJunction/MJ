@@ -82,4 +82,18 @@ describe('CheckMessagingAppInput', () => {
         );
         expect(errors.map((e) => e.Field)).toEqual(['BotToken', 'SigningSecret', 'AppToken', 'Configuration.FullDescription']);
     });
+
+    it('requires a webhook path for non-default apps and allows empty webhook path for the default app', () => {
+        const nonDefaultErrors = CheckMessagingAppInput(
+            validTeamsInput({ IsDefault: false, WebhookPath: null }),
+            teamsCtx(),
+        );
+        expect(nonDefaultErrors.map((e) => e.Field)).toEqual(['WebhookPath']);
+
+        const defaultErrors = CheckMessagingAppInput(
+            validTeamsInput({ RoutingMode: 'All Agents', AgentIDs: [], IsDefault: true, WebhookPath: null }),
+            teamsCtx(),
+        );
+        expect(defaultErrors).toEqual([]);
+    });
 });

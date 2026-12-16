@@ -19,6 +19,52 @@ describe('MessagingNotificationSender', () => {
         expect(sendDM).toHaveBeenCalledWith(expect.objectContaining({ ID: 'u1' }), '**Hi**\n\nBody');
     });
 
+    it('falls back to a non-default app when the user has an active DM conversation only with that app', async () => {
+        const mainSendDM = vi.fn(async () => false);
+        const sageSendDM = vi.fn(async () => true);
+        const sender = new MessagingNotificationSender(
+            'Microsoft Teams',
+            {
+                MainApp: { AppID: 'main-app', Adapter: { SendDirectMessage: mainSendDM } },
+                FindByAppID: (id) => {
+                    if (id === 'main-app') return { AppID: 'main-app', Adapter: { SendDirectMessage: mainSendDM } };
+                    if (id === 'sage-app') return { AppID: 'sage-app', Adapter: { SendDirectMessage: sageSendDM } };
+                    return undefined;
+                },
+            },
+            {
+                FindActiveAppIDsForUser: async () => ['sage-app'],
+            },
+        );
+
+        expect(await sender.SendNotification({ ID: 'u-sage-only', IsActive: true } as UserInfo, { Title: 'Alert', Message: 'Done', TypeName: 'Test' })).toBe(true);
+        expect(mainSendDM).not.toHaveBeenCalled();
+        expect(sageSendDM).toHaveBeenCalledWith(expect.objectContaining({ ID: 'u-sage-only' }), '**Alert**\n\nDone');
+    });
+
+    it('prefers MainApp when the user has active DM conversations with both MainApp and another app', async () => {
+        const mainSendDM = vi.fn(async () => true);
+        const sageSendDM = vi.fn(async () => true);
+        const sender = new MessagingNotificationSender(
+            'Microsoft Teams',
+            {
+                MainApp: { AppID: 'main-app', Adapter: { SendDirectMessage: mainSendDM } },
+                FindByAppID: (id) => {
+                    if (id === 'main-app') return { AppID: 'main-app', Adapter: { SendDirectMessage: mainSendDM } };
+                    if (id === 'sage-app') return { AppID: 'sage-app', Adapter: { SendDirectMessage: sageSendDM } };
+                    return undefined;
+                },
+            },
+            {
+                FindActiveAppIDsForUser: async () => ['sage-app', 'main-app'],
+            },
+        );
+
+        expect(await sender.SendNotification({ ID: 'u-both', IsActive: true } as UserInfo, { Title: 'Alert', Message: 'Done', TypeName: 'Test' })).toBe(true);
+        expect(mainSendDM).toHaveBeenCalledTimes(1);
+        expect(sageSendDM).not.toHaveBeenCalled();
+    });
+
     it('routes channel notifications by MessagingAppID for both Teams (StartChannelThread) and Slack (SendChannelMessage)', async () => {
         const startThread = vi.fn(async () => ({ ExternalThreadID: 'thread-1' }));
         const sendSlackChannel = vi.fn(async () => true);

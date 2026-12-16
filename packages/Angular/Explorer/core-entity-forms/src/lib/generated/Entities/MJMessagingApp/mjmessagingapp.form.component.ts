@@ -16,12 +16,13 @@ export class MJMessagingAppFormComponent extends BaseFormComponent {
     override async ngOnInit() {
         await super.ngOnInit();
         this.initSections([
-            { sectionKey: 'appConfiguration', sectionName: 'App Configuration', isExpanded: true },
-            { sectionKey: 'authenticationAndSecurity', sectionName: 'Authentication and Security', isExpanded: true },
-            { sectionKey: 'integrationSettings', sectionName: 'Integration Settings', isExpanded: true },
+            { sectionKey: 'appDetails', sectionName: 'App Details', isExpanded: true },
+            { sectionKey: 'integrationAuthentication', sectionName: 'Integration & Authentication', isExpanded: true },
+            { sectionKey: 'configurationRouting', sectionName: 'Configuration & Routing', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJScopedNotificationTargets', sectionName: 'Scoped Notification Targets', isExpanded: false },
-            { sectionKey: 'mJMessagingAppAgents', sectionName: 'Messaging App Agents', isExpanded: false }
+            { sectionKey: 'mJMessagingAppAgents', sectionName: 'Messaging App Agents', isExpanded: false },
+            { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false }
         ]);
     }
 }

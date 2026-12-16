@@ -4,7 +4,7 @@
  */
 
 import { CloudAdapter, ConfigurationBotFrameworkAuthentication, type TurnContext } from 'botbuilder';
-import { LogError } from '@memberjunction/core';
+import { LogError, type UserInfo } from '@memberjunction/core';
 import {
     MessagingAppHost,
     type MessagingAppRecord,
@@ -39,6 +39,8 @@ export interface TeamsAppHostOptions {
     /** Base Teams extension settings from mj.config.cjs. */
     BaseSettings: MessagingAdapterSettings;
     Source: MessagingAppSource;
+    /** Server SystemUser context for server-written DM conversation references. */
+    SystemUser?: UserInfo;
     /** Called when the default Teams app starts, changes, or stops. */
     OnMainAppChanged?: (entry: TeamsAppEntry | null) => void;
 }
@@ -63,7 +65,7 @@ export class TeamsAppHost extends MessagingAppHost<TeamsAppEntry> {
         const defaultAgentName = assignedIDs.length > 0 ? this.options.Source.AgentName(assignedIDs[0]) : null;
         const settings = BuildTeamsAppAdapterSettings(this.options.BaseSettings, record, assignedIDs, defaultAgentName, login);
         const snapshot = TeamsAppSnapshot(record, assignedIDs);
-        const entry = await CreateTeamsAppEntry(record.ID, record.Name, record.WebhookPath, settings, login, snapshot);
+        const entry = await CreateTeamsAppEntry(record.ID, record.Name, record.WebhookPath, settings, login, snapshot, this.options.SystemUser);
         return { ...entry, Record: record };
     }
 
@@ -101,13 +103,14 @@ export async function CreateTeamsAppEntry(
     settings: MessagingAdapterSettings,
     login: TeamsAppLogin,
     snapshot: string,
+    systemUser?: UserInfo,
 ): Promise<Omit<TeamsAppEntry, 'Record'>> {
     const cloudAdapter = new CloudAdapter(new ConfigurationBotFrameworkAuthentication({ ...ToTeamsAuthConfig(login) }));
     cloudAdapter.onTurnError = async (context: TurnContext, error: Error) => {
         LogError(`Teams app "${name}" error: ${error.message}`, undefined, error);
         await context.sendActivity('Sorry, an error occurred processing your message.');
     };
-    const adapter = new TeamsAdapter(settings, { BotAdapter: cloudAdapter });
+    const adapter = new TeamsAdapter(settings, { BotAdapter: cloudAdapter, MessagingAppID: appID, SystemUser: systemUser });
     await adapter.Initialize();
     return { AppID: appID, Name: name, WebhookPath: webhookPath, CloudAdapter: cloudAdapter, Adapter: adapter, Snapshot: snapshot };
 }

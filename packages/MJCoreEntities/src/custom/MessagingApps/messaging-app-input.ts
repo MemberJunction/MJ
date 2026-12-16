@@ -29,6 +29,7 @@ export interface MessagingAppInputToCheck {
     ExternalAppID: string;
     RoutingMode?: 'All Agents' | 'Assigned Agents' | null;
     AgentIDs?: string[] | null;
+    IsDefault?: boolean | null;
     WebhookPath?: string | null;
     TenantID?: string | null;
     ClientSecret?: string | null;
@@ -114,6 +115,9 @@ function checkExternalAppID(input: MessagingAppInputToCheck, context: MessagingA
 function checkWebhookPath(input: MessagingAppInputToCheck, context: MessagingAppCheckContext): MessagingAppFieldError[] {
     const path = input.WebhookPath?.trim() || null;
     if (!path) {
+        if (input.IsDefault === false) {
+            return [{ Field: 'WebhookPath', Message: 'Enter a webhook path. Only the default app can leave the webhook path empty.' }];
+        }
         return [];
     }
     if (!IsValidWebhookPath(path)) {

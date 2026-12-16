@@ -98,6 +98,7 @@ import {
   type DocumentExportPreflightReport,
   type DocxImportFidelityReport,
 } from '../../services/document-import-export.service';
+import { CleanMarkdownForExport } from '@memberjunction/export-engine';
 import { ArtifactLinkTriggerProvider } from '../../services/artifact-link-trigger.provider';
 import {
   ExtractDocRecordLinks,
@@ -16533,7 +16534,7 @@ export class MarkdownArtifactViewerComponent
   public OnExportMarkdown(): void {
     this.FlushPendingEdits();
     const baseTitle = (this.getDisplayTitle() || 'document').replace(/[^a-zA-Z0-9_-]+/g, '-');
-    const exportableMarkdown = StripDocRecordLinksToPlainText(this.MarkdownContent);
+    const exportableMarkdown = CleanMarkdownForExport(this.MarkdownContent);
     this.importExportService.DownloadMarkdownFile(exportableMarkdown, `${baseTitle}.md`);
     this.StatusBannerMessage = `Exported ${baseTitle}.md`;
   }

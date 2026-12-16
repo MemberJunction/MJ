@@ -39409,7 +39409,8 @@ export type MJMeetingEntityType = z.infer<typeof MJMeetingSchema>;
 /**
  * zod schema definition for the entity MJ: Messaging App Agents
  */
-export const MJMessagingAppAgentSchema = z.object({
+export const MJMessagingAppAgentSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39417,13 +39418,13 @@ export const MJMessagingAppAgentSchema = z.object({
         * * Default Value: newsequentialid()`),
     MessagingAppID: z.string().describe(`
         * * Field Name: MessagingAppID
-        * * Display Name: Messaging App
+        * * Display Name: Messaging App ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
         * * Description: The messaging app to which the agent is assigned.`),
     AgentID: z.string().describe(`
         * * Field Name: AgentID
-        * * Display Name: Agent
+        * * Display Name: Agent ID
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
         * * Description: The AI agent served by the messaging app.`),
@@ -39432,7 +39433,7 @@ export const MJMessagingAppAgentSchema = z.object({
         * * Display Name: Is Default
         * * SQL Data Type: bit
         * * Default Value: 0
-        * * Description: Marks the default agent when a messaging app serves more than one assigned agent.`),
+        * * Description: Marks the single default agent when a messaging app serves more than one assigned agent.`),
     __mj_CreatedAt: z.date().describe(`
         * * Field Name: __mj_CreatedAt
         * * Display Name: Created At
@@ -39445,20 +39446,88 @@ export const MJMessagingAppAgentSchema = z.object({
         * * Default Value: getutcdate()`),
     MessagingApp: z.string().nullable().describe(`
         * * Field Name: MessagingApp
-        * * Display Name: Messaging App Name
+        * * Display Name: Messaging App
         * * SQL Data Type: nvarchar(255)`),
     Agent: z.string().nullable().describe(`
         * * Field Name: Agent
-        * * Display Name: Agent Name
+        * * Display Name: Agent
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJMessagingAppAgentEntityType = z.infer<typeof MJMessagingAppAgentSchema>;
 
 /**
+ * zod schema definition for the entity MJ: Messaging App User Conversations
+ */
+export const MJMessagingAppUserConversationSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
+    ID: z.string().describe(`
+        * * Field Name: ID
+        * * Display Name: ID
+        * * SQL Data Type: uniqueidentifier
+        * * Default Value: newsequentialid()`),
+    MessagingAppID: z.string().describe(`
+        * * Field Name: MessagingAppID
+        * * Display Name: Messaging App ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+        * * Description: The MessagingApp that owns this 1:1 direct message conversation.`),
+    UserID: z.string().describe(`
+        * * Field Name: UserID
+        * * Display Name: User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: The MemberJunction user who has a 1:1 direct message conversation with this MessagingApp.`),
+    PlatformUserID: z.string().nullable().describe(`
+        * * Field Name: PlatformUserID
+        * * Display Name: Platform User ID
+        * * SQL Data Type: nvarchar(255)
+        * * Description: Platform user identifier observed on a verified activity from a trusted tenant (for example Microsoft Entra AAD object ID or Slack user ID), stored for proactive DM delivery.`),
+    ConversationReference: z.string().describe(`
+        * * Field Name: ConversationReference
+        * * Display Name: Conversation Reference
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON conversation reference payload required by the messaging platform SDK (for example a Bot Framework ConversationReference) to proactively message the user.`),
+    Status: z.union([z.literal('Active'), z.literal('Blocked'), z.literal('Inactive')]).describe(`
+        * * Field Name: Status
+        * * Display Name: Status
+        * * SQL Data Type: nvarchar(20)
+        * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Blocked
+    *   * Inactive
+        * * Description: Delivery state of this DM conversation reference: Active (deliverable), Inactive (app removed or paused), or Blocked (user blocked app messages).`),
+    __mj_CreatedAt: z.date().describe(`
+        * * Field Name: __mj_CreatedAt
+        * * Display Name: Created At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    __mj_UpdatedAt: z.date().describe(`
+        * * Field Name: __mj_UpdatedAt
+        * * Display Name: Updated At
+        * * SQL Data Type: datetimeoffset
+        * * Default Value: getutcdate()`),
+    MessagingApp: z.string().nullable().describe(`
+        * * Field Name: MessagingApp
+        * * Display Name: Messaging App
+        * * SQL Data Type: nvarchar(255)`),
+    User: z.string().nullable().describe(`
+        * * Field Name: User
+        * * Display Name: User
+        * * SQL Data Type: nvarchar(100)`),
+  });
+});
+
+export type MJMessagingAppUserConversationEntityType = z.infer<typeof MJMessagingAppUserConversationSchema>;
+
+/**
  * zod schema definition for the entity MJ: Messaging Apps
  */
-export const MJMessagingAppSchema = z.object({
+export const MJMessagingAppSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -39490,7 +39559,7 @@ export const MJMessagingAppSchema = z.object({
         * * Field Name: WebhookPath
         * * Display Name: Webhook Path
         * * SQL Data Type: nvarchar(100)
-        * * Description: Optional webhook URL path slug, for example sage in /webhook/teams/sage. Null uses the provider root path. Unique per provider when set.`),
+        * * Description: Webhook URL path slug, for example sage in /webhook/teams/sage. Required for non-default apps; may be NULL only for the provider's default app (which also handles the provider root path). Unique per provider when set.`),
     RoutingMode: z.union([z.literal('All Agents'), z.literal('Assigned Agents')]).describe(`
         * * Field Name: RoutingMode
         * * Display Name: Routing Mode
@@ -39535,12 +39604,13 @@ export const MJMessagingAppSchema = z.object({
         * * Default Value: getutcdate()`),
     CommunicationProvider: z.string().nullable().describe(`
         * * Field Name: CommunicationProvider
-        * * Display Name: Communication Provider
+        * * Display Name: Communication Provider Name
         * * SQL Data Type: nvarchar(255)`),
     Credential: z.string().nullable().describe(`
         * * Field Name: Credential
-        * * Display Name: Credential
+        * * Display Name: Credential Name
         * * SQL Data Type: nvarchar(200)`),
+  });
 });
 
 export type MJMessagingAppEntityType = z.infer<typeof MJMessagingAppSchema>;
@@ -47580,7 +47650,8 @@ export type MJScopedNotificationConfigEntityType = z.infer<typeof MJScopedNotifi
 /**
  * zod schema definition for the entity MJ: Scoped Notification Targets
  */
-export const MJScopedNotificationTargetSchema = z.object({
+export const MJScopedNotificationTargetSchema = /* @__PURE__ */ deferredEntitySchema(() => {
+  return z.object({
     ID: z.string().describe(`
         * * Field Name: ID
         * * Display Name: ID
@@ -47592,6 +47663,11 @@ export const MJScopedNotificationTargetSchema = z.object({
         * * SQL Data Type: uniqueidentifier
         * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
         * * Description: The user notification type that triggers delivery to this target.`),
+    Description: z.string().nullable().describe(`
+        * * Field Name: Description
+        * * Display Name: Description
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Why the row exists, for the administrator who finds it.`),
     PrimaryScopeEntityID: z.string().nullable().describe(`
         * * Field Name: PrimaryScopeEntityID
         * * Display Name: Primary Scope Entity ID
@@ -47657,6 +47733,7 @@ export const MJScopedNotificationTargetSchema = z.object({
         * * Field Name: MessagingApp
         * * Display Name: Messaging App
         * * SQL Data Type: nvarchar(255)`),
+  });
 });
 
 export type MJScopedNotificationTargetEntityType = z.infer<typeof MJScopedNotificationTargetSchema>;

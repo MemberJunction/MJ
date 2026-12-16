@@ -37,7 +37,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (635 classes)
+// @memberjunction/core-entities (640 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -470,6 +470,10 @@ import {
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -554,6 +558,7 @@ import {
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -930,7 +935,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (142 classes)
+// @memberjunction/ng-dashboards (144 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -948,6 +953,8 @@ import {
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -1554,6 +1561,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1638,6 +1649,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -1704,15 +1716,15 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJUserConnectedAccountTypeEntity,
     MJUserEntity,
     MJUserFavoriteEntity,
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationTypeEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
@@ -1908,15 +1920,15 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     MJTestRunFeedbackFormComponentExtended,
     MJTestRunFormComponentExtended,
     MJTestSuiteFormComponentExtended,
     MJTestSuiteRunFormComponentExtended,
     MLModelFormComponentExtended,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     MLModelFormPolicy,
     ProjectHierarchyPanel,
     QueryCategoryHierarchyPanel,
@@ -1960,6 +1972,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -2113,7 +2127,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 981;
+export const CLASS_REGISTRATIONS_COUNT = 988;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -4,6 +4,7 @@
  */
 
 import type { UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import type {
     ChannelNotificationTarget,
     MessagingNotification,
@@ -19,31 +20,68 @@ export interface NotificationCapableAdapter {
 
 /** Minimal host contract needed by {@link MessagingNotificationSender}. */
 export interface NotificationCapableHost {
-    readonly MainApp: { Adapter: NotificationCapableAdapter } | null;
-    FindByAppID(appID: string): { Adapter: NotificationCapableAdapter } | undefined;
+    readonly MainApp: { AppID?: string; Adapter: NotificationCapableAdapter } | null;
+    FindByAppID(appID: string): { AppID?: string; Adapter: NotificationCapableAdapter } | undefined;
+}
+
+/** Optional hooks for {@link MessagingNotificationSender}. */
+export interface MessagingNotificationSenderOptions {
+    /** Returns active MessagingApp IDs that have a recorded DM conversation with `user`. */
+    FindActiveAppIDsForUser?: (user: UserInfo) => Promise<string[]>;
 }
 
 /**
  * Unified `NotificationMessagingSender` for a messaging platform (for example `Microsoft Teams` or `Slack`).
- * - Delivers user DMs via the host's default/main app (`SendNotification`).
+ * - Delivers user DMs via the user's active MessagingApp conversations (preferring the host's MainApp),
+ *   falling back to the host's default/main app when no per-user lookup is configured.
  * - Delivers scoped channel notifications via the specific `MessagingAppID` (`SendChannelNotification`).
  */
 export class MessagingNotificationSender implements NotificationMessagingSender {
     constructor(
         public readonly PlatformName: string,
         private readonly host: NotificationCapableHost,
+        private readonly options?: MessagingNotificationSenderOptions,
     ) {}
 
-    /** Sends a direct message to `user` using the platform's default app. */
+    /** Sends a direct message to `user`, preferring MainApp and falling back to any running app the user has installed. */
     public async SendNotification(user: UserInfo, notification: MessagingNotification): Promise<boolean> {
         if (user.IsActive === false) {
             return false;
         }
-        const adapter = this.host.MainApp?.Adapter;
-        if (!adapter?.SendDirectMessage) {
-            return false;
+        const markdown = formatMarkdown(notification);
+        const candidates = await this.directMessageCandidates(user);
+        for (const adapter of candidates) {
+            if (adapter.SendDirectMessage && await adapter.SendDirectMessage(user, markdown)) {
+                return true;
+            }
         }
-        return adapter.SendDirectMessage(user, formatMarkdown(notification));
+        return false;
+    }
+
+    /** Resolves ordered adapters to try for a user DM: MainApp first when active, then other active apps. */
+    private async directMessageCandidates(user: UserInfo): Promise<NotificationCapableAdapter[]> {
+        if (!this.options?.FindActiveAppIDsForUser) {
+            return this.host.MainApp?.Adapter ? [this.host.MainApp.Adapter] : [];
+        }
+        const activeIDs = await this.options.FindActiveAppIDsForUser(user);
+        if (activeIDs.length === 0) {
+            return this.host.MainApp?.Adapter ? [this.host.MainApp.Adapter] : [];
+        }
+        const mainAppID = this.host.MainApp?.AppID;
+        const orderedIDs = mainAppID
+            ? [
+                ...activeIDs.filter((id) => UUIDsEqual(id, mainAppID)),
+                ...activeIDs.filter((id) => !UUIDsEqual(id, mainAppID)),
+            ]
+            : activeIDs;
+        const adapters: NotificationCapableAdapter[] = [];
+        for (const appID of orderedIDs) {
+            const entry = this.host.FindByAppID(appID);
+            if (entry?.Adapter.SendDirectMessage) {
+                adapters.push(entry.Adapter);
+            }
+        }
+        return adapters;
     }
 
     /** True when this host has a running app matching `messagingAppID`. */

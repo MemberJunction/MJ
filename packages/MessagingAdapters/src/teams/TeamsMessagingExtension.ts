@@ -23,6 +23,7 @@ import { IsFileOfferClick } from './teams-file-consent.js';
 import { MessagingAdapterSettings } from '../base/types.js';
 import { EngineMessagingAppSource, type MessagingAppSource } from '../base/messaging-app-source.js';
 import { MessagingNotificationSender } from '../base/MessagingNotificationSender.js';
+import { FindActiveMessagingAppIDsForUser } from './TeamsConversationReferenceStore.js';
 import { TeamsAppHost } from './TeamsAppHost.js';
 import { ReadEnvTeamsLogin, type EnvTeamsValues } from './teams-app-settings.js';
 
@@ -62,14 +63,17 @@ export class TeamsMessagingExtension extends BaseServerExtension {
             if (skipReason) {
                 return { Success: false, Skipped: true, Message: skipReason };
             }
-            const source = await this.CreateTeamsAppSource(UserCache.Instance.GetSystemUser());
+            const systemUser = UserCache.Instance.GetSystemUser();
+            const source = await this.CreateTeamsAppSource(systemUser);
             await this.importDefaultAppIfNeeded(settings, source);
-            this.host = new TeamsAppHost({ BaseSettings: settings, Source: source });
+            this.host = new TeamsAppHost({ BaseSettings: settings, Source: source, SystemUser: systemUser });
             await this.host.Start();
             if (this.host.Apps.length === 0) {
                 LogStatus('Teams: no Teams apps are configured. Add one in Explorer > Agent Relay > Microsoft Teams.');
             }
-            this.notificationSender = new MessagingNotificationSender(TEAMS_PROVIDER_NAME, this.host);
+            this.notificationSender = new MessagingNotificationSender(TEAMS_PROVIDER_NAME, this.host, {
+                FindActiveAppIDsForUser: (user) => FindActiveMessagingAppIDsForUser(user, systemUser),
+            });
             NotificationEngine.Instance.RegisterMessagingSender(this.notificationSender);
 
             const handler = (req: Request, res: Response) => this.handleRequest(req, res);

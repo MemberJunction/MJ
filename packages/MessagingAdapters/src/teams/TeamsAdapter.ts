@@ -59,7 +59,7 @@ interface PendingUpload {
     /** The time the upload card was sent, in milliseconds since 1970. */
     CardSentAt: number;
 }
-import { TeamsConversationReferenceStore, UserSettingsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
+import { MessagingAppUserConversationStore, TeamsConversationReferenceStore } from './TeamsConversationReferenceStore.js';
 
 /** The Bot Framework `CloudAdapter` methods used to send messages the bot starts (proactive messages). */
 export interface TeamsBotAdapter {
@@ -97,7 +97,11 @@ interface TeamsRestErrorFields {
 export interface TeamsAdapterOptions {
     /** Bot Framework adapter used to send messages the bot starts (proactive messages). */
     BotAdapter?: TeamsBotAdapter;
-    /** Where DM conversation references are kept. Defaults to `MJ: User Settings`. */
+    /** MessagingApp record ID owning this adapter, used to scope server-written DM conversation references. */
+    MessagingAppID?: string;
+    /** Server SystemUser context used for server-written DM conversation references. */
+    SystemUser?: UserInfo;
+    /** Optional custom DM conversation reference store (defaults to MessagingAppUserConversationStore when MessagingAppID and SystemUser are provided). */
     ReferenceStore?: TeamsConversationReferenceStore;
 }
 
@@ -241,10 +245,14 @@ export class TeamsAdapter extends BaseMessagingAdapter {
 
     /** Durable DM conversation references, set in `onInitialize` when not given in the options. */
     private referenceStore: TeamsConversationReferenceStore | null;
+    private readonly messagingAppID: string | null;
+    private readonly systemUser: UserInfo | null;
 
     constructor(settings: MessagingAdapterSettings, options?: TeamsAdapterOptions) {
         super(settings);
         this.botAdapter = options?.BotAdapter ?? null;
+        this.messagingAppID = options?.MessagingAppID ?? null;
+        this.systemUser = options?.SystemUser ?? null;
         this.referenceStore = options?.ReferenceStore ?? null;
     }
 
@@ -314,7 +322,9 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             );
         }
         this.channelServiceUrl = settings.TeamsServiceUrl ?? TeamsAdapter.PUBLIC_CLOUD_SERVICE_URL;
-        this.referenceStore ??= new UserSettingsConversationReferenceStore(this.botID);
+        if (!this.referenceStore && this.messagingAppID && this.systemUser) {
+            this.referenceStore = new MessagingAppUserConversationStore(this.messagingAppID, this.systemUser);
+        }
     }
 
     /**
@@ -366,7 +376,8 @@ export class TeamsAdapter extends BaseMessagingAdapter {
         try {
             const user = await this.findMappedUser(turnContext);
             if (user) {
-                await this.referenceStore.Save(user, this.directMessageReference(turnContext));
+                const platformUserID = activity.from?.aadObjectId ?? activity.from?.id ?? null;
+                await this.referenceStore.Save(user, this.directMessageReference(turnContext), platformUserID);
             }
         } catch (error) {
             LogError('Teams: could not save the DM conversation reference', undefined, error);
@@ -424,8 +435,12 @@ export class TeamsAdapter extends BaseMessagingAdapter {
             return true;
         } catch (error) {
             if (this.isBlockedDirectMessage(error)) {
-                LogStatus(`Teams: user ${user.ID} blocked or removed the app; deleting the saved DM conversation`);
-                await this.referenceStore?.Delete(user);
+                LogStatus(`Teams: user ${user.ID} blocked or removed the app; marking DM conversation blocked`);
+                if (this.referenceStore?.MarkBlocked) {
+                    await this.referenceStore.MarkBlocked(user);
+                } else {
+                    await this.referenceStore?.Delete(user);
+                }
                 return false;
             }
             LogError(`Teams: DM to user ${user.ID} failed`, undefined, error);

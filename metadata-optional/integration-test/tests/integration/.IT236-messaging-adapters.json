@@ -1,11 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-<<<<<<<< HEAD:metadata-optional/integration-test/tests/integration/.IT194-messaging-adapters.json
-    "Name": "IT194 - Messaging Adapters Security and Routing",
-========
     "Name": "IT236 - Messaging Adapters Security and Routing",
->>>>>>>> origin/next:metadata-optional/integration-test/tests/integration/.IT236-messaging-adapters.json
     "Description": "Verifies @memberjunction/messaging-adapters against live UserCache, AIEngineBase, and AIAgentPermissionHelper: fail-closed unmapped/inactive sender resolution, opt-in AllowFallbackUser, IsDirectlyDiscoverable filtering, AllowedAgentIDs allow-list enforcement, and live per-user CanView/CanRun RBAC on @mention and thread affinity.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

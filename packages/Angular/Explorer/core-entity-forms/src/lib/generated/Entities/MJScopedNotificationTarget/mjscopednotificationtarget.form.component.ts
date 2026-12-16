@@ -16,7 +16,7 @@ export class MJScopedNotificationTargetFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'notificationRouting', sectionName: 'Notification Routing', isExpanded: true },
-            { sectionKey: 'scopingAndFilters', sectionName: 'Scoping and Filters', isExpanded: true },
+            { sectionKey: 'channelConfiguration', sectionName: 'Channel Configuration', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

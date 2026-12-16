@@ -249,7 +249,7 @@ export class MessagingAppsSaveOperationServer extends MessagingAppsSaveOperation
             input.WebhookPath !== undefined
                 ? input.WebhookPath?.trim() || null
                 : existing
-                    ? existing.WebhookPath
+                    ? existing.WebhookPath ?? (isDefault ? null : MakeWebhookPath(input.Name, takenPaths))
                     : isDefault
                         ? null
                         : MakeWebhookPath(input.Name, takenPaths);
@@ -265,6 +265,7 @@ export class MessagingAppsSaveOperationServer extends MessagingAppsSaveOperation
                 ExternalAppID: input.ExternalAppID,
                 RoutingMode: routingMode,
                 AgentIDs: agentIDs,
+                IsDefault: isDefault,
                 WebhookPath: webhookPath,
                 TenantID: input.TenantID,
                 ClientSecret: input.ClientSecret,
