@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { type DatabaseProviderBase, UserInfo } from '@memberjunction/core';
 import { UserCache } from '../UserCache.js';
 
 /**
@@ -7,9 +7,11 @@ import { UserCache } from '../UserCache.js';
  * `NoteUserReplaced`, `NoteUsersChanged`, `BlankEmailUserIDs`) backed by `UserCacheIndex` over the
  * live array.
  *
- * Every expectation is stated against the array scan the lookup replaces (`scanByEmail`, `scanByID`),
- * so an unreported mutation of `cache.Users` can cost a scan but can never make a cached user look
- * absent. On `next`, `UsersByEmail` returns ID-sorted results.
+ * When the index matches the array's reference, length, and version, a miss is trusted and returns
+ * nothing without scanning. Mutators that overwrite slots or splice must call `NoteUserReplaced` or
+ * `NoteUsersChanged` (appending via `push` is detected via length); a stale indexed slot triggers a
+ * scan and rebuild, and `FindUser` still falls back to the database on a miss. On `next`,
+ * `UsersByEmail` returns ID-sorted results.
  */
 function makeUser(id: string, email: string): UserInfo {
     return new UserInfo(null, { ID: id, Email: email, Name: email, UserRoles: [] });
@@ -19,6 +21,7 @@ const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 const C = '33333333-3333-4333-8333-333333333333';
 const D = '44444444-4444-4444-8444-444444444444';
+const E = '55555555-5555-4555-8555-555555555555';
 
 const cache = UserCache.Instance;
 const scanByEmail = (email: string): UserInfo[] =>
@@ -28,12 +31,53 @@ const scanByEmail = (email: string): UserInfo[] =>
 const scanByID = (id: string): UserInfo | undefined =>
     cache.Users.find((u) => u.ID.trim().toLowerCase() === id.trim().toLowerCase());
 
+/** Refreshes `cache` from a mutable in-memory table so `FindUser` can query it as the database authority. */
+async function refreshWithFakeDb(initial: UserInfo[] = cache.Users): Promise<UserInfo[]> {
+    const dbRows = initial.map((u) => makeUser(u.ID, u.Email));
+    const provider = {
+        MJCoreSchemaName: '__mj',
+        Entities: [],
+        TransactionDepth: 0,
+        LocalStorageProvider: {
+            SharedAcrossProcesses: false,
+            IsPubSubEnabled: false,
+            SetItem: async (): Promise<void> => undefined,
+        },
+        EntityByName: (): undefined => undefined,
+        QuoteIdentifier: (name: string): string => `[${name}]`,
+        QuoteSchemaAndView: (schema: string, view: string): string => `[${schema}].[${view}]`,
+        ExecuteSQL: async (sql: string): Promise<Array<Record<string, unknown>>> => {
+            if (sql.includes('UNION ALL')) {
+                return [
+                    { Scope: 'users', RowCount: dbRows.length, MaxUpdatedAt: null },
+                    { Scope: 'roles', RowCount: 0, MaxUpdatedAt: null },
+                ];
+            }
+            if (sql.includes('vwUserRoles')) {
+                return [];
+            }
+            const where = sql.split(' WHERE ')[1];
+            if (!where) {
+                return dbRows.map((u) => ({ ID: u.ID, Email: u.Email, Name: u.Name, UserRoles: [] }));
+            }
+            const quoted = [...where.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'").toLowerCase());
+            const byEmail = where.includes('Email');
+            return dbRows
+                .filter((u) => quoted.includes((byEmail ? u.Email : u.ID).trim().toLowerCase()))
+                .map((u) => ({ ID: u.ID, Email: u.Email, Name: u.Name, UserRoles: [] }));
+        },
+    } as unknown as DatabaseProviderBase; // test double: only the DatabaseProviderBase members UserCache reads
+    await cache.Refresh(provider);
+    return dbRows;
+}
+
 let original: UserInfo[] = [];
 beforeEach(() => {
     original = cache.Users;
     cache.SetUsers([makeUser(A, 'ada@example.org'), makeUser(B, 'Grace@Example.org'), makeUser(C, ' linus@example.org ')]);
 });
 afterEach(() => {
+    cache.Dispose();
     cache.SetUsers(original);
     vi.restoreAllMocks();
 });
@@ -85,28 +129,63 @@ describe('UserCache.UsersByEmail (MJ-125)', () => {
         expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
     });
 
-    it('an unreported in-place replacement that changes the e-mail: the new address finds the user, the old one does not', () => {
+    it('an unreported in-place replacement that changes the e-mail: trusted miss skips scan, stale old key triggers rebuild, and FindUser reads the DB', async () => {
+        const dbRows = await refreshWithFakeDb();
         expect(cache.UsersByEmail('ada@example.org')).toHaveLength(1); // builds the index
+        dbRows[0] = makeUser(A, 'ada.renamed@example.org');
         cache.Users[0] = makeUser(A, 'ada.renamed@example.org'); // same length, no notice
-        expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]); // index has nothing: the scan answers
-        expect(cache.UsersByEmail('ada@example.org')).toEqual([]); // stale slot is re-checked, never returned
+        expect(cache.UsersByEmail('ada.renamed@example.org')).toEqual([]); // trusted miss: unreported write is not indexed
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]); // stale slot is re-checked, never returned, and triggers rebuild
+        expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
+
+        // Before any stale-slot lookup rebuilds the index, FindUser still reads the database as the authority.
+        dbRows[0] = makeUser(A, 'ada.db@example.org');
+        cache.Users[0] = makeUser(A, 'ada.db@example.org');
+        expect(cache.UsersByEmail('ada.db@example.org')).toEqual([]);
+        expect((await cache.FindUser({ Email: 'ada.db@example.org' }))?.ID).toBe(A);
     });
 
-    it('is still correct when a writer replaces a user in place and checks the old address first without NoteUsersChanged', () => {
+    it('when a writer replaces a user in place and checks the old address first without NoteUsersChanged, it finds nothing then rebuilds, and FindUser still reads the DB', async () => {
+        const dbRows = await refreshWithFakeDb();
         expect(cache.UsersByEmail('ada@example.org')).toHaveLength(1); // builds the index
         cache.Users[0] = makeUser(A, 'ada.renamed@example.org'); // same length, no notice
         expect(cache.UsersByEmail('ada@example.org')).toEqual([]); // stale slot is re-checked, never returned
         expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
+
+        dbRows[0] = makeUser(A, 'ada.authority@example.org');
+        cache.Users[0] = makeUser(A, 'ada.authority@example.org');
+        expect((await cache.FindUser({ Email: 'ada.authority@example.org' }))?.ID).toBe(A);
     });
 
-    it('is still correct when slots move without a length change and without NoteUsersChanged', () => {
+    it('when slots move without a length change and without NoteUsersChanged, a stale-slot lookup rebuilds and FindUser still reads the DB', async () => {
+        const dbRows = await refreshWithFakeDb();
         expect(cache.UsersByEmail('grace@example.org')).toHaveLength(1); // builds the index
+        dbRows.splice(0, 1);
+        dbRows.push(makeUser(D, 'dora@example.org'));
         cache.Users.splice(0, 1); // removes Ada: Grace and Linus move down one slot
         cache.Users.push(makeUser(D, 'dora@example.org')); // length is back to 3
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]); // stale slot 0 detects shift and marks for rebuild
         for (const email of ['ada@example.org', 'grace@example.org', 'linus@example.org', 'dora@example.org']) {
             expect(cache.UsersByEmail(email)).toEqual(scanByEmail(email));
         }
+
+        // Before any stale-slot lookup triggers a rebuild, FindUser still resolves the new user from the DB.
+        dbRows.splice(0, 1);
+        dbRows.push(makeUser(E, 'eve@example.org'));
+        cache.Users.splice(0, 1);
+        cache.Users.push(makeUser(E, 'eve@example.org'));
+        expect(cache.UsersByEmail('eve@example.org')).toEqual([]);
+        expect((await cache.FindUser({ Email: 'eve@example.org' }))?.ID).toBe(E);
+    });
+
+    it('follows moved slots without a length change when NoteUsersChanged is called', () => {
+        expect(cache.UsersByEmail('grace@example.org')).toHaveLength(1); // builds the index
+        cache.Users.splice(0, 1);
+        cache.Users.push(makeUser(D, 'dora@example.org')); // same length, slots moved
+        cache.NoteUsersChanged();
+        expect(cache.UsersByEmail('dora@example.org').map((u) => u.ID)).toEqual([D]);
         expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+        expect(cache.UsersByEmail('grace@example.org').map((u) => u.ID)).toEqual([B]);
     });
 
     it('returns the replacement object, not the one that was cached when the index was built', () => {
@@ -165,16 +244,27 @@ describe('UserCache.UserByID (MJ-125)', () => {
         expect(cache.UserByID(A)).toBe(cache.Users[0]);
     });
 
-    it('is still correct after an unannounced in-place replacement and after a removal', () => {
+    it('after an unannounced in-place replacement and removal, a stale ID lookup rebuilds and FindUser still reads the DB', async () => {
+        const dbRows = await refreshWithFakeDb();
         expect(cache.UserByID(A)).toBe(cache.Users[0]); // builds the index
         const fresh = makeUser(A, 'ada@example.org');
         cache.Users[0] = fresh;
         expect(cache.UserByID(A)).toBe(fresh);
+        dbRows.splice(0, 1);
+        dbRows.push(makeUser(D, 'dora@example.org'));
         cache.Users.splice(0, 1); // Ada removed; Grace now sits in slot 0
         cache.Users.push(makeUser(D, 'dora@example.org'));
-        expect(cache.UserByID(A)).toBeUndefined();
+        expect(cache.UserByID(A)).toBeUndefined(); // stale slot 0 detects removal and triggers rebuild
         expect(cache.UserByID(B)).toBe(scanByID(B));
         expect(cache.UserByID(D)).toBe(scanByID(D));
+
+        // Before a stale slot triggers rebuild, FindUser still resolves the new user from the DB.
+        dbRows.splice(0, 1);
+        dbRows.push(makeUser(E, 'eve@example.org'));
+        cache.Users.splice(0, 1);
+        cache.Users.push(makeUser(E, 'eve@example.org'));
+        expect(cache.UserByID(E)).toBeUndefined();
+        expect((await cache.FindUser({ Email: 'eve@example.org' }))?.ID).toBe(E);
     });
 });
 
@@ -299,10 +389,14 @@ describe('UserCache.NoteUserReplaced (MJ-125)', () => {
         expect(cache.UsersByEmail('user7@example.org')).toEqual([]); // the old address stops matching
     });
 
-    it('does not leave the old e-mail answering "nobody" from the index: a later unreported writer is still found', () => {
+    it('trusts the miss after NoteUserReplaced removes the old key without scanning, until NoteUsersChanged is called', () => {
         replace(7, crowdID(7), 'renamed@example.org'); // no slot holds user7@ now
         cache.Users[8] = counted(crowdID(8), 'user7@example.org'); // replaced in place, same length, not reported
-        expect(cache.UsersByEmail('user7@example.org').map((u) => u.ID)).toEqual([crowdID(8)]); // the scan answers a key the index has nothing for
+        emailReads = 0;
+        expect(cache.UsersByEmail('user7@example.org')).toEqual([]); // trusted miss: zero reads
+        expect(emailReads).toBe(0);
+        cache.NoteUsersChanged();
+        expect(cache.UsersByEmail('user7@example.org').map((u) => u.ID)).toEqual([crowdID(8)]);
     });
 
     it('leaves the index alone when the e-mail did not change, and lookups return the replacement', () => {

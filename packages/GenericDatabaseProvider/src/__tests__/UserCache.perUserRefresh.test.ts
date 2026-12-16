@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BaseEntity, LocalCacheManager, type CacheChangedEvent, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, LocalCacheManager, UserInfo, type CacheChangedEvent } from '@memberjunction/core';
 import { MJEventType, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '../UserCache.js';
 import { SystemUserID } from '../systemUser.js';
@@ -223,19 +223,20 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 
 const crowdID = (i: number): string => `00000000-0000-4000-9000-${String(i).padStart(12, '0')}`;
 /**
- * Adds `n` users, reloads, and from then on counts every read of a cached user's e-mail. Building the keyed index
- * (MJ-125) reads each cached user's e-mail once, so a count far below the number of cached users means a write did not
- * make the index rebuild.
+ * Adds `n` users, reloads, and from then on counts every read of a cached user's e-mail and ID. Building the keyed index
+ * (MJ-125) reads each cached user's e-mail and ID once, so a count far below the number of cached users means a write or
+ * lookup did not make the index rebuild or scan the array.
  */
-async function crowdWithCountedEmails(n: number): Promise<{ Count: number }> {
+async function crowdWithCountedEmails(n: number): Promise<{ Count: number; IDReads: number }> {
     for (let i = 0; i < n; i++) db.PutUser(crowdID(i), `user${i}@example.org`);
     await cache.RefreshNow();
-    const reads = { Count: 0 };
+    const reads = { Count: 0, IDReads: 0 };
     const live = cache.Users;
     for (let i = 0; i < live.length; i++) {
         live[i] = new Proxy(live[i], {
             get: (target, property): unknown => {
                 if (property === 'Email') reads.Count += 1;
+                if (property === 'ID') reads.IDReads += 1;
                 return Reflect.get(target, property, target);
             },
         });
@@ -243,6 +244,7 @@ async function crowdWithCountedEmails(n: number): Promise<{ Count: number }> {
     cache.NoteUsersChanged();
     expect(cache.UserByID(A)).toBe(live[0]); // builds the index over the counted entries
     reads.Count = 0;
+    reads.IDReads = 0;
     db.Statements = [];
     return reads;
 }
@@ -294,6 +296,28 @@ it('compacts a full-size snapshot after removing B, without spreading it', () =>
     expect(target).toHaveLength(341_001);
     expect(target.at(-1)).toBe(a);
     expect(target.includes(b)).toBe(false);
+});
+
+describe('UserCache trusted index misses (MJ-125)', () => {
+    it('keeps a primed absent email lookup independent of the user count', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        expect(cache.UsersByEmail('missing@example.org')).toEqual([]);
+        expect(reads.Count).toBe(0);
+    });
+
+    it('an absent ID costs no reads', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        expect(cache.UserByID('00000000-0000-4000-8000-0000000000ff')).toBeUndefined();
+        expect(reads.IDReads).toBe(0);
+    });
+
+    it('adding a new user via AddOrUpdateUser reads no other user', async () => {
+        const reads = await crowdWithCountedEmails(60);
+        const added = new UserInfo(null, { ID: D, Email: 'new@example.org', Name: 'new@example.org', UserRoles: [] });
+        cache.AddOrUpdateUser(added);
+        expect(reads.IDReads).toBe(0);
+        expect(reads.Count).toBe(0);
+    });
 });
 
 describe('UserCache.RefreshUsers (MJ-126)', () => {
@@ -400,7 +424,35 @@ describe('UserCache.RefreshUsers (MJ-126)', () => {
         expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
         expect(cache.UserByID(crowdID(5))?.ID).toBe(crowdID(5));
         expect(reads.Count).toBeLessThan(20); // a rebuild of the index reads all 63
+        expect(reads.IDReads).toBeLessThan(20); // heldMoreThanOnce does not scan all 63
         expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+    });
+
+    it('a duplicate entry that kept the previous email is still found and removed after an email change', async () => {
+        cache.Users.push(new UserInfo(null, { ID: A, Email: 'ada@example.org', Name: 'ada@example.org', UserRoles: [] }));
+        expect(cache.UsersByEmail('ada@example.org')).toHaveLength(2);
+        db.PutUser(A, 'ada.renamed@example.org');
+        await cache.RefreshUsers([A]);
+        expect(cache.Users.filter((u) => UUIDsEqual(u.ID, A))).toHaveLength(1);
+        expect(cache.UsersByEmail('ada@example.org')).toEqual([]);
+        expect(cache.UsersByEmail('ada.renamed@example.org').map((u) => u.ID)).toEqual([A]);
+
+        // Blank-email transitions (non-blank -> blank and blank -> non-blank) also find duplicates via BlankEmailUserIDs.
+        cache.Users.push(new UserInfo(null, { ID: B, Email: 'grace@example.org', Name: 'grace@example.org', UserRoles: [] }));
+        db.PutUser(B, '');
+        await cache.RefreshUsers([B]);
+        expect(cache.Users.filter((u) => UUIDsEqual(u.ID, B))).toHaveLength(1);
+        expect(cache.UsersByEmail('grace@example.org')).toEqual([]);
+        expect(cache.BlankEmailUserIDs.filter((id) => UUIDsEqual(id, B))).toHaveLength(1);
+
+        db.PutUser(C, '');
+        await cache.RefreshUsers([C]);
+        cache.Users.push(new UserInfo(null, { ID: C, Email: '', Name: 'linus', UserRoles: [] }));
+        db.PutUser(C, 'linus.renamed@example.org');
+        await cache.RefreshUsers([C]);
+        expect(cache.Users.filter((u) => UUIDsEqual(u.ID, C))).toHaveLength(1);
+        expect(cache.BlankEmailUserIDs.filter((id) => UUIDsEqual(id, C))).toHaveLength(0);
+        expect(cache.UsersByEmail('linus.renamed@example.org').map((u) => u.ID)).toEqual([C]);
     });
 
     it('FindUser re-keys a cached user the database has under a new e-mail, without reading the other cached users', async () => {
