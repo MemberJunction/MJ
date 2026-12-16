@@ -4,11 +4,11 @@ import express, { type Application } from 'express';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
+    UserInfo,
     type IMetadataProvider,
     type IRunViewProvider,
     type RunViewParams,
     type RunViewResult,
-    type UserInfo,
 } from '@memberjunction/core';
 import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-engine';
@@ -1991,5 +1991,122 @@ describe('BuildRetroactiveAttributionSQL — PostgreSQL dialect support (TestRat
         expect(defaultSql).toContain('LEFT JOIN __mj.Visitor AS v ON v.ID = e.VisitorID');
         expect(defaultSql).toContain('e.IsMachineEvent = 0');
         expect(defaultSql).toContain('COALESCE(v.IsErased, 0) = 0');
+    });
+});
+
+function splitTopLevelSql(expr: string, keyword: 'AND' | 'OR'): string[] {
+    const parts: string[] = [];
+    const token = ` ${keyword} `;
+    const upper = expr.toUpperCase();
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < expr.length; i++) {
+        if (expr[i] === '(') depth++;
+        else if (expr[i] === ')') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && upper.slice(i, i + token.length) === token) {
+            parts.push(expr.slice(start, i));
+            i += token.length - 1;
+            start = i + 1;
+        }
+    }
+    parts.push(expr.slice(start));
+    return parts;
+}
+
+function matchesCiSql(row: MemoryRow, filter?: string): boolean {
+    const trimmed = (filter ?? '').trim();
+    if (!trimmed) return true;
+    const andParts = splitTopLevelSql(trimmed, 'AND');
+    if (andParts.length > 1) return andParts.every((p) => matchesCiSql(row, p));
+    const orParts = splitTopLevelSql(trimmed, 'OR');
+    if (orParts.length > 1) return orParts.some((p) => matchesCiSql(row, p));
+    if (trimmed.startsWith('(') && trimmed.endsWith(')')) return matchesCiSql(row, trimmed.slice(1, -1));
+    const isNull = /^([A-Za-z0-9_]+)\s+IS\s+NULL$/i.exec(trimmed);
+    if (isNull) return row[isNull[1]] == null;
+    const inMatch = /^([A-Za-z0-9_]+)\s+IN\s*\(([^)]+)\)$/i.exec(trimmed);
+    if (inMatch) {
+        const vals = inMatch[2].split(',').map((v) => v.trim().replace(/^'|'$/g, '').toLowerCase());
+        return vals.includes(String(row[inMatch[1]] ?? '').toLowerCase());
+    }
+    const eqStr = /^([A-Za-z0-9_]+)\s*=\s*'((?:''|[^'])*)'$/i.exec(trimmed);
+    if (eqStr) return String(row[eqStr[1]] ?? '').toLowerCase() === eqStr[2].replace(/''/g, "'").toLowerCase();
+    const eqNum = /^([A-Za-z0-9_]+)\s*=\s*(\d+)$/i.exec(trimmed);
+    if (eqNum) {
+        const v = row[eqNum[1]];
+        return (typeof v === 'boolean' ? (v ? 1 : 0) : Number(v ?? 0)) === Number(eqNum[2]);
+    }
+    return true;
+}
+
+describe('Case-sensitive non-UUID PrincipalRecordID isolation under CI SQL collation (TestRatchet)', () => {
+    it('does not leak visitors or engagement events across case-distinct PrincipalRecordIDs (Key-Abc vs Key-abc)', async () => {
+        const usersEntityId = '30000000-0000-4000-8000-000000000001';
+        const tables = new Map<string, MemoryRow[]>([
+            ['MJ: Visitors', []],
+            ['MJ: Engagement Events', []],
+            ['MJ: Jurisdictions', [{ ID: '10000000-0000-4000-8000-000000000002', Code: 'US', Status: 'Active' }]],
+        ]);
+        const makeProxy = (entityName: string, state: MemoryRow): Record<string, unknown> =>
+            new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        if (!state.ID) state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => {
+                        if (!state.ID) state.ID = crypto.randomUUID();
+                        const rows = tables.get(entityName) ?? [];
+                        const idx = rows.findIndex((r) => UUIDsEqual(r.ID, state.ID));
+                        if (idx >= 0) rows[idx] = { ...state };
+                        else rows.push({ ...state });
+                        tables.set(entityName, rows);
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) (t as Record<string, unknown>)[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        const provider = {
+            Entities: [],
+            EntityByName: () => undefined,
+            GetEntityObject: async <T>(name: string) => makeProxy(name, { ID: '' }) as unknown as T,
+            RunView: async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+                const matched = (tables.get(p.EntityName) ?? [])
+                    .filter((r) => matchesCiSql(r, p.ExtraFilter))
+                    .map((r) => makeProxy(p.EntityName, { ...r }) as unknown as T);
+                return { Success: true, Results: matched, UserViewRunID: '', RowCount: matched.length, TotalRowCount: matched.length, ExecutionTime: 0, ErrorMessage: '' };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const user = new UserInfo(null, { ID: 'u-1', Name: 'Sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+
+        const alice = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'alice-ci-cookie', JurisdictionCode: 'US', TrackingConsentState: 'Granted' }, user, provider);
+        const bob = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'bob-ci-cookie', JurisdictionCode: 'US', TrackingConsentState: 'Granted' }, user, provider);
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity({ VisitorID: alice.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: 'Key-Abc' }, ResolutionSource: 'Login' }, user, provider);
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity({ VisitorID: bob.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: 'Key-abc' }, ResolutionSource: 'Login' }, user, provider);
+
+        tables.get('MJ: Engagement Events')?.push(
+            { ID: '40000000-0000-4000-8000-000000000001', VisitorID: alice.Visitor.ID, PrincipalEntityID: null, PrincipalRecordID: null, EventType: 'Page View', Channel: 'Web', IsMachineEvent: false, OccurredAt: new Date('2026-12-15T10:00:00.000Z') },
+            { ID: '40000000-0000-4000-8000-000000000002', VisitorID: bob.Visitor.ID, PrincipalEntityID: null, PrincipalRecordID: null, EventType: 'Page View', Channel: 'Web', IsMachineEvent: false, OccurredAt: new Date('2026-12-15T10:05:00.000Z') },
+            { ID: '40000000-0000-4000-8000-000000000003', VisitorID: null, PrincipalEntityID: usersEntityId, PrincipalRecordID: 'Key-abc', EventType: 'Form Submit', Channel: 'Web', IsMachineEvent: false, OccurredAt: new Date('2026-12-15T10:10:00.000Z') },
+            { ID: '40000000-0000-4000-8000-000000000004', VisitorID: alice.Visitor.ID, PrincipalEntityID: usersEntityId, PrincipalRecordID: 'Key-abc', EventType: 'Form Submit', Channel: 'Web', IsMachineEvent: false, OccurredAt: new Date('2026-12-15T10:12:00.000Z') },
+        );
+
+        const aliceVisitors = await CoreVisitorService.Instance.FindVisitorsForPrincipal({ EntityID: usersEntityId, RecordID: 'Key-Abc' }, user, provider);
+        expect(aliceVisitors.map((v) => v.ID)).toEqual([alice.Visitor.ID]);
+
+        const aliceEvents = await EngagementEventService.Instance.QueryRetroactiveAttribution({ Principal: { EntityID: usersEntityId, RecordID: 'Key-Abc' } }, user, provider);
+        expect(aliceEvents.map((e) => e.EventID)).toEqual(['40000000-0000-4000-8000-000000000001']);
+
+        // Blank principal or invalid EntityID UUID returns empty arrays without querying invalid SQL
+        await expect(CoreVisitorService.Instance.FindVisitorsForPrincipal({ EntityID: '  ', RecordID: 'Key-Abc' }, user, provider)).resolves.toEqual([]);
+        await expect(CoreVisitorService.Instance.FindVisitorsForPrincipal({ EntityID: usersEntityId, RecordID: '   ' }, user, provider)).resolves.toEqual([]);
+        await expect(EngagementEventService.Instance.QueryRetroactiveAttribution({ Principal: { EntityID: 'not-a-uuid', RecordID: 'Key-Abc' } }, user, provider)).resolves.toEqual([]);
+        await expect(EngagementEventService.Instance.QueryRetroactiveAttribution({ Principal: { EntityID: usersEntityId, RecordID: '   ' } }, user, provider)).resolves.toEqual([]);
     });
 });

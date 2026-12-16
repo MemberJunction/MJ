@@ -41,6 +41,7 @@ import {
     BaseSingleton,
     EscapeSQLString,
     GetGlobalObjectStore,
+    IsValidUUID,
     UUIDMap,
     UUIDSet,
     UUIDsEqual,
@@ -2076,11 +2077,15 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<MJVisitorEntity[]> {
+        const normalizedPrincipal = normalizePrincipalInput(principal);
+        if (!normalizedPrincipal || !IsValidUUID(normalizedPrincipal.EntityID)) {
+            return [];
+        }
         const rv = createRunViewForProvider(provider);
         const directResult = await rv.RunView<MJVisitorEntity>(
             {
                 EntityName: VISITORS_ENTITY,
-                ExtraFilter: `PrincipalEntityID = '${EscapeSQLString(principal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(principal.RecordID)}'`,
+                ExtraFilter: `PrincipalEntityID = '${EscapeSQLString(normalizedPrincipal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(normalizedPrincipal.RecordID)}'`,
                 ResultType: 'entity_object',
             },
             contextUser,
@@ -2092,6 +2097,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         const collected = new UUIDMap<MJVisitorEntity>();
         const frontier: string[] = [];
         for (const visitor of directResult.Results) {
+            // Re-verify exact RecordID equality so case-insensitive SQL collations never leak distinct non-UUID PKs.
+            const rowPrincipal = extractVisitorPrincipal(visitor);
+            if (!rowPrincipal || !principalsEqual(rowPrincipal, normalizedPrincipal)) {
+                continue;
+            }
             if (!collected.Has(visitor.ID)) {
                 collected.Set(visitor.ID, visitor);
                 frontier.push(visitor.ID);

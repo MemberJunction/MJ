@@ -35,6 +35,7 @@ import {
     ShutdownRegistry,
     UUIDMap,
     UUIDSet,
+    UUIDsEqual,
     type IShutdownable,
 } from '@memberjunction/global';
 import {
@@ -1264,8 +1265,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<RetroactiveAttributedEvent[]> {
+        const normalizedEntityID = params.Principal?.EntityID?.trim() ?? '';
+        const normalizedRecordID = params.Principal?.RecordID?.trim() ?? '';
+        if (!normalizedEntityID || !normalizedRecordID || !IsValidUUID(normalizedEntityID)) {
+            return [];
+        }
+        const normalizedPrincipal: ResolvedVisitorPrincipal = {
+            EntityID: normalizedEntityID,
+            RecordID: normalizedRecordID,
+        };
         const visitors = await CoreVisitorService.Instance.FindVisitorsForPrincipal(
-            params.Principal,
+            normalizedPrincipal,
             contextUser,
             provider,
         );
@@ -1277,7 +1287,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
 
         const clauses: string[] = [];
         const directPrincipalClause =
-            `(PrincipalEntityID = '${EscapeSQLString(params.Principal.EntityID)}' AND PrincipalRecordID = '${EscapeSQLString(params.Principal.RecordID)}')`;
+            `(PrincipalEntityID = '${EscapeSQLString(normalizedEntityID)}' AND PrincipalRecordID = '${EscapeSQLString(normalizedRecordID)}')`;
         if (nonErasedVisitors.length > 0) {
             const visitorIDList = nonErasedVisitors.map((v) => `'${EscapeSQLString(v.ID)}'`).join(', ');
             clauses.push(`(${directPrincipalClause} OR VisitorID IN (${visitorIDList}))`);
@@ -1321,10 +1331,23 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 continue;
             }
             const linkedVisitor = event.VisitorID ? visitorMap.Get(event.VisitorID) ?? null : null;
+            const eventEntityID = event.PrincipalEntityID?.trim() || null;
+            const eventRecordID = event.PrincipalRecordID?.trim() || null;
+            const matchesDirectPrincipal =
+                eventEntityID !== null &&
+                eventRecordID !== null &&
+                UUIDsEqual(eventEntityID, normalizedEntityID) &&
+                eventRecordID === normalizedRecordID;
+            const hasStampedPrincipal = eventEntityID !== null || eventRecordID !== null;
+            // Re-verify exact RecordID match (preserving case-sensitive non-UUID PKs under CI SQL collations)
+            // and never surface a visitor-linked event whose stamped principal conflicts with the queried principal.
+            if (!matchesDirectPrincipal && !(linkedVisitor !== null && !hasStampedPrincipal)) {
+                continue;
+            }
             const effectiveEntityID =
-                event.PrincipalEntityID ?? linkedVisitor?.PrincipalEntityID ?? params.Principal.EntityID;
+                eventEntityID ?? linkedVisitor?.PrincipalEntityID?.trim() ?? normalizedEntityID;
             const effectiveRecordID =
-                event.PrincipalRecordID ?? linkedVisitor?.PrincipalRecordID ?? params.Principal.RecordID;
+                eventRecordID ?? linkedVisitor?.PrincipalRecordID?.trim() ?? normalizedRecordID;
 
             projected.push({
                 EventID: event.ID,
@@ -1335,7 +1358,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 EventPrincipalRecordID: event.PrincipalRecordID,
                 EffectivePrincipalEntityID: effectiveEntityID,
                 EffectivePrincipalRecordID: effectiveRecordID,
-                AttributedRetroactively: !event.PrincipalRecordID && Boolean(effectiveRecordID),
+                AttributedRetroactively: !eventRecordID && Boolean(effectiveRecordID),
                 IsMachineEvent: event.IsMachineEvent,
                 PageURL: event.PageURL,
                 UTMSource: event.UTMSource,
