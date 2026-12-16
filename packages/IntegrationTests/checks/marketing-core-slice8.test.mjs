@@ -20,7 +20,13 @@ import {
   buildMarketingCoreWorldEntityInfos,
   collectFixtureMetadataIds,
   runMarketingCoreSlice8Check,
+  runMarketingCoreWebStudioCrossPillarCheck,
+  InjectMachineConversionProbe,
+  RunTeamPassesBanditCheck,
+  UnflagProbe,
+  MARKETING_CORE_CROSS_PILLAR_ASSERTIONS,
 } from './marketing-core-slice8.check.mjs';
+import { BuildTraffic, CountSplitTestOutcomes, DeterministicUUID, WEB_STUDIO_WORLD } from '../world/web-studio-seed.mjs';
 import { createMarketingCoreWorldProvider } from './marketing-core-slice8.provider.mjs';
 
 const SOURCE_FILES = [
@@ -594,5 +600,212 @@ describe('Marketing Core cleanup on isolated providers', () => {
     assert.equal(result.secondViews, 0, 'nothing may be read from the second provider');
     assert.equal(result.engineBoundToFirst, true);
     assert.equal(result.engineKitsMatchFirst, true, "the first provider's cache must not be refreshed from the second");
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// Cross-pillar Web Studio checks (multi-brand AA, holdout isolation, machine exclusion, GDPR)
+// ---------------------------------------------------------------------------------------------
+
+/** Fresh traffic for the world's campaign clock; each tamper test mutates its own copy. */
+const crossPillarTraffic = () => BuildTraffic(Date.parse(MARKETING_CORE_WORLD.campaignNow), {});
+const tombstoneID = () => DeterministicUUID(`visitor:${MARKETING_CORE_WORLD.gdprTombstone.VisitorKey}`);
+
+describe('Marketing Core cross-pillar world: Harborline + Northstar Web Studio metadata', () => {
+  it('adds a second brand, kit, domain, lifecycle summary, personas and tombstone without changing the seeded tables', () => {
+    assert.equal(countSeededMarketingCoreWorldRecords(), 53, 'slice-8 seed count is unchanged');
+    assert.equal(MARKETING_CORE_WORLD.secondaryBrand.Name, 'Harborline Events');
+    assert.equal(MARKETING_CORE_WORLD.secondaryDomain.Hostname, 'events.harborline-demo.example');
+    assert.deepEqual(MARKETING_CORE_WORLD.secondaryBrandKit.Versions.map((v) => v.Status), ['Published', 'Draft']);
+    assert.deepEqual(MARKETING_CORE_WORLD.primaryWebBrandKit.Versions.map((v) => v.Status), ['Superseded', 'Superseded', 'Published']);
+    assert.deepEqual(MARKETING_CORE_WORLD.multiLifecycleSplitTests.map((t) => `${t.Name}:${t.Status}:${t.Arms.length}`), [
+      'Summit 2027 Hero CTA:Running:3',
+      'Annual Renewal Value Headline:Completed:2',
+      'Webinar Registration Form Length:Paused:2',
+      'Enterprise Team Passes Offer & Layout:Running:6',
+    ]);
+    const bandit = MARKETING_CORE_WORLD.adaptiveMultiArmSplitTest;
+    assert.equal(bandit.Key, 'teamPasses');
+    assert.equal(bandit.Slug, 'enterprise-team-passes-6way');
+    assert.equal(bandit.PartitionStrategy, 'Thompson Sampling');
+    assert.deepEqual(bandit.Arms.map((a) => a.VariantKey), ['A', 'B', 'C', 'D', 'E', 'F']);
+    assert.deepEqual(bandit.Arms.filter((a) => a.IsControl).map((a) => a.VariantKey), ['A']);
+    assert.deepEqual([bandit.ExpectedLeaderVariantKey, bandit.ExpectedRunnerUpVariantKey], ['D', 'C']);
+    assert.deepEqual([bandit.StartedDaysAgo, bandit.MinSampleSizePerVariant, bandit.AttributionWindowHours], [28, 120, 168]);
+    assert.deepEqual(bandit.PrimaryGoal, { Name: 'Team Pass Checkout', EventType: 'Checkout Complete', Channel: 'Product', Direction: 'Maximize' });
+    assert.deepEqual(bandit.Guardrails, [{ Name: 'Team Pass Bounce Rate', KillThreshold: 0.65, WarningThreshold: null }, { Name: 'Team Pass Checkout Errors', KillThreshold: 0.03, WarningThreshold: null }]);
+    assert.ok(MARKETING_CORE_WORLD.personas.some((p) => p.Name === 'Devon Cole'));
+    assert.equal(MARKETING_CORE_WORLD.gdprTombstone.ExpectedVisitor.IsErased, true);
+    assert.ok(!JSON.stringify(MARKETING_CORE_WORLD.gdprTombstone).includes('@'), 'the tombstone summary carries no address');
+  });
+});
+
+describe('Marketing Core cross-pillar Web Studio check', () => {
+  it('passes multi-brand WCAG AA, engine parity, lifecycles, holdout isolation, BotEventClassifier machine exclusion, GDPR tombstone and persona checks', async () => {
+    const report = await runMarketingCoreWebStudioCrossPillarCheck();
+    assert.equal(report.passed, true);
+    assert.deepEqual(report.assertions, [...MARKETING_CORE_CROSS_PILLAR_ASSERTIONS]);
+    assert.ok(report.accessibility.every((a) => a.PassesAA), 'every brand palette passes AA');
+    assert.ok(report.accessibility.some((a) => a.Label.startsWith('harborline:')) && report.accessibility.some((a) => a.Label.startsWith('northstar:')), 'both brands audited');
+    assert.deepEqual(Object.keys(report.engineParity), ['hero', 'renewal', 'webinar', 'teamPasses'], 'every test was recounted by the real SplitTestEngine');
+    assert.equal(report.engineParity.teamPasses.InBurnIn, false, 'the real engine: the 6-arm test is out of burn-in');
+    assert.equal(report.bandit.Leader, 'D');
+    assert.ok(report.bandit.LeaderPBest > 0.9, `P(D best) ${report.bandit.LeaderPBest}`);
+    assert.ok(Math.abs(report.bandit.PBestSum - 1) < 1e-4, 'Σ P(best) over six arms is 1');
+    assert.deepEqual(report.bandit.RateOrder, ['D', 'C', 'B', 'E', 'A', 'F'], 'clear conversion-rate separation across all six arms');
+    assert.equal(report.bandit.InBurnIn, false);
+    assert.equal(report.bandit.Guardrails.length, 12, 'two guardrails × six arms, all healthy');
+    assert.ok(report.bandit.Ramp.LateShares.D > report.bandit.Ramp.EarlyShares.D, 'the bandit shifted traffic toward D');
+    assert.equal(report.bandit.Ramp.Days, 28);
+    assert.equal(report.lifecycles.RenewalWinner, 'B');
+    assert.equal(report.lifecycles.HeroInBurnIn, false);
+    assert.ok(report.holdout.HoldoutAssigned > 0);
+    assert.deepEqual(report.machine.Categories, ['Crawler', 'HeadlessBrowser', 'HttpClient', 'LinkScanner', 'MissingUserAgent', 'Prefetch']);
+    for (const probe of report.machine.Probes) {
+      assert.equal(probe.Flagged, probe.Baseline, `${probe.Test}/${probe.Arm} flagged conversion excluded`);
+      assert.equal(probe.Unflagged, probe.Baseline + 1, `${probe.Test}/${probe.Arm} unflagged conversion counted`);
+    }
+    assert.deepEqual(report.machine.Probes.filter((p) => p.Test === 'teamPasses').map((p) => p.Arm), ['D', 'F'], 'the 6-arm test is probed on its leader and its weakest arm');
+    assert.equal(report.tombstone.ErasedVisitors, 1);
+  });
+
+  it('fails when a classified machine row loses its IsMachineEvent flag', async () => {
+    const traffic = crossPillarTraffic();
+    const bot = traffic.Events.find((e) => e.IsMachineEvent && e.EventType === 'Form Submit');
+    bot.IsMachineEvent = false;
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /classified machine rows must carry IsMachineEvent/);
+  });
+
+  it('fails when the classifier disagrees with a recorded machine verdict', async () => {
+    const humanEverything = { Classify: () => ({ IsMachineEvent: false, Category: 'Human', MatchedRule: null, Confidence: 0 }) };
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Classifier: humanEverything }), /must classify as machine traffic/);
+  });
+
+  it('the machine-exclusion probe detects a statistic that forgets the IsMachineEvent filter', () => {
+    const traffic = crossPillarTraffic();
+    const probe = InjectMachineConversionProbe(traffic, 'hero', 'B');
+    assert.equal(probe.Event.IsMachineEvent, true);
+    assert.ok(probe.Assignment.ExposureCount > 0 && probe.Event.OccurredAt > probe.Assignment.FirstExposedAt, 'the probe converts an exposed non-converter inside the window');
+    // A "statistic" with no IsMachineEvent filter: every event treated as human.
+    const noFilter = (t) => CountSplitTestOutcomes({ ...t, Events: t.Events.map((e) => ({ ...e, IsMachineEvent: false })) }, 'hero')['Form Submit'].find((a) => a.Key === 'B').Conversions;
+    const honest = (t) => CountSplitTestOutcomes(t, 'hero')['Form Submit'].find((a) => a.Key === 'B').Conversions;
+    assert.equal(honest(probe.Traffic), honest(traffic), 'the filtered statistic ignores the flagged conversion');
+    assert.equal(noFilter(probe.Traffic), honest(traffic) + 1, 'a statistic missing the filter visibly counts it');
+    assert.equal(honest(UnflagProbe(probe)), honest(traffic) + 1);
+  });
+
+  it('fails when a holdout assignee is exposed', async () => {
+    const traffic = crossPillarTraffic();
+    const holdout = traffic.Assignments.find((a) => UUIDsEqual(a.SplitTestVariantID, WEB_STUDIO_WORLD.variants.find((v) => v.IsHoldout).ID));
+    holdout.FirstExposedAt = new Date(holdout.AssignedAt.getTime() + 1000);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /must never be exposed/);
+  });
+
+  it('fails when a holdout visitor receives a treatment event', async () => {
+    const traffic = crossPillarTraffic();
+    const holdoutID = WEB_STUDIO_WORLD.variants.find((v) => v.IsHoldout).ID;
+    const visitor = traffic.Assignments.find((a) => UUIDsEqual(a.SplitTestVariantID, holdoutID)).VisitorID;
+    const view = traffic.Events.find((e) => UUIDsEqual(e.VisitorID, visitor) && e.EventType === 'Page View');
+    view.SplitTestVariantID = WEB_STUDIO_WORLD.variants.find((v) => v.VariantKey === 'B').ID;
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /holdout visitors must never see a treatment/);
+  });
+
+  it('fails when the GDPR tombstone regains enrichment or configuration, rotates its key, or is referenced by an event', async () => {
+    const enriched = crossPillarTraffic();
+    enriched.Visitors.find((v) => UUIDsEqual(v.ID, tombstoneID())).EnrichmentProfile = JSON.stringify({ Provider: 'Synthetic', MatchedAt: MARKETING_CORE_WORLD.campaignNow });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: enriched }), /tombstone EnrichmentProfile/);
+    const configured = crossPillarTraffic();
+    configured.Visitors.find((v) => UUIDsEqual(v.ID, tombstoneID())).Configuration = JSON.stringify({ Custom: { Tombstone: true } });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: configured }), /tombstone Configuration/);
+    const rotated = crossPillarTraffic();
+    rotated.Visitors.find((v) => UUIDsEqual(v.ID, tombstoneID())).VisitorKeyHash = 'f'.repeat(64);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: rotated }), /original key hash/);
+    const referenced = crossPillarTraffic();
+    referenced.Events[0].VisitorID = tombstoneID();
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: referenced }), /no engagement event references the tombstone/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 6-arm adaptive Thompson Sampling test (teamPasses): the bandit check fails closed
+// ---------------------------------------------------------------------------------------------
+
+const teamPassArmID = (key) => WEB_STUDIO_WORLD.teamPassesSplitTest.Variants.find((v) => v.VariantKey === key).ID;
+const teamPassAssignments = (traffic, key) => traffic.Assignments.filter((a) => UUIDsEqual(a.SplitTestVariantID, teamPassArmID(key)));
+
+describe('Marketing Core cross-pillar check: 6-arm team-pass bandit', () => {
+  it('passes standalone over the campaign-clock traffic (real SplitTestEngine + StatisticsEngine)', async () => {
+    const result = await RunTeamPassesBanditCheck(crossPillarTraffic(), Date.parse(MARKETING_CORE_WORLD.campaignNow));
+    assert.equal(result.Leader, 'D');
+    assert.ok(result.LeaderPBest > 0.9);
+    assert.ok(Object.values(result.Ramp.EarlyShares).every((share) => Math.abs(share - 1 / 6) < 0.06), 'near-uniform first week');
+  });
+
+  it('fails when the leading arm D loses most of its checkouts', async () => {
+    const traffic = crossPillarTraffic();
+    const dCheckouts = traffic.Events.filter((e) => e.EventType === 'Checkout Complete' && UUIDsEqual(e.SplitTestVariantID, teamPassArmID('D')));
+    const dropped = new Set(dCheckouts.slice(0, Math.ceil(dCheckouts.length * 0.6)));
+    traffic.Events = traffic.Events.filter((e) => !dropped.has(e));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /designed leader leads|observed conversion rates keep the designed separation/);
+  });
+
+  it('fails when an arm breaches the checkout-error guardrail', async () => {
+    const traffic = crossPillarTraffic();
+    const template = traffic.Events.find((e) => e.EventType === 'Custom' && e.Channel === 'Product' && UUIDsEqual(e.SplitTestVariantID, teamPassArmID('F')));
+    const exposed = teamPassAssignments(traffic, 'F').filter((a) => a.ExposureCount > 0).slice(0, 20);
+    for (const a of exposed) traffic.Events.push({ ...template, ID: DeterministicUUID(`tamper:error:${a.ID}`), VisitorID: a.VisitorID, OccurredAt: new Date(a.FirstExposedAt.getTime() + 60_000) });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /Team Pass Checkout Errors F: .* armed, positive, and below the 0\.03 kill threshold/);
+  });
+
+  it('fails when the weakest arm falls back into burn-in', async () => {
+    const traffic = crossPillarTraffic();
+    for (const a of teamPassAssignments(traffic, 'F').slice(0, 200)) Object.assign(a, { ExposureCount: 0, FirstExposedAt: null, LastExposedAt: null });
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: traffic }), /F: \d+ exposed ≥ MinSampleSizePerVariant 120/);
+  });
+
+  it('fails when teamPasses bounce, checkout-error, Split Test Expose, or Checkout Start telemetry is stripped', async () => {
+    const testID = WEB_STUDIO_WORLD.teamPassesSplitTest.ID;
+    const withoutBounce = crossPillarTraffic();
+    withoutBounce.Events = withoutBounce.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Web'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutBounce }), /Team Pass Bounce Rate .* armed, positive/);
+
+    const withoutErrors = crossPillarTraffic();
+    withoutErrors.Events = withoutErrors.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Product'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutErrors }), /Team Pass Checkout Errors .* armed, positive/);
+
+    const withoutExpose = crossPillarTraffic();
+    withoutExpose.Events = withoutExpose.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Split Test Expose'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutExpose }), /Split Test Expose count matches assignment exposures/);
+
+    const withoutStart = crossPillarTraffic();
+    withoutStart.Events = withoutStart.Events.filter((e) => !(UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start'));
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: withoutStart }), /Checkout Start funnel \(0\) covers completes \+ errors/);
+
+    const badOrder = crossPillarTraffic();
+    const complete = badOrder.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const start = badOrder.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete.VisitorID));
+    start.OccurredAt = new Date(complete.OccurredAt.getTime() + 60_000);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: badOrder }), /preceded by a Checkout Start/);
+
+    const wrongVariant = crossPillarTraffic();
+    const complete2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const start2 = wrongVariant.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete2.VisitorID));
+    start2.SplitTestVariantID = teamPassArmID('A');
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: wrongVariant }), /Checkout Start .* matches the visitor's assigned variant|preceded by a Checkout Start/);
+
+    const preExposureStart = crossPillarTraffic();
+    const complete3 = preExposureStart.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Complete');
+    const assignee3 = preExposureStart.Assignments.find((a) => UUIDsEqual(a.SplitTestID, testID) && UUIDsEqual(a.VisitorID, complete3.VisitorID));
+    const start3 = preExposureStart.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, complete3.VisitorID));
+    start3.OccurredAt = new Date(assignee3.FirstExposedAt.getTime() - 1000);
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: preExposureStart }), /occurred at or after exposure/);
+
+    const orphanCheckout = crossPillarTraffic();
+    const errEvent = orphanCheckout.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Custom' && e.Channel === 'Product');
+    const errStart = orphanCheckout.Events.find((e) => UUIDsEqual(e.SplitTestID, testID) && e.EventType === 'Checkout Start' && UUIDsEqual(e.VisitorID, errEvent.VisitorID));
+    errEvent.VisitorID = DeterministicUUID('visitor:nonexistent-orphan');
+    errStart.VisitorID = errEvent.VisitorID;
+    await assert.rejects(runMarketingCoreWebStudioCrossPillarCheck({ Traffic: orphanCheckout }), /belongs to an exposed teamPasses assignee/);
   });
 });

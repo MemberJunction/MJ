@@ -3,7 +3,21 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { UserInfo } from '../../MJCore/dist/index.js';
 import { CreatePagesWorldProvider, CreateSqlDialectPagesProvider, CountSeededPagesWorldRecords, SeedPagesWorld } from '../world/pages-world.mjs';
-import { runPagesSlice7Check, runPagesSlice7DbCheck, StartPagesServer, PAGES_SLICE7_PINNED_PRIMARY, PAGES_SLICE7_LIVE_EDIT_PRIMARY } from './pages-slice7.check.mjs';
+import {
+  runPagesSlice7Check,
+  runPagesSlice7DbCheck,
+  runPagesSlice7MultiBrandCheck,
+  SeedWebStudioPagesWorld,
+  StartPagesServer,
+  WebStudioKitPrimary,
+  PAGES_SLICE7_MULTI_BRAND_ASSERTIONS,
+  TeamPassesArmCopy,
+  PAGES_SLICE7_PINNED_PRIMARY,
+  PAGES_SLICE7_LIVE_EDIT_PRIMARY,
+} from './pages-slice7.check.mjs';
+import { BuildBrandKitVersionAssetSnapshot, BuildBrandKitVersionConfiguration, BuildPageVersionPlan, ListWebStudioDomains, WEB_STUDIO_WORLD } from '../world/web-studio-seed.mjs';
+import { DefaultPagesBrandResolver, ToPageBrandResolution } from '../../MJServer/dist/pages/index.js';
+import { UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
 
 /** Every entity the DB check writes; each must be empty after a run, pass or fail. */
@@ -365,5 +379,105 @@ describe('MJ Pages (Slice 7) Cross-Stack Integration Suite', () => {
     assert.equal(report.passed, true);
     assert.equal(report.check, 'pages-slice7');
     assert.equal(report.RenderedPrimaryAfterLiveEdit, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase());
+  });
+});
+
+
+/**
+ * A fresh SQL-dialect Pages world for the Web Studio multi-brand check (`ProviderType: 'Database'`,
+ * real TransactionGroup) that owns the `BrandKitEngine` binding, so the check drives the real engine.
+ */
+const webStudioWorld = () => freshDialectWorld('sqlserver');
+
+/**
+ * Broken resolver: ignores PinnedBrandKitVersionID and renders whatever the real BrandKitEngine
+ * resolves for the page's LIVE kit — correct until a newer kit version is published.
+ */
+function followLatestKitResolver() {
+  return {
+    async Resolve({ Page, ContextUser, Provider }) {
+      if (!Page.BrandKitID) return null;
+      await BrandKitEngine.Instance.Config(false, ContextUser, Provider);
+      const live = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: Page.BrandKitID });
+      return live ? ToPageBrandResolution(live) : null;
+    },
+  };
+}
+
+describe('MJ Pages (Slice 7) multi-brand / dual-domain SSR over the Web Studio world', () => {
+  it('seeds both brands as real BrandKitEngine data (brands, kits, logo assets, versions with AssetSnapshot), both domains and all ten pages', () => {
+    const { Provider: provider } = webStudioWorld();
+    const seeded = SeedWebStudioPagesWorld(provider);
+    assert.equal(provider.Rows('MJ: Pages').length, 10);
+    assert.equal(provider.Rows('MJ: Page Versions').length, BuildPageVersionPlan().length);
+    assert.deepEqual(provider.Rows('MJ: Page Domains').map((d) => d.Hostname), [WEB_STUDIO_WORLD.domain.Hostname, WEB_STUDIO_WORLD.secondaryDomain.Hostname]);
+    assert.deepEqual(provider.Rows('MJ: Brands').map((b) => b.Name), ['Northstar Labs', 'Harborline Events']);
+    assert.equal(provider.Rows('MJ: Brand Kit Assets').length, 4, 'primary + dark-mode logo per brand');
+    const versions = provider.Rows('MJ: Brand Kit Versions');
+    assert.equal(versions.length, 5);
+    for (const v of versions) assert.equal(JSON.parse(v.AssetSnapshot).length, 2, `${v.ID} AssetSnapshot carries both logos`);
+    for (const kit of provider.Rows('MJ: Brand Kits')) {
+      const current = versions.find((v) => UUIDsEqual(v.ID, kit.CurrentPublishedVersionID));
+      assert.equal(current?.Status, 'Published', `${kit.Name} CurrentPublishedVersionID points at its Published version`);
+    }
+    assert.equal(seeded.PublishedVersionIDs.speak, null, 'a draft page has no published version');
+    const teamPasses = WEB_STUDIO_WORLD.teamPassesSplitTest;
+    assert.ok(UUIDsEqual(provider.Rows('MJ: Pages').find((p) => UUIDsEqual(p.ID, seeded.PageIDs.teams)).SplitTestID, teamPasses.ID), 'the team-pass page carries the 6-arm test');
+    assert.deepEqual(provider.Rows('MJ: Split Test Variants').filter((v) => UUIDsEqual(v.SplitTestID, teamPasses.ID)).map((v) => `${v.VariantKey}:${v.IsControl}`), ['A:true', 'B:false', 'C:false', 'D:false', 'E:false', 'F:false']);
+    assert.ok(seeded.PublishedVersionIDs.workshops, 'Harborline workshops is published');
+  });
+
+  it('serves both domains through the real BrandKitEngine + DefaultPagesBrandResolver: isolated pinned tokens, navigable links, Summit B/C and 6-path team-pass A/D/F overrides, machine control, redirects, and pins that survive a real kit publish and live edits', async () => {
+    const report = await runPagesSlice7MultiBrandCheck(webStudioWorld());
+    assert.equal(report.passed, true);
+    assert.equal(report.assertionsPassed, PAGES_SLICE7_MULTI_BRAND_ASSERTIONS);
+    assert.equal(report.NorthstarPrimary, WebStudioKitPrimary('northstar', 3), 'Northstar renders its Published v3 pin');
+    assert.equal(report.HarborlinePrimary, WebStudioKitPrimary('harborline', 1), 'Harborline renders its Published v1 pin');
+    assert.notEqual(report.NorthstarPrimary, report.HarborlinePrimary);
+    for (const domain of ListWebStudioDomains()) {
+      assert.ok(report.LinksFollowed[`/pages/domain/${domain.Hostname}`].length >= 2, `${domain.Hostname} root links were followed`);
+    }
+    assert.ok(report.LinksFollowed['/pages/domain/summit.northstar-demo.example'].includes('/pages/domain/summit.northstar-demo.example/agenda-2027'), 'the Summit root links to the agenda on its own domain');
+    assert.equal(report.HarborlineAfterKitPublish.LivePrimary, WebStudioKitPrimary('harborline', 2), 'the live kit follows the newly published v2');
+    assert.deepEqual(report.HarborlineAfterKitPublish.Rendered, { workshops: report.HarborlinePrimary, 'leadership-forum': report.HarborlinePrimary }, 'both Harborline pages keep the pin after v2 is published');
+    assert.deepEqual(report.HarborlineAfterLiveEdits, { workshops: report.HarborlinePrimary, 'leadership-forum': report.HarborlinePrimary }, 'and after live kit + logo edits');
+    const engine = BrandKitEngine.Instance;
+    const v1 = await engine.ResolveBrandKit({ brandKitVersionId: WEB_STUDIO_WORLD.secondaryBrandKitVersions[0].ID });
+    assert.deepEqual(v1.AssetSnapshot, BuildBrandKitVersionAssetSnapshot('harborline', 1), 'the engine still serves the original v1 logo snapshot');
+  });
+
+  it('rejects a resolver that follows the live kit once Harborline publishes its draft (pinned version immutability)', async () => {
+    await assert.rejects(runPagesSlice7MultiBrandCheck(webStudioWorld(), { BrandResolver: followLatestKitResolver() }), /must keep the pinned BrandKit snapshot color after the kit publish/);
+  });
+
+  it('rejects a resolver that bleeds one brand\'s tokens onto the other domain', async () => {
+    const northstarV3 = BuildBrandKitVersionConfiguration('northstar', 3);
+    const bleeding = { async Resolve() { return { Style: northstarV3.Style, WebTokens: northstarV3.WebTokens, BrandKitVersionID: WEB_STUDIO_WORLD.brandKitVersions[2].ID }; } };
+    await assert.rejects(runPagesSlice7MultiBrandCheck(webStudioWorld(), { BrandResolver: bleeding }), /events\.harborline-demo\.example must (render its pinned BrandKit primary|not bleed)/);
+  });
+
+  it('rejects a resolver that pins the wrong kit version of the right brand', async () => {
+    const production = new DefaultPagesBrandResolver();
+    const draftV2 = BuildBrandKitVersionConfiguration('harborline', 2);
+    // Renders Harborline's DRAFT v2 for Harborline pages: right brand, unpublished snapshot.
+    const wrongVersion = {
+      async Resolve(input) {
+        const resolved = await production.Resolve(input);
+        return resolved && WEB_STUDIO_WORLD.secondaryBrandKitVersions.some((v) => UUIDsEqual(v.ID, resolved.BrandKitVersionID)) ? { ...resolved, Style: draftV2.Style } : resolved;
+      },
+    };
+    await assert.rejects(runPagesSlice7MultiBrandCheck(webStudioWorld(), { BrandResolver: wrongVersion }), /must render its pinned BrandKit primary/);
+  });
+});
+
+describe('MJ Pages (Slice 7) 6-path team-pass page (teamPasses A–F)', () => {
+  it('ships a distinct hero CTA and subheadline for every arm, so each arm is identifiable on the first byte', () => {
+    const copy = TeamPassesArmCopy();
+    assert.deepEqual(Object.keys(copy).sort(), ['A', 'B', 'C', 'D', 'E', 'F']);
+    const phrases = Object.values(copy).flat();
+    assert.equal(new Set(phrases).size, phrases.length, 'no two arms share a CTA or subheadline');
+    assert.equal(copy.A[0], 'Start a team checkout', 'control A keeps the original CTA');
+    assert.equal(copy.D[0], 'Build my seat bundle');
+    assert.equal(copy.F[0], 'Request a team invoice');
   });
 });
