@@ -39,6 +39,8 @@
   [ShowEmptyFields]="EffectiveShowEmptyFields"
   [WidthMode]="EffectiveWidthMode"
   [HasCustomSectionOrder]="EffectiveHasCustomSectionOrder"
+  [HideEmptySections]="HideEmptySections"
+  [HideableEmptyCount]="TotalHideableEmptyCount"
   [ChromeLayout]="ChromeLayout"
   [Variants]="EffectiveVariants"
   [CurrentVariantID]="EffectiveCurrentVariantID"
@@ -71,6 +73,8 @@
   (WidthModeChange)="OnWidthModeChange($event)"
   (ResetSectionOrderRequested)="OnResetSectionOrder()"
   (ManageSectionsRequested)="OnManageSections()"
+  (HideEmptySectionsChange)="OnHideEmptySectionsChange($event)"
+  (ResetViewRequested)="OnResetViewToDefaults()"
   (TagsPanelToggled)="OnTagsPanelToggled()"
   (CommentsRequest)="OnToggleRecordComments()"
   (LinksRequest)="OnToggleRecordLinks()"
@@ -335,6 +339,18 @@
                  (pointerup)="OnRailResizeEnd()"
                  (pointercancel)="OnRailResizeEnd()"></div>
             <div class="mj-forms-chrome-rail-toolbar">
+              @if (TotalHideableEmptyCount > 0) {
+                @let emptyToggleLabel = HideEmptyToggleLabel(TotalHideableEmptyCount);
+                <button type="button"
+                        class="mj-forms-chrome-rail-hide-empty"
+                        [class.is-hiding]="HideEmptySections"
+                        [attr.aria-pressed]="HideEmptySections"
+                        [title]="emptyToggleLabel"
+                        [attr.aria-label]="emptyToggleLabel"
+                        (click)="OnToggleHideEmptySections($event)">
+                  <i [class]="HideEmptySections ? 'fa-regular fa-eye' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
+                </button>
+              }
               <button type="button"
                       class="mj-forms-chrome-rail-pin"
                       [class.is-pinned]="ChromeRailPinned"
@@ -352,15 +368,37 @@
                 <i class="fa-solid fa-angles-left"></i>
               </button>
             </div>
+            @if (HasActiveSearchFilter) {
+              <div class="mj-forms-chrome-rail-filter-chip" role="status">
+                <i class="fa-solid fa-filter mj-forms-chrome-rail-filter-chip-icon" aria-hidden="true"></i>
+                <span class="mj-forms-chrome-rail-filter-chip-text" [title]="EffectiveSearchFilter.trim()">{{ EffectiveSearchFilter.trim() }}</span>
+                <button type="button"
+                        class="mj-forms-chrome-rail-filter-chip-clear"
+                        title="Clear section filter"
+                        aria-label="Clear section filter"
+                        (click)="OnFilterChange('')">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+            }
           <!-- Rail items scroll on their own when they outgrow the viewport;
                the pin / collapse toolbar above stays put. -->
           <div class="mj-forms-chrome-rail-items">
+          @if (HasActiveSearchFilter && ChromeFirstClassGroups.length === 0 && ChromeMoreItems.length === 0) {
+            <div class="mj-forms-chrome-rail-empty-state" role="status">
+              <span>No matching sections</span>
+              <button type="button"
+                      class="mj-forms-chrome-rail-empty-clear"
+                      (click)="OnFilterChange('')">Clear</button>
+            </div>
+          }
           @for (group of ChromeFirstClassGroups; track group.Key) {
             <div class="mj-forms-chrome-rail-item"
                  role="button"
                  tabindex="0"
                  [attr.data-rail-key]="group.Key"
                  [class.is-active]="ChromeActiveGroupKey === group.Key"
+                 [class.is-empty]="IsFirstClassGroupKnownEmpty(group)"
                  [attr.aria-current]="ChromeActiveGroupKey === group.Key ? 'page' : null"
                  [class.is-drag-over]="RailDragOverKey === group.Key"
                  [class.has-errors]="ChromeGroupIndicators(group).ErrorCount > 0"
@@ -424,13 +462,13 @@
             <div class="mj-forms-chrome-rail-item is-more-folder"
                  role="button"
                  tabindex="0"
-                 [class.is-expanded]="MoreExpanded"
+                 [class.is-expanded]="EffectiveMoreExpanded"
                  [class.has-errors]="ChromeGroupIndicators(more).ErrorCount > 0"
                  (click)="OnMoreFolderToggle()"
                  (keydown.enter)="OnMoreFolderToggle()"
                  (keydown.space)="$event.preventDefault(); OnMoreFolderToggle()">
               <span class="mj-forms-chrome-rail-handle is-spacer" aria-hidden="true"></span>
-              <i [class]="MoreExpanded ? 'fa-solid fa-folder-open' : 'fa-solid fa-folder'"></i>
+              <i [class]="EffectiveMoreExpanded ? 'fa-solid fa-folder-open' : 'fa-solid fa-folder'"></i>
               <span class="mj-forms-chrome-rail-label"
                     (mouseenter)="OnRailLabelHover($event, more.Title)">{{ more.Title }}</span>
               @let moreIndicators = ChromeGroupIndicators(more);
@@ -455,7 +493,7 @@
                   <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>{{ moreIndicators.WarningCount }}
                 </span>
               }
-              @if (!MoreExpanded) {
+              @if (!EffectiveMoreExpanded) {
                 @let moreRowCount = ChromeMoreRowCount;
                 @if (moreRowCount != null && moreRowCount > 0) {
                   <span class="mj-forms-chrome-rail-count" title="Rows across the sections in More">{{ moreRowCount }}</span>
@@ -470,61 +508,13 @@
                 }
               }
               <i class="fa-solid mj-forms-chrome-rail-more-toggle"
-                 [class.fa-minus]="MoreExpanded"
-                 [class.fa-plus]="!MoreExpanded"
+                 [class.fa-minus]="EffectiveMoreExpanded"
+                 [class.fa-plus]="!EffectiveMoreExpanded"
                  aria-hidden="true"></i>
             </div>
-            @if (MoreExpanded) {
+            @if (EffectiveMoreExpanded) {
               @let moreRail = OrganizedMoreRail;
               <div class="mj-forms-chrome-rail-more-tree">
-                @if (moreRail.ShowFilter || moreRail.ShowEmptyToggle) {
-                  <div class="mj-forms-chrome-rail-more-controls"
-                       (click)="$event.stopPropagation()"
-                       (keydown)="$event.stopPropagation()">
-                    @if (moreRail.ShowFilter) {
-                      <div class="mj-forms-chrome-rail-more-filter">
-                        <i class="fa-solid fa-magnifying-glass mj-forms-chrome-rail-more-filter-icon" aria-hidden="true"></i>
-                        <input type="text"
-                               class="mj-forms-chrome-rail-more-filter-input"
-                               [value]="MoreFilterText"
-                               placeholder="Filter…"
-                               aria-label="Filter sections in More"
-                               (input)="OnMoreFilterInput($event)"
-                               (click)="$event.stopPropagation()"
-                               (keydown.escape)="OnMoreFilterClear($event)">
-                        @if (MoreFilterText) {
-                          <button type="button"
-                                  class="mj-forms-chrome-rail-more-filter-clear"
-                                  title="Clear filter"
-                                  aria-label="Clear filter"
-                                  (click)="OnMoreFilterClear($event)">
-                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                          </button>
-                        }
-                      </div>
-                    }
-                    @if (moreRail.ShowEmptyToggle) {
-                      @let emptyToggleLabel = MoreEmptyToggleLabel(moreRail.EmptyCount);
-                      <button type="button"
-                              class="mj-forms-chrome-rail-more-empty-toggle"
-                              [class.is-hiding]="HideEmptyMoreItems"
-                              [attr.aria-pressed]="HideEmptyMoreItems"
-                              [title]="emptyToggleLabel"
-                              [attr.aria-label]="emptyToggleLabel"
-                              (click)="OnToggleHideEmptyMore($event)">
-                        <i [class]="HideEmptyMoreItems ? 'fa-regular fa-eye' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
-                      </button>
-                    }
-                  </div>
-                }
-                @if (moreRail.HasNoFilterMatches) {
-                  <div class="mj-forms-chrome-rail-more-empty-state" role="status">
-                    <span>No matching sections</span>
-                    <button type="button"
-                            class="mj-forms-chrome-rail-more-empty-clear"
-                            (click)="OnMoreHeaderReset($event)">Clear</button>
-                  </div>
-                }
                 @for (sectionGroup of moreRail.Groups; track sectionGroup.Key) {
                   @if (sectionGroup.HasDividerBefore) {
                     <div class="mj-forms-chrome-rail-more-divider" role="separator"></div>
