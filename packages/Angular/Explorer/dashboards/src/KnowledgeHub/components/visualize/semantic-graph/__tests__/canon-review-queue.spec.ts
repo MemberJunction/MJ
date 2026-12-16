@@ -233,11 +233,22 @@ describe('Wave 5 Slice 5.4: Thin Stewards Review Queue, D41 Fleet View & D43 Del
             expect(DescribeEvidenceMatch('Fuzzy')).toContain('Close match');
         });
 
-        it('shows the located passage for a SourcedFrom chunk, and the chunk reference without one', () => {
-            const attrs = JSON.stringify({ Evidence: { Status: 'Exact', SourceText: 'Members may renew up to 60 days after expiry.' } });
-            expect(BuildProvenanceSnippet(attrs, 'abcdef0123', 0.9)).toBe('\u201CMembers may renew up to 60 days after expiry.\u201D');
-            expect(BuildProvenanceSnippet(JSON.stringify({ Evidence: { Status: 'NotFound', SourceText: null } }), 'abcdef0123', 0.9)).toBe('Chunk abcdef01 (Confidence: 90%)');
-            expect(BuildProvenanceSnippet(null, 'abcdef0123', null)).toBe('Chunk abcdef01 (Confidence: 100%)');
+        it('shows the located passage ONLY when readable chunk text is supplied, and falls back to chunk reference when unreadable', () => {
+            const chunkText = 'Policy: Members may renew up to 60 days after expiry. Late fees apply afterwards.';
+            const quote = 'Members may renew up to 60 days after expiry.';
+            const start = chunkText.indexOf(quote);
+            const locatorAttrs = JSON.stringify({
+                Evidence: { Status: 'Exact', StartOffset: start, EndOffset: start + quote.length, Coverage: 1 },
+            });
+            const legacyAttrs = JSON.stringify({ Evidence: { Status: 'Exact', SourceText: quote } });
+            // Readable chunk -> slices exact passage
+            expect(BuildProvenanceSnippet(locatorAttrs, 'abcdef0123', 0.9, chunkText)).toBe(`\u201C${quote}\u201D`);
+            expect(BuildProvenanceSnippet(legacyAttrs, 'abcdef0123', 0.9, chunkText)).toBe(`\u201C${quote}\u201D`);
+            // Unreadable chunk (null / omitted) -> NEVER leaks source text, even from legacy edge attributes
+            expect(BuildProvenanceSnippet(locatorAttrs, 'abcdef0123', 0.9, null)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(legacyAttrs, 'abcdef0123', 0.9)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(JSON.stringify({ Evidence: { Status: 'NotFound', StartOffset: null, EndOffset: null } }), 'abcdef0123', 0.9, chunkText)).toBe('Chunk abcdef01 (Confidence: 90%)');
+            expect(BuildProvenanceSnippet(null, 'abcdef0123', null, chunkText)).toBe('Chunk abcdef01 (Confidence: 100%)');
         });
     });
 

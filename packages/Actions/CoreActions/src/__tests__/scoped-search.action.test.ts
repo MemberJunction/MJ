@@ -1223,19 +1223,24 @@ describe('ScopedSearchAction', () => {
         });
 
         it('attaches DocumentOutline for a chunk hit lacking RawMetadata.ContentItemID (Betty explicit vector metadata)', async () => {
-            const runView = vi.fn(async (rvParams: { Fields: string[] }) => {
-                if (rvParams.Fields.length === 2) {
-                    return { Success: true, Results: [{ ID: CHUNK_1, ContentItemID: ITEM_ID }] };
-                }
-                return {
+            const runView = vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: CHUNK_1, ContentItemID: ITEM_ID }],
+            }));
+            const runViews = vi.fn(async () => [
+                {
                     Success: true,
-                    Results: [
-                        { ID: CHUNK_1, ContentItemID: ITEM_ID, SegmentTitle: 'Section A', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                        { ID: CHUNK_2, ContentItemID: ITEM_ID, SegmentTitle: 'Section B', PageNumber: 3, ParentChunkID: null, Sequence: 2 },
+                    Results: [],
+                    TotalRowCount: 2,
+                    AggregateResults: [
+                        { expression: 'COUNT(*)', alias: 'ChunkCount', value: 2 },
+                        { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount', value: 2 },
+                        { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount', value: 2 },
+                        { expression: 'MAX(PageNumber)', alias: 'MaxPage', value: 3 },
                     ],
-                };
-            });
-            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+                },
+            ]);
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView, RunViews: runViews } as never);
             searchSpy.mockResolvedValue({
                 Success: true,
                 Results: [{

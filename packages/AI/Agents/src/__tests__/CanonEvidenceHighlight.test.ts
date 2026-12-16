@@ -26,6 +26,22 @@ describe('ParseStoredEdgeEvidence', () => {
         expect(parsed?.StartOffset).toBe(START);
     });
 
+    it('reads offset-only locator evidence from edge Attributes (no verbatim SourceText on edge)', () => {
+        const parsed = ParseStoredEdgeEvidence(JSON.stringify({
+            Evidence: { Status: 'Exact', StartOffset: START, EndOffset: START + PASSAGE.length, Coverage: 1 },
+        }));
+        expect(parsed).toEqual({
+            Status: 'Exact',
+            Quote: null,
+            SourceText: null,
+            StartOffset: START,
+            EndOffset: START + PASSAGE.length,
+        });
+        const highlight = BuildEvidenceHighlight(CHUNK_TEXT, parsed!);
+        expect(highlight?.Match).toBe(PASSAGE);
+        expect(BuildEvidenceHighlight(null, parsed!)).toBeNull();
+    });
+
     it('ignores evidence that was not located, and malformed or missing attributes', () => {
         expect(ParseStoredEdgeEvidence(JSON.stringify({ Evidence: { Status: 'NotFound', Quote: 'x', SourceText: null } }))).toBeNull();
         expect(ParseStoredEdgeEvidence(JSON.stringify({ Evidence: { Status: 'Exact', SourceText: '' } }))).toBeNull();
@@ -113,5 +129,42 @@ describe('RenderCanonReviewBriefMarkdown with an evidence highlight', () => {
         expect(markdown).toContain(`**${PASSAGE}**`);
         expect(markdown).toContain('evidence exact match');
         expect(brief.EvidenceLinks[0].Highlight?.Match).toBe(PASSAGE);
+    });
+
+    it('enforces MaxExcerptChars on highlight lines and escapes Markdown asterisks in Before, Match, and After', () => {
+        const brief = BuildCanonReviewBrief({
+            ProposalID: 'p-2',
+            ProposalType: 'Create Graph Edge',
+            Title: 'SourcedFrom',
+            Claim: 'Markdown formatting test',
+            TargetSummary: 'Formatting',
+            EvidenceLinks: [
+                {
+                    SourceEntityName: 'MJ: Content Item Chunks',
+                    SourceRecordID: 'chunk-2',
+                    Label: 'Chunk',
+                    AuthorityTier: null,
+                    Excerpt: null,
+                    Highlight: {
+                        Status: 'Exact',
+                        Quote: null,
+                        Before: `**Bold intro** ${'a'.repeat(200)} `,
+                        Match: 'key *quoted* rule',
+                        After: ` ${'b'.repeat(200)} *trailing italic*`,
+                    },
+                },
+            ],
+            Dependents: [],
+            Recommendation: null,
+            ForceHideRecommendation: true,
+        });
+        const markdown = RenderCanonReviewBriefMarkdown(brief, { MaxExcerptChars: 120 });
+        const quoteLine = markdown.split('\n').find((l) => l.startsWith('  > ')) ?? '';
+        expect(quoteLine).toContain('**key \\*quoted\\* rule**');
+        // Unescaped stray ** or * must never appear outside the wrapping **match**
+        const withoutMatch = quoteLine.replace('**key \\*quoted\\* rule**', '').replace(' _(evidence exact match)_', '');
+        expect(withoutMatch).not.toMatch(/(?<!\\)\*/);
+        // Combined highlight text stays bounded near MaxExcerptChars (120) instead of ~920 chars
+        expect(quoteLine.length).toBeLessThan(180);
     });
 });

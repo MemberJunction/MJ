@@ -285,10 +285,17 @@ export function BuildStructuredPdfText(parsed: Pick<ParsedPdf, 'PageTexts' | 'Ou
             const pageIndex = (entry.PageNumber ?? 1) - 1;
             const lines = pages[pageIndex];
             const heading = `${'#'.repeat(Math.min(entry.Depth, MAX_HEADING_LEVEL))} ${entry.Title}`;
-            const at = findHeadingLine(lines, cursors[pageIndex], entry.Title);
-            if (at >= 0) {
-                lines[at] = heading;
-                cursors[pageIndex] = at + 1;
+            const found = findHeadingLine(lines, cursors[pageIndex], entry.Title);
+            if (found) {
+                if (found.Exact) {
+                    lines[found.Index] = heading;
+                    cursors[pageIndex] = found.Index + 1;
+                } else {
+                    // Prefix match on a body line (e.g. bookmark "Volunteer Roles" vs "Volunteer roles vary by site."):
+                    // insert the heading above the line rather than overwriting the body text.
+                    lines.splice(found.Index, 0, heading);
+                    cursors[pageIndex] = found.Index + 2;
+                }
                 matched++;
             } else {
                 lines.splice(cursors[pageIndex], 0, heading);
@@ -308,19 +315,31 @@ function escapeHeadingLookalike(line: string): string {
     return /^\s*#/.test(line) ? line.replace(/^(\s*)#/, '$1\\#') : line;
 }
 
-/** Index of the first line at or after `from` that prints the heading, or -1. */
-function findHeadingLine(lines: readonly string[], from: number, title: string): number {
+interface HeadingLineMatch {
+    readonly Index: number;
+    readonly Exact: boolean;
+}
+
+/**
+ * First line at or after `from` that prints the heading, distinguishing exact matches (safe to
+ * replace) from word-bounded prefix matches (must insert above to preserve trailing body text).
+ */
+function findHeadingLine(lines: readonly string[], from: number, title: string): HeadingLineMatch | null {
     const wanted = NormalizeHeadingText(title);
     if (!wanted) {
-        return -1;
+        return null;
     }
+    const prefix = `${wanted} `;
     for (let i = from; i < lines.length; i++) {
         const line = NormalizeHeadingText(lines[i]);
-        if (line === wanted || (line.startsWith(wanted) && line.length - wanted.length <= wanted.length)) {
-            return i;
+        if (line === wanted) {
+            return { Index: i, Exact: true };
+        }
+        if (line.startsWith(prefix) && line.length - wanted.length <= wanted.length) {
+            return { Index: i, Exact: false };
         }
     }
-    return -1;
+    return null;
 }
 
 /**

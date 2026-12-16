@@ -65,28 +65,62 @@ export function ParseEvidenceHighlight(raw: RawEvidenceHighlight | null | undefi
     };
 }
 
+const MAX_PROVENANCE_SNIPPET_CHARS = 600; // Caps rendered provenance quote in the graph explorer drawer
+
 /**
- * Text shown for a concept's `SourcedFrom` chunk in the graph explorer: the verbatim passage the extraction
- * located in that chunk (stored as `Attributes.Evidence.SourceText`), quoted; otherwise a chunk reference with the
- * edge confidence, as before evidence was recorded.
+ * Text shown for a concept's `SourcedFrom` chunk in the graph explorer.
+ *
+ * Security: verbatim source text MUST come strictly from `readableChunkText` (loaded via `RunView`
+ * on `MJ: Content Item Chunks` as the viewing user so entity permissions, RLS, and FLS apply).
+ * When `readableChunkText` is absent or the viewer cannot read the chunk, returns only the neutral
+ * chunk reference + confidence — never reading unverified verbatim text off the graph edge.
  */
-export function BuildProvenanceSnippet(attributesJson: string | null | undefined, chunkID: string, confidence: number | null | undefined): string {
-    const passage = readEvidencePassage(attributesJson);
+export function BuildProvenanceSnippet(
+    attributesJson: string | null | undefined,
+    chunkID: string,
+    confidence: number | null | undefined,
+    readableChunkText?: string | null,
+): string {
+    const passage = readEvidencePassageFromReadableChunk(attributesJson, readableChunkText);
     if (passage) {
         return `\u201C${passage}\u201D`;
     }
     return `Chunk ${chunkID.slice(0, 8)} (Confidence: ${Math.round((confidence ?? 1) * 100)}%)`;
 }
 
-function readEvidencePassage(attributesJson: string | null | undefined): string | null {
-    if (!attributesJson) {
+function readEvidencePassageFromReadableChunk(
+    attributesJson: string | null | undefined,
+    readableChunkText: string | null | undefined,
+): string | null {
+    if (!attributesJson || typeof readableChunkText !== 'string' || readableChunkText.length === 0) {
         return null;
     }
-    const parsed = SafeJSONParse<{ Evidence?: { Status?: string; SourceText?: string | null } }>(attributesJson);
+    const parsed = SafeJSONParse<{
+        Evidence?: { Status?: string; StartOffset?: number | null; EndOffset?: number | null; SourceText?: string | null };
+    }>(attributesJson);
     const evidence = parsed?.Evidence;
     const grounded = evidence?.Status === 'Exact' || evidence?.Status === 'Normalized' || evidence?.Status === 'Fuzzy';
-    const text = grounded && typeof evidence?.SourceText === 'string' ? evidence.SourceText.trim() : '';
-    return text.length > 0 ? text : null;
+    if (!grounded) {
+        return null;
+    }
+    const start = typeof evidence?.StartOffset === 'number' && Number.isInteger(evidence.StartOffset) ? evidence.StartOffset : null;
+    const end = typeof evidence?.EndOffset === 'number' && Number.isInteger(evidence.EndOffset) ? evidence.EndOffset : null;
+    let slice = '';
+    if (start !== null && end !== null && start >= 0 && end > start && end <= readableChunkText.length) {
+        slice = readableChunkText.slice(start, end).trim();
+    } else if (typeof evidence?.SourceText === 'string' && evidence.SourceText.length > 0) {
+        // Legacy edge fallback: only display if the exact passage actually exists in the viewer-readable chunk text.
+        const idx = readableChunkText.indexOf(evidence.SourceText);
+        if (idx >= 0) {
+            slice = readableChunkText.slice(idx, idx + evidence.SourceText.length).trim();
+        }
+    }
+    if (!slice) {
+        return null;
+    }
+    return slice.length > MAX_PROVENANCE_SNIPPET_CHARS
+        ? `${slice.slice(0, MAX_PROVENANCE_SNIPPET_CHARS - 1).trimEnd()}\u2026`
+        : slice;
 }
 
 /** Plain-language label for how an extraction's quote was found in the source text. */

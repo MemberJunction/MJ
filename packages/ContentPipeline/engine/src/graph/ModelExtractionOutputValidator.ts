@@ -138,6 +138,12 @@ export interface ModelExtractionValidationContext {
     readonly SectionTextIsChunkText?: boolean;
     /** When true, a concept or edge whose evidence quote was supplied but not found in the section text is rejected. */
     readonly RejectUngroundedEvidence?: boolean;
+    /**
+     * Optional per-section cache mapping raw evidence quote text -> aligned {@link ExtractionEvidence}.
+     * Avoids recomputing fuzzy LCS alignment when re-validating already-extracted output or rebinding
+     * after name-collision lookups against the exact same `SectionText`.
+     */
+    readonly EvidenceCache?: Map<string, ExtractionEvidence>;
 }
 
 /** Record of one rejected candidate item or edge with an explicit validation reason. */
@@ -379,6 +385,9 @@ function inheritConceptEvidence(
 }
 
 function hasOwnQuote(edge: SynthesizedGraphEdge): boolean {
+    if (typeof edge.EvidenceQuote === 'string' && edge.EvidenceQuote.trim().length > 0) {
+        return true;
+    }
     const evidence = edge.Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY];
     return IsExtractionEvidence(evidence) && Boolean(evidence.Quote);
 }
@@ -635,7 +644,12 @@ function checkEvidence(
         notices.push(`${label}: evidence quote is ${quote.length} characters (limit ${MAX_EVIDENCE_QUOTE_LENGTH}); it was ignored`);
         quote = null;
     }
-    const evidence = AlignEvidenceQuote(quote, context.SectionText, context.SectionTextIsChunkText ?? true);
+    const cacheKey = quote ?? '';
+    const cached = context.EvidenceCache?.get(cacheKey);
+    const evidence = cached ?? AlignEvidenceQuote(quote, context.SectionText, context.SectionTextIsChunkText ?? true);
+    if (!cached && context.EvidenceCache) {
+        context.EvidenceCache.set(cacheKey, evidence);
+    }
     if (evidence.Status === 'NotFound') {
         notices.push(`${label}: evidence quote '${clip(evidence.Quote ?? '')}' was not found in the section text`);
     }
@@ -657,10 +671,13 @@ function resolveConfidence(rawConfidence: ExtractionRawValue, evidence: Extracti
     return evidence?.Status === 'NotFound' ? Math.min(confidence, UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING) : confidence;
 }
 
-/** The located source passage when the evidence was grounded, otherwise the start of the model's description. */
-function citationExcerpt(evidence: ExtractionEvidence | undefined, description: string): string {
-    const text = evidence?.SourceText ?? description;
-    return text.slice(0, CITATION_EXCERPT_LENGTH);
+/**
+ * Short description recorded on a `SourcedFrom` edge. Uses the concept's own graph-level
+ * description rather than verbatim chunk `SourceText` so source text retains the exact read
+ * permissions of `MJ: Content Item Chunks` and never leaks through `MJ: Graph Edges`.
+ */
+function citationExcerpt(_evidence: ExtractionEvidence | undefined, description: string): string {
+    return description.slice(0, CITATION_EXCERPT_LENGTH);
 }
 
 function validateSingleEdge(
@@ -763,12 +780,36 @@ function validateSingleEdge(
     };
 }
 
+/**
+ * Permission-safe evidence locator persisted in `MJ: Graph Edges.Attributes.Evidence`.
+ * Deliberately omits verbatim `SourceText` and `Quote` so source text retains the exact read
+ * permissions of `MJ: Content Item Chunks`: readers resolve the passage by loading the cited
+ * chunk under their own permissions and slicing `[StartOffset, EndOffset)`.
+ */
+export interface StoredEdgeEvidenceAttributes {
+    readonly Status: ExtractionEvidence['Status'];
+    readonly StartOffset: number | null;
+    readonly EndOffset: number | null;
+    readonly Coverage: number | null;
+}
+
 /** Key under which an edge's evidence is stored in `MJ: Graph Edges.Attributes`. */
 export const EDGE_EVIDENCE_ATTRIBUTE_KEY = 'Evidence';
 
-/** The `Attributes` object recorded on a graph edge for its checked evidence: `{ "Evidence": { ... } }`. */
-export function EvidenceEdgeAttributes(evidence: ExtractionEvidence): Record<string, ExtractionEvidence> {
-    return { [EDGE_EVIDENCE_ATTRIBUTE_KEY]: evidence };
+/**
+ * The `Attributes` object recorded on a graph edge for its checked evidence: `{ "Evidence": { ... } }`.
+ * Persists only non-text grounding locators (`Status`, `StartOffset`, `EndOffset`, `Coverage`) —
+ * never verbatim `SourceText` or `Quote`.
+ */
+export function EvidenceEdgeAttributes(evidence: ExtractionEvidence): Record<string, StoredEdgeEvidenceAttributes> {
+    return {
+        [EDGE_EVIDENCE_ATTRIBUTE_KEY]: {
+            Status: evidence.Status,
+            StartOffset: evidence.StartOffset,
+            EndOffset: evidence.EndOffset,
+            Coverage: evidence.Coverage,
+        },
+    };
 }
 
 interface ResolvedEndpoint {

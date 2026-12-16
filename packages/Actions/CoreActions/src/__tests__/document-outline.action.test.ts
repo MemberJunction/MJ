@@ -172,6 +172,26 @@ describe('Read Document Section', () => {
         expect((output(next, 'Chunks') as Array<{ ChunkID: string }>)[0].ChunkID).toBe(S2);
     });
 
+    it('truncates an oversized first chunk to stay within MaxCharacters', async () => {
+        const giantChunk: ChunkRow = {
+            ID: S1,
+            Sequence: 1,
+            SegmentTitle: 'Giant Section',
+            ParentChunkID: null,
+            PageNumber: 1,
+            Description: null,
+            Text: 'A'.repeat(20_000),
+        };
+        stubReads([giantChunk]);
+        const p = params({ ContentItemID: ITEM, Section: '1', MaxCharacters: 500 });
+        const result = await new TestRead().Run(p);
+        expect(result.ResultCode).toBe('SUCCESS');
+        const text = output(p, 'Text') as string;
+        expect(text.length).toBeLessThanOrEqual(500);
+        expect(text.endsWith('…')).toBe(true);
+        expect(output(p, 'Truncated')).toBe(true);
+    });
+
     it('asks for a section or a page range, and rejects a backwards range', async () => {
         expect((await new TestRead().Run(params({ ContentItemID: ITEM }))).ResultCode).toBe('MISSING_PARAMETER');
         expect((await new TestRead().Run(params({ ContentItemID: ITEM, StartPage: 5, EndPage: 2 }))).ResultCode).toBe('INVALID_PARAMETER');

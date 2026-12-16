@@ -179,10 +179,26 @@ function assembleText(
     const chunks: SectionTextChunk[] = [];
     let used = 0;
     let truncated = false;
+    const limit = Math.max(1, request.MaxCharacters);
     for (const id of ids) {
         const row = rowByID.Get(id);
         const text = row?.Text ?? '';
-        if (chunks.length > 0 && used + text.length > request.MaxCharacters) {
+        if (chunks.length === 0 && text.length > limit) {
+            // Enforce MaxCharacters even on an oversized first chunk (e.g. an 80k-char transcript)
+            // so a single chunk cannot overflow the calling agent's context window.
+            const owner = sectionOf.Get(id);
+            const clipped = `${text.slice(0, Math.max(1, limit - 1)).trimEnd()}\u2026`;
+            chunks.push({
+                ChunkID: id,
+                SectionID: owner?.SectionID ?? id,
+                Title: owner?.Title ?? null,
+                PageNumber: row?.PageNumber ?? null,
+                Text: clipped,
+            });
+            truncated = true;
+            break;
+        }
+        if (chunks.length > 0 && used + text.length > limit) {
             truncated = true;
             break;
         }

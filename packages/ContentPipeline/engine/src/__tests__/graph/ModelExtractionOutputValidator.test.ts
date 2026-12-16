@@ -13,6 +13,7 @@ import {
     MAX_CONCEPT_TEXT_LENGTH,
     MAX_SYNONYMS_PER_CONCEPT,
     EDGE_EVIDENCE_ATTRIBUTE_KEY,
+    EvidenceEdgeAttributes,
     IsExtractionEvidence,
     ParseModelJSONObject,
     UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING,
@@ -665,15 +666,18 @@ describe('ValidateModelExtractionOutput — evidence grounding', () => {
         edges: [],
     });
 
-    it('records a located quote on the citation and uses the source passage as the excerpt', () => {
+    it('records a located quote on the citation while keeping Excerpt on the concept description (never duplicating verbatim chunk text)', () => {
         const result = ValidateModelExtractionOutput(
             conceptPayload('Invoices raised for expansion count toward it'),
             baseContext({ SectionText: SECTION_TEXT }),
         );
         const citation = result.Concepts[0].Citations[0];
         expect(citation.Evidence?.Status).toBe('Exact');
-        expect(citation.Excerpt).toBe('Invoices raised for expansion count toward it');
-        expect(SECTION_TEXT.slice(citation.Evidence!.StartOffset!, citation.Evidence!.EndOffset!)).toBe(citation.Excerpt);
+        // Excerpt never duplicates verbatim chunk text so source text retains MJ: Content Item Chunks permissions.
+        expect(citation.Excerpt).toBe('Invoices for upsell revenue.');
+        expect(SECTION_TEXT.slice(citation.Evidence!.StartOffset!, citation.Evidence!.EndOffset!)).toBe(
+            'Invoices raised for expansion count toward it',
+        );
         expect(result.Concepts[0].EvidenceQuote).toBe('Invoices raised for expansion count toward it');
         // No confidence from the model + verbatim support => the grounded default, above the neutral 0.7.
         expect(result.Concepts[0].Confidence).toBeGreaterThan(0.7);
@@ -782,7 +786,55 @@ describe('ValidateModelExtractionOutput — evidence grounding', () => {
         expect(result.Edges).toHaveLength(1);
         const evidence = result.Edges[0].Attributes?.[EDGE_EVIDENCE_ATTRIBUTE_KEY];
         expect(IsExtractionEvidence(evidence) && evidence.Status).toBe('Exact');
-        expect(IsExtractionEvidence(evidence) && evidence.Quote).toBe('Invoices raised for expansion count toward it');
+        // Persisted edge attributes carry only offset locators — never verbatim SourceText or Quote.
+        expect(evidence).toEqual({
+            Status: 'Exact',
+            StartOffset: SECTION_TEXT.indexOf('Invoices raised for expansion count toward it'),
+            EndOffset: SECTION_TEXT.indexOf('Invoices raised for expansion count toward it') + 'Invoices raised for expansion count toward it'.length,
+            Coverage: 1,
+        });
+        expect('SourceText' in (evidence as Record<string, unknown>)).toBe(false);
+        expect('Quote' in (evidence as Record<string, unknown>)).toBe(false);
+    });
+
+    it('EvidenceEdgeAttributes omits SourceText and Quote so graph edges never persist raw chunk text', () => {
+        const attrs = EvidenceEdgeAttributes({
+            Status: 'Exact',
+            Quote: 'sensitive clause',
+            SourceText: 'sensitive clause',
+            StartOffset: 10,
+            EndOffset: 26,
+            Coverage: 1,
+        });
+        expect(attrs).toEqual({
+            [EDGE_EVIDENCE_ATTRIBUTE_KEY]: {
+                Status: 'Exact',
+                StartOffset: 10,
+                EndOffset: 26,
+                Coverage: 1,
+            },
+        });
+    });
+
+    it('reuses cached evidence across re-validations when EvidenceCache is provided', () => {
+        const cache = new Map<string, NonNullable<ReturnType<typeof ValidateModelExtractionOutput>['Concepts'][0]['Citations'][0]['Evidence']>>();
+        const quote = 'Invoices raised for expansion count toward it';
+        const context = baseContext({ SectionText: SECTION_TEXT, EvidenceCache: cache });
+
+        const first = ValidateModelExtractionOutput(conceptPayload(quote), context);
+        expect(cache.size).toBe(1);
+        const sentinel = {
+            Status: 'Fuzzy' as const,
+            Quote: quote,
+            SourceText: 'cached sentinel',
+            StartOffset: 5,
+            EndOffset: 12,
+            Coverage: 0.88,
+        };
+        cache.set(quote, sentinel);
+
+        const second = ValidateModelExtractionOutput(conceptPayload(quote), context);
+        expect(second.Concepts[0].Citations[0].Evidence).toBe(sentinel);
     });
 
     it('is stable when its own output is validated again (the persister re-validates)', () => {

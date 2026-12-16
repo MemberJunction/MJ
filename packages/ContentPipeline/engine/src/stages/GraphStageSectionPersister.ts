@@ -12,6 +12,7 @@ import { LogStatus } from '@memberjunction/core';
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     ExistingGraphConceptSeed,
+    ExtractionEvidence,
     ExtractSectionConceptsResult,
     GraphAuthorityTierDescriptor,
     GraphConceptTypeDescriptor,
@@ -270,6 +271,15 @@ export async function ValidateAndPersistSection(
 ): Promise<boolean> {
     const { Section: section, Result: rawResult, Candidates: candidates } = answer;
     const graphID = overlayConfig.GraphID!;
+    // Reuse already-aligned Evidence from the synthesizer across initial validation and any
+    // name-collision rebind pass so O(n*m) fuzzy LCS runs at most once per unique quote per section.
+    const evidenceCache = new Map<string, ExtractionEvidence>();
+    for (const concept of rawResult.Concepts) {
+        const preAligned = concept.Citations?.[0]?.Evidence;
+        if (preAligned && typeof preAligned.Quote === 'string' && preAligned.Quote.length > 0) {
+            evidenceCache.set(preAligned.Quote, preAligned);
+        }
+    }
     const validate = (bindable: readonly ExistingGraphConceptSeed[]) =>
         ValidateModelExtractionOutput(
             { concepts: rawResult.Concepts, edges: rawResult.Edges },
@@ -301,6 +311,7 @@ export async function ValidateAndPersistSection(
                     persistence.SourceConfig,
                     context.Configuration,
                 ),
+                EvidenceCache: evidenceCache,
             },
         );
     const nameKey = (name: string): string => name.trim().toLowerCase();

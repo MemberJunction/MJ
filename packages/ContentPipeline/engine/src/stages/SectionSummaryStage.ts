@@ -28,8 +28,8 @@ import {
     BaseSectionSummarizer,
     BuildDocumentOutline,
     DocumentOutline,
+    DocumentOutlineSection,
     FatalStageError,
-    FindOutlineSection,
     OutlineChunkRow,
     Outcome,
     ResolveSectionSummaryConfig,
@@ -52,12 +52,13 @@ void ManagedPromptSectionSummarizer;
 /** The registered name. */
 export const SECTION_SUMMARY_STAGE = 'SectionSummary';
 
-/** One item's metadata, live chunks, and outline, shared by every chunk of that item in a run. */
+/** One item's metadata, live chunks, outline, and O(1) chunk→section map, shared across every chunk in a run. */
 interface ItemOutline {
     Name: string;
     ContentSourceID: string | null;
     Rows: UUIDMap<OutlineChunkRow>;
     Outline: DocumentOutline;
+    SectionByChunkID: UUIDMap<DocumentOutlineSection>;
 }
 
 /** Summarizes document sections onto their first chunk (`SummaryStatus`-driven, opt-in). */
@@ -92,31 +93,77 @@ export class SectionSummaryStage extends BasePipelineStage {
     }
 
     public async Run(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
-        if (context.Signal.aborted) {
-            return Outcome.Retry('cancelled before summarizing');
+        const gate = this.checkRecordPreconditions(record, context);
+        if ('Outcome' in gate) {
+            return gate.Outcome;
         }
-        const existing = record.GetExtension<string>('Pipeline', 'description');
-        if (typeof existing === 'string' && existing.trim().length > 0) {
-            return Outcome.Skipped('already summarized');
-        }
-        const itemID = record.GetExtension<string>('Pipeline', 'contentItemID');
-        const chunkID = record.Identity.RecordID;
-        if (!itemID || !chunkID) {
-            return Outcome.Skipped('not a saved chunk of a saved item');
-        }
-        const item = await this.loadItemOutline(itemID, context);
-        if (!item.Outline.HasHeadings) {
-            return Outcome.Skipped('the document has no headings, so it has no sections to summarize');
-        }
-        const section = FindOutlineSection(item.Outline, chunkID);
-        if (!section || !UUIDsEqual(section.SectionID, chunkID)) {
-            return Outcome.Skipped('continues a section; the section is summarized on its first chunk');
+
+        const item = await this.loadItemOutline(gate.ItemID, context);
+        const sectionCheck = this.resolveFirstChunkSection(item, gate.ChunkID);
+        if ('Outcome' in sectionCheck) {
+            return sectionCheck.Outcome;
         }
 
         const contentSourceID = item.ContentSourceID ?? record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
         const settings = await this.resolveConfig(record, contentSourceID, context);
-        const text = section.ChunkIDs.map((id) => item.Rows.Get(id)?.Text ?? '').join('\n\n').trim();
-        if (text.length < settings.MinSectionCharacters) {
+        const sectionText = sectionCheck.Section.ChunkIDs.map((id) => item.Rows.Get(id)?.Text ?? '').join('\n\n').trim();
+        const readyCheck = this.checkSectionReadyForModel(sectionText, settings, context);
+        if (readyCheck) {
+            return readyCheck;
+        }
+
+        const summarizer = this.resolveSummarizer(settings.SummarizerKey);
+        const request = this.buildSummaryRequest(item, sectionCheck.Section, sectionText, settings, contentSourceID, context);
+        const invoked = await this.invokeSummarizer(summarizer, request, context);
+        if ('Outcome' in invoked) {
+            return invoked.Outcome;
+        }
+
+        return this.recordSummaryResult(record, sectionCheck.Section, summarizer, invoked.Result, context);
+    }
+
+    /** Gate aborted runs, already-summarized chunks, and unsaved records before touching the DB. */
+    private checkRecordPreconditions(
+        record: WorkingRecord,
+        context: StageContext,
+    ): { ItemID: string; ChunkID: string } | { Outcome: StageOutcome } {
+        if (context.Signal.aborted) {
+            return { Outcome: Outcome.Retry('cancelled before summarizing') };
+        }
+        const existing = record.GetExtension<string>('Pipeline', 'description');
+        if (typeof existing === 'string' && existing.trim().length > 0) {
+            return { Outcome: Outcome.Skipped('already summarized') };
+        }
+        const itemID = record.GetExtension<string>('Pipeline', 'contentItemID');
+        const chunkID = record.Identity.RecordID;
+        if (!itemID || !chunkID) {
+            return { Outcome: Outcome.Skipped('not a saved chunk of a saved item') };
+        }
+        return { ItemID: itemID, ChunkID: chunkID };
+    }
+
+    /** O(1) lookup of the chunk's section; skips unheaded documents and continuation chunks. */
+    private resolveFirstChunkSection(
+        item: ItemOutline,
+        chunkID: string,
+    ): { Section: DocumentOutlineSection } | { Outcome: StageOutcome } {
+        if (!item.Outline.HasHeadings) {
+            return { Outcome: Outcome.Skipped('the document has no headings, so it has no sections to summarize') };
+        }
+        const section = item.SectionByChunkID.Get(chunkID);
+        if (!section || !UUIDsEqual(section.SectionID, chunkID)) {
+            return { Outcome: Outcome.Skipped('continues a section; the section is summarized on its first chunk') };
+        }
+        return { Section: section };
+    }
+
+    /** Gate short sections, dry runs, and post-config cancellations before invoking the model. */
+    private checkSectionReadyForModel(
+        sectionText: string,
+        settings: ResolvedSectionSummaryConfig,
+        context: StageContext,
+    ): StageOutcome | null {
+        if (sectionText.length < settings.MinSectionCharacters) {
             return Outcome.Skipped(`section is shorter than ${settings.MinSectionCharacters} characters; its preview shows it whole`);
         }
         if (context.IsTest) {
@@ -125,13 +172,23 @@ export class SectionSummaryStage extends BasePipelineStage {
         if (context.Signal.aborted) {
             return Outcome.Retry('cancelled before summarizing');
         }
+        return null;
+    }
 
-        const summarizer = this.resolveSummarizer(settings.SummarizerKey);
-        const request: SectionSummaryRequest = {
+    /** Build the normalized request handed to the resolved {@link BaseSectionSummarizer}. */
+    private buildSummaryRequest(
+        item: ItemOutline,
+        section: DocumentOutlineSection,
+        sectionText: string,
+        settings: ResolvedSectionSummaryConfig,
+        contentSourceID: string | null,
+        context: StageContext,
+    ): SectionSummaryRequest {
+        return {
             DocumentName: item.Name,
             HeadingPath: section.HeadingPath ?? '(text before the first heading)',
             PageRange: pageRange(section.StartPage, section.EndPage),
-            SectionText: text.slice(0, settings.MaxInputCharacters),
+            SectionText: sectionText.slice(0, settings.MaxInputCharacters),
             MaxWords: settings.MaxWords,
             PromptName: settings.PromptName,
             AIConfigurationID: settings.AIConfigurationID,
@@ -141,20 +198,37 @@ export class SectionSummaryStage extends BasePipelineStage {
             Provider: context.Provider,
             Signal: context.Signal,
         };
+    }
 
+    /** Execute the summarizer while honoring cooperative cancellation. */
+    private async invokeSummarizer(
+        summarizer: BaseSectionSummarizer,
+        request: SectionSummaryRequest,
+        context: StageContext,
+    ): Promise<{ Result: SectionSummaryResult } | { Outcome: StageOutcome }> {
         let result: SectionSummaryResult;
         try {
             result = await this.summarize(summarizer, request);
         } catch (error) {
             if (context.Signal.aborted) {
-                return Outcome.Retry('cancelled during section summarization');
+                return { Outcome: Outcome.Retry('cancelled during section summarization') };
             }
             throw error;
         }
         if (context.Signal.aborted) {
-            return Outcome.Retry('cancelled during section summarization');
+            return { Outcome: Outcome.Retry('cancelled during section summarization') };
         }
+        return { Result: result };
+    }
 
+    /** Persist telemetry extensions and column updates (`Description`, `LastSummarizedAt`). */
+    private recordSummaryResult(
+        record: WorkingRecord,
+        section: DocumentOutlineSection,
+        summarizer: BaseSectionSummarizer,
+        result: SectionSummaryResult,
+        context: StageContext,
+    ): StageOutcome {
         record.SetExtension(SECTION_SUMMARY_STAGE, 'summarizerKey', summarizer.Key);
         if (result.PromptRunID) {
             record.SetExtension(SECTION_SUMMARY_STAGE, 'promptRunID', result.PromptRunID);
@@ -264,9 +338,15 @@ export class SectionSummaryStage extends BasePipelineStage {
                 SourceSettings: resolved.Settings as Record<string, unknown>,
                 Source: resolved.Configuration as Record<string, unknown>,
             };
-        } catch {
-            // Tests or lightweight providers without KnowledgeHubMetadataEngine fall back to run configuration.
-            return {};
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            context.Log.Error(
+                `SectionSummaryStage: failed loading configuration layers for ContentSource '${contentSourceID}': ${msg}`,
+            );
+            throw new TransientStageError(
+                `SectionSummaryStage could not load configuration for ContentSource '${contentSourceID}': ${msg}`,
+                { cause: error },
+            );
         }
     }
 
@@ -318,7 +398,14 @@ async function readItemOutline(itemID: string, context: StageContext): Promise<I
     const contentSourceID = typeof itemRow?.ContentSourceID === 'string' && itemRow.ContentSourceID.trim().length > 0
         ? itemRow.ContentSourceID.trim()
         : null;
-    return { Name: name, ContentSourceID: contentSourceID, Rows: byID, Outline: BuildDocumentOutline(rows, { PreviewChars: 0 }) };
+    const outline = BuildDocumentOutline(rows, { PreviewChars: 0 });
+    const sectionByChunkID = new UUIDMap<DocumentOutlineSection>();
+    for (const section of outline.Sections) {
+        for (const chunkID of section.ChunkIDs) {
+            sectionByChunkID.Set(chunkID, section);
+        }
+    }
+    return { Name: name, ContentSourceID: contentSourceID, Rows: byID, Outline: outline, SectionByChunkID: sectionByChunkID };
 }
 
 function readPlainObject(value: unknown): Record<string, unknown> | undefined {

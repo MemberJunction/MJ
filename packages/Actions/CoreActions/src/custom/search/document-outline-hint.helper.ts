@@ -13,8 +13,9 @@
  * - At most one batched `RunView` on `MJ: Content Item Chunks` for chunk→item resolution when
  *   chunk hits omit `RawMetadata.ContentItemID` (e.g. explicit vector metadata strategies), and
  *   zero calls for that step when `ContentItemID` is already present.
- * - One batched `RunView` on `MJ: Content Item Chunks` selecting only lightweight structure
- *   columns (never `Text` or `Description`), executed as `ContextUser` so RLS, FLS, and tenant
+ * - One batched `RunViews` (`ResultType: 'count_only'` + `Aggregates`) on `MJ: Content Item Chunks`
+ *   fetching only scalar counts (`COUNT(*)`, `COUNT(DISTINCT SegmentTitle)`, `MAX(PageNumber)`) —
+ *   zero chunk rows transferred over the wire, executed as `ContextUser` so RLS, FLS, and tenant
  *   middleware apply automatically.
  * - Strictly advisory: never auto-fetches full outlines or section text; the calling agent
  *   decides whether to invoke `Get Document Outline` / `Read Document Section`.
@@ -24,17 +25,11 @@
 import { EntityInfo, IMetadataProvider, LogWarning, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     EscapeSQLString,
-    GroupByUUID,
     IsPlainObject,
     IsValidUUID,
     UUIDMap,
     UUIDSet,
 } from '@memberjunction/global';
-import {
-    BuildDocumentOutline,
-    type DocumentOutline,
-    type OutlineChunkRow,
-} from '@memberjunction/content-pipeline-base';
 import type { SearchResultItem } from '@memberjunction/search-engine';
 
 /** Minimum titled sections required to offer outline navigation on a headed document. */
@@ -55,13 +50,12 @@ interface ChunkParentRow {
     ContentItemID: string | null;
 }
 
-interface ChunkOutlineMetadataRow {
-    ID: string;
+interface ChunkOutlineAggregateSummary {
     ContentItemID: string;
-    SegmentTitle: string | null;
-    PageNumber: number | null;
-    ParentChunkID: string | null;
-    Sequence: number;
+    ChunkCount: number;
+    SectionCount: number;
+    PageCount: number | null;
+    HasHeadings: boolean;
 }
 
 interface CollectedCandidates {
@@ -116,11 +110,11 @@ export async function ResolveDocumentOutlineHints(
         if (candidates.uniqueItemIDs.Size === 0) {
             return new Map();
         }
-        const chunkRows = await loadChunkOutlineMetadata(rv, candidates.uniqueItemIDs, contextUser);
-        if (chunkRows.length === 0) {
+        const summaries = await loadChunkOutlineSummaries(rv, candidates.uniqueItemIDs, contextUser);
+        if (summaries.Size === 0) {
             return new Map();
         }
-        return mapHintsToResultIndices(candidates.itemIDByIndex, buildHintsByItemID(chunkRows));
+        return mapHintsToResultIndices(candidates.itemIDByIndex, buildHintsFromSummaries(summaries));
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         LogWarning(`DocumentOutlineHint: Failed to resolve outline hints (continuing without hints): ${message}`);
@@ -306,91 +300,115 @@ async function resolveMissingChunkParents(
     }
 }
 
+const OUTLINE_HINT_AGGREGATES = [
+    { expression: 'COUNT(*)', alias: 'ChunkCount' },
+    { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount' },
+    { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount' },
+    { expression: 'MAX(PageNumber)', alias: 'MaxPage' },
+] as const;
+
 /**
- * Load lightweight structure metadata (never `Text` or `Description`) for all candidate Content Items
- * in a single batched `RunView` executed as `contextUser`.
+ * Load per-document outline counts (`ChunkCount`, `TitledChunkCount`, `TitledSectionCount`, `MaxPage`)
+ * in a single batched `RunViews` (`ResultType: 'count_only'` + `Aggregates`), transferring zero chunk
+ * rows even for multi-thousand-chunk manuals. Executed strictly as `contextUser` so RLS & FLS apply.
  */
-async function loadChunkOutlineMetadata(
+async function loadChunkOutlineSummaries(
     rv: RunView,
     itemIDs: UUIDSet,
     contextUser: UserInfo,
-): Promise<ChunkOutlineMetadataRow[]> {
-    const result = await rv.RunView<ChunkOutlineMetadataRow>(
-        {
-            EntityName: CONTENT_ITEM_CHUNKS_ENTITY,
-            ExtraFilter: `[ContentItemID] IN (${formatUUIDInList(itemIDs)}) AND [DeleteStatus] IS NULL`,
-            Fields: ['ID', 'ContentItemID', 'SegmentTitle', 'PageNumber', 'ParentChunkID', 'Sequence'],
-            OrderBy: 'Sequence ASC',
-            ResultType: 'simple',
-            IgnoreMaxRows: true,
-        },
-        contextUser,
-    );
-    if (!result.Success) {
-        LogWarning(`DocumentOutlineHint: Outline chunk metadata lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
-        return [];
+): Promise<UUIDMap<ChunkOutlineAggregateSummary>> {
+    const orderedItemIDs = Array.from(itemIDs);
+    const requests = orderedItemIDs.map((itemID) => ({
+        EntityName: CONTENT_ITEM_CHUNKS_ENTITY,
+        ExtraFilter: `[ContentItemID] = '${EscapeSQLString(itemID)}' AND [DeleteStatus] IS NULL`,
+        ResultType: 'count_only' as const,
+        Aggregates: [...OUTLINE_HINT_AGGREGATES],
+    }));
+
+    const results = await rv.RunViews(requests, contextUser);
+    const summaries = new UUIDMap<ChunkOutlineAggregateSummary>();
+    for (let i = 0; i < orderedItemIDs.length; i++) {
+        const itemID = orderedItemIDs[i];
+        const res = results[i];
+        if (!res?.Success) {
+            LogWarning(`DocumentOutlineHint: Outline count lookup failed for '${itemID}': ${res?.ErrorMessage ?? 'unknown error'}`);
+            continue;
+        }
+        const aggMap = new Map<string, number>();
+        for (const agg of res.AggregateResults ?? []) {
+            if (!agg.error && agg.value !== null && agg.value !== undefined) {
+                const n = Number(agg.value);
+                if (Number.isFinite(n)) {
+                    aggMap.set(agg.alias, n);
+                }
+            }
+        }
+        const chunkCount = aggMap.get('ChunkCount') ?? res.TotalRowCount ?? 0;
+        if (chunkCount <= 0) {
+            continue;
+        }
+        const titledChunkCount = aggMap.get('TitledChunkCount') ?? chunkCount;
+        const titledSectionCount = aggMap.get('TitledSectionCount') ?? 0;
+        const maxPage = aggMap.get('MaxPage');
+        const hasHeadings = titledSectionCount > 0;
+        const hasUntitledPreamble = hasHeadings && chunkCount > titledChunkCount;
+        summaries.Set(itemID, {
+            ContentItemID: itemID,
+            ChunkCount: chunkCount,
+            SectionCount: hasHeadings ? titledSectionCount + (hasUntitledPreamble ? 1 : 0) : 1,
+            PageCount: maxPage != null && maxPage > 0 ? maxPage : null,
+            HasHeadings: hasHeadings,
+        });
     }
-    return result.Results;
+    return summaries;
 }
 
 // ─── Outline threshold evaluation & formatting ───────────────────────
 
-function buildHintsByItemID(rows: readonly ChunkOutlineMetadataRow[]): UUIDMap<DocumentOutlineHint> {
-    const byItem = GroupByUUID(rows, (r) => r.ContentItemID);
+function buildHintsFromSummaries(summaries: UUIDMap<ChunkOutlineAggregateSummary>): UUIDMap<DocumentOutlineHint> {
     const hints = new UUIDMap<DocumentOutlineHint>();
-
-    for (const [itemID, itemRows] of byItem) {
-        const canonicalID = itemRows[0]?.ContentItemID ?? itemID;
-        const outlineRows: OutlineChunkRow[] = itemRows.map((r) => ({
-            ID: r.ID,
-            Sequence: r.Sequence,
-            SegmentTitle: r.SegmentTitle ?? null,
-            ParentChunkID: r.ParentChunkID ?? null,
-            PageNumber: r.PageNumber ?? null,
-            Description: null,
-        }));
-        const outline = BuildDocumentOutline(outlineRows, { PreviewChars: 0 });
-        if (isNavigableDocument(outline)) {
-            hints.Set(canonicalID, createOutlineHint(canonicalID, outline));
+    for (const [itemID, summary] of summaries) {
+        if (isNavigableDocument(summary)) {
+            hints.Set(itemID, createOutlineHint(summary));
         }
     }
     return hints;
 }
 
-function isNavigableDocument(outline: DocumentOutline): boolean {
-    if (outline.HasHeadings && outline.Sections.length >= MIN_HEADED_OUTLINE_SECTIONS) {
+function isNavigableDocument(summary: ChunkOutlineAggregateSummary): boolean {
+    if (summary.HasHeadings && summary.SectionCount >= MIN_HEADED_OUTLINE_SECTIONS) {
         return true;
     }
-    if (outline.PageCount !== null && outline.PageCount >= MIN_OUTLINE_PAGE_COUNT) {
+    if (summary.PageCount !== null && summary.PageCount >= MIN_OUTLINE_PAGE_COUNT) {
         return true;
     }
-    return outline.ChunkCount >= MIN_OUTLINE_CHUNK_COUNT;
+    return summary.ChunkCount >= MIN_OUTLINE_CHUNK_COUNT;
 }
 
-function createOutlineHint(contentItemID: string, outline: DocumentOutline): DocumentOutlineHint {
-    const sectionCount = outline.Sections.length;
+function createOutlineHint(summary: ChunkOutlineAggregateSummary): DocumentOutlineHint {
+    const { ContentItemID: contentItemID, SectionCount: sectionCount, PageCount: pageCount, HasHeadings: hasHeadings, ChunkCount: chunkCount } = summary;
     const summaryParts: string[] = [
-        outline.HasHeadings
+        hasHeadings
             ? `${sectionCount} ${sectionCount === 1 ? 'section' : 'sections'}`
-            : `${outline.ChunkCount} ${outline.ChunkCount === 1 ? 'chunk' : 'chunks'}`,
+            : `${chunkCount} ${chunkCount === 1 ? 'chunk' : 'chunks'}`,
     ];
-    if (outline.PageCount !== null) {
-        summaryParts.push(`${outline.PageCount} ${outline.PageCount === 1 ? 'page' : 'pages'}`);
+    if (pageCount !== null) {
+        summaryParts.push(`${pageCount} ${pageCount === 1 ? 'page' : 'pages'}`);
     }
     const descriptor = summaryParts.join(', ');
-    const actionSuggestion = outline.HasHeadings
-        ? outline.PageCount !== null
+    const actionSuggestion = hasHeadings
+        ? pageCount !== null
             ? `Optionally call 'Get Document Outline' with ContentItemID '${contentItemID}' to inspect its table of contents, or 'Read Document Section' to read a specific section or page range.`
             : `Optionally call 'Get Document Outline' with ContentItemID '${contentItemID}' to inspect its table of contents, or 'Read Document Section' to read a specific section.`
-        : outline.PageCount !== null
+        : pageCount !== null
             ? `Optionally call 'Read Document Section' with ContentItemID '${contentItemID}' and StartPage/EndPage to read a page range, or 'Get Document Outline' to inspect its structure.`
             : `Optionally call 'Get Document Outline' with ContentItemID '${contentItemID}' to inspect its structure, or 'Read Document Section' to read more of the document.`;
 
     return {
         ContentItemID: contentItemID,
         SectionCount: sectionCount,
-        PageCount: outline.PageCount,
-        HasHeadings: outline.HasHeadings,
+        PageCount: pageCount,
+        HasHeadings: hasHeadings,
         Hint: `Long document (${descriptor}). ${actionSuggestion}`,
     };
 }

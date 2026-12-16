@@ -301,11 +301,44 @@ function formatScorePercent(score: number | null): string {
     return `${(score * 100).toFixed(1)}% (${score.toFixed(4)})`;
 }
 
-/** Renders a located evidence passage on one line with the supporting quote in bold. */
-function renderHighlightMarkdown(highlight: CanonReviewBriefEvidenceHighlight): string {
+/** Escapes Markdown backslashes and asterisks so inline bold spans cannot be broken by source text. */
+function escapeHighlightMarkdown(text: string): string {
+    return text.replace(/\\/g, '\\\\').replace(/\*/g, '\\*');
+}
+
+/**
+ * Renders a located evidence passage on one line with the supporting quote in bold, honoring
+ * `maxExcerptChars` across the combined `Before + Match + After` text and escaping Markdown
+ * asterisks in all three segments.
+ */
+function renderHighlightMarkdown(highlight: CanonReviewBriefEvidenceHighlight, maxExcerptChars: number): string {
     const oneLine = (text: string) => text.replace(/\s+/g, ' ');
-    const match = oneLine(highlight.Match).trim().replace(/\\/g, '\\\\').replace(/\*/g, '\\*');
-    return `${oneLine(highlight.Before).trimStart()}**${match}**${oneLine(highlight.After).trimEnd()} _(evidence ${highlight.Status.toLowerCase()} match)_`;
+    let before = oneLine(highlight.Before).trimStart();
+    let match = oneLine(highlight.Match).trim();
+    let after = oneLine(highlight.After).trimEnd();
+
+    if (maxExcerptChars > 0) {
+        if (match.length > maxExcerptChars) {
+            match = `${match.slice(0, Math.max(1, maxExcerptChars - 1)).trimEnd()}…`;
+            before = '';
+            after = '';
+        } else {
+            const remaining = maxExcerptChars - match.length;
+            if (before.length + after.length > remaining) {
+                const half = Math.floor(remaining / 2);
+                const beforeBudget = Math.min(before.length, Math.max(half, remaining - after.length));
+                const afterBudget = Math.min(after.length, remaining - beforeBudget);
+                if (before.length > beforeBudget) {
+                    before = beforeBudget <= 1 ? '' : `…${before.slice(before.length - (beforeBudget - 1)).trimStart()}`;
+                }
+                if (after.length > afterBudget) {
+                    after = afterBudget <= 1 ? '' : `${after.slice(0, afterBudget - 1).trimEnd()}…`;
+                }
+            }
+        }
+    }
+
+    return `${escapeHighlightMarkdown(before)}**${escapeHighlightMarkdown(match)}**${escapeHighlightMarkdown(after)} _(evidence ${highlight.Status.toLowerCase()} match)_`;
 }
 
 function truncateExcerpt(excerpt: string, maxChars: number): string {
@@ -359,7 +392,7 @@ export function RenderCanonReviewBriefMarkdown(
             const label = ev.Label || ev.SourceRecordID;
             lines.push(`- **${label}** (${ev.SourceEntityName} \`${ev.SourceRecordID}\`${tier})`);
             if (ev.Highlight) {
-                lines.push(`  > ${renderHighlightMarkdown(ev.Highlight)}`);
+                lines.push(`  > ${renderHighlightMarkdown(ev.Highlight, maxExcerptChars)}`);
             } else if (ev.Excerpt) {
                 lines.push(`  > ${truncateExcerpt(ev.Excerpt, maxExcerptChars)}`);
             }

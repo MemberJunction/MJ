@@ -148,14 +148,20 @@ describe('SearchAction', () => {
         }
 
         it('attaches DocumentOutline and advisory Message tip for a long document hit', async () => {
-            const runView = vi.fn(async () => ({
-                Success: true,
-                Results: [
-                    { ID: CHUNK_1, ContentItemID: ITEM_ID, SegmentTitle: 'Intro', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                    { ID: CHUNK_2, ContentItemID: ITEM_ID, SegmentTitle: 'Policies', PageNumber: 4, ParentChunkID: null, Sequence: 2 },
-                ],
-            }));
-            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+            const runViews = vi.fn(async () => [
+                {
+                    Success: true,
+                    Results: [],
+                    TotalRowCount: 2,
+                    AggregateResults: [
+                        { expression: 'COUNT(*)', alias: 'ChunkCount', value: 2 },
+                        { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount', value: 2 },
+                        { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount', value: 2 },
+                        { expression: 'MAX(PageNumber)', alias: 'MaxPage', value: 4 },
+                    ],
+                },
+            ]);
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
             searchSpy.mockResolvedValue({
                 Success: true, Results: [contentHit()], TotalCount: 1, ElapsedMs: 5, SourceCounts: SOURCE_COUNTS, Providers: [],
             });
@@ -196,8 +202,8 @@ describe('SearchAction', () => {
         });
 
         it('fails soft if outline RunView throws, returning search results intact', async () => {
-            const runView = vi.fn(async () => { throw new Error('chunks unavailable'); });
-            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+            const runViews = vi.fn(async () => { throw new Error('chunks unavailable'); });
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
             searchSpy.mockResolvedValue({
                 Success: true, Results: [contentHit()], TotalCount: 1, ElapsedMs: 5, SourceCounts: SOURCE_COUNTS, Providers: [],
             });

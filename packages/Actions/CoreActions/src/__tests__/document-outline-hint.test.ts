@@ -49,6 +49,20 @@ function mkProvider(entities: Record<string, Partial<EntityInfo>> = {}): IMetada
     } as unknown as IMetadataProvider;
 }
 
+function mkAggResult(chunkCount: number, titledSectionCount: number, maxPage: number | null, titledChunkCount = titledSectionCount > 0 ? chunkCount : 0) {
+    return {
+        Success: true,
+        Results: [],
+        TotalRowCount: chunkCount,
+        AggregateResults: [
+            { expression: 'COUNT(*)', alias: 'ChunkCount', value: chunkCount },
+            { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount', value: titledChunkCount },
+            { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount', value: titledSectionCount },
+            { expression: 'MAX(PageNumber)', alias: 'MaxPage', value: maxPage },
+        ],
+    };
+}
+
 describe('ResolveDocumentOutlineHints', () => {
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -67,34 +81,24 @@ describe('ResolveDocumentOutlineHints', () => {
         expect(spy).not.toHaveBeenCalled();
     });
 
-    it('attaches an outline hint for a multi-section MJ: Content Items hit in one batched RunView', async () => {
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                { ID: CHUNK_A, ContentItemID: ITEM_LONG, SegmentTitle: 'Safety', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_B, ContentItemID: ITEM_LONG, SegmentTitle: 'Bite Response', PageNumber: 2, ParentChunkID: CHUNK_A, Sequence: 2 },
-                { ID: CHUNK_C, ContentItemID: ITEM_LONG, SegmentTitle: 'Escalation', PageNumber: 5, ParentChunkID: null, Sequence: 3 },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+    it('attaches an outline hint for a multi-section MJ: Content Items hit using count_only Aggregates (zero chunk rows loaded)', async () => {
+        const runViews = vi.fn(async () => [mkAggResult(3, 3, 5)]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
 
         const hints = await ResolveDocumentOutlineHints([mkHit({ EntityName: 'MJ: Content Items', RecordID: ITEM_LONG })], caller, mkProvider());
 
-        expect(runView).toHaveBeenCalledTimes(1);
-        const [rvParams, rvUser] = runView.mock.calls[0] as unknown as [
-            { EntityName: string; Fields: string[]; ExtraFilter: string; ResultType: string; OrderBy: string; IgnoreMaxRows: boolean },
+        expect(runViews).toHaveBeenCalledTimes(1);
+        const [rvRequests, rvUser] = runViews.mock.calls[0] as unknown as [
+            Array<{ EntityName: string; ExtraFilter: string; ResultType: string; Aggregates: Array<{ expression: string; alias: string }> }>,
             UserInfo,
         ];
         expect(rvUser).toBe(caller);
-        expect(rvParams.EntityName).toBe('MJ: Content Item Chunks');
-        expect(rvParams.Fields).toEqual(['ID', 'ContentItemID', 'SegmentTitle', 'PageNumber', 'ParentChunkID', 'Sequence']);
-        expect(rvParams.Fields).not.toContain('Text');
-        expect(rvParams.Fields).not.toContain('Description');
-        expect(rvParams.ExtraFilter).toContain('DeleteStatus');
-        expect(rvParams.ExtraFilter).toContain(ITEM_LONG);
-        expect(rvParams.ResultType).toBe('simple');
-        expect(rvParams.OrderBy).toBe('Sequence ASC');
-        expect(rvParams.IgnoreMaxRows).toBe(true);
+        expect(rvRequests).toHaveLength(1);
+        expect(rvRequests[0].EntityName).toBe('MJ: Content Item Chunks');
+        expect(rvRequests[0].ResultType).toBe('count_only');
+        expect(rvRequests[0].ExtraFilter).toContain('DeleteStatus');
+        expect(rvRequests[0].ExtraFilter).toContain(ITEM_LONG);
+        expect(rvRequests[0].Aggregates.map((a) => a.alias)).toEqual(['ChunkCount', 'TitledChunkCount', 'TitledSectionCount', 'MaxPage']);
 
         const hint = hints.get(0);
         expect(hint).toEqual({
@@ -109,15 +113,10 @@ describe('ResolveDocumentOutlineHints', () => {
         expect(hint?.Hint).toContain(ITEM_LONG);
     });
 
-    it('resolves MJ: Content Item Chunks hits with RawMetadata.ContentItemID in a single RunView (no parent lookup)', async () => {
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                { ID: CHUNK_A, ContentItemID: ITEM_LONG, SegmentTitle: 'Overview', PageNumber: null, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_B, ContentItemID: ITEM_LONG, SegmentTitle: 'Details', PageNumber: null, ParentChunkID: null, Sequence: 2 },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+    it('resolves MJ: Content Item Chunks hits with RawMetadata.ContentItemID in a single RunViews batch (no parent lookup)', async () => {
+        const runView = vi.fn();
+        const runViews = vi.fn(async () => [mkAggResult(2, 2, null)]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView, RunViews: runViews } as never);
 
         const hit = mkHit({
             EntityName: 'MJ: Content Item Chunks',
@@ -126,7 +125,8 @@ describe('ResolveDocumentOutlineHints', () => {
         });
         const hints = await ResolveDocumentOutlineHints([hit], caller, mkProvider());
 
-        expect(runView).toHaveBeenCalledTimes(1);
+        expect(runView).not.toHaveBeenCalled();
+        expect(runViews).toHaveBeenCalledTimes(1);
         expect(hints.get(0)).toMatchObject({
             ContentItemID: ITEM_LONG,
             SectionCount: 2,
@@ -143,39 +143,23 @@ describe('ResolveDocumentOutlineHints', () => {
             'Content Items': bettyItem,
         });
 
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                { ID: CHUNK_A, ContentItemID: ITEM_LONG, SegmentTitle: 'Part 1', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_B, ContentItemID: ITEM_LONG, SegmentTitle: 'Part 2', PageNumber: 2, ParentChunkID: null, Sequence: 2 },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+        const runViews = vi.fn(async () => [mkAggResult(2, 2, 2)]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
 
         const hints = await ResolveDocumentOutlineHints([mkHit({ EntityName: 'Content Items', RecordID: ITEM_LONG })], caller, provider);
 
-        expect(runView).toHaveBeenCalledTimes(1);
+        expect(runViews).toHaveBeenCalledTimes(1);
         expect(hints.get(0)?.ContentItemID).toBe(ITEM_LONG);
         expect(hints.get(0)?.SectionCount).toBe(2);
     });
 
     it('resolves chunk hits without RawMetadata.ContentItemID (Betty explicit vector metadata) via one batched parent lookup', async () => {
-        const runView = vi.fn(async (params: { Fields: string[] }) => {
-            if (params.Fields.length === 2 && params.Fields.includes('ContentItemID')) {
-                return {
-                    Success: true,
-                    Results: [{ ID: CHUNK_B, ContentItemID: ITEM_LONG }],
-                };
-            }
-            return {
-                Success: true,
-                Results: [
-                    { ID: CHUNK_A, ContentItemID: ITEM_LONG, SegmentTitle: 'Chapter 1', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                    { ID: CHUNK_B, ContentItemID: ITEM_LONG, SegmentTitle: 'Chapter 2', PageNumber: 4, ParentChunkID: null, Sequence: 2 },
-                ],
-            };
-        });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+        const runView = vi.fn(async () => ({
+            Success: true,
+            Results: [{ ID: CHUNK_B, ContentItemID: ITEM_LONG }],
+        }));
+        const runViews = vi.fn(async () => [mkAggResult(2, 2, 4)]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView, RunViews: runViews } as never);
 
         const pineconeHit = mkHit({
             EntityName: 'MJ: Content Item Chunks',
@@ -184,7 +168,8 @@ describe('ResolveDocumentOutlineHints', () => {
         });
         const hints = await ResolveDocumentOutlineHints([pineconeHit], caller, mkProvider());
 
-        expect(runView).toHaveBeenCalledTimes(2);
+        expect(runView).toHaveBeenCalledTimes(1);
+        expect(runViews).toHaveBeenCalledTimes(1);
         const firstCall = runView.mock.calls[0][0] as { ExtraFilter: string; Fields: string[] };
         expect(firstCall.Fields).toEqual(['ID', 'ContentItemID']);
         expect(firstCall.ExtraFilter).toContain(CHUNK_B);
@@ -199,17 +184,13 @@ describe('ResolveDocumentOutlineHints', () => {
     });
 
     it('skips short single-chunk and single-section documents (no noisy hints)', async () => {
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                // Short single-chunk doc
-                { ID: CHUNK_A, ContentItemID: ITEM_SHORT, SegmentTitle: 'FAQ', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                // Two chunks under the SAME heading/parent -> BuildDocumentOutline merges them into 1 section, 1 page, 2 chunks
-                { ID: CHUNK_B, ContentItemID: ITEM_LONG, SegmentTitle: 'Memo', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_C, ContentItemID: ITEM_LONG, SegmentTitle: 'Memo', PageNumber: 1, ParentChunkID: null, Sequence: 2 },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+        const runViews = vi.fn(async () => [
+            // Short single-chunk doc
+            mkAggResult(1, 1, 1),
+            // Two chunks under the SAME heading -> 1 distinct SegmentTitle, 1 page, 2 chunks
+            mkAggResult(2, 1, 1),
+        ]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
 
         const hints = await ResolveDocumentOutlineHints(
             [
@@ -224,20 +205,13 @@ describe('ResolveDocumentOutlineHints', () => {
     });
 
     it('offers hints for unheaded multi-page (3+ pages) and unheaded multi-chunk (4+ chunks) documents', async () => {
-        const runView = vi.fn(async () => ({
-            Success: true,
-            Results: [
-                // 3 pages, no headings
-                { ID: CHUNK_A, ContentItemID: ITEM_PAGED, SegmentTitle: null, PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_B, ContentItemID: ITEM_PAGED, SegmentTitle: null, PageNumber: 3, ParentChunkID: null, Sequence: 2 },
-                // 4 chunks, no headings, no pages
-                { ID: CHUNK_B, ContentItemID: ITEM_CHUNKY, SegmentTitle: null, PageNumber: null, ParentChunkID: null, Sequence: 1 },
-                { ID: CHUNK_C, ContentItemID: ITEM_CHUNKY, SegmentTitle: null, PageNumber: null, ParentChunkID: null, Sequence: 2 },
-                { ID: CHUNK_D, ContentItemID: ITEM_CHUNKY, SegmentTitle: null, PageNumber: null, ParentChunkID: null, Sequence: 3 },
-                { ID: CHUNK_E, ContentItemID: ITEM_CHUNKY, SegmentTitle: null, PageNumber: null, ParentChunkID: null, Sequence: 4 },
-            ],
-        }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+        const runViews = vi.fn(async () => [
+            // 3 pages, no headings
+            mkAggResult(2, 0, 3),
+            // 4 chunks, no headings, no pages
+            mkAggResult(4, 0, null),
+        ]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as never);
 
         const hints = await ResolveDocumentOutlineHints(
             [
@@ -265,17 +239,17 @@ describe('ResolveDocumentOutlineHints', () => {
         expect(hints.get(1)?.Hint).toContain('4 chunks');
     });
 
-    it('fails soft when RunView returns an error or throws', async () => {
-        const failingRunView = vi.fn(async () => ({ Success: false, ErrorMessage: 'DB timeout', Results: [] }));
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: failingRunView } as never);
+    it('fails soft when RunViews returns an error or throws', async () => {
+        const failingRunViews = vi.fn(async () => [{ Success: false, ErrorMessage: 'DB timeout', Results: [] }]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: failingRunViews } as never);
 
         const res1 = await ResolveDocumentOutlineHints([mkHit({ RecordID: ITEM_LONG })], caller, mkProvider());
         expect(res1.size).toBe(0);
 
-        const throwingRunView = vi.fn(async () => {
+        const throwingRunViews = vi.fn(async () => {
             throw new Error('network lost');
         });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: throwingRunView } as never);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: throwingRunViews } as never);
 
         const res2 = await ResolveDocumentOutlineHints([mkHit({ RecordID: ITEM_LONG })], caller, mkProvider());
         expect(res2.size).toBe(0);
@@ -293,19 +267,12 @@ describe('ResolveDocumentOutlineHints', () => {
             CyclicB: cyclicB,
         });
 
-        const runView = vi.fn(async (params: { Fields: string[] }) => {
-            if (params.Fields.length === 2) {
-                return { Success: true, Results: [{ ID: CHUNK_B, ContentItemID: ITEM_LONG.toUpperCase() }] };
-            }
-            return {
-                Success: true,
-                Results: [
-                    { ID: CHUNK_A, ContentItemID: ITEM_LONG.toLowerCase(), SegmentTitle: 'Intro', PageNumber: 1, ParentChunkID: null, Sequence: 1 },
-                    { ID: CHUNK_B, ContentItemID: ITEM_LONG.toLowerCase(), SegmentTitle: 'Body', PageNumber: 2, ParentChunkID: null, Sequence: 2 },
-                ],
-            };
-        });
-        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView } as never);
+        const runView = vi.fn(async () => ({
+            Success: true,
+            Results: [{ ID: CHUNK_B, ContentItemID: ITEM_LONG.toUpperCase() }],
+        }));
+        const runViews = vi.fn(async () => [mkAggResult(2, 2, 2)]);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView, RunViews: runViews } as never);
 
         const hints = await ResolveDocumentOutlineHints(
             [
@@ -319,10 +286,11 @@ describe('ResolveDocumentOutlineHints', () => {
             provider,
         );
 
-        expect(runView).toHaveBeenCalledTimes(2);
-        const structureFilter = (runView.mock.calls[1][0] as { ExtraFilter: string }).ExtraFilter;
-        // Deduplicated: ITEM_LONG appears once in the IN (...) clause
-        expect(structureFilter.toLowerCase().split(ITEM_LONG.toLowerCase()).length - 1).toBe(1);
+        expect(runView).toHaveBeenCalledTimes(1);
+        expect(runViews).toHaveBeenCalledTimes(1);
+        // Deduplicated: only 1 aggregate request for ITEM_LONG
+        const aggReqs = runViews.mock.calls[0][0] as Array<{ ExtraFilter: string }>;
+        expect(aggReqs).toHaveLength(1);
         expect(hints.get(0)?.SectionCount).toBe(2);
         expect(hints.get(1)?.SectionCount).toBe(2);
         expect(hints.has(2)).toBe(false);

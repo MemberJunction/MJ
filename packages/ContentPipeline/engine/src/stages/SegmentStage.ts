@@ -140,9 +140,10 @@ export class SegmentStage extends BasePipelineStage {
 
         const configured = await this.resolveSegmentation(record, context);
         const mimeType = this.resolveMimeType(record, media);
-        const isHtmlExtractor = record.GetExtension<string>('Pipeline', 'extractorKey') === HTML_EXTRACTOR_KEY;
+        const extractorKey = record.GetExtension<string>('Pipeline', 'extractorKey');
+        const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
         const structure = storedText ? DetectTextStructure(storedText) : NO_TEXT_STRUCTURE;
-        const resolved = this.applyStructure(configured, structure, storedText, mimeType, isHtmlExtractor, hasCues);
+        const resolved = this.applyStructure(configured, structure, storedText, mimeType, extractorKey, hasCues);
         const cleaned = storedText ? this.clean(record, storedText, resolved, context, mimeType, isHtmlExtractor) : null;
         const text = cleaned ? (cleaned.Content.trim().length > 0 ? cleaned.Content : undefined) : undefined;
         if (cleaned && !text && !hasCues && !hasPages) {
@@ -490,15 +491,17 @@ export class SegmentStage extends BasePipelineStage {
         structure: TextStructure,
         storedText: string | undefined,
         mimeType: string | undefined,
-        isHtmlExtractor: boolean,
+        extractorKey: string | undefined,
         hasCues: boolean,
     ): ResolvedSegmentation {
+        const isHtmlExtractor = extractorKey === HTML_EXTRACTOR_KEY;
         const isHtml = isHtmlExtractor || mimeType === 'text/html';
         const isCaption = !isHtmlExtractor
             && (mimeType === 'text/vtt' || mimeType === 'application/x-subrip' || (storedText !== undefined && LooksLikeCaptionText(storedText)));
         let segmenterKey = configured.SegmenterKey;
         if (!segmenterKey && !hasCues && !isCaption) {
-            const hasHeadings = structure.HasMarkdownHeadings || (isHtml && structure.HasHtmlHeadings);
+            const allowMarkdownHeadings = allowsMarkdownHeadingAutoDetection(mimeType, extractorKey);
+            const hasHeadings = (allowMarkdownHeadings && structure.HasMarkdownHeadings) || (isHtml && structure.HasHtmlHeadings);
             segmenterKey = hasHeadings ? STRUCTURAL_TEXT_SEGMENTER_KEY : structure.HasPageBreaks ? PAGED_CONTENT_SEGMENTER_KEY : null;
         }
         if (segmenterKey !== STRUCTURAL_TEXT_SEGMENTER_KEY || !isHtml || !structure.HasHtmlHeadings) {
@@ -887,4 +890,33 @@ function readTypeConfiguration(contentType: { ConfigurationObject?: unknown } | 
     } catch {
         return {};
     }
+}
+
+/** MIME types whose `# Heading` lines represent real document structure rather than code/config comments. */
+const MARKDOWN_HEADING_MIME_TYPES = new Set([
+    'text/markdown',
+    'text/x-markdown',
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/msword',
+]);
+
+/** Extractors that emit synthetic Markdown headings from document bookmarks or heading styles. */
+const STRUCTURED_MARKDOWN_EXTRACTOR_KEYS = new Set(['pdf', 'word', 'docx', 'markdown']);
+
+/**
+ * Only trust `# Heading` auto-detection for Markdown documents, structured PDF/Word extractions,
+ * or untyped text without a more specific MIME type — never for `.py`, `.sh`, `.yaml`, `.txt`, or
+ * other explicit non-Markdown MIME types where `#` lines are comments.
+ */
+function allowsMarkdownHeadingAutoDetection(mimeType: string | undefined, extractorKey: string | undefined): boolean {
+    const normalizedExtractor = extractorKey?.trim().toLowerCase() ?? '';
+    if (normalizedExtractor && STRUCTURED_MARKDOWN_EXTRACTOR_KEYS.has(normalizedExtractor)) {
+        return true;
+    }
+    const normalizedMime = mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!normalizedMime) {
+        return true;
+    }
+    return MARKDOWN_HEADING_MIME_TYPES.has(normalizedMime);
 }

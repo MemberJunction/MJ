@@ -119,6 +119,22 @@ describe('BuildStructuredPdfText', () => {
         expect(structured.Text).toContain('###### Golf');
         expect(structured.Text).not.toContain('#######');
     });
+
+    it('inserts the heading above a prefix-matched body line instead of overwriting trailing body text', () => {
+        const structured = BuildStructuredPdfText({
+            PageTexts: [
+                'Volunteer roles vary by site.\nOrientation is required.',
+                'Shift Scheduling\nShifts open on Mondays.',
+            ],
+            Outline: [entry('Volunteer Roles', 1), entry('Shift Scheduling', 2)],
+        });
+        expect(structured.OutlineVerdict).toBe('Trusted');
+        expect(structured.Text).toContain('# Volunteer Roles\nVolunteer roles vary by site.');
+        expect(structured.Text).toContain('Orientation is required.');
+        // Exact match on page 2 still replaces the printed heading cleanly without duplicating it
+        expect(structured.Text).toContain('# Shift Scheduling\nShifts open on Mondays.');
+        expect(structured.Text).not.toContain('# Shift Scheduling\nShift Scheduling');
+    });
 });
 
 describe('AssessPdfOutline', () => {

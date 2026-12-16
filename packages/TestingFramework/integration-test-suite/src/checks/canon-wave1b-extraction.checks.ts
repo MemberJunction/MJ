@@ -622,12 +622,18 @@ export const CanonWave1bExtractionChecks: NamedCheck[] = [
                 AssertEqual(ok.Evidence.Status, 'Exact', 'a verbatim quote is located exactly');
                 AssertEqual(
                     chunkText.slice(ok.Evidence.StartOffset ?? -1, ok.Evidence.EndOffset ?? -1),
-                    ok.Evidence.SourceText,
-                    "the stored offsets slice the chunk's own text back to the stored passage",
+                    'Invoices raised for expansion count toward it',
+                    "the stored offsets slice the chunk's own text back to the exact grounded passage",
+                );
+                AssertEqual(
+                    (ok.Evidence as unknown as Record<string, unknown>).SourceText,
+                    undefined,
+                    'verbatim SourceText is not duplicated onto MJ: Graph Edges (inherits chunk read permissions)',
                 );
                 const bad = evidenceOf(fabricated);
                 AssertEqual(bad.Evidence.Status, 'NotFound', 'a fabricated quote is stored as NotFound, not dropped');
-                AssertEqual(bad.Evidence.SourceText, null, 'with no source passage');
+                AssertEqual(bad.Evidence.StartOffset, null, 'with no start offset');
+                AssertEqual(bad.Evidence.EndOffset, null, 'with no end offset');
                 Assert(
                     (bad.Edge.Confidence ?? 1) <= UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING,
                     `the ungrounded concept's provenance confidence is capped at ${UNGROUNDED_EVIDENCE_CONFIDENCE_CEILING}, got ${bad.Edge.Confidence}`,

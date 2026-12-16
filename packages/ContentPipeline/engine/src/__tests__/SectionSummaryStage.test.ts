@@ -14,9 +14,11 @@ import {
     SectionSummaryRequest,
     SectionSummaryResult,
     StageContext,
+    TransientStageError,
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { ContentSourceConfigurationResolver } from '../ContentSourceConfigurationResolver.js';
 import { CleanSectionSummary, MANAGED_PROMPT_SECTION_SUMMARIZER, ManagedPromptSectionSummarizer } from '../ManagedPromptSectionSummarizer.js';
 import { SectionSummaryStage } from '../stages/SectionSummaryStage.js';
 import { SegmentStage } from '../stages/SegmentStage.js';
@@ -245,6 +247,18 @@ describe('outcomes that write nothing', () => {
         } as never);
         await expect(new SectionSummaryStage(new RecordingSummarizer()).Run(chunkRecord(C1), context())).rejects.toThrow(/denied/);
     });
+
+    it('logs and throws TransientStageError when source configuration resolution fails', async () => {
+        const SOURCE_ID = 'BBBBBBBB-0000-0000-0000-000000000001';
+        stubReads([row(C1, 1, 'Retention', LONG, 1)], 'Member Handbook', SOURCE_ID);
+        vi.spyOn(ContentSourceConfigurationResolver.prototype, 'Resolve').mockRejectedValue(new Error('transient db outage'));
+        const errors: string[] = [];
+        const ctx = context({
+            Log: { Info: () => {}, Warning: () => {}, Error: (msg: string) => { errors.push(msg); } },
+        });
+        await expect(new SectionSummaryStage(new RecordingSummarizer()).Run(chunkRecord(C1), ctx)).rejects.toThrow(TransientStageError);
+        expect(errors.some((e) => e.includes('transient db outage'))).toBe(true);
+    });
 });
 
 describe('SegmentStage opt-in handoff to SectionSummary', () => {
@@ -280,6 +294,22 @@ describe('SegmentStage opt-in handoff to SectionSummary', () => {
         }
         for (const chunk of untitled) {
             expect(chunk.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.SummaryStatus).toBeUndefined();
+        }
+    });
+
+    it('does not treat # comment lines in code, config, or plain text files as Markdown headings', async () => {
+        const pythonScript = '#!/usr/bin/env python3\n# Configure worker pool\ndef run():\n    return 1\n\n# Shutdown handler\ndef stop():\n    return 0\n';
+        for (const mimeType of ['text/x-python', 'application/x-yaml', 'text/plain']) {
+            const item = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/file-${mimeType}`, ITEM));
+            item.Propose('Text', pythonScript, 8, 'Extract');
+            item.SetExtension('Pipeline', 'mimeType', mimeType);
+            const outcome = await new SegmentStage().Run(
+                item,
+                context({ Configuration: { SectionSummaries: { Enabled: true } } }),
+            );
+            expect(outcome.Status).toBe('Complete');
+            expect(item.Children.every((c) => !c.GetExtension<string>('Pipeline', 'segmentTitle'))).toBe(true);
+            expect(item.Children.every((c) => c.GetExtension('Pipeline', 'summaryStatus') === undefined)).toBe(true);
         }
     });
 });

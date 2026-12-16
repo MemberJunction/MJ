@@ -19,7 +19,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider, RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CanUserApproveGraph,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
@@ -589,6 +589,11 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             const graphEdges: GraphEdge[] = [];
             let conflictCount = 0;
 
+            // Load readable text ONLY for `SourcedFrom` content chunks under the viewing user's
+            // own permissions (entity permissions, RLS, FLS) so provenance snippets never expose
+            // source text from chunks the user cannot read.
+            const readableChunkTextByID = await this.loadReadableProvenanceChunkTexts(rv, edges, user);
+
             for (const e of edges) {
                 const edgeLabel = e.EdgeType || 'RelatedTo';
                 const isConflict = edgeLabel.toLowerCase().includes('contradict');
@@ -627,7 +632,12 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                     srcNode.ProvenanceChunks.push({
                         ChunkID: e.TargetRecordID,
                         SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
-                        Snippet: BuildProvenanceSnippet(e.Attributes, e.TargetRecordID, e.Confidence),
+                        Snippet: BuildProvenanceSnippet(
+                            e.Attributes,
+                            e.TargetRecordID,
+                            e.Confidence,
+                            readableChunkTextByID.get(tgtKey) ?? null,
+                        ),
                     });
                 } else if (isConflict) {
                     const conflictItem: GraphConflictItem = {
@@ -665,6 +675,56 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             this.IsLoading = false;
             this.cdr.detectChanges();
         }
+    }
+
+    /**
+     * Batch-loads `Text` for `SourcedFrom` chunk targets as the current user so provenance quotes
+     * inherit the exact read permissions of `MJ: Content Item Chunks`. Fails closed (empty map) on
+     * read error so unreadable source text is never revealed.
+     */
+    private async loadReadableProvenanceChunkTexts(
+        rv: RunView,
+        edges: readonly MJGraphEdgeEntity[],
+        user: IMetadataProvider['CurrentUser'],
+    ): Promise<Map<string, string>> {
+        const textsByID = new Map<string, string>();
+        const chunkIDs = new Set<string>();
+        for (const e of edges) {
+            if ((e.EdgeType || '') !== 'SourcedFrom') continue;
+            const targetEntity = (e.TargetEntity || 'MJ: Content Item Chunks').trim().toLowerCase();
+            if (targetEntity !== 'mj: content item chunks') continue;
+            if (this.isValidUUID(e.TargetRecordID)) {
+                chunkIDs.add(NormalizeUUID(e.TargetRecordID));
+            }
+        }
+        if (chunkIDs.size === 0) {
+            return textsByID;
+        }
+        try {
+            const inList = Array.from(chunkIDs)
+                .map((id) => `'${EscapeSQLString(id)}'`)
+                .join(',');
+            const res = await rv.RunView<{ ID: string; Text: string | null }>(
+                {
+                    EntityName: 'MJ: Content Item Chunks',
+                    ExtraFilter: `[ID] IN (${inList})`,
+                    Fields: ['ID', 'Text'],
+                    ResultType: 'simple',
+                    IgnoreMaxRows: true,
+                },
+                user,
+            );
+            if (res.Success && Array.isArray(res.Results)) {
+                for (const row of res.Results) {
+                    if (typeof row.ID === 'string' && typeof row.Text === 'string' && row.Text.length > 0) {
+                        textsByID.set(NormalizeUUID(row.ID), row.Text);
+                    }
+                }
+            }
+        } catch {
+            // Fail closed: unreadable or errored chunks simply show neutral chunk ID + confidence.
+        }
+        return textsByID;
     }
 
     // ================================================================
