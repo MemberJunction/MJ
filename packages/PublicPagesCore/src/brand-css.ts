@@ -61,11 +61,26 @@ export interface ContrastCheck {
     Pair: string;
     Foreground: string;
     Background: string;
+    /** Exact (unrounded) WCAG contrast ratio — the value `Passes` is decided from. */
     Ratio: number;
+    /**
+     * Ratio for display only, truncated (never rounded up) to two decimals so a failing pair can
+     * never be shown with a passing-looking number (4.498575 displays as `4.49`, not `4.50`).
+     */
+    RatioDisplay: string;
     /** Threshold applied to this pair. */
     Required: number;
+    /** Text-size / element class the threshold was chosen for. */
+    Usage: ContrastUsage;
     Passes: boolean;
 }
+
+/**
+ * What a contrast pair is used for, which decides its WCAG 2.1 AA threshold: `normal-text`
+ * (body copy, muted copy, normal-size links) needs 4.5:1; `large-text-or-ui` (≥24px / ≥18.66px bold
+ * text, and non-text UI such as button borders and focus rings) needs 3:1.
+ */
+export type ContrastUsage = 'normal-text' | 'large-text-or-ui';
 
 /** WCAG contrast audit returned with compiled CSS. */
 export interface ContrastReport {
@@ -130,7 +145,11 @@ export function RelativeLuminance(color: RgbColor): number {
     return 0.2126 * channel(color.R) + 0.7152 * channel(color.G) + 0.0722 * channel(color.B);
 }
 
-/** WCAG 2.1 contrast ratio (1–21) between two hex colors; 1 when either is unparseable. */
+/**
+ * Exact (unrounded) WCAG 2.1 contrast ratio (1–21) between two hex colors; 1 when either is
+ * unparseable. Compare THIS value against thresholds — never a rounded one (`#76767f` on white is
+ * 4.498575:1, which rounds to 4.50 but fails AA). Use {@link FormatContrastRatio} for display.
+ */
 export function ContrastRatio(foreground: string, background: string): number {
     const fg = ParseHexColor(foreground);
     const bg = ParseHexColor(background);
@@ -139,8 +158,21 @@ export function ContrastRatio(foreground: string, background: string): number {
     }
     const l1 = RelativeLuminance(fg);
     const l2 = RelativeLuminance(bg);
-    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
-    return Math.round(ratio * 100) / 100;
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+/** Decimal places shown for a contrast ratio (WCAG thresholds are stated to one/two decimals). */
+const CONTRAST_DISPLAY_DECIMALS = 2; // Display precision only; classification always uses the exact ratio
+/** Absorbs binary floating-point noise (e.g. 4.4999999999 for an exact 4.5) before truncating. */
+const CONTRAST_DISPLAY_EPSILON = 1e-9; // Far below any meaningful luminance difference; prevents 4.5 displaying as 4.49
+
+/**
+ * Formats a contrast ratio for humans, truncating (not rounding) to two decimals so the displayed
+ * number never overstates a failing ratio: `4.498575` → `'4.49'`, `21` → `'21.00'`.
+ */
+export function FormatContrastRatio(ratio: number): string {
+    const factor = Math.pow(10, CONTRAST_DISPLAY_DECIMALS);
+    return (Math.floor(ratio * factor + CONTRAST_DISPLAY_EPSILON) / factor).toFixed(CONTRAST_DISPLAY_DECIMALS);
 }
 
 /**
@@ -301,20 +333,28 @@ function buildContrastChecks(
     warnings: string[],
     overridden: ReadonlySet<string>,
 ): ContrastCheck[] {
-    const pairs: Array<[string, string, string, number]> = [
-        ['Text on Background', palette.Text, palette.Background, WCAG_AA_NORMAL_TEXT_RATIO],
-        ['Text on Surface', palette.Text, palette.Surface, WCAG_AA_NORMAL_TEXT_RATIO],
-        ['Muted text on Background', palette.Muted, palette.Background, WCAG_AA_NORMAL_TEXT_RATIO],
-        ['On-primary on Primary', variables['--mj-page-on-primary'], palette.Primary, WCAG_AA_NORMAL_TEXT_RATIO],
-        ['On-accent on Accent', variables['--mj-page-on-accent'], palette.Accent, WCAG_AA_NORMAL_TEXT_RATIO],
-        ['Primary on Background (links/UI)', palette.Primary, palette.Background, WCAG_AA_LARGE_TEXT_RATIO],
+    const normal: ContrastUsage = 'normal-text';
+    const large: ContrastUsage = 'large-text-or-ui';
+    const pairs: Array<[string, string, string, ContrastUsage]> = [
+        ['Text on Background', palette.Text, palette.Background, normal],
+        ['Text on Surface', palette.Text, palette.Surface, normal],
+        ['Muted text on Background', palette.Muted, palette.Background, normal],
+        ['Muted text on Surface', palette.Muted, palette.Surface, normal],
+        ['On-primary on Primary', variables['--mj-page-on-primary'], palette.Primary, normal],
+        ['On-accent on Accent', variables['--mj-page-on-accent'], palette.Accent, normal],
+        // `a{color:var(--mj-page-primary)}` styles normal-size body links, so they need 4.5:1.
+        ['Primary links on Background', palette.Primary, palette.Background, normal],
+        ['Primary links on Surface', palette.Primary, palette.Surface, normal],
+        // Stat values, button borders and focus rings are large text / non-text UI (3:1).
+        ['Primary large text/UI on Background', palette.Primary, palette.Background, large],
     ];
-    const checks = pairs.map(([pair, fg, bg, required]) => {
+    const checks = pairs.map(([pair, fg, bg, usage]): ContrastCheck => {
         const ratio = ContrastRatio(fg, bg);
-        return { Pair: pair, Foreground: fg, Background: bg, Ratio: ratio, Required: required, Passes: ratio >= required };
+        const required = usage === normal ? WCAG_AA_NORMAL_TEXT_RATIO : WCAG_AA_LARGE_TEXT_RATIO;
+        return { Pair: pair, Foreground: fg, Background: bg, Ratio: ratio, RatioDisplay: FormatContrastRatio(ratio), Required: required, Usage: usage, Passes: ratio >= required };
     });
     for (const check of checks.filter((c) => !c.Passes)) {
-        warnings.push(`${check.Pair} contrast ${check.Ratio}:1 is below the WCAG AA ${check.Required}:1 minimum.`);
+        warnings.push(`${check.Pair} contrast ${check.RatioDisplay}:1 is below the WCAG AA ${check.Required}:1 minimum for ${check.Usage === normal ? 'normal-size text' : 'large text / UI'}.`);
     }
     for (const [variable, role] of ON_COLOR_VARIABLES) {
         if (!overridden.has(variable) && variables[variable] === ACCESSIBLE_DARK_FOREGROUND) {

@@ -81,6 +81,13 @@ export const DEFAULT_ASSIGNMENT_COOKIE_MAX_AGE_SECONDS = 7_776_000; // 90 days: 
 /** Max beacon payload accepted. */
 const BEACON_BODY_LIMIT = '8kb'; // ResourceGuard: a beacon is a few hundred bytes of JSON
 /** Bytes of entropy in a per-request CSP nonce. */
+/**
+ * Page re-reads allowed when the published pointer moves between the page read and the version
+ * read (a concurrent publish). One publish moves the pointer once; two re-reads also cover
+ * back-to-back publishes while bounding the work an unpublished page can cost a request.
+ */
+const PUBLISHED_POINTER_REREAD_LIMIT = 2; // see rationale above: one pointer move per publish, plus one back-to-back publish
+
 const NONCE_BYTES = 16; // CSP3 §7.1: at least 128 bits of nonce entropy
 /** Bytes of entropy in a session ID. */
 const SESSION_ID_BYTES = 16; // 128-bit opaque session identifier
@@ -301,14 +308,26 @@ export class PagesEdgeRouter {
 
     /** Resolves the page (domain default page for `/`, nested microsite slugs otherwise) and its published version. */
     private async resolvePublishedPage(data: PagesDataAccess, domain: MJPageDomainEntity | null, segments: string[]): Promise<ResolvedPage> {
-        const page = segments.length === 0 ? await this.resolveRootPage(data, domain) : await this.resolveSlugPath(data, domain, segments);
-        if (!page || page.Status !== 'Published' || !page.CurrentPublishedVersionID) {
-            throw new PageHttpError(404, 'Page not found.');
+        let page = segments.length === 0 ? await this.resolveRootPage(data, domain) : await this.resolveSlugPath(data, domain, segments);
+        for (let rereads = 0; ; rereads++) {
+            if (!page || page.Status !== 'Published' || !page.CurrentPublishedVersionID) {
+                throw new PageHttpError(404, 'Page not found.');
+            }
+            const version = await data.LoadVersion(page.CurrentPublishedVersionID);
+            if (version && version.Status === 'Published' && UUIDsEqual(version.PageID, page.ID)) {
+                return this.toResolvedPage(domain, page, version);
+            }
+            // The page and its version are separate reads: a publish that commits between them
+            // supersedes the version we were pointed at. Re-read the page and follow its new pointer.
+            const reloaded = rereads < PUBLISHED_POINTER_REREAD_LIMIT ? await data.LoadPage(page.ID) : null;
+            if (!reloaded || !IsSamePageRoute(page, reloaded) || UUIDsEqual(reloaded.CurrentPublishedVersionID, page.CurrentPublishedVersionID)) {
+                throw new PageHttpError(404, 'Page not found.');
+            }
+            page = reloaded;
         }
-        const version = await data.LoadVersion(page.CurrentPublishedVersionID);
-        if (!version || version.Status !== 'Published' || !UUIDsEqual(version.PageID, page.ID)) {
-            throw new PageHttpError(404, 'Page not found.');
-        }
+    }
+
+    private toResolvedPage(domain: MJPageDomainEntity | null, page: MJPageEntity, version: MJPageVersionEntity): ResolvedPage {
         const parsed = ParseAndSanitizePageSpec(version.SpecJSON, { Registry: this.registry });
         if (!parsed.Spec) {
             LogError(`[Pages] Published version ${version.ID} has an unusable SpecJSON: ${parsed.Validation.Errors.map((e) => e.Code).join(', ')}`);
@@ -494,7 +513,9 @@ export class PagesEdgeRouter {
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
         res.setHeader('Cache-Control', this.cacheControl(state.Resolved.Version, personalized));
-        res.setHeader('Vary', personalized ? 'Cookie, Origin' : 'Origin');
+        // Cookie is always a cache key: even invariant public HTML must never be replayed over a
+        // request whose cookies the origin would have processed differently.
+        res.setHeader('Vary', 'Cookie, Origin');
         if (setCookies.length > 0) {
             res.setHeader('Set-Cookie', setCookies);
         }
@@ -757,13 +778,42 @@ export interface PagePersonalizationInput {
 export const PAGES_STATE_COOKIES: readonly string[] = [PAGES_VISITOR_COOKIE, PAGES_SESSION_COOKIE, PAGES_ASSIGNMENT_COOKIE, PAGES_CONSENT_COOKIE];
 
 /**
+ * True when request processing for a page cannot depend on cookies, consent, privacy signals or
+ * jurisdiction: `functional_only` consent (analytics never run, so no visitor/session is minted
+ * whatever the consent cookie, DNT/GPC or country says) with no split test (no sticky assignment).
+ * Any other consent mode changes origin processing per visitor (an opt-in cookie, a GPC header or
+ * an opt-in jurisdiction), which a shared cache cannot key on, so those pages are never public.
+ */
+export function IsCookieInvariantPage(page: Pick<MJPageEntity, 'SplitTestID' | 'ConfigurationObject'>): boolean {
+    return page.SplitTestID === null && page.ConfigurationObject?.ConsentMode === 'functional_only';
+}
+
+/**
+ * True when two reads of the same page still route to the same URL (slug, domain, parent), so a
+ * re-read after a concurrent publish never serves a page that has since moved away from the request path.
+ */
+export function IsSamePageRoute(
+    original: Pick<MJPageEntity, 'ID' | 'Slug' | 'PageDomainID' | 'ParentPageID'>,
+    reloaded: Pick<MJPageEntity, 'ID' | 'Slug' | 'PageDomainID' | 'ParentPageID'>,
+): boolean {
+    return (
+        UUIDsEqual(original.ID, reloaded.ID) &&
+        original.Slug === reloaded.Slug &&
+        UUIDsEqual(original.PageDomainID, reloaded.PageDomainID) &&
+        UUIDsEqual(original.ParentPageID, reloaded.ParentPageID)
+    );
+}
+
+/**
  * True when the response must not be shared by caches (`private, no-store` + `Vary: Cookie`):
- * any Pages cookie read or written, an active split test, a consent-dependent beacon (its presence
- * and session ID vary per visitor), a rendered visitor/session ID, or attribution parameters (the
- * visit must reach the origin to be attributed). Only invariant anonymous HTML may be cached publicly.
+ * a page whose processing is not cookie-invariant (see {@link IsCookieInvariantPage}), any Pages
+ * cookie read or written, an active split test, a consent-dependent beacon (its presence and
+ * session ID vary per visitor), a rendered visitor/session ID, or attribution parameters (the visit
+ * must reach the origin to be attributed). Only invariant anonymous HTML may be cached publicly.
  */
 export function IsPersonalizedPageResponse(input: PagePersonalizationInput): boolean {
     return (
+        !IsCookieInvariantPage(input.Page) ||
         input.Page.SplitTestID !== null ||
         input.SetCookies.length > 0 ||
         PAGES_STATE_COOKIES.some((name) => input.Cookies[name] !== undefined) ||

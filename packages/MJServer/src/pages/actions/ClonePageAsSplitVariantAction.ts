@@ -25,6 +25,9 @@ import { PagesDataAccess, type PagesDataProvider } from '../pagesData.js';
 import { BasePagesAction, RunCompensatedWrites, type CompensatingWriteLog } from './BasePagesAction.js';
 import { ReadPendingSplitTestID, WithPendingSplitTestID } from './pendingSplitTest.js';
 
+/** What a clone does to the draft's staged split test (`Configuration.Custom.PendingSplitTestID`). */
+type PendingSplitTestChange = { Mode: 'keep' } | { Mode: 'stage'; SplitTestID: string } | { Mode: 'clear' };
+
 /** The Draft version the variant is written to. */
 interface DraftTarget {
     Page: MJPageEntity;
@@ -42,6 +45,8 @@ interface DraftTarget {
  * a live page (`Published` / has a current published version) it is staged on the draft as
  * `Configuration.Custom.PendingSplitTestID` and only promoted to `Page.SplitTestID` by
  * `Pages: Publish Page`, so the live version never starts assigning arms it does not render.
+ * Explicitly passing the page's CURRENT `SplitTestID` clears any previously staged value (so
+ * A → B → A before publication keeps A); omitting `SplitTestID` leaves the staged value untouched.
  * When both `PageID` and `PageVersionID` are given, the version must belong to the page.
  * Writes are atomic (entity transaction, or compensated when the provider has none).
  *
@@ -175,12 +180,14 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
      * test staged on the draft (live pages), or null when none was staged.
      */
     private async persist(provider: PagesDataProvider, params: RunActionParams, target: DraftTarget, specJSON: string): Promise<string | null> {
-        const splitTestID = this.GetStringParam(params, 'SplitTestID') ?? null;
-        const linkChanges = splitTestID !== null && !UUIDsEqual(target.Page.SplitTestID, splitTestID);
+        // undefined = parameter omitted (leave any staged split test alone); a value = explicit choice.
+        const splitTestID = this.GetStringParam(params, 'SplitTestID');
+        const linkChanges = splitTestID !== undefined && !UUIDsEqual(target.Page.SplitTestID, splitTestID);
         const stageOnDraft = linkChanges && IsPageLive(target.Page);
+        const pending = PendingChangeFor(splitTestID, stageOnDraft);
         await RunCompensatedWrites(provider, async (log) => {
-            await this.saveDraft(log, target, specJSON, stageOnDraft ? splitTestID : null);
-            if (linkChanges && !stageOnDraft) {
+            await this.saveDraft(log, target, specJSON, pending);
+            if (linkChanges && !stageOnDraft && splitTestID !== undefined) {
                 await log.SaveTracked(target.Page, 'MJ: Pages', ['SplitTestID'], () => {
                     target.Page.SplitTestID = splitTestID;
                 });
@@ -189,11 +196,13 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         return ReadPendingSplitTestID(target.Version);
     }
 
-    private async saveDraft(log: CompensatingWriteLog, target: DraftTarget, specJSON: string, pendingSplitTestID: string | null): Promise<void> {
+    private async saveDraft(log: CompensatingWriteLog, target: DraftTarget, specJSON: string, pending: PendingSplitTestChange): Promise<void> {
         const apply = (): void => {
             target.Version.SpecJSON = specJSON;
-            if (pendingSplitTestID) {
-                target.Version.Configuration = WithPendingSplitTestID(target.Version.ConfigurationObject, pendingSplitTestID);
+            if (pending.Mode === 'stage') {
+                target.Version.Configuration = WithPendingSplitTestID(target.Version.ConfigurationObject, pending.SplitTestID);
+            } else if (pending.Mode === 'clear' && ReadPendingSplitTestID(target.Version) !== null) {
+                target.Version.Configuration = WithPendingSplitTestID(target.Version.ConfigurationObject, null);
             }
         };
         if (target.CreatedNewDraft) {
@@ -203,6 +212,17 @@ export class ClonePageAsSplitVariantAction extends BasePagesAction {
         }
         await log.SaveTracked(target.Version, 'MJ: Page Versions', ['SpecJSON', 'Configuration'], apply);
     }
+}
+
+/**
+ * Maps the `SplitTestID` parameter to the draft's staged-split-test change: omitted → keep; a new
+ * test on a live page → stage it; any other explicit choice (the page's current test — an explicit
+ * revert — or a test linked directly onto a not-yet-live page) → clear a previously staged value so
+ * publication can never promote a superseded choice.
+ */
+function PendingChangeFor(splitTestID: string | undefined, stageOnDraft: boolean): PendingSplitTestChange {
+    if (splitTestID === undefined) return { Mode: 'keep' };
+    return stageOnDraft ? { Mode: 'stage', SplitTestID: splitTestID } : { Mode: 'clear' };
 }
 
 /** True when the page currently serves a published version to visitors. */

@@ -13,6 +13,8 @@ import {
     GetPageMetricsAction,
     PublishPageAction,
     BRANDKIT_PIN_FAILED,
+    ROLLBACK_RECONCILIATION_REQUIRED,
+    STALE_PUBLICATION,
     ReadPendingSplitTestID,
     type BrandKitPinResult,
     type PageMetricsEventRow,
@@ -610,5 +612,167 @@ describe('H4: control-arm attribution in Get Page Metrics', () => {
         const params = makeParams(provider, { PageID: page['ID'], SplitTestID: 'ST-OLD' });
         expect((await new GetPageMetricsAction().Run(params)).Success).toBe(true);
         expect(output(params, 'Metrics')).toMatchObject({ SplitTestVariants: [{ SplitTestVariantID: 'OLD-A', VariantKey: 'A' }] });
+    });
+});
+
+describe('R2 #1: dependency-aware publish compensation (no transactions)', () => {
+    it('REGRESSION: when restoring the page pointer fails, the new version stays Published instead of being demoted under a live pointer', async () => {
+        const world = await seedLivePageWithDraft(false);
+        world.Provider.Options.FailSaveWhen = (entity, row) =>
+            (entity === 'MJ: Page Versions' && row['Status'] === 'Superseded') || (entity === 'MJ: Pages' && row['CurrentPublishedVersionID'] === world.V1);
+        const result = await new PinnedPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 }));
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe(ROLLBACK_RECONCILIATION_REQUIRED);
+        expect(result.Message).toContain('Partial publish rollback prevented: page pointer still references v2');
+        expect(result.Message).toContain('Original failure');
+        // The live pointer and the version it references stay consistent: the page never points at a Draft.
+        expect(world.Provider.Rows('MJ: Pages')[0]['CurrentPublishedVersionID']).toBe(world.V2);
+        expect(versionRow(world.Provider, world.V2)['Status']).toBe('Published');
+        expect(versionRow(world.Provider, world.V1)['Status']).toBe('Published');
+    });
+
+    it('still demotes the new version once the persisted page pointer has been restored', async () => {
+        const world = await seedLivePageWithDraft(false);
+        world.Provider.Options.FailSaveWhen = (entity, row) => entity === 'MJ: Page Versions' && row['Status'] === 'Superseded';
+        const result = await new PinnedPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 }));
+        expect(result.ResultCode).toBe('FAILED');
+        expect(result.Message).not.toContain('Partial publish rollback prevented');
+        expect(world.Provider.Rows('MJ: Pages')[0]['CurrentPublishedVersionID']).toBe(world.V1);
+        expect(versionRow(world.Provider, world.V2)['Status']).toBe('Draft');
+    });
+});
+
+describe('R2 #3: publications of the same page are serialized and re-validated', () => {
+    /** Pin strategy that yields to the event loop (so unserialized publishes would interleave) and records overlap. */
+    class SlowPinPublishPageAction extends PublishPageAction {
+        public static Active = 0;
+        public static MaxActive = 0;
+        protected override async ResolveBrandKitPin(page: MJPageEntity): Promise<BrandKitPinResult> {
+            SlowPinPublishPageAction.Active++;
+            SlowPinPublishPageAction.MaxActive = Math.max(SlowPinPublishPageAction.MaxActive, SlowPinPublishPageAction.Active);
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            SlowPinPublishPageAction.Active--;
+            return { BrandKitVersionID: page.BrandKitID ? 'BKV-PINNED-1' : null, Warnings: [] };
+        }
+    }
+
+    function publishedRows(provider: PagesTestProvider): Row[] {
+        return provider.Rows('MJ: Page Versions').filter((v) => v['Status'] === 'Published');
+    }
+
+    it('simultaneous publishes of two drafts (UUID keys differing only by case) leave exactly one Published version', async () => {
+        for (const supportsTransactions of [false, true]) {
+            SlowPinPublishPageAction.Active = 0;
+            SlowPinPublishPageAction.MaxActive = 0;
+            const world = await seedLivePageWithDraft(supportsTransactions);
+            const v3 = world.Provider.Insert('MJ: Page Versions', { ...versionRow(world.Provider, world.V2), ID: 'A0000000-0000-0000-0000-0000000000C3', VersionNumber: 3, Configuration: null });
+            const [first, second] = await Promise.all([
+                new SlowPinPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 })),
+                new SlowPinPublishPageAction().Run(makeParams(world.Provider, { PageID: world.PageID.toLowerCase() })),
+            ]);
+            expect(first.Success, first.Message).toBe(true);
+            expect(second.Success, second.Message).toBe(true);
+            expect(SlowPinPublishPageAction.MaxActive).toBe(1);
+            // Whichever publish acquired the lock second wins; the other is superseded — never two Published rows.
+            const published = publishedRows(world.Provider);
+            expect(published).toHaveLength(1);
+            expect([world.V2, v3['ID']]).toContain(published[0]['ID']);
+            expect(world.Provider.Rows('MJ: Pages')[0]['CurrentPublishedVersionID']).toBe(published[0]['ID']);
+            const statuses = [world.V1, world.V2, String(v3['ID'])].map((id) => versionRow(world.Provider, id)['Status']).sort();
+            expect(statuses).toEqual(['Published', 'Superseded', 'Superseded']);
+        }
+    });
+
+    it('simultaneous publishes of the SAME draft: one succeeds, the other is rejected as no longer Draft', async () => {
+        const world = await seedLivePageWithDraft(false);
+        const results = await Promise.all([
+            new SlowPinPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 })),
+            new SlowPinPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: world.V2 })),
+        ]);
+        expect(results.filter((r) => r.Success)).toHaveLength(1);
+        expect(results.find((r) => !r.Success)?.ResultCode).toBe('VERSION_NOT_DRAFT');
+        expect(publishedRows(world.Provider).map((v) => v['ID'])).toEqual([world.V2]);
+        expect(versionRow(world.Provider, world.V1)['Status']).toBe('Superseded');
+    });
+
+    it('rejects a stale publication when another process publishes the target after it was resolved', async () => {
+        const world = await seedLivePageWithDraft(false);
+        class ExternallyPublished extends PublishPageAction {
+            protected override async ResolveBrandKitPin(): Promise<BrandKitPinResult> {
+                // Simulates another server instance publishing the same draft between resolution and the writes.
+                versionRow(world.Provider, world.V2)['Status'] = 'Published';
+                return { BrandKitVersionID: 'BKV-PINNED-1', Warnings: [] };
+            }
+        }
+        world.Provider.WriteLog.length = 0;
+        const result = await new ExternallyPublished().Run(makeParams(world.Provider, { PageVersionID: world.V2 }));
+        expect(result.ResultCode).toBe(STALE_PUBLICATION);
+        expect(world.Provider.WriteLog).toEqual([]);
+        expect(world.Provider.Rows('MJ: Pages')[0]['CurrentPublishedVersionID']).toBe(world.V1);
+    });
+
+    it('rejects a stale publication when the draft spec was edited after validation', async () => {
+        const world = await seedLivePageWithDraft(true);
+        class EditedMidPublish extends PublishPageAction {
+            protected override async ResolveBrandKitPin(): Promise<BrandKitPinResult> {
+                versionRow(world.Provider, world.V2)['SpecJSON'] = JSON.stringify({ Layout: 'landing', Blocks: BLOCKS.slice(0, 1) });
+                return { BrandKitVersionID: 'BKV-PINNED-1', Warnings: [] };
+            }
+        }
+        const result = await new EditedMidPublish().Run(makeParams(world.Provider, { PageVersionID: world.V2 }));
+        expect(result.ResultCode).toBe(STALE_PUBLICATION);
+        expect(versionRow(world.Provider, world.V2)['Status']).toBe('Draft');
+        expect(versionRow(world.Provider, world.V1)['Status']).toBe('Published');
+    });
+
+    it('supersedes a version published by another process after the target was resolved (reloaded inside the write boundary)', async () => {
+        const world = await seedLivePageWithDraft(false);
+        const v3 = world.Provider.Insert('MJ: Page Versions', { ...versionRow(world.Provider, world.V2), ID: 'A0000000-0000-0000-0000-0000000000D3', VersionNumber: 3, Configuration: null });
+        class OtherPublisher extends PublishPageAction {
+            protected override async ResolveBrandKitPin(): Promise<BrandKitPinResult> {
+                versionRow(world.Provider, String(v3['ID']))['Status'] = 'Published';
+                return { BrandKitVersionID: 'BKV-PINNED-1', Warnings: [] };
+            }
+        }
+        const params = makeParams(world.Provider, { PageVersionID: world.V2 });
+        expect((await new OtherPublisher().Run(params)).Success).toBe(true);
+        expect(publishedRows(world.Provider).map((v) => v['ID'])).toEqual([world.V2]);
+        expect(output(params, 'SupersededVersionIDs')).toEqual(expect.arrayContaining([world.V1, v3['ID']]));
+    });
+});
+
+describe('R2 #10: an explicitly re-selected live split test clears the staged one', () => {
+    async function seedLivePageOnSplitTestA(): Promise<{ Provider: PagesTestProvider; PageID: string }> {
+        const provider = CreatePagesTestProvider({ SupportsTransactions: false });
+        const created = await createPage(provider);
+        const pageID = String(output(created, 'PageID'));
+        expect((await new ClonePageAsSplitVariantAction().Run(makeParams(provider, { PageID: pageID, VariantKey: 'B', VariantTitle: 'B', SplitTestID: 'ST-A' }))).Success).toBe(true);
+        expect((await new PinnedPublishPageAction().Run(makeParams(provider, { PageID: pageID }))).Success).toBe(true);
+        expect(provider.Rows('MJ: Pages')[0]).toMatchObject({ SplitTestID: 'ST-A', Status: 'Published' });
+        return { Provider: provider, PageID: pageID };
+    }
+
+    it('REGRESSION: A -> B -> A before publish keeps experiment A on the page', async () => {
+        const world = await seedLivePageOnSplitTestA();
+        const toB = makeParams(world.Provider, { PageID: world.PageID, VariantKey: 'C', VariantTitle: 'C', SplitTestID: 'ST-B' });
+        expect((await new ClonePageAsSplitVariantAction().Run(toB)).Success).toBe(true);
+        expect(output(toB, 'PendingSplitTestID')).toBe('ST-B');
+        const backToA = makeParams(world.Provider, { PageID: world.PageID, VariantKey: 'C', VariantTitle: 'C2', SplitTestID: 'st-a' });
+        expect((await new ClonePageAsSplitVariantAction().Run(backToA)).Success).toBe(true);
+        expect(output(backToA, 'PendingSplitTestID')).toBeNull();
+        const publish = makeParams(world.Provider, { PageID: world.PageID });
+        expect((await new PinnedPublishPageAction().Run(publish)).Success).toBe(true);
+        expect(output(publish, 'PromotedSplitTestID')).toBeNull();
+        expect(world.Provider.Rows('MJ: Pages')[0]['SplitTestID']).toBe('ST-A');
+    });
+
+    it('omitting SplitTestID leaves a previously staged experiment in place', async () => {
+        const world = await seedLivePageOnSplitTestA();
+        expect((await new ClonePageAsSplitVariantAction().Run(makeParams(world.Provider, { PageID: world.PageID, VariantKey: 'C', VariantTitle: 'C', SplitTestID: 'ST-B' }))).Success).toBe(true);
+        const edit = makeParams(world.Provider, { PageID: world.PageID, VariantKey: 'C', VariantTitle: 'C2' });
+        expect((await new ClonePageAsSplitVariantAction().Run(edit)).Success).toBe(true);
+        expect(output(edit, 'PendingSplitTestID')).toBe('ST-B');
+        expect((await new PinnedPublishPageAction().Run(makeParams(world.Provider, { PageID: world.PageID }))).Success).toBe(true);
+        expect(world.Provider.Rows('MJ: Pages')[0]['SplitTestID']).toBe('ST-B');
     });
 });

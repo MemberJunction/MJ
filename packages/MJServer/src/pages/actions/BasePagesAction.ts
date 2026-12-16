@@ -8,6 +8,7 @@ import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { LogError, RunInEntityTransaction } from '@memberjunction/core';
+import { NormalizeUUID } from '@memberjunction/global';
 import { ParsePageJson, type PageJsonValue, type PageSpecDiagnostic } from '@memberjunction/public-pages-core';
 import { CreateIsolatedProvider } from '../../isolatedProvider.js';
 import type { PagesDataProvider } from '../pagesData.js';
@@ -193,20 +194,54 @@ interface CompensationStep {
 }
 
 /**
+ * Thrown by a {@link SaveTrackedOptions.BeforeUndo} guard to refuse an undo step whose
+ * prerequisite undo did not take effect (for example demoting a version the page still points
+ * at). The step is skipped — never half-applied — and the rollback reports reconciliation.
+ */
+export class CompensationBlockedError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CompensationBlockedError';
+    }
+}
+
+/** Options for {@link CompensatingWriteLog.SaveTracked}. */
+export interface SaveTrackedOptions {
+    /**
+     * Runs right before the undo step restores this entity. Throw {@link CompensationBlockedError}
+     * to keep the entity as written because a dependent record (already undone, or whose undo
+     * failed) still relies on it.
+     */
+    BeforeUndo?: () => Promise<void>;
+}
+
+/** One undo step that could not be applied during {@link CompensatingWriteLog.Rollback}. */
+export interface CompensationFailure {
+    Label: string;
+    Message: string;
+    /** True when a {@link SaveTrackedOptions.BeforeUndo} guard deliberately kept the write (manual reconciliation required). */
+    Blocked: boolean;
+}
+
+/** `ResultCode` for a failed multi-record write whose rollback was deliberately stopped to keep the live state consistent. */
+export const ROLLBACK_RECONCILIATION_REQUIRED = 'ROLLBACK_RECONCILIATION_REQUIRED';
+
+/**
  * Records every successful write of a multi-record operation so it can be undone when a later
  * write fails and the provider cannot roll back for us (`SupportsEntityTransactions !== true`).
  *
  * - {@link SaveTracked} snapshots the named fields, applies the mutation, and saves. A failed save
  *   restores the in-memory snapshot (nothing reached the database) and throws; a successful save
- *   registers an undo step that restores the snapshot and re-saves.
+ *   registers an undo step that restores the snapshot and re-saves. An optional `BeforeUndo` guard
+ *   makes the undo dependency-aware: it can refuse the restore when a later undo did not land.
  * - {@link CreateTracked} saves a new record and registers an undo step that deletes it.
- * - {@link Rollback} runs the undo steps newest-first and reports any step that failed.
+ * - {@link Rollback} runs the undo steps newest-first and reports any step that failed or was blocked.
  */
 export class CompensatingWriteLog {
     private readonly steps: CompensationStep[] = [];
 
     /** Snapshot `fields`, run `mutate`, save; on success register a restore-and-resave undo step. */
-    public async SaveTracked<T extends CompensableEntity, K extends keyof T>(entity: T, entityName: string, fields: readonly K[], mutate: () => void): Promise<void> {
+    public async SaveTracked<T extends CompensableEntity, K extends keyof T>(entity: T, entityName: string, fields: readonly K[], mutate: () => void, options: SaveTrackedOptions = {}): Promise<void> {
         const snapshot = fields.map((field) => ({ Field: field, Value: entity[field] }));
         const restore = (): void => {
             for (const item of snapshot) entity[item.Field] = item.Value;
@@ -221,6 +256,7 @@ export class CompensatingWriteLog {
         this.steps.push({
             Label: `restore ${entityName}`,
             Undo: async () => {
+                if (options.BeforeUndo) await options.BeforeUndo();
                 restore();
                 await SaveOrThrow(entity, entityName);
             },
@@ -240,14 +276,14 @@ export class CompensatingWriteLog {
         });
     }
 
-    /** Undo every recorded write, newest first. Returns the messages of steps that failed (empty = clean). */
-    public async Rollback(): Promise<string[]> {
-        const failures: string[] = [];
+    /** Undo every recorded write, newest first. Returns the steps that failed or were blocked (empty = clean). */
+    public async Rollback(): Promise<CompensationFailure[]> {
+        const failures: CompensationFailure[] = [];
         for (const step of [...this.steps].reverse()) {
             try {
                 await step.Undo();
             } catch (error) {
-                failures.push(`${step.Label}: ${error instanceof Error ? error.message : String(error)}`);
+                failures.push({ Label: step.Label, Message: error instanceof Error ? error.message : String(error), Blocked: error instanceof CompensationBlockedError });
             }
         }
         this.steps.length = 0;
@@ -266,6 +302,8 @@ export interface CompensatedWriteResult<T> {
  * Runs a multi-record write atomically: inside `RunInEntityTransaction` when the provider supports
  * entity transactions, otherwise with a {@link CompensatingWriteLog} whose undo steps run when the
  * work throws. The original error is rethrown (annotated when compensation itself was incomplete).
+ * When a `BeforeUndo` guard blocked an undo step, a {@link PagesActionError} with
+ * {@link ROLLBACK_RECONCILIATION_REQUIRED} leads with the guard's reconciliation message.
  */
 export async function RunCompensatedWrites<T>(provider: PagesDataProvider, work: (log: CompensatingWriteLog) => Promise<T>): Promise<CompensatedWriteResult<T>> {
     const log = new CompensatingWriteLog();
@@ -280,8 +318,42 @@ export async function RunCompensatedWrites<T>(provider: PagesDataProvider, work:
             throw error;
         }
         const message = error instanceof Error ? error.message : String(error);
-        LogError(`[Pages] Compensating rollback incomplete after '${message}': ${failures.join('; ')}`);
-        const wrapped = new Error(`${message} (rollback incomplete: ${failures.join('; ')})`);
+        const details = failures.map((f) => `${f.Label}: ${f.Message}`).join('; ');
+        LogError(`[Pages] Compensating rollback incomplete after '${message}': ${details}`);
+        const blocked = failures.filter((f) => f.Blocked);
+        if (blocked.length > 0) {
+            const unblocked = failures.filter((f) => !f.Blocked).map((f) => `${f.Label}: ${f.Message}`);
+            const tail = unblocked.length > 0 ? ` Rollback failures: ${unblocked.join('; ')}.` : '';
+            throw new PagesActionError(ROLLBACK_RECONCILIATION_REQUIRED, `${blocked.map((f) => f.Message).join(' ')} Original failure: ${message}.${tail}`);
+        }
+        const wrapped = new Error(`${message} (rollback incomplete: ${details})`);
         throw error instanceof PagesActionError ? new PagesActionError(error.Code, wrapped.message) : wrapped;
+    }
+}
+
+/** In-flight per-page critical sections, keyed by `NormalizeUUID(pageID)`. */
+const pageLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serializes `work` against every other {@link RunWithPageLock} call for the same page in this
+ * process (keys compare case-insensitively via `NormalizeUUID`). Waiters run FIFO; a rejected
+ * `work` releases the lock like a resolved one. Cross-process safety still comes from the
+ * in-transaction re-validation each caller performs before writing.
+ */
+export async function RunWithPageLock<T>(pageID: string, work: () => Promise<T>): Promise<T> {
+    const key = NormalizeUUID(pageID);
+    const previous = pageLocks.get(key) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const tail = previous.then(() => held);
+    pageLocks.set(key, tail);
+    try {
+        await previous;
+        return await work();
+    } finally {
+        release();
+        if (pageLocks.get(key) === tail) pageLocks.delete(key);
     }
 }

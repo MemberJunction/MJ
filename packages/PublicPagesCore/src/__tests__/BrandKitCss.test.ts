@@ -5,6 +5,7 @@ import {
     CompileBrandKitCssVariables,
     ContrastRatio,
     DEFAULT_PAGE_PALETTE,
+    FormatContrastRatio,
     NormalizeHexColor,
     ParseHexColor,
     PickAccessibleForeground,
@@ -74,7 +75,7 @@ describe('CompileBrandKitCssVariables', () => {
         expect(css.Variables['--mj-page-on-accent']).toBe(ACCESSIBLE_DARK_FOREGROUND);
         expect(css.Contrast.PassesAA).toBe(false);
         const failing = css.Contrast.Checks.filter((c) => !c.Passes).map((c) => c.Pair);
-        expect(failing).toEqual(expect.arrayContaining(['Text on Background', 'Primary on Background (links/UI)']));
+        expect(failing).toEqual(expect.arrayContaining(['Text on Background', 'Primary links on Background', 'Primary large text/UI on Background']));
         expect(css.Contrast.Checks.find((c) => c.Pair === 'On-primary on Primary')?.Passes).toBe(true);
         expect(css.Contrast.Warnings.some((w) => w.includes('switched to #111111'))).toBe(true);
     });
@@ -100,10 +101,10 @@ describe('M1: ThemeTokenOverrides are merged before on-color derivation and the 
         expect(css.Variables['--mj-page-on-primary']).toBe(ACCESSIBLE_DARK_FOREGROUND);
         const onPrimary = css.Contrast.Checks.find((c) => c.Pair === 'On-primary on Primary');
         expect(onPrimary).toMatchObject({ Foreground: ACCESSIBLE_DARK_FOREGROUND, Background: '#ffffff', Passes: true });
-        const primaryOnBg = css.Contrast.Checks.find((c) => c.Pair === 'Primary on Background (links/UI)');
+        const primaryOnBg = css.Contrast.Checks.find((c) => c.Pair === 'Primary links on Background');
         expect(primaryOnBg).toMatchObject({ Foreground: '#ffffff', Background: '#ffffff', Ratio: 1, Passes: false });
         expect(css.Contrast.PassesAA).toBe(false);
-        expect(css.Contrast.Warnings.some((w) => w.startsWith('Primary on Background'))).toBe(true);
+        expect(css.Contrast.Warnings.some((w) => w.startsWith('Primary links on Background'))).toBe(true);
     });
 
     it('overrides a BrandKit palette color and keeps an explicit on-color override (audited)', () => {
@@ -121,5 +122,50 @@ describe('M1: ThemeTokenOverrides are merged before on-color derivation and the 
         expect(css.Variables['--mj-page-text']).toBe('var(--mj-brand-ink)');
         expect(css.Contrast.PassesAA).toBe(false);
         expect(css.Contrast.Warnings.some((w) => w.includes('could not be verified'))).toBe(true);
+    });
+});
+
+describe('R2 #13: unrounded WCAG classification, normal-size link threshold, and muted-on-surface audit', () => {
+    const checkFor = (primary: string, pair: string) =>
+        CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': primary } }).Contrast.Checks.find((c) => c.Pair === pair);
+
+    it('returns the exact ratio and never rounds a failing ratio up to the threshold', () => {
+        expect(ContrastRatio('#76767f', '#ffffff')).toBeCloseTo(4.498575, 6);
+        expect(ContrastRatio('#76767f', '#ffffff')).toBeLessThan(4.5);
+        expect(FormatContrastRatio(4.498575)).toBe('4.49');
+        expect(FormatContrastRatio(4.5)).toBe('4.50');
+        expect(FormatContrastRatio(21)).toBe('21.00');
+    });
+
+    it('fails #76767f primary links on white at 4.5:1 (4.498575 would round to a false 4.50 pass)', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': '#76767f' } });
+        const links = css.Contrast.Checks.find((c) => c.Pair === 'Primary links on Background');
+        expect(links).toMatchObject({ Required: 4.5, Usage: 'normal-text', RatioDisplay: '4.49', Passes: false });
+        expect(links?.Ratio).toBeCloseTo(4.498575, 6);
+        expect(css.Contrast.PassesAA).toBe(false);
+        expect(css.Contrast.Warnings.some((w) => w.includes('Primary links on Background contrast 4.49:1'))).toBe(true);
+    });
+
+    it('fails #888888 primary for normal-size links overall even though it clears the 3:1 large-text/UI bar', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-primary': '#888888' } });
+        expect(checkFor('#888888', 'Primary links on Background')).toMatchObject({ Required: 4.5, Passes: false });
+        expect(checkFor('#888888', 'Primary links on Surface')).toMatchObject({ Required: 4.5, Passes: false });
+        const ui = checkFor('#888888', 'Primary large text/UI on Background');
+        expect(ui).toMatchObject({ Required: 3, Usage: 'large-text-or-ui', Passes: true });
+        expect(ui?.Ratio).toBeCloseTo(3.544886, 6);
+        expect(css.Contrast.PassesAA).toBe(false);
+    });
+
+    it('audits muted text on the surface color, not just the background', () => {
+        const css = CompileBrandKitCssVariables({ ThemeTokenOverrides: { '--mj-page-text-muted': '#757575', '--mj-page-surface': '#eeeeee' } });
+        expect(css.Contrast.Checks.find((c) => c.Pair === 'Muted text on Background')?.Passes).toBe(true);
+        expect(css.Contrast.Checks.find((c) => c.Pair === 'Muted text on Surface')).toMatchObject({ Required: 4.5, Passes: false });
+        expect(css.Contrast.PassesAA).toBe(false);
+    });
+
+    it('keeps the default palette passing every pair, including links and muted text on surface', () => {
+        const checks = CompileBrandKitCssVariables().Contrast.Checks;
+        expect(checks.map((c) => c.Pair)).toEqual(expect.arrayContaining(['Muted text on Surface', 'Primary links on Background', 'Primary links on Surface']));
+        expect(checks.every((c) => c.Passes)).toBe(true);
     });
 });

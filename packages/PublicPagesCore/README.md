@@ -14,7 +14,7 @@ so bundlers tree-shake it down to what a caller uses.
 | Typed page AST | `IPageSpec`, `IPageBlock`, `IPageVariantOverride`, `IPageConfiguration`, `IPageDomainConfiguration`, `IPageVersionConfiguration`, `IBrandKitStyleInput`, `IBrandWebTokensInput`, `PageJsonValue`, `PageJsonObject` |
 | Validation + sanitization | `ValidatePageSpec`, `SanitizePageSpec`, `ParseAndSanitizePageSpec`, `SanitizeRichTextHtml`, `SanitizeUrl`, `SerializeJsonForScript`, `RenderMarkdownToHtml` |
 | Block registry | `BlockRegistry` (`BlockRegistry.Default`), `CreateDefaultBlockRegistry`, `CORE_BLOCK_TYPES`, `IBlockDefinition`, `IBlockPlugin`, `BuildMicrositeNavigation` |
-| BrandKit CSS | `CompileBrandKitCssVariables`, `ContrastRatio`, `RelativeLuminance`, `PickAccessibleForeground` |
+| BrandKit CSS | `CompileBrandKitCssVariables`, `ContrastRatio`, `FormatContrastRatio`, `RelativeLuminance`, `PickAccessibleForeground` |
 | SSR | `RenderPageDocument`, `RenderPageBody`, `ApplyVariantOverrides`, `BuildPageCspHeader`, `GenerateCspNonce` |
 | Paths + URLs | `PUBLIC_PAGE_PATH_PREFIX`, `ParsePublicPagePath`, `IsPublicPagePath`, `BuildLowercaseSlugPath`, `IsValidPageSlug`, `NormalizePageSlug`, `ResolvePublicMJAPIURL`, `BuildLoginScreenURL`, `BuildSignInURL`, `NormalizePageHostname` |
 
@@ -84,12 +84,31 @@ The bootstrapper hydrates each `<mj-page-island>` when it scrolls into view and 
 | Island | `data-island-src` set (allowlisted) | No src — built-in adapter |
 |---|---|---|
 | any | `import()`s the module; an exported `mount(el, ctx)` / `hydrate(el, ctx)` owns the island, else `data-island-component` is awaited (`customElements.whenDefined`, `ISLAND_DEFINE_TIMEOUT_MS`) and mounted, else the built-in adapter runs | — |
-| `form` | | `<form class="mjp-island-form" data-form-key>` from `Config.Fields` (or Name + Email), submit → JSON POST to `ActionUrl` (same-origin or allowed island origin) or `mj-page-form-submit` event + `Form Submit` beacon; submitted / error states |
+| `form` | | `<form class="mjp-island-form" data-form-key>` from `Config.Fields` (or Name + Email). Submit → JSON POST to `ActionUrl` (same-origin or allowed island origin), or — with no `ActionUrl` — the cancelable `mj-page-island-submit` event for a host integration (see below). Success only after a 2xx or a host `Acknowledge()`; then the form locks, shows `SuccessMessage`, emits `mj-page-form-submit`, and sends the `Form Submit` beacon |
 | `checkout` | | Summary card (`Config.Plan` / `Price` / `Summary`) + CTA → `mj-page-checkout-start` event + `Checkout Start` beacon |
 | `widget` | | Disclosure button (`aria-expanded`) + panel → `Widget Open` beacon |
-| `custom` | | Mounts `data-island-component` (upgraded now or whenever defined) or the slot text |
+| `custom` | | Mounts `data-island-component` once it is defined (bounded by `CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS`), or immediately with the block's `FallbackText` visible when supplied; with neither a definition nor fallback text → `error` + Retry |
 
 Island DOM is built with `textContent`/`setAttribute` only (config is untrusted).
+
+#### Form submission contract
+
+A native form never reports a submission it cannot prove was received. With an `ActionUrl`, only a
+2xx response confirms. Without one, the host page must claim the cancelable `mj-page-island-submit`
+event (`PAGE_ISLAND_SUBMIT_EVENT`, detail `PageIslandSubmitDetail`) and acknowledge it:
+
+```ts
+document.addEventListener('mj-page-island-submit', (event) => {
+    const { detail } = event as CustomEvent<PageIslandSubmitDetail>;
+    event.preventDefault(); // claim the submission synchronously
+    saveLead(detail.Fields).then(() => detail.Acknowledge(), (e) => detail.Reject('We could not save your registration.'));
+});
+```
+
+No claiming listener, no acknowledgement within `FORM_SUBMIT_ACK_TIMEOUT_MS`, a `Reject(message)`, a
+non-2xx, or a network failure leaves `data-form-state="error"` with `data-form-error` set to
+`no-handler` / `timeout` / `rejected` / `http` / `network`: the entered values are kept, a
+`role="alert"` message explains the failure, and the submit button becomes an enabled **Retry**.
 
 ## Security model
 
@@ -107,7 +126,10 @@ Island DOM is built with `textContent`/`setAttribute` only (config is untrusted)
 - **CSP**: `default-src 'none'`; scripts `'nonce-…' 'strict-dynamic'`; styles nonce-only;
   `base-uri 'none'`; `object-src 'none'`; fail-closed `frame-ancestors`; island origins validated.
 - **WCAG**: `CompileBrandKitCssVariables` merges `ThemeTokenOverrides` first, then audits key pairs
-  (AA 4.5:1 text, 3:1 UI) on the effective colors and picks `--mj-page-on-primary` /
+  on the effective colors against the EXACT (unrounded) ratio — 4.5:1 for normal text, muted text
+  on background AND surface, and normal-size `Primary` links on background and surface; 3:1 only for
+  large text / non-text UI. `RatioDisplay` (`FormatContrastRatio`) truncates for display, so
+  `#76767f` on white reports `4.49` and fails rather than rounding to a false `4.50` pass and picks `--mj-page-on-primary` /
   `--mj-page-on-accent` (`#ffffff` or `#111111`) automatically; non-hex palette overrides are
   reported as unverifiable (`PassesAA: false`).
 - **ORM bounds**: `MAX_PAGE_SLUG_LENGTH` (128) and `MAX_VARIANT_KEY_LENGTH` (64) match the

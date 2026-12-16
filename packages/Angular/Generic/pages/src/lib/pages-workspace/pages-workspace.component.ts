@@ -89,6 +89,19 @@ export type UnsavedChangesDecision = 'save' | 'discard' | 'cancel';
 /** What a publish outcome banner needs (see `@memberjunction/ng-pages` `PagePublishResult`). */
 export type PagePublishOutcomeView = Pick<PagePublishResult, 'Success' | 'Message' | 'Warnings'>;
 
+/**
+ * A publish that succeeded on the server while the working copy had unsaved edits. Until the user
+ * reconciles it, the local working version still says Draft, so saving onto it is refused.
+ */
+export interface PublishReconcileState {
+    PageID: string;
+    VersionID: string;
+    VersionNumber: number;
+}
+
+/** The user's answer to the publish-reconcile banner: reload the published version, or keep the edits as a new draft. */
+export type PublishReconcileDecision = 'reload' | 'keep';
+
 const PAGES_ENTITY = 'MJ: Pages';
 const PAGE_VERSIONS_ENTITY = 'MJ: Page Versions';
 
@@ -121,6 +134,11 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     private newPageSlugEdited = false;
     /** Bumped on every selection change/reload; async callbacks from an older generation are discarded. */
     private selectionGeneration = 0;
+    /** Bumped on every user edit; async completions compare it to decide whether newer edits exist. */
+    private editRevision = 0;
+    /** The working version's spec as last read from / written to the database (the Discard baseline). */
+    private lastPersistedSpecJSON: string | null = null;
+    private _publishingVersionID: string | null = null;
 
     /**
      * The page to open. Changing it after init loads that page — unless the working spec has
@@ -139,7 +157,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         }
         this._selectedPageID = next;
         if (this.initialized) {
-            void this.loadSelectedPage();
+            void this.loadSelectedPage(); // announces the accepted selection through StateChange
         }
     }
     get SelectedPageID(): string | null {
@@ -171,6 +189,19 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     /** Block registry for the editor and preview. Defaults to `BlockRegistry.Default`. */
     @Input() Registry: BlockRegistry | null = null;
+
+    /**
+     * The version the host is publishing right now (`null` when idle). While set, every publish
+     * trigger is disabled, and saving onto that same version is refused — the server is changing it.
+     */
+    @Input()
+    set PublishingVersionID(value: string | null | undefined) {
+        this._publishingVersionID = value || null;
+        this.cdr.markForCheck();
+    }
+    get PublishingVersionID(): string | null {
+        return this._publishingVersionID;
+    }
 
     @Output() SelectionChanged = new EventEmitter<string | null>();
     @Output() ActivePanelChanged = new EventEmitter<PagesWorkspacePanel>();
@@ -225,6 +256,8 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
     public PendingNavigation: PendingWorkspaceNavigation | null = null;
     /** Non-fatal warnings reported by the last publish (shown in a banner). */
     public PublishWarnings: string[] = [];
+    /** A server-side publish the unsaved working copy has not been reconciled with (shown in a banner). */
+    public PublishReconcile: PublishReconcileState | null = null;
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────────────────────
 
@@ -244,7 +277,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         if (refusal) {
             return refusal;
         }
+        // `Force` consents to dropping the edits that exist now — never to edits made while the list loads.
+        const revision = this.editRevision;
         await this.loadPages();
+        if (this.editRevision !== revision) {
+            return { Changed: false, Reason: 'unsaved_changes' };
+        }
         await this.loadSelectedPage();
         return { Changed: true };
     }
@@ -279,9 +317,19 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             this.notifyStateChange();
             return;
         }
-        if (decision === 'save' && !(await this.SaveDraft())) {
-            this.notifyStateChange();
-            return; // the save error is shown; the edits stay
+        if (decision === 'save') {
+            const saveRevision = this.editRevision;
+            if (!(await this.SaveDraft())) {
+                this.notifyStateChange();
+                return; // the save error is shown; the edits stay
+            }
+            if (this.editRevision !== saveRevision) {
+                // edits made while saving are not in the saved draft: keep them and ask again
+                this.PendingNavigation = pending;
+                this.StatusMessage = 'Draft saved, but you kept editing while it saved. Save or discard the newer edits to continue.';
+                this.notifyStateChange();
+                return;
+            }
         }
         this.IsDirty = false;
         await this.continueNavigation(pending);
@@ -298,9 +346,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         }
     }
 
-    /** Drops unsaved edits and reloads the working version from its saved state. */
+    /** Drops unsaved edits and reloads the working version from its last persisted state. */
     public DiscardChanges(): void {
-        this.AdoptWorkingVersion(this.WorkingVersion);
+        const working = this.WorkingVersion;
+        if (working && this.lastPersistedSpecJSON !== null && working.SpecJSON !== this.lastPersistedSpecJSON) {
+            working.SpecJSON = this.lastPersistedSpecJSON;
+        }
+        this.AdoptWorkingVersion(working);
         this.notifyStateChange();
     }
 
@@ -344,6 +396,21 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     public IsWorkingVersion(version: MJPageVersionEntity): boolean {
         return UUIDsEqual(version.ID, this.WorkingVersion?.ID);
+    }
+
+    /** True while a host-run publish is in flight (every publish trigger is disabled). */
+    public get IsPublishPending(): boolean {
+        return this._publishingVersionID !== null;
+    }
+
+    /** True when the workspace currently shows `versionID` of `pageID` as its working version. */
+    public IsShowingVersion(pageID: string, versionID: string): boolean {
+        return UUIDsEqual(this.SelectedPage?.ID ?? null, pageID) && UUIDsEqual(this.WorkingVersion?.ID ?? null, versionID);
+    }
+
+    /** The page a dirty-state prompt is holding back (`null` when no selection is pending). */
+    public get PendingPageID(): string | null {
+        return this.PendingNavigation?.Kind === 'select' ? this.PendingNavigation.PageID : null;
     }
 
     // ── Page list / selection ─────────────────────────────────────────────────────────────────
@@ -421,6 +488,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         this.Diagnostics = [];
         this.IsDirty = false;
         this.PendingNavigation = null;
+        this.PublishReconcile = null;
         this.BrandStyle = null;
         this.BrandWebTokens = null;
         if (pageChanged) {
@@ -506,6 +574,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
             this.ErrorMessage = 'That version belongs to a different page.';
         }
         this.WorkingVersion = belongs ? version : null;
+        this.lastPersistedSpecJSON = this.WorkingVersion?.SpecJSON ?? null;
         this.WorkingSpec = ParsePageSpecText(this.WorkingVersion?.SpecJSON);
         this.IsDirty = false;
         this.refreshValidation();
@@ -542,14 +611,24 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         }
         this.WorkingSpec = spec;
         this.IsDirty = true;
+        this.editRevision++;
         this.refreshValidation();
         this.refreshPreview();
         this.notifyStateChange();
     }
 
-    /** Loads a historical version into the editor; saving it creates a new draft. Refused while edits are unsaved. */
+    /**
+     * Loads a historical version into the editor; saving it creates a new draft. Refused while edits
+     * are unsaved. Editing the version that is already the working version just returns to Compose —
+     * the working spec and its unsaved edits stay as they are.
+     */
     public EditVersion(version: MJPageVersionEntity): void {
-        if (this.IsDirty && !this.IsWorkingVersion(version)) {
+        if (this.IsWorkingVersion(version)) {
+            this.SetActivePanel('compose');
+            this.notifyStateChange();
+            return;
+        }
+        if (this.IsDirty) {
             this.ErrorMessage = 'Save or discard your unsaved changes before opening another version.';
             this.notifyStateChange();
             return;
@@ -637,28 +716,58 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         if (!page || this.IsSaving || this.IsLoadingPage) {
             return false;
         }
+        const blocked = this.draftSaveBlockReason();
+        if (blocked) {
+            this.ErrorMessage = blocked;
+            this.notifyStateChange();
+            return false;
+        }
         const existingDraftID = this.WorkingVersion?.Status === 'Draft' ? this.WorkingVersion.ID : null;
         const before = new BeforeDraftSaveEventArgs(page.ID, existingDraftID);
         this.BeforeDraftSave.emit(before);
         if (before.Cancel) {
             this.ErrorMessage = before.CancelReason ?? 'Draft save canceled.';
-            this.cdr.markForCheck();
+            this.notifyStateChange();
             return false;
         }
         return this.persistDraft(page);
     }
 
+    /** True when saving onto the working version is refused (it is being, or has just been, published). */
+    public get IsDraftSaveBlocked(): boolean {
+        return this.draftSaveBlockReason() !== null;
+    }
+
+    /** Why saving onto the working version is unsafe right now (the server is publishing / has published it), or null. */
+    private draftSaveBlockReason(): string | null {
+        const workingID = this.WorkingVersion?.ID ?? null;
+        if (workingID && UUIDsEqual(workingID, this._publishingVersionID)) {
+            return 'This version is being published. Wait for publishing to finish before saving.';
+        }
+        if (workingID && this.PublishReconcile && UUIDsEqual(workingID, this.PublishReconcile.VersionID)) {
+            return `Version ${this.PublishReconcile.VersionNumber} was published. Reload it or keep your edits as a new draft first.`;
+        }
+        return null;
+    }
+
     private async persistDraft(page: MJPageEntity): Promise<boolean> {
         const generation = this.selectionGeneration;
-        const specAtSave = this.WorkingSpec;
+        const saveRevision = this.editRevision;
+        const specJSONAtSave = JSON.stringify(this.WorkingSpec);
+        let version: MJPageVersionEntity | null = null;
+        let priorSpecJSON: string | null = null;
         this.IsSaving = true;
         this.ErrorMessage = null;
         this.cdr.markForCheck();
         try {
-            const version = await this.resolveDraftEntity(page);
-            version.SpecJSON = JSON.stringify(specAtSave);
+            version = await this.resolveDraftEntity(page);
+            priorSpecJSON = version.SpecJSON;
+            version.SpecJSON = specJSONAtSave;
             const saved = await version.Save();
             const error = saved ? null : (version.LatestResult?.CompleteMessage ?? 'Saving the draft failed.');
+            if (!saved) {
+                version.SpecJSON = priorSpecJSON; // a failed save must not leave unsaved content looking persisted
+            }
             this.AfterDraftSave.emit(new AfterDraftSaveEventArgs(page.ID, saved ? version.ID : null, saved, error));
             if (this.isStale(generation, page.ID)) {
                 return saved; // the user moved on; never apply this page's save result to another page
@@ -667,9 +776,12 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
                 this.ErrorMessage = error;
                 return false;
             }
-            this.onDraftSaved(version, specAtSave);
+            this.onDraftSaved(version, specJSONAtSave, saveRevision);
             return true;
         } catch (err) {
+            if (version && priorSpecJSON !== null) {
+                version.SpecJSON = priorSpecJSON;
+            }
             if (!this.isStale(generation, page.ID)) {
                 this.ErrorMessage = err instanceof Error ? err.message : String(err);
             }
@@ -704,12 +816,13 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         return version;
     }
 
-    private onDraftSaved(version: MJPageVersionEntity, specAtSave: IPageSpec): void {
+    private onDraftSaved(version: MJPageVersionEntity, savedSpecJSON: string, saveRevision: number): void {
         if (!this.Versions.some((v) => UUIDsEqual(v.ID, version.ID))) {
             this.Versions = [version, ...this.Versions];
         }
         this.WorkingVersion = version;
-        this.IsDirty = this.WorkingSpec !== specAtSave; // edits made while saving stay unsaved
+        this.lastPersistedSpecJSON = savedSpecJSON;
+        this.IsDirty = this.editRevision !== saveRevision; // edits made while saving stay unsaved
         this.StatusMessage = `Draft v${version.VersionNumber} saved.`;
     }
 
@@ -717,7 +830,7 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     /** Opens the publish drawer for a version (defaults to the working version). */
     public OpenPublishDrawer(version: MJPageVersionEntity | null = this.WorkingVersion): void {
-        if (this.IsLoadingPage || (version && this.SelectedPage && !UUIDsEqual(version.PageID, this.SelectedPage.ID))) {
+        if (this.IsLoadingPage || this.IsPublishPending || (version && this.SelectedPage && !UUIDsEqual(version.PageID, this.SelectedPage.ID))) {
             return;
         }
         this.PublishCandidate = version;
@@ -750,6 +863,11 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
         const page = this.SelectedPage;
         let candidate = this.PublishCandidate;
         if (!page || !candidate || this.IsLoadingPage) {
+            return;
+        }
+        if (this.IsPublishPending) {
+            this.PublishMessage = 'Another publish is still running. Wait for it to finish.';
+            this.notifyStateChange();
             return;
         }
         const generation = this.selectionGeneration;
@@ -805,6 +923,63 @@ export class PagesWorkspaceComponent extends BaseAngularComponent implements OnI
 
     public DismissPublishWarnings(): void {
         this.PublishWarnings = [];
+        this.notifyStateChange();
+    }
+
+    /**
+     * Called by the host when a publish of the working version succeeded but the workspace could not
+     * reload because the user kept editing while it ran. Shows the reload / keep-edits banner and
+     * refuses saves onto the now-published version until the user decides.
+     */
+    public ShowPublishReconcile(state: PublishReconcileState): void {
+        if (!this.IsShowingVersion(state.PageID, state.VersionID)) {
+            return;
+        }
+        this.PublishReconcile = { ...state };
+        this.notifyStateChange();
+    }
+
+    /**
+     * Answers the publish-reconcile banner. `reload` drops the edits and shows the published version.
+     * `keep` reloads the page and its versions underneath the edits, so the working version becomes
+     * the published record and the next save creates a new draft instead of rewriting live content.
+     */
+    public async ResolvePublishReconcile(decision: PublishReconcileDecision): Promise<void> {
+        const reconcile = this.PublishReconcile;
+        if (!reconcile) {
+            return;
+        }
+        this.PublishReconcile = null;
+        if (decision === 'reload') {
+            await this.Refresh({ Force: true });
+            return;
+        }
+        await this.reloadUnderEdits(reconcile);
+    }
+
+    /** Reloads the page list and versions while keeping the working spec, its dirty state and the selection. */
+    private async reloadUnderEdits(reconcile: PublishReconcileState): Promise<void> {
+        const generation = this.selectionGeneration;
+        await this.loadPages();
+        const page = this.Pages.find((p) => UUIDsEqual(p.ID, reconcile.PageID)) ?? null;
+        if (!page || this.isStale(generation, reconcile.PageID)) {
+            return;
+        }
+        const versions = await this.loadVersions(page.ID, generation);
+        const fresh = versions.find((v) => UUIDsEqual(v.ID, reconcile.VersionID)) ?? null;
+        if (this.isStale(generation, page.ID) || !fresh) {
+            if (!fresh && !this.isStale(generation, page.ID)) {
+                this.PublishReconcile = reconcile; // could not confirm the published state; keep saving blocked
+                this.ErrorMessage = 'Could not reload the published version. Try again.';
+                this.notifyStateChange();
+            }
+            return;
+        }
+        this.SelectedPage = page;
+        this.Versions = versions;
+        this.WorkingVersion = fresh;
+        this.lastPersistedSpecJSON = fresh.SpecJSON;
+        this.StatusMessage = `Version ${reconcile.VersionNumber} is live. Your edits will be saved as a new draft.`;
         this.notifyStateChange();
     }
 

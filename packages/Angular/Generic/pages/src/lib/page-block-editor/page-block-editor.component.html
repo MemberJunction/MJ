@@ -309,7 +309,7 @@
             @for (check of contrast.Checks; track check.Pair) {
               <tr [class.pbe-contrast-fail]="!check.Passes" data-testid="pbe-contrast-check">
                 <td>{{ check.Pair }}</td>
-                <td>{{ check.Ratio.toFixed(2) }}:1</td>
+                <td>{{ check.RatioDisplay }}:1</td>
                 <td>{{ check.Required }}:1</td>
                 <td>{{ check.Passes ? 'Pass' : 'Fail' }}</td>
               </tr>

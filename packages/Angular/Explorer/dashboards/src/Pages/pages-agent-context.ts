@@ -34,7 +34,10 @@ export interface PageSummaryRow {
 /** State snapshot the dashboard passes to the context builder. */
 export interface PagesAgentState {
     ActivePanel: string;
+    /** The page the workspace actually shows (its accepted selection). */
     SelectedPageID: string | null;
+    /** A requested page held back by the unsaved-changes prompt (not yet shown). */
+    PendingPageID?: string | null;
     Pages: PageSummaryRow[];
     WorkingVersionNumber: MJPageVersionEntity['VersionNumber'] | null;
     WorkingVersionStatus: MJPageVersionEntity['Status'] | null;
@@ -52,6 +55,8 @@ export type PageResolution = { Ok: true; Page: PageSummaryRow } | { Ok: false; E
 /** Bounded, secret-free context published via `SetAgentContext`. */
 export function BuildPagesAgentContext(state: PagesAgentState): Record<string, unknown> {
     const selected = state.SelectedPageID ? (state.Pages.find((p) => UUIDsEqual(p.ID, state.SelectedPageID)) ?? null) : null;
+    const pendingID = state.PendingPageID ?? null;
+    const pending = pendingID ? (state.Pages.find((p) => UUIDsEqual(p.ID, pendingID)) ?? null) : null;
     const names = state.Pages.map((p) => p.Name).filter((n) => !!n);
     const bounded = names.slice(0, PAGES_AGENT_NAME_LIST_CAP);
     const context: Record<string, unknown> = {
@@ -62,6 +67,8 @@ export function BuildPagesAgentContext(state: PagesAgentState): Record<string, u
         SelectedPageName: selected?.Name ?? null,
         SelectedPageSlug: selected?.Slug ?? null,
         SelectedPageStatus: selected?.Status ?? null,
+        PendingPageID: pending?.ID ?? pendingID,
+        PendingPageName: pending?.Name ?? null,
         WorkingVersionNumber: state.WorkingVersionNumber,
         WorkingVersionStatus: state.WorkingVersionStatus,
         HasUnsavedChanges: state.HasUnsavedChanges,

@@ -6,7 +6,7 @@
  * `<script>` elements carry the per-request nonce that the {@link BuildPageCspHeader} policy allows.
  * @module @memberjunction/public-pages-core
  */
-import { BlockRegistry, RenderIslandMarkup, type BlockRenderContext, type IslandKind } from './block-registry.js';
+import { BlockRegistry, MAX_ISLAND_SLOT_TEXT_LENGTH, RenderIslandMarkup, type BlockRenderContext, type IslandKind } from './block-registry.js';
 import { CompileBrandKitCssVariables, type CompileBrandKitCssInput, type CompiledBrandKitCss } from './brand-css.js';
 import { BuildPageCspHeader, GenerateCspNonce, IsValidCspNonce, NormalizeCspOrigins } from './csp.js';
 import { EscapeAttribute, EscapeHtml, SanitizeUrl, SerializeJsonForScript } from './escape.js';
@@ -87,8 +87,35 @@ export const PAGE_BASE_CSS = [
 
 /** How long a src-loaded island waits for its custom element to be defined before failing. */
 export const ISLAND_DEFINE_TIMEOUT_MS = 8000; // UX limit: a module that has not defined its element within 8s is treated as failed (retry offered)
+/**
+ * How long a source-less `custom-island` waits for its custom element to be defined (upgraded)
+ * before failing to an accessible error + Retry. Islands that supply fallback text render that
+ * immediately instead and keep waiting for the upgrade in the background for the same bound.
+ */
+export const CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS = 8000; // UX limit: matches ISLAND_DEFINE_TIMEOUT_MS so every custom element gets the same definition budget
+/** How long a native form waits for a host `mj-page-island-submit` listener to Acknowledge/Reject. */
+export const FORM_SUBMIT_ACK_TIMEOUT_MS = 15000; // UX limit: a host persistence call slower than 15s is treated as failed (values kept, Retry offered)
 /** Most fields a natively hydrated form island renders from `Config.Fields`. */
 export const MAX_NATIVE_FORM_FIELDS = 12; // ResourceGuard: bounds DOM built from untrusted island config
+/** Event a native form island dispatches (cancelable) when it has no `ActionUrl`, asking the host to persist the submission. */
+export const PAGE_ISLAND_SUBMIT_EVENT = 'mj-page-island-submit';
+
+/**
+ * `detail` of the cancelable {@link PAGE_ISLAND_SUBMIT_EVENT}. A host integration claims the
+ * submission by calling `event.preventDefault()` synchronously, then calls `Acknowledge()` once it
+ * has durably accepted the values (asynchronously is fine) or `Reject(message)` on failure. With no
+ * claiming listener, no acknowledgement within {@link FORM_SUBMIT_ACK_TIMEOUT_MS}, or a rejection,
+ * the form keeps the visitor's values and shows an error with Retry — never a false success.
+ */
+export interface PageIslandSubmitDetail {
+    IslandID: string;
+    FormKey: string | null;
+    PageID: string | null;
+    VariantKey: string | null;
+    Fields: Record<string, string>;
+    Acknowledge: () => void;
+    Reject: (message?: string) => void;
+}
 
 /**
  * Island + beacon bootstrapper (inline module script, nonce-protected). Defines the
@@ -99,10 +126,19 @@ export const MAX_NATIVE_FORM_FIELDS = 12; // ResourceGuard: bounds DOM built fro
  *   `hydrate(el, ctx)` function owns the island, otherwise `data-island-component` is awaited via
  *   `customElements.whenDefined` and mounted, otherwise the built-in adapter for the kind runs.
  * - No src: built-in adapters render real interactive DOM — `form` (`<form class="mjp-island-form">`
- *   with `Config.Fields` or Name/Email, submit → POST to `data-island-action` or a
- *   `mj-page-form-submit` event + `Form Submit` beacon), `checkout` (summary card + CTA that emits
- *   `Checkout Start`), `widget` (disclosure toggle + panel, `Widget Open`), `custom` (mounts the
- *   custom element — upgraded now or whenever it is defined — or the configured slot text).
+ *   with `Config.Fields` or Name/Email; see "Form submission" below), `checkout` (summary card + CTA
+ *   that emits `Checkout Start`), `widget` (disclosure toggle + panel, `Widget Open`), `custom`
+ *   (mounts the custom element once it is defined — bounded by
+ *   {@link CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS} — or, when the block supplies fallback text, mounts it
+ *   immediately with that text visible; with neither a definition nor fallback text it fails).
+ *
+ * Form submission succeeds ONLY when (a) `data-island-action` is set and the POST returns a 2xx, or
+ * (b) with no action URL, a host listener claims the cancelable {@link PAGE_ISLAND_SUBMIT_EVENT}
+ * (`preventDefault()`) and calls `detail.Acknowledge()` within {@link FORM_SUBMIT_ACK_TIMEOUT_MS}.
+ * Only then does the form lock, show its success message, emit `mj-page-form-submit`, and send the
+ * `Form Submit` beacon. Otherwise (`data-form-error` = `http` / `network` / `no-handler` /
+ * `rejected` / `timeout`) the entered values stay, an alert explains the failure, and the submit
+ * button becomes an enabled Retry.
  *
  * Success sets `data-island-state="hydrated"` and removes `.mjp-island-fallback`; failure sets
  * `data-island-state="error"` with an accessible `role="alert"` message and a Retry button.
@@ -121,6 +157,16 @@ const finish=(el,state)=>{el.querySelectorAll('.mjp-island-fallback').forEach((f
 const FIELD_TYPES=new Set(['text','email','tel','number','url','textarea']);
 function formFields(cfg){const out=[];for(const f of Array.isArray(cfg.Fields)?cfg.Fields.slice(0,${MAX_NATIVE_FORM_FIELDS}):[]){if(!f||typeof f!=='object')continue;const name=str(f.Name,64);if(!name||!/^[A-Za-z][A-Za-z0-9_]*$/.test(name))continue;out.push({Name:name,Label:str(f.Label,120)||name,Type:FIELD_TYPES.has(f.Type)?f.Type:'text',Required:f.Required===true});}
 return out.length>0?out:[{Name:'Name',Label:'Name',Type:'text',Required:true},{Name:'Email',Label:'Email',Type:'email',Required:true}];}
+const submitError=(code,hostMessage)=>Object.assign(new Error(code),{code,hostMessage:hostMessage||null});
+const ackTimer=(ms)=>{let t;const p=new Promise((_r,reject)=>{t=setTimeout(()=>reject(submitError('timeout')),ms);});return {p,cancel:()=>clearTimeout(t)};};
+async function requestHostAck(el,payload){let ack,nack;const result=new Promise((resolve,reject)=>{ack=resolve;nack=reject;});result.catch(()=>{});
+const ev=new CustomEvent('${PAGE_ISLAND_SUBMIT_EVENT}',{bubbles:true,cancelable:true,detail:{...payload,Acknowledge:()=>ack(true),Reject:(m)=>nack(submitError('rejected',str(m,300)))}});
+if(el.dispatchEvent(ev))throw submitError('no-handler');const timer=ackTimer(${FORM_SUBMIT_ACK_TIMEOUT_MS});try{await Promise.race([result,timer.p]);}finally{timer.cancel();}}
+async function deliverForm(el,c,values){const action=el.dataset.islandAction;const page={PageID:document.body.dataset.pageId||null,VariantKey:document.body.dataset.variantKey||null};
+if(!action){await requestHostAck(el,{IslandID:c.ID,FormKey:c.Key,...page,Fields:{...values}});return;}
+let r;try{r=await fetch(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({IslandID:c.ID,FormKey:c.Key,...page,Fields:values})});}catch(_e){throw submitError('network');}
+if(!r||!r.ok)throw submitError('http');}
+const FORM_ERRORS={'no-handler':'This form is not connected to a submission service, so nothing was sent. Please try again later.'};
 function hydrateForm(el,cfg){const c=ctxOf(el,cfg);const form=h('form',{class:'mjp-island-form','data-form-key':c.Key,'data-form-state':'ready'});
 for(const f of formFields(cfg)){const id='mjp-'+c.ID+'-'+f.Name;const auto=f.Type==='email'?'email':f.Name.toLowerCase()==='name'?'name':null;
 const input=f.Type==='textarea'?h('textarea',{id,name:f.Name,rows:'4',required:f.Required}):h('input',{id,name:f.Name,type:f.Type,required:f.Required,autocomplete:auto});
@@ -128,12 +174,13 @@ form.appendChild(h('div',{class:'mjp-field'},[h('label',{for:id,text:f.Label+(f.
 const submit=h('button',{type:'submit',class:'mjp-button mjp-button-primary',text:str(cfg.SubmitLabel,80)||'Submit'});const status=h('p',{class:'mjp-island-status',role:'status','aria-live':'polite'});
 form.appendChild(submit);form.appendChild(status);
 form.addEventListener('submit',async(ev)=>{ev.preventDefault();if(form.dataset.formState==='submitting'||form.dataset.formState==='submitted'||!form.reportValidity())return;
-form.dataset.formState='submitting';submit.disabled=true;status.setAttribute('role','status');status.textContent='Sending…';
+form.dataset.formState='submitting';delete form.dataset.formError;submit.disabled=true;status.setAttribute('role','status');status.textContent='Sending…';
 const values={};new FormData(form).forEach((v,k)=>{values[k]=typeof v==='string'?v:'';});const detail={IslandID:c.ID,FormKey:c.Key};
-try{const action=el.dataset.islandAction;if(action){const r=await fetch(action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...detail,PageID:document.body.dataset.pageId||null,VariantKey:document.body.dataset.variantKey||null,Fields:values})});if(!r.ok)throw new Error('HTTP '+r.status);}
-el.dispatchEvent(new CustomEvent('mj-page-form-submit',{bubbles:true,detail:{...detail,Fields:values}}));send('Form Submit',detail);
-form.dataset.formState='submitted';form.querySelectorAll('input,textarea,button').forEach((n)=>{n.disabled=true;});status.textContent=str(cfg.SuccessMessage,300)||'Thanks! Your submission was received.';}
-catch(_e){form.dataset.formState='error';submit.disabled=false;status.setAttribute('role','alert');status.textContent=str(cfg.ErrorMessage,300)||'Something went wrong. Please try again.';}});
+try{await deliverForm(el,c,values);}
+catch(e){const code=e&&e.code?e.code:'network';form.dataset.formState='error';form.dataset.formError=code;submit.disabled=false;submit.textContent=str(cfg.RetryLabel,80)||'Retry';
+status.setAttribute('role','alert');status.textContent=(e&&e.hostMessage)||str(cfg.ErrorMessage,300)||FORM_ERRORS[code]||'Your submission could not be sent. Please try again.';return;}
+form.dataset.formState='submitted';form.querySelectorAll('input,textarea,button').forEach((n)=>{n.disabled=true;});status.setAttribute('role','status');status.textContent=str(cfg.SuccessMessage,300)||'Thanks! Your submission was received.';
+el.dispatchEvent(new CustomEvent('mj-page-form-submit',{bubbles:true,detail:{...detail,Fields:values}}));send('Form Submit',detail);});
 return form;}
 function hydrateCheckout(el,cfg){const c=ctxOf(el,cfg);const card=h('div',{class:'mjp-island-checkout','data-checkout-key':c.Key,'data-checkout-state':'ready'});
 const plan=str(cfg.Plan,120);const price=str(cfg.Price,60);const summary=str(cfg.Summary,300);
@@ -147,12 +194,14 @@ const toggle=h('button',{type:'button',class:'mjp-button mjp-button-secondary','
 const panel=h('div',{id:panelId,class:'mjp-widget-panel',role:'region','aria-label':str(cfg.Title,120)||'Widget',hidden:true},[h('p',{text:str(cfg.Body,500)||'How can we help?'})]);
 toggle.addEventListener('click',()=>{const open=toggle.getAttribute('aria-expanded')!=='true';toggle.setAttribute('aria-expanded',String(open));panel.hidden=!open;if(open)send('Widget Open',{IslandID:c.ID,WidgetKey:c.Key});});
 wrap.appendChild(toggle);wrap.appendChild(panel);return wrap;}
+const whenDefined=(tag,ms)=>{let t;return Promise.race([customElements.whenDefined(tag),new Promise((_r,reject)=>{t=setTimeout(()=>reject(new Error('Custom element '+tag+' was not defined.')),ms);})]).finally(()=>clearTimeout(t));};
 function mountElement(el,tag,cfg){const node=document.createElement(tag);const c=ctxOf(el,cfg);if(c.Key)node.setAttribute('data-island-key',c.Key);node.setAttribute('data-island-config',JSON.stringify(cfg));node.islandContext=c;
-node.setAttribute('data-upgrade-state',customElements.get(tag)?'upgraded':'pending');if(!customElements.get(tag)){customElements.whenDefined(tag).then(()=>node.setAttribute('data-upgrade-state','upgraded'));}
-const slot=el.dataset.islandSlotText;if(slot)node.appendChild(h('span',{class:'mjp-island-slot',text:slot}));return node;}
-function hydrateCustom(el,cfg){const tag=el.dataset.islandComponent;if(tag)return mountElement(el,tag,cfg);return h('div',{class:'mjp-island-slot',text:el.dataset.islandSlotText||''});}
+node.setAttribute('data-upgrade-state',customElements.get(tag)?'upgraded':'pending');if(!customElements.get(tag)){whenDefined(tag,${CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS}).then(()=>node.setAttribute('data-upgrade-state','upgraded'),()=>node.setAttribute('data-upgrade-state','timeout'));}
+const slot=str(el.dataset.islandSlotText,${MAX_ISLAND_SLOT_TEXT_LENGTH});if(slot)node.appendChild(h('span',{class:'mjp-island-slot',text:slot}));return node;}
+async function hydrateCustom(el,cfg){const tag=el.dataset.islandComponent;const slot=str(el.dataset.islandSlotText,${MAX_ISLAND_SLOT_TEXT_LENGTH});
+if(tag){if(!customElements.get(tag)&&!slot)await whenDefined(tag,${CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS});return mountElement(el,tag,cfg);}
+if(slot)return h('div',{class:'mjp-island-slot',text:slot});throw new Error('Custom island has neither a component nor fallback content.');}
 const ADAPTERS={form:hydrateForm,checkout:hydrateCheckout,widget:hydrateWidget,custom:hydrateCustom};
-const whenDefined=(tag)=>Promise.race([customElements.whenDefined(tag),new Promise((_r,reject)=>setTimeout(()=>reject(new Error('Custom element '+tag+' was not defined.')),${ISLAND_DEFINE_TIMEOUT_MS}))]);
 const attempts=new WeakMap();
 function fail(el,message){clear(el);const retry=h('button',{type:'button',class:'mjp-button mjp-button-secondary mjp-island-retry',text:'Try again'});
 retry.addEventListener('click',()=>{el.dataset.islandState='pending';hydrate(el);});el.appendChild(h('div',{class:'mjp-island-error',role:'alert'},[h('p',{text:message}),retry]));finish(el,'error');}
@@ -162,8 +211,8 @@ const cfg=readConfig(el);const src=el.dataset.islandSrc;const tag=el.dataset.isl
 const attempt=(attempts.get(el)||0)+1;attempts.set(el,attempt);
 try{let node=null;if(src){const url=attempt>1?src+(src.includes('?')?'&':'?')+'mjp-retry='+attempt:src;const mod=await import(url);const mount=typeof mod.mount==='function'?mod.mount:typeof mod.hydrate==='function'?mod.hydrate:null;
 if(mount){clear(el);await mount(el,ctxOf(el,cfg));finish(el,'hydrated');return;}
-if(tag){await whenDefined(tag);node=mountElement(el,tag,cfg);}}
-if(!node){if(!adapter)throw new Error('Unsupported island kind.');node=adapter(el,cfg);}
+if(tag){await whenDefined(tag,${ISLAND_DEFINE_TIMEOUT_MS});node=mountElement(el,tag,cfg);}}
+if(!node){if(!adapter)throw new Error('Unsupported island kind.');node=await adapter(el,cfg);}
 clear(el);el.appendChild(node);finish(el,'hydrated');}
 catch(_e){fail(el,src?'This section could not be loaded.':'This section is unavailable right now.');}}
 const islands=document.querySelectorAll('mj-page-island[data-island-lazy="intersection"]');

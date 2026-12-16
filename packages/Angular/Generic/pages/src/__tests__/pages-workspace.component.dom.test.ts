@@ -40,6 +40,8 @@ class FakeVersion {
     public SaveCount = 0;
     /** When set, `Save()` waits on this promise (to simulate a slow save). */
     public SaveGate: Promise<void> | null = null;
+    /** When set, the next `Save()` fails: `reject` returns false, `throw` throws. */
+    public FailNextSave: 'reject' | 'throw' | null = null;
 
     constructor(init: Partial<FakeVersion> = {}) {
         Object.assign(this, init);
@@ -53,6 +55,15 @@ class FakeVersion {
         this.SaveCount++;
         if (this.SaveGate) {
             await this.SaveGate;
+        }
+        const failure = this.FailNextSave;
+        this.FailNextSave = null;
+        if (failure === 'throw') {
+            throw new Error('connection reset');
+        }
+        if (failure === 'reject') {
+            this.LatestResult = { CompleteMessage: 'database rejected the save' };
+            return false;
         }
         if (!this.ID) {
             this.ID = 'V0000000-0000-4000-8000-0000000000FF';
@@ -584,5 +595,256 @@ describe('PagesWorkspaceComponent — selection races, dirty guard, state sync (
         ws.NewPageSlug = 'a'.repeat(129);
         expect(await ws.CreatePage()).toBe(false);
         expect(ws.NewPageError).toContain('128');
+    });
+});
+
+const EDITED_AGAIN_SPEC: IPageSpec = { SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Edited again' } }] };
+
+function headline(spec: IPageSpec): unknown {
+    return spec.Blocks[0]?.Props?.['Headline'];
+}
+
+describe('PagesWorkspaceComponent — R2: no silent discards, immutable discard baseline, publish reconcile (DOM)', () => {
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('#5a: clicking Edit on the current working version keeps the unsaved working spec and dirty flag', async () => {
+        const { fixture } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        ws.OnSpecChange(EDITED_SPEC);
+        ws.SetActivePanel('versions');
+        fixture.detectChanges();
+
+        const workingRow = Query(fixture, '.pw-version-row--working') as HTMLElement;
+        (workingRow.querySelector('[data-testid="pw-edit-version"]') as HTMLButtonElement).click();
+        fixture.detectChanges();
+
+        expect(ws.ActivePanel).toBe('compose');
+        expect(ws.WorkingVersion?.ID).toBe(DRAFT_ID);
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(ws.IsDirty).toBe(true);
+        expect(Query(fixture, '[data-testid="pw-dirty"]')).not.toBeNull();
+        expect(ws.ErrorMessage).toBeNull();
+    });
+
+    it('#5b: edits made while a clean refresh is loading the page list are not wiped', async () => {
+        const { fixture, provider } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        const gate = deferred<void>();
+        interceptRunView(provider, async (params) => (params.EntityName === 'MJ: Pages' ? gate.Promise : undefined));
+
+        const refreshing = ws.Refresh();
+        ws.OnSpecChange(EDITED_SPEC); // the user keeps typing while the list loads
+        gate.Resolve();
+        const result = await refreshing;
+        await settle(fixture);
+
+        expect(result).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.WorkingVersion?.ID).toBe(DRAFT_ID);
+    });
+
+    it('#5b: even a forced refresh only drops the edits that existed when it started', async () => {
+        const { fixture, provider } = await render(makeVersions(true));
+        const ws = fixture.componentInstance;
+        ws.OnSpecChange(EDITED_SPEC);
+        const gate = deferred<void>();
+        interceptRunView(provider, async (params) => (params.EntityName === 'MJ: Pages' ? gate.Promise : undefined));
+
+        const refreshing = ws.Refresh({ Force: true });
+        ws.OnSpecChange(EDITED_AGAIN_SPEC);
+        gate.Resolve();
+        expect((await refreshing).Changed).toBe(false);
+        await settle(fixture);
+        expect(ws.WorkingSpec).toBe(EDITED_AGAIN_SPEC);
+        expect(ws.IsDirty).toBe(true);
+    });
+
+    it('#5c: Save & continue holds the navigation when the user edits again while the save runs', async () => {
+        const versions = twoPageVersions();
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const selection = Capture(ws.SelectionChanged);
+        const draftA = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        const gate = deferred<void>();
+        draftA.SaveGate = gate.Promise;
+
+        ws.OnSpecChange(EDITED_SPEC);
+        ws.OnPageItemClick(OTHER_PAGE_ID);
+        fixture.detectChanges();
+        const resolving = ws.ResolvePendingNavigation('save');
+        ws.OnSpecChange(EDITED_AGAIN_SPEC); // typed while the save was in flight
+        gate.Resolve();
+        await resolving;
+        await settle(fixture);
+
+        expect(headline(JSON.parse(draftA.SpecJSON) as IPageSpec)).toBe('Edited'); // the save carried what was there at save time
+        expect(selection).toEqual([]);
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(ws.WorkingSpec).toBe(EDITED_AGAIN_SPEC);
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.PendingNavigation).toEqual({ Kind: 'select', PageID: OTHER_PAGE_ID, FromHost: false });
+        expect(Query(fixture, '[data-testid="pw-unsaved-prompt"]')).not.toBeNull();
+    });
+
+    for (const failure of ['reject', 'throw'] as const) {
+        it(`#6: a ${failure === 'reject' ? 'rejected' : 'thrown'} draft save leaves the persisted spec as the Discard baseline`, async () => {
+            const versions = makeVersions(true);
+            const { fixture } = await render(versions);
+            const ws = fixture.componentInstance;
+            const draft = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+            const persisted = draft.SpecJSON;
+            draft.FailNextSave = failure;
+
+            ws.OnSpecChange(EDITED_SPEC);
+            expect(await ws.SaveDraft()).toBe(false);
+            fixture.detectChanges();
+            expect(draft.SpecJSON).toBe(persisted);
+            expect(ws.IsDirty).toBe(true);
+            expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+            expect(Text(fixture, '[data-testid="pw-error-message"]')).toContain(failure === 'reject' ? 'database rejected the save' : 'connection reset');
+
+            ws.DiscardChanges();
+            fixture.detectChanges();
+            expect(ws.IsDirty).toBe(false);
+            expect(headline(ws.WorkingSpec)).toBe('Control headline');
+            expect(draft.SpecJSON).toBe(persisted);
+            expect(Query(fixture, '[data-testid="pw-dirty"]')).toBeNull();
+        });
+    }
+
+    it('#6: Discard restores the last persisted spec even if the working entity was mutated underneath', async () => {
+        const versions = makeVersions(true);
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const draft = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        const persisted = draft.SpecJSON;
+        ws.OnSpecChange(EDITED_SPEC);
+        draft.SpecJSON = JSON.stringify(EDITED_SPEC);
+
+        ws.DiscardChanges();
+        expect(draft.SpecJSON).toBe(persisted);
+        expect(headline(ws.WorkingSpec)).toBe('Control headline');
+        expect(ws.IsDirty).toBe(false);
+    });
+
+    it('#11: while the host publishes a version, publish triggers are disabled and saving onto it is refused', async () => {
+        const versions = makeVersions(true);
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        const draft = versions.find((v) => v.ID === DRAFT_ID) as FakeVersion;
+        fixture.componentRef.setInput('PublishingVersionID', DRAFT_ID);
+        ws.OnSpecChange(EDITED_SPEC);
+        fixture.detectChanges();
+
+        expect((Query(fixture, '[data-testid="pw-open-publish"]') as HTMLButtonElement).disabled).toBe(true);
+        expect((Query(fixture, '[data-testid="pw-save-draft"]') as HTMLButtonElement).disabled).toBe(true);
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(draft.SaveCount).toBe(0);
+        expect(ws.ErrorMessage).toContain('being published');
+        ws.OpenPublishDrawer();
+        expect(ws.PublishCandidate).toBeNull();
+
+        fixture.componentRef.setInput('PublishingVersionID', null);
+        fixture.detectChanges();
+        expect(await ws.SaveDraft()).toBe(true);
+        expect(draft.SaveCount).toBe(1);
+    });
+
+    it('#11: "Keep my edits" after a mid-edit publish saves the edits as a NEW draft, never onto the published version', async () => {
+        const versions = makeVersions(true);
+        const created = new FakeVersion({ ID: '' });
+        const { fixture, provider } = await render(versions, {}, created);
+        const ws = fixture.componentInstance;
+        ws.OnSpecChange(EDITED_SPEC);
+        // the server published the draft while the user kept editing
+        versions[0] = new FakeVersion({ ID: DRAFT_ID, VersionNumber: 2, Status: 'Published', Title: 'Spring Gala', SpecJSON: versions[0].SpecJSON });
+        const localDraft = ws.WorkingVersion as object as FakeVersion;
+
+        expect(await ws.Refresh()).toEqual({ Changed: false, Reason: 'unsaved_changes' });
+        ws.ShowPublishReconcile({ PageID: PAGE_ID, VersionID: DRAFT_ID, VersionNumber: 2 });
+        fixture.detectChanges();
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).not.toBeNull();
+        expect(await ws.SaveDraft()).toBe(false); // blocked until the user decides
+        expect(localDraft.SaveCount).toBe(0);
+
+        Click(fixture, '[data-testid="pw-reconcile-keep"]');
+        await settle(fixture);
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).toBeNull();
+        expect(ws.WorkingVersion?.Status).toBe('Published');
+        expect(ws.WorkingSpec).toBe(EDITED_SPEC);
+        expect(ws.IsDirty).toBe(true);
+
+        expect(await ws.SaveDraft()).toBe(true);
+        expect(localDraft.SaveCount).toBe(0);
+        expect(provider.GetEntityObject).toHaveBeenCalledWith('MJ: Page Versions', expect.anything());
+        expect(created).toMatchObject({ Status: 'Draft', VersionNumber: 3 });
+        expect(headline(JSON.parse(created.SpecJSON) as IPageSpec)).toBe('Edited');
+    });
+
+    it('#11: "Reload published version" drops the edits and shows the published record', async () => {
+        const versions = makeVersions(true);
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        ws.OnSpecChange(EDITED_SPEC);
+        versions[0] = new FakeVersion({ ID: DRAFT_ID, VersionNumber: 2, Status: 'Published', Title: 'Spring Gala', SpecJSON: versions[0].SpecJSON });
+        ws.ShowPublishReconcile({ PageID: PAGE_ID, VersionID: DRAFT_ID, VersionNumber: 2 });
+        fixture.detectChanges();
+
+        Click(fixture, '[data-testid="pw-reconcile-reload"]');
+        await settle(fixture);
+        expect(ws.IsDirty).toBe(false);
+        expect(ws.WorkingVersion?.Status).toBe('Published');
+        expect(headline(ws.WorkingSpec)).toBe('Control headline');
+    });
+
+    it('#15: StateChange fires when a host-pushed navigation is held, canceled, accepted, and when a save fails', async () => {
+        const versions = twoPageVersions();
+        const { fixture } = await render(versions);
+        const ws = fixture.componentInstance;
+        let count = 0;
+        ws.StateChange.subscribe(() => count++);
+        ws.OnSpecChange(EDITED_SPEC);
+
+        let seen = count;
+        fixture.componentRef.setInput('SelectedPageID', OTHER_PAGE_ID);
+        fixture.detectChanges();
+        expect(count).toBeGreaterThan(seen);
+        expect(ws.PendingPageID).toBe(OTHER_PAGE_ID);
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+
+        seen = count;
+        await ws.ResolvePendingNavigation('cancel');
+        expect(count).toBeGreaterThan(seen);
+        expect(ws.PendingPageID).toBeNull();
+
+        seen = count;
+        (versions.find((v) => v.ID === DRAFT_ID) as FakeVersion).FailNextSave = 'reject';
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(count).toBeGreaterThan(seen);
+
+        seen = count;
+        ws.BeforeDraftSave.subscribe((e) => {
+            e.Cancel = true;
+        });
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(count).toBeGreaterThan(seen);
+
+        ws.DiscardChanges();
+        fixture.componentRef.setInput('SelectedPageID', PAGE_ID); // the host resyncs to the re-announced page after Cancel
+        fixture.detectChanges();
+        seen = count;
+        fixture.componentRef.setInput('SelectedPageID', OTHER_PAGE_ID);
+        fixture.detectChanges();
+        await settle(fixture);
+        expect(count).toBeGreaterThan(seen);
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
     });
 });

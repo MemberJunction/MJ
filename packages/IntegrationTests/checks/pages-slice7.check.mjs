@@ -8,12 +8,18 @@
  * flicker-free treatment render → beacon → metrics.
  *
  * `runPagesSlice7DbCheck` runs the same lifecycle against a live SQL Server or PostgreSQL provider
- * (real BrandKitEngine pinning when `options.BrandKitID` is supplied, a real Running split test with
- * control `A` / treatment `B` arms it creates itself) and REQUIRES the published page to serve
- * `200 OK` with the treatment HTML, `--mj-page-*` BrandKit CSS variables, a persisted
- * `MJ: Engagement Events` row attributed to the arm, and matching `Pages: Get Page Metrics` counts.
- * Cleanup runs in `finally`, unlinks the page's published version before deleting versions, and
- * asserts every delete succeeded.
+ * (or any provider shaped like one). It creates a dedicated branded fixture (`MJ: Brands` →
+ * `MJ: Brand Kits` → a `BrandKitEngine`-published `MJ: Brand Kit Versions` snapshot) and a real
+ * Running split test with control `A` / treatment `B` arms, then REQUIRES the published page to pin
+ * exactly that snapshot (`PinnedBrandKitVersionID`), serve `200 OK` with the treatment HTML and the
+ * exact pinned `--mj-page-primary` hex, persist an `MJ: Engagement Events` row attributed to the arm,
+ * report matching `Pages: Get Page Metrics` counts, and KEEP serving the pinned color after the live
+ * kit's primary color is edited and re-published.
+ *
+ * Cleanup is ledger-driven: every ID is recorded the moment its create succeeds, every delete runs
+ * independently (one failure never skips the rest), load/save/delete results are checked, the page's
+ * published-version pointer is cleared before versions are deleted, and cleanup failures are
+ * reported together with — never instead of — the primary failure.
  */
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -21,6 +27,7 @@ import { randomUUID } from 'node:crypto';
 import { BaseAction } from '../../Actions/Engine/dist/index.js';
 import { RunActionParams } from '../../Actions/Base/dist/index.js';
 import { MJGlobal } from '../../MJGlobal/dist/index.js';
+import { BrandKitEngine } from '../../MJCoreEntities/dist/index.js';
 import { ValidatePageSpec, BlockRegistry, CORE_BLOCK_TYPES } from '../../PublicPagesCore/dist/index.js';
 import { PagesEdgeRouter, PAGES_MOUNT_PATH, PublishPageAction, DefaultPagesVisitorResolver } from '../../MJServer/dist/pages/index.js';
 import { PAGES_WORLD, BuildSummitSpec, PagesWorldBrandResolver, CreateTreatmentAssigner, SeedPagesWorld } from '../world/pages-world.mjs';
@@ -75,22 +82,42 @@ export async function StartPagesServer(routerOptions) {
   };
 }
 
-async function lifecycle(provider, user, publishInstance, links = { BrandKitID: 'B7500000-0000-0000-0000-000000000001', PageDomainID: PAGES_WORLD.domain.ID, SplitTestID: null }) {
+/** Adds `id` to a ledger list once (IDs compare case-insensitively, as UUIDs do across platforms). */
+function track(list, id) {
+  if (id && !list.some((existing) => sameID(existing, id))) list.push(id);
+}
+
+function sameID(a, b) {
+  return String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+}
+
+/** Every record a lifecycle run creates. Each field is filled the moment its create succeeds. */
+export function NewPagesSlice7Ledger() {
+  return { Slug: null, PageID: null, VersionIDs: [], SplitTestID: null, VariantIDs: [], BrandID: null, BrandKitID: null, BrandKitVersionIDs: [] };
+}
+
+async function lifecycle(provider, user, publishInstance, links, created) {
+  // First 8 hex chars of a UUID: unique enough per run, short enough for a readable slug.
   const slug = `summit-${randomUUID().slice(0, 8)}`;
+  // Recorded before Create runs so cleanup can sweep by slug even if Create fails after inserting rows.
+  created.Slug = slug;
   const spec = BuildSummitSpec();
   assert.equal(ValidatePageSpec(spec).Valid, true, 'world spec must validate');
-  const created = await runAction('Pages: Create Page From Brief', provider, user, {
+  const createdPage = await runAction('Pages: Create Page From Brief', provider, user, {
     Name: 'Harbor Summit 2027', Slug: slug, Title: 'Harbor Summit 2027', MetaDescription: 'Three days of harbor learning.',
     PageKind: 'Event', PageGoal: 'Form Submit', ...(links.BrandKitID ? { BrandKitID: links.BrandKitID } : {}), ...(links.PageDomainID ? { PageDomainID: links.PageDomainID } : {}),
     Layout: spec.Layout, Blocks: JSON.stringify(spec.Blocks),
   });
-  const pageID = out(created, 'PageID');
+  const pageID = out(createdPage, 'PageID');
+  created.PageID = pageID;
+  track(created.VersionIDs, out(createdPage, 'PageVersionID'));
   const cloned = await runAction('Pages: Clone Page As Split Variant', provider, user, {
     PageID: pageID, VariantKey: 'B', VariantTitle: 'Harbor Summit — early bird', BlockPropOverrides: { hero: { Headline: 'Early-bird seats end Friday' } },
     ...(links.SplitTestID ? { SplitTestID: links.SplitTestID } : {}),
   });
+  track(created.VersionIDs, out(cloned, 'PageVersionID'));
   const published = await runAction('Pages: Publish Page', provider, user, { PageVersionID: out(cloned, 'PageVersionID') }, publishInstance);
-  return { slug, pageID, created, cloned, published };
+  return { slug, pageID, created: createdPage, cloned, published };
 }
 
 /** Offline cross-stack check against the in-memory Pages world. */
@@ -105,7 +132,7 @@ export async function runPagesSlice7Check(world) {
   pass();
 
   // 2–4. Create → clone variant → publish through the registered actions.
-  const run = await lifecycle(provider, user, new WorldPinnedPublishPageAction());
+  const run = await lifecycle(provider, user, new WorldPinnedPublishPageAction(), { BrandKitID: 'B7500000-0000-0000-0000-000000000001', PageDomainID: PAGES_WORLD.domain.ID, SplitTestID: null }, NewPagesSlice7Ledger());
   assert.equal(out(run.cloned, 'VersionNumber'), 1, 'variant lands on the draft created by Create');
   assert.equal(out(run.published, 'PinnedBrandKitVersionID'), PAGES_WORLD.brandKitVersion.ID);
   const page = provider.Rows('MJ: Pages').find((r) => r.ID === run.pageID);
@@ -176,45 +203,128 @@ export async function runPagesSlice7Check(world) {
   return { passed: true, assertionsPassed };
 }
 
+
+/** Primary color of the dedicated fixture kit when the page is published (the pinned snapshot). */
+export const PAGES_SLICE7_PINNED_PRIMARY = '#1F4E8C';
+/** Primary color the live kit is edited to AFTER the page is published; the page must never render it. */
+export const PAGES_SLICE7_LIVE_EDIT_PRIMARY = '#B4231A';
+
 /**
  * Live database check (SQL Server or PostgreSQL). `provider` must be an initialized MJ database
- * provider and `contextUser` a user with create/delete rights on MJ: Pages, Page Versions, Split
- * Tests, Split Test Variants, and Engagement Events.
+ * provider and `contextUser` a user with create/delete rights on MJ: Brands, Brand Kits, Brand Kit
+ * Versions, Pages, Page Versions, Split Tests, Split Test Variants, and Engagement Events.
  *
- * Options: `BrandKitID` (pin a real BrandKit; the publish fails closed if it cannot be pinned),
- * `PageDomainID` + `Hostname` (serve on a verified custom domain instead of the domain-less path).
+ * Options: `PageDomainID` + `Hostname` (serve on a verified custom domain instead of the domain-less
+ * path); `BrandResolver` (router brand-resolver override — tests use it to prove the pinned-color
+ * assertion rejects a resolver that follows the live kit).
+ *
+ * Returns `{ passed, pageID, PinnedBrandKitVersionID, RenderedPrimary, RenderedPrimaryAfterLiveEdit, LatestKitPrimary }`.
  */
 export async function runPagesSlice7DbCheck(provider, contextUser, options = {}) {
-  const created = { PageID: null, SplitTestID: null, VariantIDs: [] };
+  const created = NewPagesSlice7Ledger();
+  let report = null;
   let primaryError = null;
   try {
+    const brand = await createDbBrandFixture(provider, contextUser, created);
     const splitTest = await createDbSplitTest(provider, contextUser, created);
-    const run = await lifecycle(provider, contextUser, undefined, { BrandKitID: options.BrandKitID ?? null, PageDomainID: options.PageDomainID ?? null, SplitTestID: splitTest.ID });
-    created.PageID = run.pageID;
-    if (options.BrandKitID) assert.ok(out(run.published, 'PinnedBrandKitVersionID'), 'a branded page must publish with an immutable BrandKit pin');
-    return await verifyDbRender(provider, contextUser, run, splitTest, options);
+    const run = await lifecycle(provider, contextUser, undefined, { BrandKitID: brand.BrandKitID, PageDomainID: options.PageDomainID ?? null, SplitTestID: splitTest.ID }, created);
+    await assertPinnedSnapshot(provider, contextUser, run, brand);
+    report = await verifyDbRender(provider, contextUser, { run, splitTest, brand, created }, options);
   } catch (error) {
     primaryError = error;
-    throw error;
-  } finally {
-    const failures = await cleanupDbRun(provider, contextUser, created);
-    if (failures.length > 0) {
-      const message = `Pages DB check cleanup failed: ${failures.join('; ')}`;
-      if (primaryError) console.error(message);
-      else throw new Error(message);
-    }
   }
+  const cleanupFailures = await cleanupDbRun(provider, contextUser, created);
+  settleDbCheck(primaryError, cleanupFailures);
+  return report;
+}
+
+/**
+ * Throws the outcome of a DB check run: the primary failure alone, the cleanup failures alone, or —
+ * when both happened — an `AggregateError` whose message leads with the primary failure (so callers
+ * matching on it still match), lists every cleanup failure, and carries the primary as `cause`.
+ */
+function settleDbCheck(primaryError, cleanupFailures) {
+  if (cleanupFailures.length === 0) {
+    if (primaryError) throw primaryError;
+    return;
+  }
+  const cleanupMessage = `Pages DB check cleanup failed: ${cleanupFailures.join('; ')}`;
+  if (!primaryError) throw new Error(cleanupMessage);
+  const primaryMessage = primaryError instanceof Error ? primaryError.message : String(primaryError);
+  throw new AggregateError([primaryError, new Error(cleanupMessage)], `${primaryMessage} [and ${cleanupMessage}]`, { cause: primaryError });
+}
+
+function brandStyle(primary) {
+  return {
+    Palette: [
+      { Name: 'Primary', Value: primary },
+      { Name: 'Background', Value: '#FFFFFF' },
+      { Name: 'Text', Value: '#14213D' },
+    ],
+    Typography: [{ Role: 'Body', FontFamily: 'Helvetica' }],
+  };
+}
+
+function primaryOf(style) {
+  return style?.Palette?.find((entry) => /^primary$/i.test(entry.Name ?? ''))?.Value ?? null;
+}
+
+async function saveOrThrow(entity, entityName) {
+  assert.equal(await entity.Save(), true, `${entityName} save failed: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+}
+
+/** Creates a Brand + Brand Kit and publishes the kit's first immutable version through BrandKitEngine. */
+async function createDbBrandFixture(provider, contextUser, created) {
+  // First 8 hex chars of a UUID keep fixture names unique per run and readable.
+  const suffix = randomUUID().slice(0, 8);
+  const brand = await provider.GetEntityObject('MJ: Brands', contextUser);
+  brand.NewRecord();
+  brand.Name = `Pages slice 7 brand ${suffix}`;
+  brand.Slug = `pages-s7-brand-${suffix}`;
+  brand.Status = 'Active';
+  await saveOrThrow(brand, 'MJ: Brands');
+  created.BrandID = brand.ID;
+  const kit = await provider.GetEntityObject('MJ: Brand Kits', contextUser);
+  kit.NewRecord();
+  kit.Name = `Pages slice 7 kit ${suffix}`;
+  kit.BrandID = brand.ID;
+  kit.IsDefault = false;
+  kit.Status = 'Active';
+  kit.Style = JSON.stringify(brandStyle(PAGES_SLICE7_PINNED_PRIMARY));
+  await saveOrThrow(kit, 'MJ: Brand Kits');
+  created.BrandKitID = kit.ID;
+  const engine = BrandKitEngine.Instance;
+  await engine.Config(true, contextUser, provider);
+  const published = await engine.PublishBrandKitVersion({ brandKitId: kit.ID, publishedByUser: contextUser, provider, changeSummary: 'Pages slice 7 check: initial snapshot' });
+  track(created.BrandKitVersionIDs, published.Version?.ID);
+  assert.equal(published.Success, true, `BrandKit snapshot publish failed: ${published.ErrorMessage}`);
+  return { BrandID: brand.ID, BrandKitID: kit.ID, PinnedVersionID: published.Version.ID };
+}
+
+/** The published page version must pin exactly the fixture's snapshot, and that snapshot must carry the pinned primary. */
+async function assertPinnedSnapshot(provider, contextUser, run, brand) {
+  const pinnedID = out(run.published, 'PinnedBrandKitVersionID');
+  assert.ok(sameID(pinnedID, brand.PinnedVersionID), `PinnedBrandKitVersionID must be the fixture snapshot ${brand.PinnedVersionID}, got ${pinnedID}`);
+  const version = await provider.GetEntityObject('MJ: Page Versions', contextUser);
+  assert.equal(await version.Load(out(run.published, 'PublishedVersionID')), true, 'published page version must load');
+  assert.equal(version.Status, 'Published');
+  assert.ok(sameID(version.PinnedBrandKitVersionID, brand.PinnedVersionID), 'persisted PinnedBrandKitVersionID matches the snapshot');
+  const snapshot = await provider.GetEntityObject('MJ: Brand Kit Versions', contextUser);
+  assert.equal(await snapshot.Load(brand.PinnedVersionID), true, 'pinned BrandKit version must load');
+  assert.ok(sameID(snapshot.BrandKitID, brand.BrandKitID), 'pinned snapshot belongs to the fixture kit');
+  assert.equal(primaryOf(snapshot.ConfigurationObject?.Style), PAGES_SLICE7_PINNED_PRIMARY, 'pinned snapshot carries the published primary color');
 }
 
 /** Creates a Running split test with control `A` and treatment `B` arms. */
 async function createDbSplitTest(provider, contextUser, created) {
   const test = await provider.GetEntityObject('MJ: Split Tests', contextUser);
   test.NewRecord();
+  // First 8 hex chars of a UUID: unique per run, readable in the split-test list.
   test.Name = `Pages slice 7 check ${randomUUID().slice(0, 8)}`;
   test.Slug = `pages-s7-${randomUUID().slice(0, 8)}`;
   test.TargetKind = 'Page';
   test.Status = 'Running';
-  assert.equal(await test.Save(), true, `MJ: Split Tests save failed: ${test.LatestResult?.CompleteMessage}`);
+  await saveOrThrow(test, 'MJ: Split Tests');
   created.SplitTestID = test.ID;
   const variants = {};
   for (const [key, isControl] of [['A', true], ['B', false]]) {
@@ -225,30 +335,43 @@ async function createDbSplitTest(provider, contextUser, created) {
     variant.Name = isControl ? 'Control' : 'Treatment';
     variant.IsControl = isControl;
     variant.IsHoldout = false;
+    // Equal weights; the sticky cookie selects the arm, so the split ratio is irrelevant here.
     variant.TrafficWeight = 1;
-    assert.equal(await variant.Save(), true, `MJ: Split Test Variants save failed: ${variant.LatestResult?.CompleteMessage}`);
-    created.VariantIDs.push(variant.ID);
+    await saveOrThrow(variant, 'MJ: Split Test Variants');
+    track(created.VariantIDs, variant.ID);
     variants[key] = variant.ID;
   }
   return { ID: test.ID, ControlVariantID: variants.A, TreatmentVariantID: variants.B };
 }
 
-/** Serves the published page (treatment arm via the sticky assignment cookie), beacons a conversion, and checks metrics. */
-async function verifyDbRender(provider, contextUser, run, splitTest, options) {
+/** Extracts the rendered `--mj-page-primary` value (lower-cased), or null. */
+function renderedPrimary(html) {
+  return /<style nonce="[^"]+">[^<]*--mj-page-primary:\s*(#[0-9a-fA-F]{3,8})/.exec(html)?.[1]?.toLowerCase() ?? null;
+}
+
+/**
+ * Serves the published page (treatment arm via the sticky assignment cookie), beacons a conversion,
+ * checks metrics, then edits + re-publishes the live kit and proves the page still renders the pin.
+ */
+async function verifyDbRender(provider, contextUser, ctx, options) {
+  const { run, splitTest } = ctx;
   const server = await StartPagesServer({
     CreateRequestContext: async () => ({ Provider: provider, ContextUser: contextUser }),
     // No visitor rows are created; the sticky assignment cookie selects the arm deterministically.
     VisitorResolver: { ResolveVisitor: async () => ({ VisitorID: null, VisitorKeyToSet: null }) },
     SplitTestAssigner: { Assign: async () => { throw new Error('assignment is not expected without a visitor'); } },
     BeaconURL: '/pages/_beacon',
+    ...(options.BrandResolver ? { BrandResolver: options.BrandResolver } : {}),
   });
   try {
     const path = options.Hostname ? `/pages/domain/${options.Hostname}/${run.slug}` : `/pages/${run.slug}`;
-    const res = await fetch(`${server.baseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, cookie: `mj_stv=${splitTest.ID}:B` } });
+    const fetchPage = () => fetch(`${server.baseURL}${path}`, { headers: { 'user-agent': BROWSER_UA, cookie: `mj_stv=${splitTest.ID}:B` } });
+    const res = await fetchPage();
     const html = await res.text();
     assert.equal(res.status, 200, `published page must serve 200, got ${res.status}`);
     assert.ok(html.includes('<main id="mjp-main">') && html.includes('Harbor Summit'), 'rendered HTML body');
-    assert.ok(/<style nonce="[^"]+">[^<]*--mj-page-primary:/.test(html), 'BrandKit CSS variables in the nonce-protected style');
+    const primary = renderedPrimary(html);
+    assert.equal(primary, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), 'exact pinned BrandKit primary in the nonce-protected style');
     assert.ok(html.includes('Early-bird seats end Friday'), 'treatment variant HTML');
     assert.ok(!html.includes('Where harbor communities build what is next'), 'no control flash');
     assert.ok(html.includes('data-variant-key="B"'), 'assigned arm stamped on the page');
@@ -269,10 +392,39 @@ async function verifyDbRender(provider, contextUser, run, splitTest, options) {
     const control = metrics.SplitTestVariants.find((v) => v.VariantKey === 'A');
     assert.deepEqual([treatment?.Views, treatment?.Conversions, treatment?.ConversionRate], [1, 1, 1]);
     assert.deepEqual([control?.Views, control?.Conversions], [0, 0], 'control arm reported even without traffic');
-    return { passed: true, pageID: run.pageID };
+    const latestKitPrimary = await editAndRepublishLiveKit(provider, contextUser, ctx);
+    const after = await fetchPage();
+    const afterHtml = await after.text();
+    assert.equal(after.status, 200, `published page must keep serving 200 after the kit edit, got ${after.status}`);
+    const afterPrimary = renderedPrimary(afterHtml);
+    assert.equal(afterPrimary, PAGES_SLICE7_PINNED_PRIMARY.toLowerCase(), `published page must keep the pinned BrandKit snapshot color after the live kit changed (rendered ${afterPrimary})`);
+    assert.ok(!afterHtml.toLowerCase().includes(PAGES_SLICE7_LIVE_EDIT_PRIMARY.toLowerCase()), 'the live kit edit never leaks into the published page');
+    return { passed: true, pageID: run.pageID, PinnedBrandKitVersionID: ctx.brand.PinnedVersionID, RenderedPrimary: primary, RenderedPrimaryAfterLiveEdit: afterPrimary, LatestKitPrimary: latestKitPrimary };
   } finally {
     await server.close();
   }
+}
+
+/**
+ * Edits the live kit's primary color and publishes it as the kit's new current version, so a
+ * follow-latest consumer would now see the new color. Returns the latest resolved primary.
+ */
+async function editAndRepublishLiveKit(provider, contextUser, ctx) {
+  const { brand, created } = ctx;
+  const kit = await provider.GetEntityObject('MJ: Brand Kits', contextUser);
+  assert.equal(await kit.Load(brand.BrandKitID), true, 'fixture kit must load for the live edit');
+  kit.Style = JSON.stringify(brandStyle(PAGES_SLICE7_LIVE_EDIT_PRIMARY));
+  await saveOrThrow(kit, 'MJ: Brand Kits');
+  const engine = BrandKitEngine.Instance;
+  await engine.Config(true, contextUser, provider);
+  const republished = await engine.PublishBrandKitVersion({ brandKitId: brand.BrandKitID, publishedByUser: contextUser, provider, changeSummary: 'Pages slice 7 check: live edit after page publish' });
+  track(created.BrandKitVersionIDs, republished.Version?.ID);
+  assert.equal(republished.Success, true, `BrandKit re-publish failed: ${republished.ErrorMessage}`);
+  await engine.Config(true, contextUser, provider);
+  const latest = await engine.ResolveBrandKit({ brandKitId: brand.BrandKitID });
+  const latestPrimary = primaryOf(latest?.Style);
+  assert.equal(latestPrimary, PAGES_SLICE7_LIVE_EDIT_PRIMARY, 'the live kit edit is what follow-latest consumers now resolve');
+  return latestPrimary;
 }
 
 async function assertPersistedEvents(provider, contextUser, pageID, splitTest) {
@@ -283,41 +435,82 @@ async function assertPersistedEvents(provider, contextUser, pageID, splitTest) {
   assert.ok(view, 'Page View persisted');
   assert.ok(submit, 'Form Submit beacon persisted');
   for (const event of [view, submit]) {
-    assert.equal(String(event.SplitTestVariantID).toLowerCase(), String(splitTest.TreatmentVariantID).toLowerCase(), `${event.EventType} attributed to the treatment arm`);
+    assert.ok(sameID(event.SplitTestVariantID, splitTest.TreatmentVariantID), `${event.EventType} attributed to the treatment arm`);
   }
 }
 
-/** Deletes everything the DB check created; returns failure messages (empty = clean). */
+function describeError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Deletes everything in the ledger. Every step is independent — a failed load, save, delete, or
+ * lookup is recorded and the remaining steps still run. Returns failure messages (empty = clean).
+ */
 async function cleanupDbRun(provider, contextUser, created) {
   const failures = [];
-  const remove = async (entity, label) => {
-    if (!(await entity.Delete())) failures.push(`${label}: ${entity.LatestResult?.CompleteMessage ?? 'delete failed'}`);
-  };
-  const removeWhere = async (entityName, filter) => {
-    const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'entity_object' }, contextUser);
-    if (!rv.Success) {
-      failures.push(`${entityName} lookup: ${rv.ErrorMessage}`);
-      return;
+  const step = async (label, work) => {
+    try {
+      await work();
+    } catch (error) {
+      failures.push(`${label}: ${describeError(error)}`);
     }
-    for (const row of rv.Results ?? []) await remove(row, `${entityName} ${row.ID}`);
   };
-  if (created.PageID) {
-    await removeWhere('MJ: Engagement Events', `SourceRecordID='${created.PageID}'`);
-    const page = await provider.GetEntityObject('MJ: Pages', contextUser);
-    if (await page.Load(created.PageID)) {
-      // Unlink first: the page's FK to its published version (and split test) blocks those deletes.
-      page.CurrentPublishedVersionID = null;
-      page.SplitTestID = null;
-      if (!(await page.Save())) failures.push(`MJ: Pages unlink: ${page.LatestResult?.CompleteMessage ?? 'save failed'}`);
-      await removeWhere('MJ: Page Versions', `PageID='${created.PageID}'`);
-      await remove(page, `MJ: Pages ${created.PageID}`);
-    }
+  /** Loads a row for cleanup; null when it is already gone. Throws when it exists but cannot be loaded. */
+  const loadExisting = async (entityName, id) => {
+    const entity = await provider.GetEntityObject(entityName, contextUser);
+    if (await entity.Load(id)) return entity;
+    const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: `ID='${id}'`, ResultType: 'simple' }, contextUser);
+    if (!rv.Success) throw new Error(`load failed and the existence check failed too (${rv.ErrorMessage})`);
+    if ((rv.Results ?? []).length > 0) throw new Error(`load failed though the row exists (${entity.LatestResult?.CompleteMessage ?? 'no detail'})`);
+    return null;
+  };
+  const deleteByID = (entityName, id) => step(`${entityName} ${id}`, async () => {
+    const entity = await loadExisting(entityName, id);
+    if (entity && !(await entity.Delete())) throw new Error(entity.LatestResult?.CompleteMessage || 'delete failed');
+  });
+  /** Ledger IDs plus whatever `filter` finds; a failed lookup is recorded and the ledger IDs are still returned. */
+  const idsWhere = async (entityName, filter, known) => {
+    const ids = [...known];
+    if (!filter) return ids;
+    await step(`${entityName} lookup (${filter})`, async () => {
+      const rv = await provider.RunView({ EntityName: entityName, ExtraFilter: filter, ResultType: 'simple' }, contextUser);
+      if (!rv.Success) throw new Error(rv.ErrorMessage || 'query failed');
+      for (const row of rv.Results ?? []) track(ids, row.ID);
+    });
+    return ids;
+  };
+  /** Clears the named FK columns on a row (when set) so the rows it references can be deleted. */
+  const unlink = (entityName, id, fields) => step(`${entityName} ${id} unlink`, async () => {
+    const entity = await loadExisting(entityName, id);
+    if (!entity || fields.every((field) => !entity[field])) return;
+    for (const field of fields) entity[field] = null;
+    if (!(await entity.Save())) throw new Error(entity.LatestResult?.CompleteMessage || 'save failed');
+  });
+  const deleteAll = async (entityName, filter, known) => {
+    for (const id of await idsWhere(entityName, filter, known)) await deleteByID(entityName, id);
+  };
+
+  const pageIDs = await idsWhere('MJ: Pages', created.Slug ? `Slug='${created.Slug}'` : null, created.PageID ? [created.PageID] : []);
+  for (const pageID of pageIDs) {
+    await deleteAll('MJ: Engagement Events', `SourceRecordID='${pageID}'`, []);
+    // The page's FKs to its published version and split test block those deletes: unlink first.
+    await unlink('MJ: Pages', pageID, ['CurrentPublishedVersionID', 'SplitTestID']);
+    await deleteAll('MJ: Page Versions', `PageID='${pageID}'`, created.VersionIDs);
+    await deleteByID('MJ: Pages', pageID);
   }
+  if (pageIDs.length === 0) for (const id of created.VersionIDs) await deleteByID('MJ: Page Versions', id);
   if (created.SplitTestID) {
-    await removeWhere('MJ: Engagement Events', `SplitTestID='${created.SplitTestID}'`);
-    await removeWhere('MJ: Split Test Variants', `SplitTestID='${created.SplitTestID}'`);
-    const test = await provider.GetEntityObject('MJ: Split Tests', contextUser);
-    if (await test.Load(created.SplitTestID)) await remove(test, `MJ: Split Tests ${created.SplitTestID}`);
+    await deleteAll('MJ: Engagement Events', `SplitTestID='${created.SplitTestID}'`, []);
+    await deleteAll('MJ: Split Test Variants', `SplitTestID='${created.SplitTestID}'`, created.VariantIDs);
+    await deleteByID('MJ: Split Tests', created.SplitTestID);
   }
+  if (created.BrandKitID) {
+    // The kit's FK to its current version blocks deleting that version: unlink first.
+    await unlink('MJ: Brand Kits', created.BrandKitID, ['CurrentPublishedVersionID']);
+    await deleteAll('MJ: Brand Kit Versions', `BrandKitID='${created.BrandKitID}'`, created.BrandKitVersionIDs);
+    await deleteByID('MJ: Brand Kits', created.BrandKitID);
+  }
+  if (created.BrandID) await deleteByID('MJ: Brands', created.BrandID);
   return failures;
 }

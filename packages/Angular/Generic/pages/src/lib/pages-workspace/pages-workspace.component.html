@@ -76,6 +76,18 @@
       </mj-alert>
     }
 
+    @if (PublishReconcile; as reconcile) {
+      <mj-alert Variant="warning" Size="sm" Title="Published while you were editing" Role="alertdialog" data-testid="pw-publish-reconcile"
+        [Message]="'Version ' + reconcile.VersionNumber + ' is now live, but your newer edits are not part of it. Reload the published version, or keep your edits and save them as a new draft.'">
+        <div actions class="pw-button-row">
+          <button type="button" mjButton Variant="primary" Size="sm"
+            data-testid="pw-reconcile-keep" (click)="ResolvePublishReconcile('keep')">Keep my edits</button>
+          <button type="button" mjButton Variant="danger" Size="sm"
+            data-testid="pw-reconcile-reload" (click)="ResolvePublishReconcile('reload')">Reload published version</button>
+        </div>
+      </mj-alert>
+    }
+
     @if (PublishWarnings.length > 0) {
       <mj-alert Variant="warning" Size="sm" Title="Published with warnings" Dismissible data-testid="pw-publish-warnings"
         (Dismissed)="DismissPublishWarnings()">
@@ -119,7 +131,7 @@
                       <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Open
                     </button>
                     @if (version.Status === 'Draft') {
-                      <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsLoadingPage || IsSaving" data-testid="pw-publish-version" (click)="OpenPublishDrawer(version)">
+                      <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsLoadingPage || IsSaving || IsPublishPending" data-testid="pw-publish-version" (click)="OpenPublishDrawer(version)">
                         <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
                       </button>
                     }
@@ -156,11 +168,11 @@
               <button type="button" mjButton Variant="flat" Size="sm" (click)="OpenRecord('MJ: Pages', page.ID)">
                 <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i> Page record
               </button>
-              <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !IsDirty"
+              <button type="button" mjButton Variant="secondary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !IsDirty || IsDraftSaveBlocked"
                 data-testid="pw-save-draft" (click)="SaveDraft()">
                 <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> {{ IsSaving ? 'Saving…' : 'Save draft' }}
               </button>
-              <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !WorkingVersion"
+              <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || !WorkingVersion || IsPublishPending"
                 data-testid="pw-open-publish" (click)="OpenPublishDrawer()">
                 <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish…
               </button>
@@ -224,7 +236,7 @@
           <p class="pw-error" role="alert" data-testid="pw-publish-message">{{ PublishMessage }}</p>
         }
         <div class="pw-button-row">
-          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || PublishCandidateErrorCount > 0"
+          <button type="button" mjButton Variant="primary" Size="sm" [disabled]="IsSaving || IsLoadingPage || IsPublishPending || PublishCandidateErrorCount > 0"
             data-testid="pw-confirm-publish" (click)="ConfirmPublish()">
             <i class="fa-solid fa-rocket" aria-hidden="true"></i> Publish
           </button>

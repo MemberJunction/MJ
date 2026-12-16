@@ -3,7 +3,7 @@ import { By } from '@angular/platform-browser';
 import { EMPTY } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, Mock, vi } from 'vitest';
 import { ActionParam } from '@memberjunction/actions-base';
-import { RunViewParams } from '@memberjunction/core';
+import { IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJPageEntity, MJPageVersionEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { GraphQLActionClient } from '@memberjunction/graphql-dataprovider';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
@@ -65,7 +65,7 @@ type FailingPageRow = Partial<Omit<MJPageEntity, 'LatestResult'>> & { LatestResu
 
 type ProviderRow = Partial<MJPageEntity> | Partial<MJPageVersionEntity> | FailingPageRow | { ID: string };
 
-function createProvider(options: { ActionInstalled?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
+function createProvider(options: { ActionInstalled?: boolean; ActionLookupFails?: boolean; CanRunActions?: boolean; Pages?: ProviderRow[]; Versions?: ProviderRow[] } = {}) {
     const provider = CreateFakeProvider<ProviderRow>({
         runViewResults: (params: RunViewParams) => {
             switch (params.EntityName) {
@@ -76,8 +76,18 @@ function createProvider(options: { ActionInstalled?: boolean; Pages?: ProviderRo
             }
         },
     });
+    if (options.ActionLookupFails) {
+        const target = provider as typeof provider & IRunViewProvider;
+        const real = target.RunView.bind(target);
+        Object.assign(provider, {
+            RunView: async (params: RunViewParams, user?: UserInfo): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Actions'
+                    ? ({ Success: false, ErrorMessage: 'action catalog offline', Results: [] } as object as RunViewResult)
+                    : real(params, user),
+        });
+    }
     // Duck-typed GraphQL marker the surface checks before running an action.
-    return Object.assign(provider, { ExecuteGQL: vi.fn() });
+    return options.CanRunActions === false ? provider : Object.assign(provider, { ExecuteGQL: vi.fn() });
 }
 
 async function settle(fixture: ComponentFixture<PagesResourceComponent>): Promise<void> {
@@ -314,5 +324,177 @@ describe('PagesResourceComponent (DOM)', () => {
         workspace.SetPreviewMode('mobile');
         expect(nav.SetAgentContext.mock.calls.length).toBeGreaterThan(calls);
         expect(lastContext()['PreviewMode']).toBe('mobile');
+    });
+});
+
+type RunActionResult = Awaited<ReturnType<GraphQLActionClient['RunAction']>>;
+
+/** A promise whose resolution the test controls. */
+function deferred<T>(): { Promise: Promise<T>; Resolve: (value: T) => void } {
+    let resolve: (value: T) => void = () => undefined;
+    const promise = new Promise<T>((r) => {
+        resolve = r;
+    });
+    return { Promise: promise, Resolve: resolve };
+}
+
+function workspaceOf(fixture: ComponentFixture<PagesResourceComponent>): PagesWorkspaceComponent {
+    return fixture.debugElement.query(By.directive(PagesWorkspaceComponent)).componentInstance as PagesWorkspaceComponent;
+}
+
+/** A draft + page pair that records every save (to prove nothing was written). */
+function recordingRows() {
+    const saves: string[] = [];
+    const page = { ...PAGES[0], CurrentPublishedVersionID: null, SplitTestID: null, Save: vi.fn(async () => { saves.push('page'); return true; }) };
+    const draft = { ...VERSIONS[0], ConfigurationObject: null, PublishedByUserID: null, Save: vi.fn(async () => { saves.push('version'); return true; }) };
+    return { saves, page, draft };
+}
+
+describe('PagesResourceComponent — R2: action lookup, publish completion scoping, agent context (DOM)', () => {
+    let notify: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+        vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
+        vi.spyOn(UserInfoEngine.Instance, 'SetSetting').mockImplementation(async () => true);
+        notify = vi.fn();
+        vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as Partial<MJNotificationService> as MJNotificationService);
+    });
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('#7: a FAILED action lookup never falls back to the direct publish — nothing is written', async () => {
+        const { saves, page, draft } = recordingRows();
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction');
+        const provider = createProvider({ ActionLookupFails: true, Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(runAction).not.toHaveBeenCalled();
+        expect(saves).toEqual([]);
+        expect(draft.Status).toBe('Draft');
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('action catalog offline'), 'error', 5000);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('Nothing was published'), 'error', 5000);
+        expect(notify).not.toHaveBeenCalledWith(expect.stringContaining('Published version'), 'success', 3000);
+    });
+
+    it('#7: an INSTALLED action on a provider that cannot run actions fails instead of publishing directly', async () => {
+        const { saves, page, draft } = recordingRows();
+        const provider = createProvider({ CanRunActions: false, Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+
+        expect(saves).toEqual([]);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('cannot run actions'), 'error', 5000);
+    });
+
+    it('#7: only a successful lookup that finds no action uses the direct publish', async () => {
+        const { saves, page, draft } = recordingRows();
+        const provider = createProvider({ ActionInstalled: false, CanRunActions: false, Pages: [page, PAGES[1]], Versions: [draft] });
+        const { component } = await render({ page: PAGE_ID }, provider);
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        expect(saves).toEqual(['version', 'page']);
+        expect(notify).toHaveBeenCalledWith('Published version 1.', 'success', 3000);
+    });
+
+    it("#11: a publish of page A that completes after switching to page B never refreshes B or shows A's banner there", async () => {
+        const gate = deferred<RunActionResult>();
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockReturnValue(gate.Promise);
+        const { fixture, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+
+        const publishing = component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        ws.SelectPage(OTHER_PAGE_ID);
+        await settle(fixture);
+        const refresh = vi.spyOn(ws, 'Refresh');
+
+        gate.Resolve({ Success: true, Message: 'ok', Result: [{ Name: 'Warnings', Value: JSON.stringify(['Pinned BrandKit v2.']), Type: 'Output' }] } as object as RunActionResult);
+        await publishing;
+        await settle(fixture);
+
+        expect(notify).toHaveBeenCalledWith('Published version 1.', 'success', 3000); // the global toast still reports it
+        expect(refresh).not.toHaveBeenCalled();
+        expect(ws.SelectedPage?.ID).toBe(OTHER_PAGE_ID);
+        expect(ws.PublishWarnings).toEqual([]);
+        expect(ws.StatusMessage ?? '').not.toContain('Published version 1');
+        expect(Query(fixture, '[data-testid="pw-publish-warnings"]')).toBeNull();
+    });
+
+    it('#11: duplicate publish triggers are disabled and refused while a publish is pending', async () => {
+        const gate = deferred<RunActionResult>();
+        const runAction = vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockReturnValue(gate.Promise);
+        const { fixture, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+
+        const first = component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        expect(ws.IsPublishPending).toBe(true);
+        expect((Query(fixture, '[data-testid="pw-open-publish"]') as HTMLButtonElement).disabled).toBe(true);
+
+        await component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        expect(runAction).toHaveBeenCalledTimes(1);
+        expect(notify).toHaveBeenCalledWith(expect.stringContaining('already running'), 'warning', 5000);
+
+        gate.Resolve({ Success: true, Message: 'ok' } as RunActionResult);
+        await first;
+        await settle(fixture);
+        expect(ws.IsPublishPending).toBe(false);
+        expect(component.IsPublishing).toBe(false);
+    });
+
+    it('#11: edits made during a successful publish get the reload / keep-edits banner instead of a silent Draft label', async () => {
+        const gate = deferred<RunActionResult>();
+        vi.spyOn(GraphQLActionClient.prototype, 'RunAction').mockReturnValue(gate.Promise);
+        const { fixture, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+
+        const publishing = component.OnPagePublished(new PagePublishedEventArgs(PAGE_ID, VERSION_ID, 1));
+        await settle(fixture);
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Typed mid-publish' } }] });
+        gate.Resolve({ Success: true, Message: 'ok' } as RunActionResult);
+        await publishing;
+        await settle(fixture);
+
+        expect(ws.IsDirty).toBe(true);
+        expect(ws.PublishReconcile).toEqual({ PageID: PAGE_ID, VersionID: VERSION_ID, VersionNumber: 1 });
+        expect(Query(fixture, '[data-testid="pw-publish-reconcile"]')).not.toBeNull();
+        expect(ws.IsDraftSaveBlocked).toBe(true);
+    });
+
+    it('#15: agent context reports the ACCEPTED page while a host-pushed page waits on the unsaved-changes prompt', async () => {
+        const { fixture, nav, component } = await render({ page: PAGE_ID });
+        const ws = workspaceOf(fixture);
+        const lastContext = (): Record<string, unknown> => nav.SetAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+        ws.OnSpecChange({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Unsaved' } }] });
+
+        const access = component as object as { OnQueryParamsChanged(p: Record<string, string>, s: 'popstate' | 'deeplink'): void };
+        access.OnQueryParamsChanged({ page: OTHER_PAGE_ID }, 'popstate');
+        await settle(fixture);
+
+        expect(ws.SelectedPage?.ID).toBe(PAGE_ID);
+        expect(lastContext()).toMatchObject({
+            SelectedPageID: PAGE_ID,
+            SelectedPageName: 'Spring Gala',
+            PendingPageID: OTHER_PAGE_ID,
+            PendingPageName: 'Annual Report',
+            HasUnsavedChanges: true,
+            WorkingVersionNumber: 1,
+        });
+
+        await ws.ResolvePendingNavigation('cancel');
+        await settle(fixture);
+        expect(lastContext()).toMatchObject({ SelectedPageID: PAGE_ID, PendingPageID: null, HasUnsavedChanges: true });
+
+        const before = nav.SetAgentContext.mock.calls.length;
+        ws.BeforeDraftSave.subscribe((e) => {
+            e.Cancel = true;
+        });
+        expect(await ws.SaveDraft()).toBe(false);
+        expect(nav.SetAgentContext.mock.calls.length).toBeGreaterThan(before);
     });
 });

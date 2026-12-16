@@ -38,6 +38,12 @@ function state(overrides: Partial<PagesAgentState> = {}): PagesAgentState {
 }
 
 describe('BuildPagesAgentContext', () => {
+    it('#15: reports a page held back by the unsaved-changes prompt separately from the accepted selection', () => {
+        const ctx = BuildPagesAgentContext(state({ SelectedPageID: PAGES[0].ID, PendingPageID: PAGES[2].ID.toLowerCase(), HasUnsavedChanges: true }));
+        expect(ctx).toMatchObject({ SelectedPageID: PAGES[0].ID, SelectedPageName: 'Spring Gala', PendingPageID: PAGES[2].ID, PendingPageName: 'Annual Report' });
+        expect(BuildPagesAgentContext(state())).toMatchObject({ PendingPageID: null, PendingPageName: null });
+    });
+
     it('publishes the selected page (case-insensitive ID match) and workspace state', () => {
         const ctx = BuildPagesAgentContext(state({
             SelectedPageID: PAGES[0].ID.toLowerCase(),

@@ -31,6 +31,20 @@ import { BuildPagesAgentContext, IsPagesAgentPanel, PageSummaryRow, ResolvePageB
 /** Server action that publishes a `MJ: Page Versions` row (takes `PageVersionID`). */
 export const PAGES_PUBLISH_ACTION_NAME = 'Pages: Publish Page';
 
+/** Result of looking up an installed action by name: only a successful lookup can prove it is absent. */
+export type PublishActionLookup =
+    | { Status: 'installed'; ActionID: string }
+    | { Status: 'absent' }
+    | { Status: 'failed'; Error: string };
+
+/** The publish a completion belongs to; its result only lands on the workspace that is still showing it. */
+interface PublishOrigin {
+    PageID: string;
+    VersionID: string;
+    VersionNumber: number;
+    Generation: number;
+}
+
 /** Persisted dashboard preferences (via `UserInfoEngine`, never Storage). */
 interface PagesResourcePrefs {
     LastPageID?: string;
@@ -76,6 +90,10 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     public PreviewVariantKey: string | null = null;
     public IsPublishing = false;
     public IsRefreshing = false;
+    /** The version being published (bound to the workspace so it disables publish triggers). */
+    public PublishingVersionID: string | null = null;
+    /** Bumped per publish; a completion from an older generation never touches the workspace. */
+    private publishGeneration = 0;
 
     override async ngOnInit(): Promise<void> {
         super.ngOnInit();
@@ -159,32 +177,79 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     /**
      * Publishes the version the workspace asked to publish: through the `Pages: Publish Page`
      * action when it is installed, otherwise through the equivalent fail-closed direct publish.
-     * Warnings are surfaced as a notification and in the workspace banner.
+     * Warnings are surfaced as a notification and — only when the workspace still shows the
+     * published page and version — in the workspace banner. A second request while one is running
+     * is refused (the workspace also disables its publish triggers).
      */
     public async OnPagePublished(args: PagePublishedEventArgs): Promise<void> {
-        this.IsPublishing = true;
-        this.publishAgentContext();
+        if (this.IsPublishing) {
+            MJNotificationService.Instance.CreateSimpleNotification('A publish is already running. Wait for it to finish.', 'warning', 5000);
+            return;
+        }
+        const origin: PublishOrigin = { PageID: args.PageID, VersionID: args.PageVersionID, VersionNumber: args.VersionNumber, Generation: ++this.publishGeneration };
+        this.setPublishing(args.PageVersionID);
         try {
             const outcome = await this.runPublish(args.PageID, args.PageVersionID);
-            if (outcome.Success) {
-                MJNotificationService.Instance.CreateSimpleNotification(`Published version ${args.VersionNumber}.`, 'success', 3000);
-                if (outcome.Warnings.length > 0) {
-                    MJNotificationService.Instance.CreateSimpleNotification(`Published with warnings: ${outcome.Warnings.join(' ')}`, 'warning', 8000);
-                }
-                await this.workspace?.Refresh();
-            } else {
-                MJNotificationService.Instance.CreateSimpleNotification(outcome.Message || 'Publishing failed.', 'error', 5000);
-            }
-            this.workspace?.ShowPublishOutcome({ Success: outcome.Success, Message: outcome.Success ? `Published version ${args.VersionNumber}.` : outcome.Message || 'Publishing failed.', Warnings: outcome.Warnings });
+            this.notifyPublishOutcome(origin, outcome);
+            await this.applyPublishOutcome(origin, outcome);
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             LogError(`PagesResource: publish failed: ${message}`);
             MJNotificationService.Instance.CreateSimpleNotification(`Publishing failed: ${message}`, 'error', 5000);
         } finally {
-            this.IsPublishing = false;
-            this.publishAgentContext();
-            this.cdr.markForCheck();
+            if (origin.Generation === this.publishGeneration) {
+                this.setPublishing(null);
+            }
         }
+    }
+
+    private setPublishing(versionID: string | null): void {
+        this.IsPublishing = versionID !== null;
+        this.PublishingVersionID = versionID;
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    private notifyPublishOutcome(origin: PublishOrigin, outcome: PagePublishResult): void {
+        const notifications = MJNotificationService.Instance;
+        if (!outcome.Success) {
+            notifications.CreateSimpleNotification(outcome.Message || 'Publishing failed.', 'error', 5000);
+            return;
+        }
+        notifications.CreateSimpleNotification(`Published version ${origin.VersionNumber}.`, 'success', 3000);
+        if (outcome.Warnings.length > 0) {
+            notifications.CreateSimpleNotification(`Published with warnings: ${outcome.Warnings.join(' ')}`, 'warning', 8000);
+        }
+    }
+
+    /**
+     * Applies a completed publish to the workspace — only when it is the latest publish and the
+     * workspace still shows the page and version that were published. When the user kept editing
+     * while it ran, the workspace cannot reload without discarding those edits, so it shows the
+     * reload / keep-edits banner instead of silently leaving the published version labeled Draft.
+     */
+    private async applyPublishOutcome(origin: PublishOrigin, outcome: PagePublishResult): Promise<void> {
+        const ws = this.workspace;
+        if (!ws || !this.isCurrentPublish(origin, ws)) {
+            return; // the user moved on: never show page A's outcome on page B
+        }
+        if (outcome.Success) {
+            const refreshed = await ws.Refresh();
+            if (!refreshed.Changed && refreshed.Reason === 'unsaved_changes' && this.isCurrentPublish(origin, ws)) {
+                ws.ShowPublishReconcile({ PageID: origin.PageID, VersionID: origin.VersionID, VersionNumber: origin.VersionNumber });
+            }
+        }
+        // after a successful refresh the working version may legitimately change (a newer draft wins), so match the page
+        const stillHere = outcome.Success
+            ? origin.Generation === this.publishGeneration && UUIDsEqual(ws.SelectedPage?.ID ?? null, origin.PageID)
+            : this.isCurrentPublish(origin, ws);
+        if (stillHere) {
+            ws.ShowPublishOutcome({ Success: outcome.Success, Message: outcome.Success ? `Published version ${origin.VersionNumber}.` : outcome.Message || 'Publishing failed.', Warnings: outcome.Warnings });
+        }
+    }
+
+    private isCurrentPublish(origin: PublishOrigin, ws: PagesWorkspaceComponent): boolean {
+        return origin.Generation === this.publishGeneration && ws.IsShowingVersion(origin.PageID, origin.VersionID);
     }
 
     public OnRecordOpenRequested(args: RecordOpenRequestedEventArgs): void {
@@ -210,14 +275,25 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
 
     // ── Publish action ────────────────────────────────────────────────────────────────────────
 
-    /** Installed action → run it over GraphQL; otherwise publish directly through `ProviderToUse`. */
+    /**
+     * Installed action → run it over GraphQL. Only a successful lookup that finds NO action falls back
+     * to the direct publish through `ProviderToUse`; a failed lookup, or an installed action this
+     * provider cannot run, fails without writing anything (never silently switching implementations).
+     */
     private async runPublish(pageID: string, pageVersionID: string): Promise<PagePublishResult> {
         const provider = this.ProviderToUse;
-        const actionID = await this.resolveActionID(provider, PAGES_PUBLISH_ACTION_NAME);
-        if (actionID && isGraphQLProvider(provider)) {
-            return this.runPublishAction(provider, actionID, pageID, pageVersionID);
+        const lookup = await this.resolveActionID(provider, PAGES_PUBLISH_ACTION_NAME);
+        switch (lookup.Status) {
+            case 'failed':
+                return publishRefusal(`Could not check whether the '${PAGES_PUBLISH_ACTION_NAME}' action is installed (${lookup.Error}). Nothing was published.`);
+            case 'installed':
+                if (!isGraphQLProvider(provider)) {
+                    return publishRefusal(`The '${PAGES_PUBLISH_ACTION_NAME}' action is installed, but this data provider cannot run actions. Nothing was published.`);
+                }
+                return this.runPublishAction(provider, lookup.ActionID, pageID, pageVersionID);
+            case 'absent':
+                return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID);
         }
-        return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID);
     }
 
     private async runPublishAction(provider: GraphQLDataProvider, actionID: string, pageID: string, pageVersionID: string): Promise<PagePublishResult> {
@@ -235,29 +311,44 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         };
     }
 
-    private async resolveActionID(provider: IMetadataProvider, actionName: string): Promise<string | null> {
-        const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
-            { EntityName: 'MJ: Actions', Fields: ['ID'], ExtraFilter: `Name='${EscapeSQLString(actionName)}'`, MaxRows: 1, ResultType: 'simple' },
-            provider.CurrentUser,
-        );
-        return result.Success ? (result.Results?.[0]?.ID ?? null) : null;
+    /** Looks the action up by name. `absent` is returned only when the lookup itself succeeded. */
+    private async resolveActionID(provider: IMetadataProvider, actionName: string): Promise<PublishActionLookup> {
+        try {
+            const result = await RunView.FromMetadataProvider(provider).RunView<{ ID: string }>(
+                { EntityName: 'MJ: Actions', Fields: ['ID'], ExtraFilter: `Name='${EscapeSQLString(actionName)}'`, MaxRows: 1, ResultType: 'simple' },
+                provider.CurrentUser,
+            );
+            if (!result.Success) {
+                return { Status: 'failed', Error: result.ErrorMessage || 'the action lookup failed' };
+            }
+            const actionID = result.Results?.[0]?.ID;
+            return actionID ? { Status: 'installed', ActionID: actionID } : { Status: 'absent' };
+        } catch (err) {
+            return { Status: 'failed', Error: err instanceof Error ? err.message : String(err) };
+        }
     }
 
     // ── Agent context + tools (navigation/read-only — see SAFETY BOUNDARY) ──────────────────
 
+    /**
+     * Publishes the agent context from the workspace's ACCEPTED state: the page it actually shows
+     * (not a host-pushed selection still waiting on the unsaved-changes prompt — that one is reported
+     * separately as `PendingPageID`), its working version, dirty state and preview.
+     */
     private publishAgentContext(): void {
         const ws = this.workspace;
         this.navigationService.SetAgentContext(
             this,
             BuildPagesAgentContext({
                 ActivePanel: ws?.ActivePanel ?? this.ActivePanel ?? 'compose',
-                SelectedPageID: this.SelectedPageID,
+                SelectedPageID: ws ? (ws.SelectedPage?.ID ?? ws.SelectedPageID) : this.SelectedPageID,
+                PendingPageID: ws?.PendingPageID ?? null,
                 Pages: this.pageRows(),
                 WorkingVersionNumber: ws?.WorkingVersion?.VersionNumber ?? null,
                 WorkingVersionStatus: ws?.WorkingVersion?.Status ?? null,
                 HasUnsavedChanges: ws?.IsDirty ?? false,
                 ValidationErrorCount: ws?.ErrorCount ?? 0,
-                PreviewVariantKey: this.PreviewVariantKey,
+                PreviewVariantKey: ws ? ws.PreviewVariantKey : this.PreviewVariantKey,
                 AvailableVariantKeys: ws?.PreviewVariantKeys ?? [],
                 PreviewMode: ws?.PreviewMode ?? 'desktop',
                 IsPublishing: this.IsPublishing,
@@ -376,6 +467,11 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         this.workspace?.SetPreviewVariant(key || null);
         return { Success: true };
     }
+}
+
+/** A publish that was refused before any write. */
+function publishRefusal(message: string): PagePublishResult {
+    return { Success: false, Message: message, Warnings: [], PublishedVersionID: null, PinnedBrandKitVersionID: null, PromotedSplitTestID: null, Path: 'action' };
 }
 
 /** True when the provider can run actions over GraphQL (MJ Explorer's normal provider). */

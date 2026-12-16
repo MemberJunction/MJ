@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import { BrandKitEngine, MJPageEntity, MJPageVersionEntity } from '@memberjunction/core-entities';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
+import { ParseAndSanitizePageSpec } from '@memberjunction/public-pages-core';
 import {
     BRANDKIT_PIN_FAILED_CODE,
+    PARTIAL_ROLLBACK_PREVENTED_PREFIX,
+    PUBLISH_STALE_CODE,
     BrandKitPinResult,
     ConfigurationWithoutPendingSplitTest,
     ExtractPromotedSplitTestID,
@@ -12,12 +15,15 @@ import {
     PublishPageVersionDirect,
     ReadPendingSplitTestID,
     ResolveBrandKitPinForPage,
+    WithPagePublishLock,
 } from '../lib/page-publishing';
 
 const PAGE_ID = 'P0000000-0000-4000-8000-000000000001';
 const OTHER_PAGE_ID = 'P0000000-0000-4000-8000-000000000002';
 const LIVE_ID = 'V0000000-0000-4000-8000-000000000001';
 const DRAFT_ID = 'V0000000-0000-4000-8000-000000000002';
+const SECOND_DRAFT_ID = 'V0000000-0000-4000-8000-000000000003';
+const LEGACY_ID = 'V0000000-0000-4000-8000-000000000004';
 const SPLIT_TEST_ID = 'S0000000-0000-4000-8000-000000000001';
 const KIT_VERSION_ID = 'K0000000-0000-4000-8000-000000000001';
 const VALID_SPEC = JSON.stringify({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Hello' } }] });
@@ -41,20 +47,28 @@ class FakeVersion {
     public Configuration: MJPageVersionEntity['Configuration'] = null;
     public LatestResult: { CompleteMessage: string } | null = null;
     public FailSave = false;
+    /** When set, only that (1-based) Save() call fails — e.g. 2 fails the compensating save. */
+    public FailOnSaveCall: number | null = null;
+    public SaveCalls = 0;
     /** The last successfully persisted Status (what a reader of the database would see). */
     public PersistedStatus: MJPageVersionEntity['Status'];
+    /** The last successfully persisted SpecJSON text. */
+    public PersistedSpecJSON: string;
 
     constructor(private readonly journal: SaveJournal, init: Partial<FakeVersion>) {
         Object.assign(this, init);
         this.PersistedStatus = this.Status;
+        this.PersistedSpecJSON = this.SpecJSON;
     }
 
     public async Save(): Promise<boolean> {
-        if (this.FailSave) {
+        this.SaveCalls++;
+        if (this.FailSave || this.FailOnSaveCall === this.SaveCalls) {
             this.LatestResult = { CompleteMessage: 'version save refused' };
             return false;
         }
         this.PersistedStatus = this.Status;
+        this.PersistedSpecJSON = this.SpecJSON;
         this.journal.Entries.push(`version ${this.VersionNumber} -> ${this.Status}`);
         return true;
     }
@@ -70,6 +84,9 @@ class FakePage {
     public BrandKitID: string | null = null;
     public LatestResult: { CompleteMessage: string } | null = null;
     public FailSave = false;
+    /** When set, only that (1-based) Save() call fails — e.g. 2 fails the pointer-restoring save. */
+    public FailOnSaveCall: number | null = null;
+    public SaveCalls = 0;
     public PersistedCurrentPublishedVersionID: string | null = LIVE_ID;
 
     constructor(private readonly journal: SaveJournal, init: Partial<FakePage> = {}) {
@@ -78,7 +95,8 @@ class FakePage {
     }
 
     public async Save(): Promise<boolean> {
-        if (this.FailSave) {
+        this.SaveCalls++;
+        if (this.FailSave || this.FailOnSaveCall === this.SaveCalls) {
             this.LatestResult = { CompleteMessage: 'MJ: Pages save refused' };
             return false;
         }
@@ -93,16 +111,34 @@ interface Scenario {
     Page: FakePage;
     Live: FakeVersion;
     Draft: FakeVersion;
+    /** Extra versions requested by the scenario (second draft, legacy double-published version). */
+    Extra: FakeVersion[];
     Provider: IMetadataProvider;
 }
 
-function scenario(options: { Transactional?: boolean; Page?: Partial<FakePage>; Draft?: Partial<FakeVersion> } = {}): Scenario {
+/** The persisted `MJ: Pages` pointer row a `simple` re-read returns (what the database holds). */
+interface PersistedPointerRow {
+    ID: string;
+    CurrentPublishedVersionID: string | null;
+}
+
+interface ScenarioOptions {
+    Transactional?: boolean;
+    Page?: Partial<FakePage>;
+    Draft?: Partial<FakeVersion>;
+    Extra?: Array<Partial<FakeVersion>>;
+}
+
+function scenario(options: ScenarioOptions = {}): Scenario {
     const journal = new SaveJournal();
     const page = new FakePage(journal, options.Page);
     const live = new FakeVersion(journal, { ID: LIVE_ID, VersionNumber: 1, Status: 'Published' });
     const draft = new FakeVersion(journal, { ID: DRAFT_ID, VersionNumber: 2, Status: 'Draft', ...options.Draft });
-    const provider = CreateFakeProvider<FakePage | FakeVersion>({
-        runViewResults: (params: RunViewParams) => (params.EntityName === 'MJ: Pages' ? [page] : params.EntityName === 'MJ: Page Versions' ? [draft, live] : []),
+    const extra = (options.Extra ?? []).map((init) => new FakeVersion(journal, init));
+    const pagesRows = (params: RunViewParams): Array<FakePage | PersistedPointerRow> =>
+        params.ResultType === 'simple' ? [{ ID: page.ID, CurrentPublishedVersionID: page.PersistedCurrentPublishedVersionID }] : [page];
+    const provider = CreateFakeProvider<FakePage | FakeVersion | PersistedPointerRow>({
+        runViewResults: (params: RunViewParams) => (params.EntityName === 'MJ: Pages' ? pagesRows(params) : params.EntityName === 'MJ: Page Versions' ? [draft, live, ...extra] : []),
     });
     if (options.Transactional) {
         Object.assign(provider, {
@@ -110,8 +146,14 @@ function scenario(options: { Transactional?: boolean; Page?: Partial<FakePage>; 
             BeginEntityTransaction: async () => ({ IsNested: false, Commit: vi.fn(async () => undefined), Rollback: vi.fn(async () => undefined) }),
         });
     }
-    return { Journal: journal, Page: page, Live: live, Draft: draft, Provider: provider };
+    return { Journal: journal, Page: page, Live: live, Draft: draft, Extra: extra, Provider: provider };
 }
+
+/** A pin resolver that yields to the event loop first, so unserialized publishes would interleave. */
+const YIELDING_NO_BRAND = async (): Promise<BrandKitPinResult> => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    return { Success: true, BrandKitVersionID: null, Warnings: [] };
+};
 
 const NO_BRAND = async (): Promise<BrandKitPinResult> => ({ Success: true, BrandKitVersionID: null, Warnings: [] });
 
@@ -201,6 +243,149 @@ describe('PublishPageVersionDirect (H3 fallback publish)', () => {
         expect(result.Message).toContain('BrandKit snapshot could not be pinned');
         expect(s.Journal.Entries).toEqual([]);
         expect(s.Draft.Status).toBe('Draft');
+    });
+
+    it('#1 double failure: when restoring the page pointer fails, the new version is NOT demoted (page never points at a Draft)', async () => {
+        const s = scenario({ Page: { FailOnSaveCall: 2 } }); // 1st page save (point at v2) ok; 2nd (restore) fails
+        s.Live.FailSave = true; // superseding v1 fails → compensation starts
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND });
+        expect(result.Success).toBe(false);
+        expect(result.Message).toContain(`${PARTIAL_ROLLBACK_PREVENTED_PREFIX}: page pointer still references v2`);
+        expect(result.Message).not.toContain('All changes were rolled back');
+        expect(s.Page.PersistedCurrentPublishedVersionID).toBe(DRAFT_ID);
+        expect(s.Draft.PersistedStatus).toBe('Published'); // kept live — the pointer still references it
+        expect(s.Draft.Status).toBe('Published');
+        expect(s.Live.PersistedStatus).toBe('Published');
+    });
+
+    it('#1 dependency chain: when a superseded prior cannot be re-published, the pointer and the new version are left in place', async () => {
+        const s = scenario({ Extra: [{ ID: LEGACY_ID, VersionNumber: 0, Status: 'Published', FailSave: true }] });
+        s.Live.FailOnSaveCall = 2; // supersede v1 ok, then re-publishing v1 during compensation fails
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND });
+        expect(result.Success).toBe(false);
+        expect(result.Message).toContain(PARTIAL_ROLLBACK_PREVENTED_PREFIX);
+        expect(s.Live.PersistedStatus).toBe('Superseded');
+        expect(s.Page.PersistedCurrentPublishedVersionID).toBe(DRAFT_ID); // NOT pointed back at a Superseded v1
+        expect(s.Draft.PersistedStatus).toBe('Published');
+    });
+
+    it('#1 the demotion checks the PERSISTED pointer: a successful pointer restore lets the version return to Draft', async () => {
+        const s = scenario();
+        s.Live.FailSave = true;
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND });
+        expect(result.Message).toContain('All changes were rolled back');
+        expect(s.Page.PersistedCurrentPublishedVersionID).toBe(LIVE_ID);
+        expect(s.Draft.PersistedStatus).toBe('Draft');
+    });
+
+    it('#4 restores the exact original SpecJSON text (extra editorial properties included) after every failing write', async () => {
+        const original = JSON.stringify({ SchemaVersion: 1, Blocks: [{ ID: 'hero-1', Type: 'hero', Props: { Headline: 'Hello' } }], EditorNotes: 'keep me' }, null, 2);
+        const normalized = JSON.stringify(ParseAndSanitizePageSpec(original).Spec);
+        expect(normalized).not.toBe(original); // normalization really changes the text
+
+        const pageFails = scenario({ Page: { FailSave: true }, Draft: { SpecJSON: original } });
+        expect((await PublishPageVersionDirect(pageFails.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND })).Success).toBe(false);
+        expect(pageFails.Draft.PersistedSpecJSON).toBe(original);
+        expect(pageFails.Draft.SpecJSON).toBe(original);
+
+        const supersedeFails = scenario({ Draft: { SpecJSON: original } });
+        supersedeFails.Live.FailSave = true;
+        expect((await PublishPageVersionDirect(supersedeFails.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND })).Success).toBe(false);
+        expect(supersedeFails.Draft.PersistedSpecJSON).toBe(original);
+
+        const versionFails = scenario({ Draft: { SpecJSON: original, FailSave: true } });
+        expect((await PublishPageVersionDirect(versionFails.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND })).Success).toBe(false);
+        expect(versionFails.Draft.SpecJSON).toBe(original);
+        expect(versionFails.Draft.PersistedSpecJSON).toBe(original);
+
+        const succeeds = scenario({ Draft: { SpecJSON: original } });
+        expect((await PublishPageVersionDirect(succeeds.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: NO_BRAND })).Success).toBe(true);
+        expect(succeeds.Draft.PersistedSpecJSON).toBe(normalized); // only a committed publish normalizes
+    });
+
+    it('#8 rejects a branded page whose resolver reports success with a null/empty pin — before writing', async () => {
+        for (const page of [{ BrandKitID: 'BK000000-0000-4000-8000-000000000001' }, { BrandID: 'B0000000-0000-4000-8000-000000000001' }]) {
+            for (const pinned of [null, '', '   ']) {
+                const s = scenario({ Page: page });
+                const pin = async (): Promise<BrandKitPinResult> => ({ Success: true, BrandKitVersionID: pinned, Warnings: [] });
+                const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: pin });
+                expect(result.Success).toBe(false);
+                expect(result.ResultCode).toBe(BRANDKIT_PIN_FAILED_CODE);
+                expect(result.Message.startsWith(BRANDKIT_PIN_FAILED_CODE)).toBe(true);
+                expect(s.Journal.Entries).toEqual([]);
+                expect(s.Live.PersistedStatus).toBe('Published');
+                expect(s.Draft.Status).toBe('Draft');
+            }
+        }
+    });
+
+    it('#3 simultaneous publishes of two drafts are serialized: exactly one version ends Published and the page points at it', async () => {
+        const s = scenario({ Extra: [{ ID: SECOND_DRAFT_ID, VersionNumber: 3, Status: 'Draft' }] });
+        const [first, second] = await Promise.all([
+            PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: YIELDING_NO_BRAND }),
+            PublishPageVersionDirect(s.Provider, USER, PAGE_ID.toLowerCase(), SECOND_DRAFT_ID, { BrandKitPinResolver: YIELDING_NO_BRAND }), // same page, different casing
+        ]);
+        expect(first.Success).toBe(true);
+        expect(second.Success).toBe(true);
+        const all = [s.Live, s.Draft, ...s.Extra];
+        expect(all.filter((v) => v.PersistedStatus === 'Published').map((v) => v.ID)).toEqual([SECOND_DRAFT_ID]);
+        expect(s.Draft.PersistedStatus).toBe('Superseded');
+        expect(s.Live.PersistedStatus).toBe('Superseded');
+        expect(s.Page.PersistedCurrentPublishedVersionID).toBe(SECOND_DRAFT_ID);
+    });
+
+    it('#3 the same draft published twice at once succeeds once; the second is rejected (no longer a Draft)', async () => {
+        const s = scenario();
+        const results = await Promise.all([
+            PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: YIELDING_NO_BRAND }),
+            PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: YIELDING_NO_BRAND }),
+        ]);
+        expect(results.map((r) => r.Success).sort()).toEqual([false, true]);
+        expect(results.find((r) => !r.Success)?.Message).toContain('only Draft');
+        expect(s.Journal.Entries).toEqual([`version 2 -> Published`, `page -> Published @ ${DRAFT_ID}`, `version 1 -> Superseded`]);
+    });
+
+    it('#3 stale publication: a target that stopped being a Draft between the first read and the write is rejected without writing', async () => {
+        const s = scenario();
+        const concurrentPublisher = async (): Promise<BrandKitPinResult> => {
+            // Another process publishes this draft while ours is resolving its BrandKit pin.
+            s.Draft.Status = 'Published';
+            s.Draft.PersistedStatus = 'Published';
+            return { Success: true, BrandKitVersionID: null, Warnings: [] };
+        };
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: concurrentPublisher });
+        expect(result.Success).toBe(false);
+        expect(result.ResultCode).toBe(PUBLISH_STALE_CODE);
+        expect(s.Journal.Entries).toEqual([]);
+    });
+
+    it('#3 stale publication: a page pointer that moved since the first read is rejected without writing', async () => {
+        const s = scenario({ Extra: [{ ID: SECOND_DRAFT_ID, VersionNumber: 3, Status: 'Published' }] });
+        const pointerMoves = async (): Promise<BrandKitPinResult> => {
+            s.Page.CurrentPublishedVersionID = SECOND_DRAFT_ID; // another publisher repointed the page
+            return { Success: true, BrandKitVersionID: null, Warnings: [] };
+        };
+        const result = await PublishPageVersionDirect(s.Provider, USER, PAGE_ID, DRAFT_ID, { BrandKitPinResolver: pointerMoves });
+        expect(result.ResultCode).toBe(PUBLISH_STALE_CODE);
+        expect(s.Journal.Entries).toEqual([]);
+    });
+
+    it('#3 WithPagePublishLock runs same-page work strictly in order and releases after a failure', async () => {
+        const order: string[] = [];
+        const slow = WithPagePublishLock(PAGE_ID, async () => {
+            order.push('a:start');
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            order.push('a:end');
+            throw new Error('boom');
+        });
+        const next = WithPagePublishLock(PAGE_ID.toLowerCase(), async () => {
+            order.push('b');
+            return 'ok';
+        });
+        await expect(slow).rejects.toThrow('boom');
+        await expect(next).resolves.toBe('ok');
+        expect(order).toEqual(['a:start', 'a:end', 'b']);
+        await expect(WithPagePublishLock(OTHER_PAGE_ID, async () => 'free')).resolves.toBe('free');
     });
 
     it('rejects a version that does not belong to the page, non-drafts, and invalid specs', async () => {

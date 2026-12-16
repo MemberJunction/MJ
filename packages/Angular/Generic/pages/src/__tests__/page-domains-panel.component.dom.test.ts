@@ -23,6 +23,8 @@ class FakeDomainRecord {
     public Configuration: MJPageDomainEntity['Configuration'] = null;
     public LatestResult: FakeResult | null = null;
     public SaveCount = 0;
+    /** When set, `Save()` waits on it — lets a test act while a save is in flight. */
+    public SaveGate: Promise<void> | null = null;
 
     constructor(private readonly rejectWith: string | null = null) {}
 
@@ -32,6 +34,9 @@ class FakeDomainRecord {
 
     public async Save(): Promise<boolean> {
         this.SaveCount++;
+        if (this.SaveGate) {
+            await this.SaveGate;
+        }
         if (this.rejectWith) {
             this.LatestResult = { Success: false, CompleteMessage: this.rejectWith };
             return false;
@@ -54,6 +59,24 @@ function existingDomain(): FakeDomainRecord {
     d.SSLMode = 'Platform Managed';
     d.Configuration = JSON.stringify({ Redirects: [{ FromPath: '/old', ToURL: '/new', StatusCode: 302 }], ResponseHeaders: { 'X-Frame-Options': 'DENY' }, FaviconURL: 'https://cdn.example.org/f.ico' });
     return d;
+}
+
+function secondDomain(): FakeDomainRecord {
+    const d = new FakeDomainRecord();
+    d.ID = 'D0000000-0000-4000-8000-000000000002';
+    d.Hostname = 'promo.example.org';
+    d.VerificationToken = 'mj-pages-verify=def456';
+    d.Status = 'Pending';
+    return d;
+}
+
+/** A save gate the test opens explicitly. */
+function deferredGate(): { Gate: Promise<void>; Open: () => void } {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+        open = resolve;
+    });
+    return { Gate: gate, Open: open };
 }
 
 function createProvider(domains: FakeDomainRecord[], created: FakeDomainRecord) {
@@ -179,6 +202,61 @@ describe('PageDomainsPanelComponent (DOM)', () => {
             ResponseHeaders: { 'X-Frame-Options': 'DENY' },
         });
         expect(Text(fixture, '[data-testid="pdp-status"]')).toBe('Active');
+    });
+
+    it('#16: a slow save of domain A never overwrites the newly selected domain B or its edits', async () => {
+        const a = existingDomain();
+        const b = secondDomain();
+        const { fixture } = await render([a, b]);
+        const panel = fixture.componentInstance;
+        const gate = deferredGate();
+        a.SaveGate = gate.Gate;
+
+        panel.SelectDomain(panel.Domains[0]);
+        panel.OnHostnameInput('events-renamed.example.org');
+        const pending = panel.SaveDomain();
+
+        panel.SelectDomain(panel.Domains[1]); // the user moves on while A is still saving
+        panel.OnHostnameInput('promo-edited.example.org');
+        gate.Open();
+        expect(await pending).toBe(true);
+        fixture.detectChanges();
+
+        expect(a.Hostname).toBe('events-renamed.example.org'); // A persisted
+        expect(panel.Draft?.ID).toBe(b.ID); // still editing B
+        expect(panel.Draft?.Hostname).toBe('promo-edited.example.org'); // B's unsaved edit kept
+        expect((Query(fixture, '[data-testid="pdp-hostname"]') as HTMLInputElement).value).toBe('promo-edited.example.org');
+        const listed = QueryAll(fixture, '[data-testid="pdp-domain-item"]').map((el) => el.textContent ?? '');
+        expect(listed.some((t) => t.includes('events-renamed.example.org'))).toBe(true); // list updated independently
+    });
+
+    it('#16: edits made to the same domain while its save is pending are preserved', async () => {
+        const a = existingDomain();
+        const { fixture } = await render([a]);
+        const panel = fixture.componentInstance;
+        const gate = deferredGate();
+        a.SaveGate = gate.Gate;
+
+        panel.SelectDomain(panel.Domains[0]);
+        panel.OnHostnameInput('first.example.org');
+        const pending = panel.SaveDomain();
+        panel.OnHostnameInput('second.example.org'); // typed after Save() started
+        gate.Open();
+        expect(await pending).toBe(true);
+
+        expect(a.Hostname).toBe('first.example.org');
+        expect(panel.Draft?.ID).toBe(a.ID);
+        expect(panel.Draft?.Hostname).toBe('second.example.org');
+    });
+
+    it('#16: an unedited draft is refreshed from the saved record when its save completes', async () => {
+        const a = existingDomain();
+        const { fixture } = await render([a]);
+        const panel = fixture.componentInstance;
+        panel.SelectDomain(panel.Domains[0]);
+        panel.OnHostnameInput('  Events.Example.ORG ');
+        expect(await panel.SaveDomain()).toBe(true);
+        expect(panel.Draft?.Hostname).toBe('events.example.org'); // normalized value from the saved entity
     });
 
     it('emits RecordOpenRequested for the selected domain instead of navigating', async () => {

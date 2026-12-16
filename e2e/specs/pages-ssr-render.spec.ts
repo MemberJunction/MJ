@@ -10,10 +10,18 @@
  *     rotates on every request.
  *   • BrandKit `--mj-page-*` custom properties are compiled onto :root.
  *   • Every lazy `<mj-page-island>` reaches `data-island-state="hydrated"` on intersection with real
- *     interactive DOM (form inputs + submit, checkout CTA, widget disclosure controls, mounted
- *     custom element) and no `.mjp-island-fallback` left behind; no raw Markdown in visible text.
- *   • Optional: a split-tested page renders its assigned arm on the first byte (no flash of the
- *     control copy) when PW_PAGES_SPLIT_SLUG + PW_PAGES_CONTROL_TEXT are set.
+ *     interactive DOM (form inputs + submit, checkout CTA, widget disclosure controls, and a custom
+ *     element that actually UPGRADED and rendered content — or the block's visible fallback text;
+ *     an empty, never-upgraded element fails) and no `.mjp-island-fallback` left behind; no raw
+ *     Markdown in visible text. Source-less custom elements named in PW_PAGES_TEST_ELEMENTS
+ *     (default `x-countdown`) are defined before page scripts run, as a host site's bundle would.
+ *   • Optional: a split-tested page serves BOTH arms correctly to fresh visitors when
+ *     PW_PAGES_SPLIT_SLUG + PW_PAGES_CONTROL_TEXT are set: control visitors get the control copy and
+ *     `data-variant-key` = PW_PAGES_CONTROL_KEY (default `A`) — H4 stamps the control key even with
+ *     no override — and treatment visitors get PW_PAGES_TREATMENT_TEXT (optional) with key
+ *     PW_PAGES_TREATMENT_KEY (default `B`) and never a flash of control copy. When a consented
+ *     beacon is present (set PW_PAGES_CONSENT_COOKIE, e.g. `mj_consent=all`) each arm's beacon
+ *     attributes AND emitted beacon payload carry that arm's VariantKey / VariantID / SplitTestID.
  *
  * The same assertions run offline (ephemeral router + in-memory world, no MJAPI) in
  * packages/MJServer/src/__tests__/pages/PagesPlaywrightRender.e2e.mjs.
@@ -26,12 +34,24 @@
  *   PW_PAGES_SLUG=spring-gala npx playwright test --config e2e/playwright.config.ts e2e/specs/pages-ssr-render.spec.ts
  * ════════════════════════════════════════════════════════════════════════════
  */
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import { test, expect, type Browser, type Locator, type Page } from '@playwright/test';
 
 const API_URL = (process.env.PW_API_URL ?? 'http://localhost:4001').replace(/\/+$/, '');
 const SLUG = process.env.PW_PAGES_SLUG ?? '';
 const SPLIT_SLUG = process.env.PW_PAGES_SPLIT_SLUG ?? '';
 const CONTROL_TEXT = process.env.PW_PAGES_CONTROL_TEXT ?? '';
+const TREATMENT_TEXT = process.env.PW_PAGES_TREATMENT_TEXT ?? '';
+const CONTROL_KEY = process.env.PW_PAGES_CONTROL_KEY ?? 'A';
+const TREATMENT_KEY = process.env.PW_PAGES_TREATMENT_KEY ?? 'B';
+/** `name=value` consent cookie that makes the page emit its analytics beacon (e.g. `mj_consent=all`). */
+const CONSENT_COOKIE = process.env.PW_PAGES_CONSENT_COOKIE ?? '';
+/** Source-less custom-island tags the test defines (a host site's bundle would) so they really upgrade. */
+const TEST_ELEMENTS = (process.env.PW_PAGES_TEST_ELEMENTS ?? 'x-countdown').split(',').map((t) => t.trim()).filter((t) => /^[a-z][a-z0-9]*-[a-z0-9-]*$/.test(t));
+/**
+ * Fresh visitors sampled before giving up on observing both split arms. With a 50/50 allocation the
+ * chance of never seeing one arm in 24 independent assignments is 2 × 0.5^24 ≈ 1.2e-7.
+ */
+const MAX_ARM_SAMPLES = 24;
 /** A desktop browser UA: headless Chromium's default UA is treated as a bot (served control, not assigned). */
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
@@ -41,6 +61,7 @@ declare global {
   interface Window {
     __mjReportCsp(violation: string): void;
     __sawControl: boolean;
+    __sawTreatment: boolean;
   }
 }
 
@@ -62,7 +83,47 @@ async function monitor(page: Page): Promise<PageProblems> {
       window.__mjReportCsp(`${e.violatedDirective} ${e.blockedURI}`);
     });
   });
+  await page.addInitScript((tags: string[]) => {
+    for (const tag of tags) {
+      if (customElements.get(tag)) continue;
+      customElements.define(tag, class extends HTMLElement {
+        connectedCallback(): void {
+          const out = document.createElement('p');
+          out.className = 'pw-upgraded';
+          out.textContent = `${tag} upgraded`;
+          this.appendChild(out);
+        }
+      });
+    }
+  }, TEST_ELEMENTS);
   return problems;
+}
+
+/**
+ * A custom island must show REAL content: an element that upgraded and rendered something, or the
+ * block's non-empty fallback text. An empty, never-upgraded element fails.
+ */
+async function expectCustomIslandContent(island: Locator): Promise<void> {
+  const state = await island.evaluate((el) => {
+    const tag = el.getAttribute('data-island-component');
+    const node = tag ? el.querySelector(tag) : null;
+    const slot = el.querySelector('.mjp-island-slot');
+    return {
+      Tag: tag,
+      Mounted: node !== null,
+      Upgrade: node?.getAttribute('data-upgrade-state') ?? null,
+      Defined: tag ? customElements.get(tag) !== undefined : false,
+      Content: (node?.textContent ?? '').trim().length > 0 || (node?.childElementCount ?? 0) > 0 || (node?.shadowRoot?.childElementCount ?? 0) > 0,
+      SlotText: (slot?.textContent ?? '').trim(),
+    };
+  });
+  if (state.Tag) {
+    expect(state.Mounted, `custom element <${state.Tag}> mounted`).toBe(true);
+    const upgraded = state.Defined && state.Upgrade === 'upgraded' && state.Content;
+    expect(upgraded || state.SlotText.length > 0, `<${state.Tag}> upgraded with content or shows fallback text (upgrade=${state.Upgrade})`).toBe(true);
+  } else {
+    expect(state.SlotText.length, 'source-less custom island shows its fallback text').toBeGreaterThan(0);
+  }
 }
 
 /**
@@ -95,12 +156,9 @@ async function expectInteractiveIsland(island: Locator): Promise<void> {
       await expect(island.locator('.mjp-widget-panel')).toBeVisible();
       break;
     }
-    case 'custom': {
-      const component = await island.getAttribute('data-island-component');
-      if (component) await expect(island.locator(component)).toHaveCount(1);
-      else await expect(island.locator('.mjp-island-slot')).toHaveCount(1);
+    case 'custom':
+      await expectCustomIslandContent(island);
       break;
-    }
     default:
       throw new Error(`Unexpected island kind '${kind}'.`);
   }
@@ -148,22 +206,126 @@ test.describe('MJ Pages SSR', () => {
     expect(problems).toEqual({ ConsoleErrors: [], PageErrors: [], CspViolations: [] });
   });
 
-  test('serves the assigned split-test arm on the first byte', async ({ page }) => {
+  test('serves both split-test arms correctly with per-arm attribution', async ({ browser }) => {
     test.skip(!SPLIT_SLUG || !CONTROL_TEXT, 'Set PW_PAGES_SPLIT_SLUG and PW_PAGES_CONTROL_TEXT to run.');
-    await page.addInitScript((control: string) => {
-      window.__sawControl = false;
-      new MutationObserver(() => {
-        if (document.documentElement.textContent?.includes(control)) window.__sawControl = true;
-      }).observe(document, { childList: true, subtree: true, characterData: true });
-    }, CONTROL_TEXT);
-    const response = await page.goto(`${API_URL}/pages/${SPLIT_SLUG}`, { waitUntil: 'load' });
-    expect(response?.status()).toBe(200);
-    expect(response!.headers()['cache-control']).toBe('private, no-store');
-    const variant = await page.evaluate(() => document.body.dataset['variantKey'] ?? null);
-    const html = await response!.text();
-    if (variant) {
-      expect(html).not.toContain(CONTROL_TEXT);
-      expect(await page.evaluate(() => window.__sawControl)).toBe(false);
+    const seen = new Map<string, ArmObservation>();
+    for (let i = 0; i < MAX_ARM_SAMPLES && !(seen.has(CONTROL_KEY) && seen.has(TREATMENT_KEY)); i++) {
+      const observation = await visitAsFreshVisitor(browser);
+      expect([CONTROL_KEY, TREATMENT_KEY], `assigned arm '${observation.Key}' is one of the configured arms`).toContain(observation.Key);
+      if (observation.Key === CONTROL_KEY) expectControlArm(observation);
+      else expectTreatmentArm(observation);
+      if (!seen.has(observation.Key)) seen.set(observation.Key, observation);
+    }
+    expect([...seen.keys()].sort(), `both arms observed within ${MAX_ARM_SAMPLES} fresh visitors`).toEqual([CONTROL_KEY, TREATMENT_KEY].sort());
+    const control = seen.get(CONTROL_KEY)!;
+    const treatment = seen.get(TREATMENT_KEY)!;
+    if (control.Beacon && treatment.Beacon) {
+      expect(control.Beacon.SplitTestID, 'both arms attribute to the same split test').toBe(treatment.Beacon.SplitTestID);
+      expect(control.Beacon.VariantID, 'arms attribute to distinct variants').not.toBe(treatment.Beacon.VariantID);
+    } else {
+      test.info().annotations.push({ type: 'note', description: 'No consented beacon rendered; set PW_PAGES_CONSENT_COOKIE to verify beacon attribution.' });
     }
   });
 });
+
+interface BeaconAttribution {
+  VariantKey: string | null;
+  VariantID: string | null;
+  SplitTestID: string | null;
+  /** VariantKey carried by an actually emitted beacon payload (null when no in-page CTA to click). */
+  EmittedVariantKey: string | null;
+  EmittedSplitTestID: string | null;
+}
+
+interface ArmObservation {
+  Key: string;
+  Html: string;
+  CacheControl: string | undefined;
+  SawControl: boolean;
+  SawTreatment: boolean;
+  Beacon: BeaconAttribution | null;
+}
+
+/** One brand-new visitor (fresh context = no visitor/assignment cookies) loading the split page. */
+async function visitAsFreshVisitor(browser: Browser): Promise<ArmObservation> {
+  const context = await browser.newContext({ userAgent: BROWSER_UA });
+  try {
+    if (CONSENT_COOKIE.includes('=')) {
+      const [name, ...rest] = CONSENT_COOKIE.split('=');
+      await context.addCookies([{ name: name.trim(), value: rest.join('=').trim(), url: API_URL }]);
+    }
+    const page = await context.newPage();
+    await page.addInitScript(([control, treatment]: string[]) => {
+      window.__sawControl = false;
+      window.__sawTreatment = false;
+      new MutationObserver(() => {
+        const text = document.documentElement.textContent ?? '';
+        if (text.includes(control)) window.__sawControl = true;
+        if (treatment && text.includes(treatment)) window.__sawTreatment = true;
+      }).observe(document, { childList: true, subtree: true, characterData: true });
+    }, [CONTROL_TEXT, TREATMENT_TEXT]);
+    const response = await page.goto(`${API_URL}/pages/${SPLIT_SLUG}`, { waitUntil: 'load' });
+    expect(response?.status()).toBe(200);
+    const html = await response!.text();
+    const key = await page.evaluate(() => document.body.dataset['variantKey'] ?? '');
+    const flags = await page.evaluate(() => ({ SawControl: window.__sawControl, SawTreatment: window.__sawTreatment }));
+    return { Key: key, Html: html, CacheControl: response!.headers()['cache-control'], ...flags, Beacon: await readBeaconAttribution(page) };
+  } finally {
+    await context.close();
+  }
+}
+
+/** Reads the consented beacon's attributes and, when an in-page CTA exists, the payload it emits. */
+async function readBeaconAttribution(page: Page): Promise<BeaconAttribution | null> {
+  const attrs = await page.evaluate(() => {
+    const el = document.querySelector('mj-pages-beacon[data-endpoint]');
+    if (!(el instanceof HTMLElement)) return null;
+    return { Endpoint: el.dataset['endpoint'] ?? '', VariantKey: el.dataset['variantKey'] ?? null, VariantID: el.dataset['variantId'] ?? null, SplitTestID: el.dataset['splitTestId'] ?? null };
+  });
+  if (!attrs) return null;
+  const cta = page.locator('[data-mj-cta][href^="#"]').first();
+  let emitted: { VariantKey: string | null; SplitTestID: string | null } | null = null;
+  if ((await cta.count()) > 0) {
+    const endpointPath = new URL(attrs.Endpoint, API_URL).pathname;
+    const beaconRequest = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === endpointPath);
+    await cta.click();
+    const payload = JSON.parse((await beaconRequest).postData() ?? '{}') as { VariantKey?: string | null; SplitTestID?: string | null };
+    emitted = { VariantKey: payload.VariantKey ?? null, SplitTestID: payload.SplitTestID ?? null };
+  }
+  return { VariantKey: attrs.VariantKey, VariantID: attrs.VariantID, SplitTestID: attrs.SplitTestID, EmittedVariantKey: emitted?.VariantKey ?? null, EmittedSplitTestID: emitted?.SplitTestID ?? null };
+}
+
+function expectPrivate(observation: ArmObservation): void {
+  expect(observation.CacheControl, 'split-tested responses are never shared-cacheable').toBe('private, no-store');
+}
+
+function expectBeaconForArm(observation: ArmObservation): void {
+  if (!observation.Beacon) return;
+  expect(observation.Beacon.VariantKey, `beacon attributes arm ${observation.Key}`).toBe(observation.Key);
+  expect(observation.Beacon.VariantID, 'beacon carries the assigned variant ID').toBeTruthy();
+  expect(observation.Beacon.SplitTestID, 'beacon carries the split test ID').toBeTruthy();
+  if (observation.Beacon.EmittedVariantKey !== null) {
+    expect(observation.Beacon.EmittedVariantKey, `emitted beacon payload attributes arm ${observation.Key}`).toBe(observation.Key);
+    expect(observation.Beacon.EmittedSplitTestID).toBe(observation.Beacon.SplitTestID);
+  }
+}
+
+/** Control (H4): the control key is stamped even without an override entry, and it shows control copy. */
+function expectControlArm(observation: ArmObservation): void {
+  expectPrivate(observation);
+  expect(observation.Html, 'control visitor receives the control copy').toContain(CONTROL_TEXT);
+  if (TREATMENT_TEXT) {
+    expect(observation.Html, 'control visitor never receives treatment copy').not.toContain(TREATMENT_TEXT);
+    expect(observation.SawTreatment).toBe(false);
+  }
+  expectBeaconForArm(observation);
+}
+
+/** Treatment: treatment copy on the first byte, never a flash of control copy. */
+function expectTreatmentArm(observation: ArmObservation): void {
+  expectPrivate(observation);
+  expect(observation.Html, 'treatment visitor never receives control copy').not.toContain(CONTROL_TEXT);
+  expect(observation.SawControl, 'no flash of control copy').toBe(false);
+  if (TREATMENT_TEXT) expect(observation.Html, 'treatment copy on the first byte').toContain(TREATMENT_TEXT);
+  expectBeaconForArm(observation);
+}

@@ -141,8 +141,8 @@ const MAX_BLOCK_TYPE_LENGTH = 64; // ResourceGuard: type names are short identif
 const BLOCK_TYPE_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const CUSTOM_ELEMENT_PATTERN = /^[a-z][a-z0-9]*-[a-z0-9-]*$/;
 const ISLAND_RESOURCE_KEY_PATTERN = /^[A-Za-z0-9_\-:.]{1,128}$/;
-/** Longest custom-island slot text carried in markup. */
-const MAX_ISLAND_SLOT_TEXT_LENGTH = 300; // Matches the custom-island FallbackText prop limit
+/** Longest custom-island fallback/slot text carried into island markup. */
+export const MAX_ISLAND_SLOT_TEXT_LENGTH = 300; // Matches the custom-island FallbackText prop limit
 
 /** Patterns that flag executable content inside any string prop during validation. */
 const UNSAFE_CONTENT_PATTERNS: readonly RegExp[] = [

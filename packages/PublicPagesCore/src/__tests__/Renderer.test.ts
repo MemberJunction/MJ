@@ -3,12 +3,15 @@ import {
     ApplyVariantOverrides,
     BuildPageCspHeader,
     CompileBrandKitCssVariables,
+    CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS,
+    FORM_SUBMIT_ACK_TIMEOUT_MS,
     GenerateCspNonce,
     IsValidCspNonce,
     ListVariantKeys,
     NormalizeCspOrigins,
     NormalizeRobotsDirective,
     PAGE_ISLAND_BOOTSTRAP_SCRIPT,
+    PAGE_ISLAND_SUBMIT_EVENT,
     RenderIslandMarkup,
     RenderPageDocument,
     SanitizePageSpec,
@@ -229,6 +232,23 @@ describe('H5: island hydration bootstrapper', () => {
         }
         expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|[a-z]+Storage\b/);
         expect(PAGE_ISLAND_BOOTSTRAP_SCRIPT).not.toContain('</script');
+    });
+
+    it('R2 #9/#12: gates form success on an endpoint 2xx or host Acknowledge, and custom hydration on an upgrade or fallback text', () => {
+        const script = PAGE_ISLAND_BOOTSTRAP_SCRIPT;
+        expect(script).toContain(`new CustomEvent('${PAGE_ISLAND_SUBMIT_EVENT}',{bubbles:true,cancelable:true`);
+        expect(script).toContain("if(el.dispatchEvent(ev))throw submitError('no-handler')");
+        expect(script).toContain(`ackTimer(${FORM_SUBMIT_ACK_TIMEOUT_MS})`);
+        expect(script).toContain("if(!r||!r.ok)throw submitError('http')");
+        // Success (lock + message + notification + beacon) happens only after deliverForm resolves.
+        const deliver = script.indexOf('try{await deliverForm(el,c,values);}');
+        expect(deliver).toBeGreaterThan(-1);
+        for (const success of ["form.dataset.formState='submitted'", 'Thanks! Your submission was received.', "'mj-page-form-submit'", "send('Form Submit',detail)"]) {
+            expect(script.indexOf(success)).toBeGreaterThan(deliver);
+        }
+        expect(script).toContain(`whenDefined(tag,${CUSTOM_ELEMENT_UPGRADE_TIMEOUT_MS})`);
+        expect(script).toContain("throw new Error('Custom island has neither a component nor fallback content.')");
+        expect(script).toContain('node=await adapter(el,cfg)');
     });
 
     it('carries a safe ActionUrl and custom slot text into island markup', () => {

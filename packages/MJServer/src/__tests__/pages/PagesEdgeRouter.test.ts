@@ -5,7 +5,17 @@ import { request as httpRequest, type Server } from 'node:http';
 import type { AssignSubjectInput, AssignSubjectResult } from '@memberjunction/split-tests';
 import { PublicEdgeGuard } from '../../publicEdge/PublicEdgeGuard.js';
 import { InMemoryPublicRateLimiter } from '../../publicEdge/InMemoryPublicRateLimiter.js';
-import { PagesEdgeRouter, PAGES_MOUNT_PATH, ParseBeaconPayload, BuildDefaultPageEndpoint, IsPersonalizedPageResponse, ResolveBeaconVariantID, type PagesEdgeRouterOptions } from '../../pages/PagesEdgeRouter.js';
+import {
+    PagesEdgeRouter,
+    PAGES_MOUNT_PATH,
+    ParseBeaconPayload,
+    BuildDefaultPageEndpoint,
+    IsCookieInvariantPage,
+    IsPersonalizedPageResponse,
+    IsSamePageRoute,
+    ResolveBeaconVariantID,
+    type PagesEdgeRouterOptions,
+} from '../../pages/PagesEdgeRouter.js';
 import { PagesDataAccess } from '../../pages/pagesData.js';
 import { GetPageMetricsAction } from '../../pages/actions/GetPageMetricsAction.js';
 import { RunActionParams } from '@memberjunction/actions-base';
@@ -105,6 +115,7 @@ function seedWorld(): World {
     provider.Insert('MJ: Split Test Variants', { ID: VARIANT_B_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'B', Name: 'Treatment' });
     provider.Insert('MJ: Split Test Variants', { ID: VARIANT_A_ID, SplitTestID: SPLIT_TEST_ID, VariantKey: 'A', Name: 'Control' });
     pages['cached'] = addPage(provider, { Name: 'Cached', Slug: 'cached', Configuration: JSON.stringify({ ConsentMode: 'functional_only' }) }, spec('Cacheable'), { Configuration: JSON.stringify({ CacheTTLSeconds: 300 }) });
+    pages['optincached'] = addPage(provider, { Name: 'OptInCached', Slug: 'optincached', Configuration: JSON.stringify({ ConsentMode: 'require_opt_in' }) }, spec('Opt-in cacheable'), { Configuration: JSON.stringify({ CacheTTLSeconds: 300 }) });
     return { Provider: provider, Pages: pages, Domain: domain };
 }
 
@@ -189,6 +200,29 @@ function pageViews(): Row[] {
     return harness.World.Provider.Rows('MJ: Engagement Events').filter((r) => r['EventType'] === 'Page View');
 }
 
+/** A copy of a row without its primary key, so `Insert` mints a fresh one. */
+function withoutID(row: Row): Row {
+    const { ID: _id, ...rest } = row;
+    return rest;
+}
+
+/**
+ * RFC 9111 shared-cache reuse rule, reduced to what Pages emits: a stored response may answer a
+ * later request only when it is storable by a shared cache (`public`, no `private`/`no-store`) and
+ * every request header it names in `Vary` matches the request that produced it.
+ */
+function sharedCacheMayReuse(stored: Response, storedRequest: Record<string, string>, nextRequest: Record<string, string>): boolean {
+    const cacheControl = (stored.headers.get('cache-control') ?? '').toLowerCase();
+    if (!cacheControl.includes('public') || cacheControl.includes('private') || cacheControl.includes('no-store')) {
+        return false;
+    }
+    const varied = (stored.headers.get('vary') ?? '').split(',').map((name) => name.trim().toLowerCase()).filter(Boolean);
+    if (varied.includes('*')) {
+        return false;
+    }
+    return varied.every((name) => (storedRequest[name] ?? null) === (nextRequest[name] ?? null));
+}
+
 describe('PagesEdgeRouter', () => {
     beforeEach(async () => {
         harness = await startHarness();
@@ -264,6 +298,68 @@ describe('PagesEdgeRouter', () => {
             version['Status'] = 'Published';
             version['PageID'] = harness.World.Pages['summit']['ID'];
             expect((await get('/pages/landing')).status).toBe(404);
+        });
+
+        it('R2#2: follows the new pointer when a publish supersedes the version between the page and version reads', async () => {
+            const provider = harness.World.Provider;
+            const page = harness.World.Pages['landing'];
+            const v1 = provider.Rows('MJ: Page Versions').find((v) => v['ID'] === page['CurrentPublishedVersionID'])!;
+            const original = PagesDataAccess.prototype.LoadVersion;
+            let published = false;
+            const spy = vi.spyOn(PagesDataAccess.prototype, 'LoadVersion').mockImplementation(async function (this: PagesDataAccess, versionID: string) {
+                if (!published && versionID === v1['ID']) {
+                    // Interleave a full publish of v2 after the router has read the page (pointing at v1).
+                    published = true;
+                    const v2 = provider.Insert('MJ: Page Versions', { ...withoutID(v1), VersionNumber: 2, Status: 'Published', SpecJSON: spec('Freshly published v2') });
+                    page['CurrentPublishedVersionID'] = v2['ID'];
+                    v1['Status'] = 'Superseded';
+                }
+                return original.call(this, versionID);
+            });
+            try {
+                const res = await get('/pages/landing');
+                expect(published).toBe(true);
+                expect(res.status).toBe(200);
+                expect(await res.text()).toContain('Freshly published v2');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('R2#2: still 404s (bounded re-reads) when the pointer keeps moving or does not move', async () => {
+            const provider = harness.World.Provider;
+            const page = harness.World.Pages['landing'];
+            const v1 = provider.Rows('MJ: Page Versions').find((v) => v['ID'] === page['CurrentPublishedVersionID'])!;
+            v1['Status'] = 'Superseded';
+            const loadPage = vi.spyOn(PagesDataAccess.prototype, 'LoadPage');
+            try {
+                expect((await get('/pages/landing')).status).toBe(404);
+                expect(loadPage).toHaveBeenCalledTimes(1);
+                const original = PagesDataAccess.prototype.LoadVersion;
+                let rounds = 0;
+                const churn = vi.spyOn(PagesDataAccess.prototype, 'LoadVersion').mockImplementation(async function (this: PagesDataAccess, versionID: string) {
+                    rounds++;
+                    const next = provider.Insert('MJ: Page Versions', { ...withoutID(v1), VersionNumber: 10 + rounds, Status: 'Superseded' });
+                    page['CurrentPublishedVersionID'] = next['ID'];
+                    return original.call(this, versionID);
+                });
+                try {
+                    expect((await get('/pages/landing')).status).toBe(404);
+                    expect(rounds).toBe(3);
+                } finally {
+                    churn.mockRestore();
+                }
+            } finally {
+                loadPage.mockRestore();
+            }
+        });
+
+        it('IsSamePageRoute rejects a re-read page that moved to another route', () => {
+            const base = { ID: 'P', Slug: 'a', PageDomainID: null, ParentPageID: null };
+            expect(IsSamePageRoute(base, { ...base, ID: 'p' })).toBe(true);
+            expect(IsSamePageRoute(base, { ...base, Slug: 'b' })).toBe(false);
+            expect(IsSamePageRoute(base, { ...base, PageDomainID: 'D' })).toBe(false);
+            expect(IsSamePageRoute(base, { ...base, ParentPageID: 'X' })).toBe(false);
         });
 
         it('answers 500 (not a broken page) when the published SpecJSON is unusable', async () => {
@@ -483,7 +579,7 @@ describe('PagesEdgeRouter', () => {
         it('serves invariant anonymous HTML with the public version TTL', async () => {
             const res = await get('/pages/cached');
             expect(res.headers.get('cache-control')).toBe('public, max-age=300');
-            expect(res.headers.get('vary')).toBe('Origin');
+            expect(res.headers.get('vary')).toBe('Cookie, Origin');
             expect(res.headers.getSetCookie()).toEqual([]);
         });
 
@@ -498,9 +594,47 @@ describe('PagesEdgeRouter', () => {
             expect(res.headers.get('vary')).toContain('Cookie');
         });
 
+        it('R2#14: an anonymous opt-in response can never be replayed to a later consented visitor', async () => {
+            const anonymousHeaders: Record<string, string> = {};
+            const consentedHeaders: Record<string, string> = { cookie: 'mj_consent=all' };
+            const anonymous = await get('/pages/optincached', anonymousHeaders);
+            expect(anonymous.status).toBe(200);
+            expect(anonymous.headers.get('cache-control')).toBe('private, no-store');
+            expect(anonymous.headers.get('vary')).toContain('Cookie');
+            expect(sharedCacheMayReuse(anonymous, anonymousHeaders, consentedHeaders)).toBe(false);
+            // The consented request therefore reaches the origin and runs consented processing.
+            const consented = await get('/pages/optincached', consentedHeaders);
+            await harness.Router.WhenIdle();
+            expect(consented.status).toBe(200);
+            expect(consented.headers.get('cache-control')).toBe('private, no-store');
+            const views = pageViews().filter((r) => r['SourceRecordID'] === harness.World.Pages['optincached']['ID']);
+            expect(views).toHaveLength(2);
+            expect(views[0]['VisitorID']).toBeNull();
+            expect(views[1]['VisitorID']).not.toBeNull();
+        });
+
+        it('R2#14: even cookie-invariant public HTML varies on Cookie, so a cache keys consented requests separately', async () => {
+            const anonymousHeaders: Record<string, string> = {};
+            const anonymous = await get('/pages/cached', anonymousHeaders);
+            expect(anonymous.headers.get('cache-control')).toBe('public, max-age=300');
+            expect(sharedCacheMayReuse(anonymous, anonymousHeaders, anonymousHeaders)).toBe(true);
+            expect(sharedCacheMayReuse(anonymous, anonymousHeaders, { cookie: 'mj_consent=all' })).toBe(false);
+        });
+
+        it('IsCookieInvariantPage only admits functional_only pages without a split test', () => {
+            expect(IsCookieInvariantPage({ SplitTestID: null, ConfigurationObject: { ConsentMode: 'functional_only' } })).toBe(true);
+            expect(IsCookieInvariantPage({ SplitTestID: 'ST', ConfigurationObject: { ConsentMode: 'functional_only' } })).toBe(false);
+            expect(IsCookieInvariantPage({ SplitTestID: null, ConfigurationObject: null })).toBe(false);
+            for (const mode of ['jurisdiction_auto', 'require_opt_in', 'opt_out'] as const) {
+                expect(IsCookieInvariantPage({ SplitTestID: null, ConfigurationObject: { ConsentMode: mode } })).toBe(false);
+            }
+        });
+
         it('IsPersonalizedPageResponse covers every per-visitor input', () => {
-            const base = { Page: { SplitTestID: null, ConfigurationObject: null }, Cookies: {}, SetCookies: [], SessionID: null, VisitorID: null, HasAttribution: false };
+            const base = { Page: { SplitTestID: null, ConfigurationObject: { ConsentMode: 'functional_only' as const } }, Cookies: {}, SetCookies: [], SessionID: null, VisitorID: null, HasAttribution: false };
             expect(IsPersonalizedPageResponse(base)).toBe(false);
+            expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: null, ConfigurationObject: null } })).toBe(true);
+            expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: null, ConfigurationObject: { ConsentMode: 'require_opt_in' } } })).toBe(true);
             expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: 'ST', ConfigurationObject: null } })).toBe(true);
             expect(IsPersonalizedPageResponse({ ...base, Page: { SplitTestID: null, ConfigurationObject: { EnableBeacon: true } } })).toBe(true);
             expect(IsPersonalizedPageResponse({ ...base, Cookies: { mj_vk: 'x' } })).toBe(true);
