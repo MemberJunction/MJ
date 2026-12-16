@@ -1008,8 +1008,14 @@ intervene (**whisper** or **barge**) without coupling core packages to contact-c
    `MintTokenParams.Hidden`) maps `Hidden` onto LiveKit `VideoGrant.hidden`, defaults observer tokens to
    `CanPublish: false`, `CanPublishData: false`, and a short 300-second TTL (`DEFAULT_OBSERVER_TTL_SECONDS`,
    overridable via `TtlSeconds`), and uses typed `TokenMetadataMap` / `TokenMetadataValue` metadata records.
-   When removing an observer, pass `{ RevokeToken: true }` (or `RevokeTokenTs`) to
+   When removing an observer, pass `{ RevokeToken: true }` (or an explicit non-negative `RevokeTokenTs`) to
    `LiveKitParticipantService.RemoveParticipant` so LiveKit receives a `revokeTokenTs` cutoff.
+   - **Self-hosted LiveKit server configuration:** LiveKit disables token revocation by default and ignores
+     `revokeTokenTs` while still returning success unless `token_revocation: { enabled: true }` is set in the
+     LiveKit server YAML (enabled in `docker/livekit/livekit.yaml` for local dev). LiveKit's default
+     `token_revocation.ttl` of `11m10s` covers the 300-second observer TTL; raise `token_revocation.ttl` if
+     you mint longer-lived tokens. `RevokeTokenTs` must also be within 60 seconds of LiveKit server time or
+     LiveKit rejects the removal without disconnecting the participant.
 2. **Fail-closed observer authorization (`RoomAuthorizationService`)** — Downstream applications register an
    authorization policy with `RegisterObserverAuthorizer(fn)` and evaluate `'observe' | 'whisper' | 'barge'`
    requests via `AuthorizeRoomObservation(roomName, user, options?: AuthorizeRoomObservationOptions)`
@@ -1017,8 +1023,9 @@ intervene (**whisper** or **barge**) without coupling core packages to contact-c
    When no authorizer is registered, `AuthorizeRoomObservation` **fails closed**.
 3. **Permission elevation & feature-gated track subscriptions (`LiveKitParticipantService`)**:
    - `UpdateParticipantPermissions(UpdateParticipantPermissionsParams)` serializes concurrent calls per
-     `(roomName, identity)` within a server instance, performs a read-merge-write (`getParticipant`, falling
-     back to `listParticipants`; failing closed if current permissions cannot be read), and sends the full
+     `(roomName, identity)` across `LiveKitParticipantService` instances within a server process, performs a
+     read-merge-write (`getParticipant`, falling back to `listParticipants`; failing closed if current
+     permissions cannot be read), and sends the full
      cloned `ParticipantPermission` set to LiveKit's atomic `updateParticipant` API so omitted flags
      (`canSubscribe`, `hidden`, `recorder`, `agent`, etc.) are never zeroed. Promoting a silent observer to
      **barge** requires `Hidden: false` alongside `CanPublish: true` (LiveKit does not deliver audio from a

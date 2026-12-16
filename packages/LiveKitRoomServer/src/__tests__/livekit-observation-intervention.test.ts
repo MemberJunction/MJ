@@ -438,6 +438,56 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       }
     });
 
+    it('serializes concurrent UpdateParticipantPermissions calls across separate LiveKitParticipantService instances', async () => {
+      for (let trial = 0; trial < 20; trial++) {
+        let state = new ParticipantPermission({
+          canSubscribe: true,
+          canPublish: false,
+          canPublishData: false,
+          canPublishSources: [],
+          hidden: true,
+          recorder: false,
+          canUpdateMetadata: false,
+          agent: false,
+          canSubscribeMetrics: false,
+          canManageAgentSession: false,
+        });
+        const sharedClient: ParticipantUpdateClientLike = {
+          getParticipant: vi.fn(async (_room, identity) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+          updateParticipant: vi.fn(async (_room, identity, options) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            state = new ParticipantPermission(options.permission);
+            return new ParticipantInfo({ identity, permission: state.clone() });
+          }),
+        };
+        const serviceA = new LiveKitParticipantService(CONFIG, sharedClient);
+        const serviceB = new LiveKitParticipantService(CONFIG, sharedClient);
+
+        const [pubRes, dataRes] = await Promise.all([
+          serviceA.UpdateParticipantPermissions({
+            RoomName: `call-room-multi-${trial}`,
+            Identity: 'observer-race',
+            CanPublish: true,
+          }),
+          serviceB.UpdateParticipantPermissions({
+            RoomName: `call-room-multi-${trial}`,
+            Identity: 'observer-race',
+            CanPublishData: true,
+          }),
+        ]);
+
+        expect(pubRes).toEqual({ Success: true });
+        expect(dataRes).toEqual({ Success: true });
+        expect(state.canPublish).toBe(true);
+        expect(state.canPublishData).toBe(true);
+        expect(state.canSubscribe).toBe(true);
+        expect(state.hidden).toBe(true);
+      }
+    });
+
     it('forwards revokeTokenTs when RemoveParticipant is called with RevokeToken or RevokeTokenTs', async () => {
       const removeParticipant = vi.fn<
         (room: string, identity: string, options?: { revokeTokenTs?: bigint }) => Promise<void>
@@ -469,6 +519,24 @@ describe('LiveKit Room Observation & Intervention Primitives', () => {
       expect(removeParticipant).toHaveBeenNthCalledWith(3, 'call-room-1', 'obs-3', {
         revokeTokenTs: 1_700_000_000n,
       });
+    });
+
+    it('rejects invalid RevokeTokenTs values without removing the participant', async () => {
+      const removeParticipant = vi.fn<
+        (room: string, identity: string, options?: { revokeTokenTs?: bigint }) => Promise<void>
+      >(async () => undefined);
+      const client: ParticipantUpdateClientLike = {
+        updateParticipant: vi.fn(async () => undefined),
+        removeParticipant,
+      };
+      const service = new LiveKitParticipantService(CONFIG, client);
+
+      for (const badTs of [Number.NaN, Number.POSITIVE_INFINITY, -5, -1n]) {
+        const res = await service.RemoveParticipant('call-room-1', 'obs-bad', { RevokeTokenTs: badTs });
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toMatch(/RevokeTokenTs/i);
+      }
+      expect(removeParticipant).not.toHaveBeenCalled();
     });
 
     it('fails cleanly when no permission fields are provided', async () => {

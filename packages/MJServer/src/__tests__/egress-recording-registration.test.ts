@@ -1105,5 +1105,20 @@ describe('Canonical Egress Recording Registration', () => {
       expect(allowed.Success).toBe(true);
       expect(h.stopRecording).toHaveBeenCalledWith('eg-own-1');
     });
+
+    it('rejects blank RoomName in StopAndRegisterEgressRecording instead of skipping room verification', async () => {
+      const { provider } = makeProvider();
+
+      for (const blankRoom of ['', '   ']) {
+        const res = await StopAndRegisterEgressRecording(
+          { EgressID: 'eg-blank-room', RoomName: blankRoom, RecordingMode: 'AudioOnly' },
+          user,
+          provider,
+        );
+        expect(res.Success).toBe(false);
+        expect(res.ErrorMessage).toMatch(/RoomName/i);
+      }
+      expect(h.stopRecording).not.toHaveBeenCalled();
+    });
   });
 });

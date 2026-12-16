@@ -153,7 +153,10 @@ export interface StartAudioOnlyRecordingStorageParams {
    * Defaults to `<timestamp>-<seq>.<ogg|mp4>`.
    */
   FileName?: string;
-  /** When true, stamps `Conversation.EgressID` onto the room's Meeting-Room Conversation on start. */
+  /**
+   * When true, calls {@link CorrelateRecordingStart} on start to stamp `Conversation.EgressID`
+   * (and clear any prior `Conversation.RecordingFileID`) on the room's Meeting-Room Conversation.
+   */
   CorrelateConversation?: boolean;
   /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
   E2EEEnabled?: boolean;
@@ -788,6 +791,12 @@ export async function StopAndRegisterEgressRecording(
   provider: IMetadataProvider,
 ): Promise<EgressRecordingRegistrationResult> {
   const egressService = new LiveKitEgressService();
+  if (params.RoomName !== undefined && params.RoomName.trim() === '') {
+    return {
+      Success: false,
+      ErrorMessage: 'RoomName must be a non-empty string when provided.',
+    };
+  }
   const expectedRoom = params.RoomName?.trim();
   if (expectedRoom) {
     try {

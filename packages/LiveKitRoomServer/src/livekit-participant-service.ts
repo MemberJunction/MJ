@@ -148,11 +148,25 @@ export interface UpdateParticipantPermissionsParams {
   Hidden?: boolean;
 }
 
-/** Optional token-revocation settings for {@link LiveKitParticipantService.RemoveParticipant}. */
+/**
+ * Optional token-revocation settings for {@link LiveKitParticipantService.RemoveParticipant}.
+ *
+ * **LiveKit server requirements:**
+ * - Self-hosted LiveKit disables token revocation by default; enable `token_revocation: { enabled: true }`
+ *   in the LiveKit server config, otherwise LiveKit ignores `revokeTokenTs` and still returns success.
+ * - LiveKit retains revocation entries for `11m10s` by default (`token_revocation.ttl`), which covers
+ *   the 300-second default observer TTL (`DEFAULT_OBSERVER_TTL_SECONDS`). If callers mint tokens with a
+ *   longer `TtlSeconds`, configure `token_revocation.ttl` to match.
+ * - `RevokeTokenTs` must be within 60 seconds of the LiveKit server clock or LiveKit rejects the
+ *   `removeParticipant` call without removing the participant.
+ */
 export interface RemoveParticipantOptions {
   /** When true, passes a `revokeTokenTs` cutoff (current Unix seconds) to LiveKit's `removeParticipant` API. */
   RevokeToken?: boolean;
-  /** Explicit Unix timestamp (in seconds) forwarded as `revokeTokenTs` to `removeParticipant`. Overrides `RevokeToken`. */
+  /**
+   * Explicit Unix timestamp (in seconds, finite and non-negative) forwarded as `revokeTokenTs` to
+   * `removeParticipant`. Overrides `RevokeToken`. Must be within 60 seconds of LiveKit server time.
+   */
   RevokeTokenTs?: bigint | number;
 }
 
@@ -188,10 +202,10 @@ export interface ParticipantUpdateResult {
 
 /** Changes participants in live LiveKit rooms, on the server's authority. */
 export class LiveKitParticipantService {
+  private static readonly permissionUpdateChains = new Map<string, Promise<void>>();
   private readonly configured: boolean;
   private readonly sipWhisperEnabled: boolean;
   private readonly client: ParticipantUpdateClientLike;
-  private readonly permissionUpdateChains = new Map<string, Promise<void>>();
 
   /**
    * @param config Explicit credentials; omitted fields fall back to environment variables (via
@@ -370,8 +384,10 @@ export class LiveKitParticipantService {
 
   /**
    * Removes a participant (e.g. an AI agent bot or observer) from a LiveKit room via
-   * `RoomServiceClient.removeParticipant`. Pass `{ RevokeToken: true }` (or an explicit `RevokeTokenTs`
-   * Unix-second cutoff) to include `revokeTokenTs` in the removal request.
+   * `RoomServiceClient.removeParticipant`. Pass `{ RevokeToken: true }` (or an explicit non-negative
+   * `RevokeTokenTs` Unix-second cutoff within 60 seconds of LiveKit server time) to include
+   * `revokeTokenTs` in the removal request. Self-hosted LiveKit servers require
+   * `token_revocation: { enabled: true }` to enforce revocation (default retention `11m10s`).
    */
   public async RemoveParticipant(
     roomName: string,
@@ -384,10 +400,13 @@ export class LiveKitParticipantService {
     if (!this.client.removeParticipant) {
       return { Success: false, ErrorMessage: 'RoomServiceClient.removeParticipant is unavailable.' };
     }
+    const resolvedRevokeTs = this.resolveRevokeTokenTs(options);
+    if (!resolvedRevokeTs.Ok) {
+      return { Success: false, ErrorMessage: resolvedRevokeTs.ErrorMessage };
+    }
     try {
-      const revokeTokenTs = this.resolveRevokeTokenTs(options);
-      if (revokeTokenTs !== undefined) {
-        await this.client.removeParticipant(roomName, identity, { revokeTokenTs });
+      if (resolvedRevokeTs.Value !== undefined) {
+        await this.client.removeParticipant(roomName, identity, { revokeTokenTs: resolvedRevokeTs.Value });
       } else {
         await this.client.removeParticipant(roomName, identity);
       }
@@ -835,47 +854,52 @@ export class LiveKitParticipantService {
     return permission;
   }
 
-  /** Serializes concurrent read-merge-write permission updates for the same `(roomName, identity)` pair within this service instance. */
+  /** Serializes concurrent read-merge-write permission updates for the same `(roomName, identity)` pair across instances in this process. */
   private async serializeParticipantPermissionUpdate<T>(
     roomName: string,
     identity: string,
     operation: () => Promise<T>,
   ): Promise<T> {
     const key = `${roomName}\0${identity}`;
-    const prior = this.permissionUpdateChains.get(key) ?? Promise.resolve();
+    const prior = LiveKitParticipantService.permissionUpdateChains.get(key) ?? Promise.resolve();
     let releaseCurrent!: () => void;
     const currentGate = new Promise<void>((resolve) => {
       releaseCurrent = resolve;
     });
     const nextTail = prior.then(() => currentGate);
-    this.permissionUpdateChains.set(key, nextTail);
+    LiveKitParticipantService.permissionUpdateChains.set(key, nextTail);
 
     await prior;
     try {
       return await operation();
     } finally {
       releaseCurrent();
-      if (this.permissionUpdateChains.get(key) === nextTail) {
-        this.permissionUpdateChains.delete(key);
+      if (LiveKitParticipantService.permissionUpdateChains.get(key) === nextTail) {
+        LiveKitParticipantService.permissionUpdateChains.delete(key);
       }
     }
   }
 
-  /** Resolves an optional `revokeTokenTs` Unix-second cutoff for `RemoveParticipant`. */
-  private resolveRevokeTokenTs(options?: RemoveParticipantOptions): bigint | undefined {
+  /** Validates and resolves an optional `revokeTokenTs` Unix-second cutoff for `RemoveParticipant`. */
+  private resolveRevokeTokenTs(
+    options?: RemoveParticipantOptions,
+  ): { Ok: true; Value: bigint | undefined } | { Ok: false; ErrorMessage: string } {
     if (options?.RevokeTokenTs !== undefined) {
       if (typeof options.RevokeTokenTs === 'bigint') {
-        return options.RevokeTokenTs;
+        if (options.RevokeTokenTs < 0n) {
+          return { Ok: false, ErrorMessage: 'RevokeTokenTs must be a non-negative Unix timestamp in seconds.' };
+        }
+        return { Ok: true, Value: options.RevokeTokenTs };
       }
-      if (Number.isFinite(options.RevokeTokenTs) && options.RevokeTokenTs >= 0) {
-        return BigInt(Math.floor(options.RevokeTokenTs));
+      if (typeof options.RevokeTokenTs === 'number' && Number.isFinite(options.RevokeTokenTs) && options.RevokeTokenTs >= 0) {
+        return { Ok: true, Value: BigInt(Math.floor(options.RevokeTokenTs)) };
       }
-      return undefined;
+      return { Ok: false, ErrorMessage: 'RevokeTokenTs must be a finite non-negative Unix timestamp in seconds.' };
     }
     if (options?.RevokeToken === true) {
-      return BigInt(Math.floor(Date.now() / 1000));
+      return { Ok: true, Value: BigInt(Math.floor(Date.now() / 1000)) };
     }
-    return undefined;
+    return { Ok: true, Value: undefined };
   }
 
   /** Evaluates the fail-closed SIP whisper feature gate for `UpdateTrackSubscriptions`. */
