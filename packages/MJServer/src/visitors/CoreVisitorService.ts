@@ -2081,12 +2081,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 // Nothing to erase, no tombstone possible, no widget cleanup: never open a transaction for a no-op.
                 return buildEmptyForgetVisitorResult(true, []);
             }
-            const txResult = await this.runOptionalTransaction(provider, async () => {
-                if (tombstoneHash) {
-                    await this.saveErasureTombstone(tombstoneHash, contextUser, provider);
-                }
-                return this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider);
-            });
+            const txResult = await this.executeForgetVisitorTransaction(
+                visitorsToErase,
+                tombstoneHash,
+                effectiveInput,
+                contextUser,
+                provider,
+            );
             for (const erasedID of txResult.ErasedVisitorIDs) {
                 this.notifyVisitorPrivacyInFlight(erasedID, { Erased: true });
             }
@@ -3117,6 +3118,46 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         if (!(await tombstone.Save())) {
             throw new Error(
                 `Failed to persist erasure tombstone: ${tombstone.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
+
+    /**
+     * Runs visitor erasure inside a transaction. When persisting a new erasure tombstone fails
+     * (e.g. a concurrent `GetOrCreateVisitor` or duplicate `/forget` won `UQ_Visitor_VisitorKeyHash`),
+     * allows the failed tombstone transaction to roll back cleanly first (clearing PostgreSQL `25P02`
+     * aborted transaction state), re-queries with `BypassCache: true`, and erases the reloaded cluster
+     * in a fresh transaction. Genuine database failures where no row exists still fail closed.
+     */
+    private async executeForgetVisitorTransaction(
+        visitorsToErase: MJVisitorEntity[],
+        tombstoneHash: string | null,
+        effectiveInput: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ ErasedVisitorIDs: string[]; EventsAnonymized: number; NotesArchived: number; ConversationsCleared: number }> {
+        if (!tombstoneHash) {
+            return this.runOptionalTransaction(provider, () =>
+                this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider),
+            );
+        }
+        let tombstonePersisted = false;
+        try {
+            return await this.runOptionalTransaction(provider, async () => {
+                await this.saveErasureTombstone(tombstoneHash, contextUser, provider);
+                tombstonePersisted = true;
+                return this.eraseVisitorCluster(visitorsToErase, effectiveInput, contextUser, provider);
+            });
+        } catch (tombstoneErr) {
+            if (tombstonePersisted) {
+                throw tombstoneErr;
+            }
+            const reloadedCluster = await this.collectVisitorClusterForErasure(effectiveInput, contextUser, provider);
+            if (reloadedCluster.length === 0) {
+                throw tombstoneErr;
+            }
+            return this.runOptionalTransaction(provider, () =>
+                this.eraseVisitorCluster(reloadedCluster, effectiveInput, contextUser, provider),
             );
         }
     }

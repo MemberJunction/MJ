@@ -2840,3 +2840,173 @@ describe('CoreVisitorService — cross-principal Verified collision guard (TestR
         expect(storedAnonConvo?.LinkedRecordID).toBe('Key-Bob');
     });
 });
+
+describe('CoreVisitorService.ForgetVisitor — tombstone UQ_Visitor_VisitorKeyHash race (TestRatchet)', () => {
+    it('erases the newly created visitor and events when GetOrCreateVisitor wins UQ_Visitor_VisitorKeyHash during ForgetVisitor tombstone creation, and handles concurrent duplicate ForgetVisitor calls idempotently', async () => {
+        const harness = createVisitorTestHarness();
+        const { Tables: tables, Provider: provider, User: user } = harness;
+        const rawKey = 'buffered-worker-vs-forget-key';
+        let injectedWorkerInsert = false;
+        const racingProvider = {
+            ...provider,
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                const res = await provider.RunView<T>(params);
+                if (
+                    !injectedWorkerInsert &&
+                    params.EntityName === 'MJ: Visitors' &&
+                    (params.ExtraFilter ?? '').includes('VisitorKeyHash =')
+                ) {
+                    injectedWorkerInsert = true;
+                    const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                        {
+                            RawVisitorKey: rawKey,
+                            JurisdictionCode: 'US',
+                            TrackingConsentState: 'Granted',
+                            Attribution: { UTMSource: 'google' },
+                        },
+                        user,
+                        provider,
+                    );
+                    tables.get('MJ: Engagement Events')?.push({
+                        ID: '80000000-0000-4000-8000-000000000099',
+                        VisitorID: created.Visitor.ID,
+                        Properties: JSON.stringify({ email: 'pii@example.com' }),
+                        SessionID: 'sess-1',
+                        ClickID: 'gclid-1',
+                        PageURL: 'https://example.com/pricing?email=pii@example.com',
+                    });
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const forgetRes = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: rawKey },
+            user,
+            racingProvider,
+        );
+        expect(forgetRes.Success).toBe(true);
+        expect(forgetRes.VisitorsErased).toBe(1);
+        expect(forgetRes.EventsAnonymized).toBe(1);
+        const visitorRow = (tables.get('MJ: Visitors') ?? []).find(
+            (r) => r.VisitorKeyHash === HashVisitorKey(rawKey),
+        );
+        expect(visitorRow?.IsErased).toBe(true);
+        expect(visitorRow?.FirstTouchAttribution).toBeNull();
+        const eventRow = (tables.get('MJ: Engagement Events') ?? [])[0];
+        expect(eventRow?.Properties).toBeNull();
+        expect(eventRow?.PageURL).toBe('https://example.com/pricing');
+
+        const [dup1, dup2] = await Promise.all([
+            CoreVisitorService.Instance.ForgetVisitor(
+                { RawVisitorKey: 'double-click-forget-key' },
+                user,
+                provider,
+            ),
+            CoreVisitorService.Instance.ForgetVisitor(
+                { RawVisitorKey: 'double-click-forget-key' },
+                user,
+                provider,
+            ),
+        ]);
+        expect(dup1.Success).toBe(true);
+        expect(dup2.Success).toBe(true);
+    });
+
+    it('rolls back the aborted tombstone transaction before reloading on UQ_Visitor_VisitorKeyHash race and commits erasure in a fresh transaction', async () => {
+        const harness = createVisitorTestHarness();
+        const { Tables: tables, Provider: provider, User: user } = harness;
+        const rawKey = 'pg-25p02-tombstone-race-key';
+        const timeline: string[] = [];
+        let txCounter = 0;
+        let injectedConcurrentCreate = false;
+
+        const txProvider = {
+            ...provider,
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => {
+                txCounter++;
+                const txId = txCounter;
+                timeline.push(`begin:${txId}`);
+                return {
+                    IsNested: false,
+                    Commit: async () => {
+                        timeline.push(`commit:${txId}`);
+                    },
+                    Rollback: async () => {
+                        timeline.push(`rollback:${txId}`);
+                    },
+                };
+            },
+            RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+                if (params.EntityName === 'MJ: Visitors' && (params.ExtraFilter ?? '').includes('VisitorKeyHash =')) {
+                    timeline.push(injectedConcurrentCreate ? 'reload-visitor' : 'initial-lookup');
+                }
+                const res = await provider.RunView<T>(params);
+                if (
+                    !injectedConcurrentCreate &&
+                    params.EntityName === 'MJ: Visitors' &&
+                    (params.ExtraFilter ?? '').includes('VisitorKeyHash =')
+                ) {
+                    injectedConcurrentCreate = true;
+                    await CoreVisitorService.Instance.GetOrCreateVisitor(
+                        { RawVisitorKey: rawKey, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+                        user,
+                        provider,
+                    );
+                }
+                return res;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.ForgetVisitor({ RawVisitorKey: rawKey }, user, txProvider);
+        expect(res.Success).toBe(true);
+        expect(res.VisitorsErased).toBe(1);
+        // Rollback of tx 1 MUST happen strictly before reload-visitor (clearing PG 25P02) and tx 2 must commit cleanly
+        expect(timeline).toEqual([
+            'initial-lookup',
+            'begin:1',
+            'rollback:1',
+            'reload-visitor',
+            'begin:2',
+            'commit:2',
+        ]);
+        const row = (tables.get('MJ: Visitors') ?? []).find((r) => r.VisitorKeyHash === HashVisitorKey(rawKey));
+        expect(row?.IsErased).toBe(true);
+    });
+
+    it('preserves Success: false on genuine tombstone DB failures when no raced visitor row exists', async () => {
+        const harness = createVisitorTestHarness();
+        const { Provider: provider, User: user } = harness;
+        const failingProvider = {
+            ...provider,
+            GetEntityObject: async <T>() => {
+                const state: Record<string, unknown> = { ID: '' };
+                const host: Record<string, unknown> = {
+                    LatestResult: { CompleteMessage: 'disk full / storage I/O error' },
+                    NewRecord: () => {
+                        state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => false,
+                };
+                return new Proxy(host, {
+                    get: (t, p: string) => (p in t ? t[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) t[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                }) as T;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const res = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'genuine-db-failure-key' },
+            user,
+            failingProvider,
+        );
+        expect(res.Success).toBe(false);
+        expect(res.VisitorsErased).toBe(0);
+        expect(res.Errors[0]).toContain('disk full');
+    });
+});
