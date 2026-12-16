@@ -32,6 +32,7 @@ import {
     BaseSingleton,
     EscapeSQLString,
     IsValidUUID,
+    NormalizeUUID,
     ShutdownRegistry,
     UUIDMap,
     UUIDSet,
@@ -54,12 +55,17 @@ import {
     type BotClassificationSignals,
 } from './BotEventClassifier.js';
 import {
+    BuildVisitorPrincipalRecordIdSqlFilter,
     CoreVisitorService,
     EvaluateVisitorConsent,
     HashVisitorKey,
     InvalidateDirectSqlEntityCaches,
+    IsCanonicalUuidPrincipalRecord,
     IsValidVisitorKeyHash,
     MAX_VISITOR_KEY_LENGTH,
+    NormalizeVisitorPrincipalRecordID,
+    VisitorPrincipalRecordIdsEqual,
+    type PrincipalMetadataProvider,
     type ResolvedVisitorPrincipal,
     type VisitorAttributionSnapshot,
     type VisitorConfiguration,
@@ -291,8 +297,8 @@ export interface RetroactiveAttributionSQLOptions {
     SchemaName?: string;
     /** Target SQL dialect (`'sqlserver'` default for backward compatibility, or `'postgresql'`). */
     Platform?: 'sqlserver' | 'postgresql';
-    /** Optional provider whose `PlatformKey` selects the SQL dialect when `Platform` is omitted. */
-    Provider?: { readonly PlatformKey?: string };
+    /** Optional provider whose `PlatformKey` selects the SQL dialect when `Platform` is omitted, and whose metadata inspects principal PK types. */
+    Provider?: { readonly PlatformKey?: string } & PrincipalMetadataProvider;
     /** When true (default), filters out machine/bot hits (`e.IsMachineEvent = 0` or `e."IsMachineEvent" = FALSE`). */
     ExcludeMachineEvents?: boolean;
     /** When true (default), excludes erased visitors (`COALESCE(v.IsErased, 0) = 0` or `COALESCE(v."IsErased", FALSE) = FALSE`). */
@@ -489,11 +495,15 @@ export function NormalizeUuidOrNull(value: string | null | undefined): string | 
 function resolvePair(
     entityID: string | null | undefined,
     recordID: string | null | undefined,
+    provider?: PrincipalMetadataProvider,
 ): { EntityID: string | null; RecordID: string | null } {
     const cleanEntity = NormalizeUuidOrNull(entityID);
     const cleanRecord = typeof recordID === 'string' && recordID.trim() ? recordID.trim() : null;
     if (cleanEntity && cleanRecord) {
-        return { EntityID: cleanEntity, RecordID: cleanRecord };
+        return {
+            EntityID: cleanEntity,
+            RecordID: NormalizeVisitorPrincipalRecordID(cleanEntity, cleanRecord, provider),
+        };
     }
     return { EntityID: null, RecordID: null };
 }
@@ -778,7 +788,7 @@ export function BuildRetroactiveAttributionSQL(options: RetroactiveAttributionSQ
         (options.Platform === undefined && options.Provider?.PlatformKey === 'postgresql');
     const q = (ident: string): string => (isPg ? `"${ident}"` : ident);
     const boolFalse = isPg ? 'FALSE' : '0';
-    const predicates = buildRetroactiveAttributionPredicates(options, q, boolFalse);
+    const predicates = buildRetroactiveAttributionPredicates(options, q, boolFalse, isPg);
     const whereClause = predicates.length > 0 ? `\nWHERE ${predicates.join('\n  AND ')}` : '';
     return [
         'SELECT',
@@ -808,6 +818,7 @@ function buildRetroactiveAttributionPredicates(
     options: RetroactiveAttributionSQLOptions,
     q: (ident: string) => string,
     boolFalse: string,
+    isPg: boolean,
 ): string[] {
     const predicates: string[] = [];
     if (options.ExcludeMachineEvents !== false) {
@@ -822,9 +833,24 @@ function buildRetroactiveAttributionPredicates(
         );
     }
     if (options.PrincipalRecordID) {
-        predicates.push(
-            `COALESCE(e.${q('PrincipalRecordID')}, v.${q('PrincipalRecordID')}) = '${EscapeSQLString(options.PrincipalRecordID)}'`,
-        );
+        const coalescedExpr = `COALESCE(e.${q('PrincipalRecordID')}, v.${q('PrincipalRecordID')})`;
+        if (
+            isPg &&
+            IsCanonicalUuidPrincipalRecord(options.PrincipalEntityID, options.PrincipalRecordID, options.Provider)
+        ) {
+            predicates.push(
+                `LOWER(${coalescedExpr}) = '${EscapeSQLString(NormalizeUUID(options.PrincipalRecordID))}'`,
+            );
+        } else {
+            predicates.push(
+                BuildVisitorPrincipalRecordIdSqlFilter(
+                    coalescedExpr,
+                    options.PrincipalEntityID,
+                    options.PrincipalRecordID,
+                    options.Provider,
+                ),
+            );
+        }
     }
     if (options.SplitTestID) {
         predicates.push(`e.${q('SplitTestID')} = '${EscapeSQLString(options.SplitTestID)}'`);
@@ -1270,10 +1296,11 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         provider: IMetadataProvider,
     ): Promise<RetroactiveAttributedEvent[]> {
         const normalizedEntityID = params.Principal?.EntityID?.trim() ?? '';
-        const normalizedRecordID = params.Principal?.RecordID?.trim() ?? '';
-        if (!normalizedEntityID || !normalizedRecordID || !IsValidUUID(normalizedEntityID)) {
+        const rawRecordID = params.Principal?.RecordID?.trim() ?? '';
+        if (!normalizedEntityID || !rawRecordID || !IsValidUUID(normalizedEntityID)) {
             return [];
         }
+        const normalizedRecordID = NormalizeVisitorPrincipalRecordID(normalizedEntityID, rawRecordID, provider);
         const normalizedPrincipal: ResolvedVisitorPrincipal = {
             EntityID: normalizedEntityID,
             RecordID: normalizedRecordID,
@@ -1290,8 +1317,14 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         }
 
         const clauses: string[] = [];
+        const recordIdFilter = BuildVisitorPrincipalRecordIdSqlFilter(
+            'PrincipalRecordID',
+            normalizedEntityID,
+            normalizedRecordID,
+            provider,
+        );
         const directPrincipalClause =
-            `(PrincipalEntityID = '${EscapeSQLString(normalizedEntityID)}' AND PrincipalRecordID = '${EscapeSQLString(normalizedRecordID)}')`;
+            `(PrincipalEntityID = '${EscapeSQLString(normalizedEntityID)}' AND ${recordIdFilter})`;
         if (nonErasedVisitors.length > 0) {
             const visitorIDList = nonErasedVisitors.map((v) => `'${EscapeSQLString(v.ID)}'`).join(', ');
             clauses.push(`(${directPrincipalClause} OR VisitorID IN (${visitorIDList}))`);
@@ -1341,17 +1374,22 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
                 eventEntityID !== null &&
                 eventRecordID !== null &&
                 UUIDsEqual(eventEntityID, normalizedEntityID) &&
-                eventRecordID === normalizedRecordID;
+                VisitorPrincipalRecordIdsEqual(normalizedEntityID, eventRecordID, normalizedRecordID, provider);
             const hasStampedPrincipal = eventEntityID !== null || eventRecordID !== null;
-            // Re-verify exact RecordID match (preserving case-sensitive non-UUID PKs under CI SQL collations)
+            // Re-verify entity-aware RecordID match (case-insensitive for single-UUID PKs, exact for non-UUID/composite PKs)
             // and never surface a visitor-linked event whose stamped principal conflicts with the queried principal.
             if (!matchesDirectPrincipal && !(linkedVisitor !== null && !hasStampedPrincipal)) {
                 continue;
             }
             const effectiveEntityID =
                 eventEntityID ?? linkedVisitor?.PrincipalEntityID?.trim() ?? normalizedEntityID;
-            const effectiveRecordID =
+            const rawEffectiveRecordID =
                 eventRecordID ?? linkedVisitor?.PrincipalRecordID?.trim() ?? normalizedRecordID;
+            const effectiveRecordID = NormalizeVisitorPrincipalRecordID(
+                effectiveEntityID,
+                rawEffectiveRecordID,
+                provider,
+            );
 
             projected.push({
                 EventID: event.ID,
@@ -1554,11 +1592,17 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         entity.ID = eventID;
         entity.VisitorID = resolvedVisitorID;
         entity.PrincipalEntityID = event.PrincipalEntityID;
-        entity.PrincipalRecordID = event.PrincipalRecordID;
+        entity.PrincipalRecordID =
+            event.PrincipalEntityID && event.PrincipalRecordID
+                ? NormalizeVisitorPrincipalRecordID(event.PrincipalEntityID, event.PrincipalRecordID, provider)
+                : event.PrincipalRecordID;
         entity.EventType = event.EventType;
         entity.Channel = event.Channel;
         entity.SourceEntityID = event.SourceEntityID;
-        entity.SourceRecordID = event.SourceRecordID;
+        entity.SourceRecordID =
+            event.SourceEntityID && event.SourceRecordID
+                ? NormalizeVisitorPrincipalRecordID(event.SourceEntityID, event.SourceRecordID, provider)
+                : event.SourceRecordID;
         entity.SplitTestID = event.SplitTestID;
         entity.SplitTestVariantID = event.SplitTestVariantID;
         entity.CampaignCode = event.CampaignCode;

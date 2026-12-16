@@ -1972,7 +1972,7 @@ describe('BuildRetroactiveAttributionSQL — PostgreSQL dialect support (TestRat
         expect(sql).toContain('e."IsMachineEvent" = FALSE');
         expect(sql).toContain('COALESCE(v."IsErased", FALSE) = FALSE');
         expect(sql).toContain(`COALESCE(e."PrincipalEntityID", v."PrincipalEntityID") = '30000000-0000-0000-0000-000000000001'`);
-        expect(sql).toContain(`COALESCE(e."PrincipalRecordID", v."PrincipalRecordID") = '40000000-0000-0000-0000-000000000001'`);
+        expect(sql).toContain(`LOWER(COALESCE(e."PrincipalRecordID", v."PrincipalRecordID")) = '40000000-0000-0000-0000-000000000001'`);
         expect(sql).toContain('ORDER BY e."OccurredAt" ASC, e."ID" ASC');
         expect(sql).not.toContain('= 0');
     });
@@ -2357,5 +2357,247 @@ describe('EngagementEventService.Flush() microtask drain safety (TestRatchet)', 
         await service.Flush();
         expect(service.PendingCount).toBe(0);
         expect(calls).toBe(2);
+    });
+});
+
+describe('TestRatchet: ADV-1 cross-dialect UUID PrincipalRecordID casing parity', () => {
+    it('canonicalizes and matches single-UUID PrincipalRecordID values case-insensitively across SQL Server and PostgreSQL while keeping non-UUID keys case-sensitive', async () => {
+        const usersEntityId = '30000000-0000-4000-8000-000000000001';
+        const nonUuidEntityId = '30000000-0000-4000-8000-000000000002';
+        const compositeEntityId = '30000000-0000-4000-8000-000000000003';
+        const conversationsEntityId = '30000000-0000-4000-8000-000000000004';
+        const upperUserId = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+        const lowerUserId = upperUserId.toLowerCase();
+        const entities = [
+            new EntityInfo({
+                ID: usersEntityId,
+                Name: 'MJ: Users',
+                Status: 'Active',
+                EntityFields: [{ ID: 'u-pk', EntityID: usersEntityId, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+            }),
+            new EntityInfo({
+                ID: nonUuidEntityId,
+                Name: 'External Contacts',
+                Status: 'Active',
+                EntityFields: [{ ID: 'ec-pk', EntityID: nonUuidEntityId, Name: 'Code', IsPrimaryKey: true, Type: 'nvarchar' }],
+            }),
+            new EntityInfo({
+                ID: compositeEntityId,
+                Name: 'Order Lines',
+                Status: 'Active',
+                EntityFields: [
+                    { ID: 'ol-pk1', EntityID: compositeEntityId, Name: 'OrderID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                    { ID: 'ol-pk2', EntityID: compositeEntityId, Name: 'LineNo', IsPrimaryKey: true, Type: 'int' },
+                ],
+            }),
+            new EntityInfo({
+                ID: conversationsEntityId,
+                Name: 'MJ: Conversations',
+                Status: 'Active',
+                EntityFields: [{ ID: 'c-pk', EntityID: conversationsEntityId, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' }],
+            }),
+        ];
+        const tables: Record<string, Array<Record<string, unknown>>> = {
+            'MJ: Users': [{ ID: upperUserId, Email: 'alice@example.com' }],
+            'MJ: Visitors': [],
+            'MJ: Engagement Events': [],
+            'MJ: Conversations': [],
+            'MJ: AI Agent Notes': [],
+        };
+        const wrap = (table: string, initial: Record<string, unknown>): Record<string, unknown> => {
+            const state = { ...initial };
+            return new Proxy(
+                {
+                    LatestResult: { CompleteMessage: '' },
+                    NewRecord: () => {
+                        state.ID = crypto.randomUUID();
+                    },
+                    Save: async () => {
+                        const list = tables[table];
+                        const idx = list.findIndex((r) => UUIDsEqual(String(r.ID), String(state.ID)));
+                        if (idx >= 0) list[idx] = { ...state };
+                        else list.push({ ...state });
+                        return true;
+                    },
+                },
+                {
+                    get: (t, p: string) => (p in t ? (t as Record<string, unknown>)[p] : (state[p] ?? null)),
+                    set: (t, p: string, v: unknown) => {
+                        if (p in t) (t as Record<string, unknown>)[p] = v;
+                        else state[p] = v;
+                        return true;
+                    },
+                },
+            );
+        };
+        const provider = {
+            Entities: entities,
+            PlatformKey: 'postgresql',
+            EntityByName: (n: string) => entities.find((e) => e.Name.toLowerCase() === n.trim().toLowerCase()),
+            EntityByID: (id: string) => entities.find((e) => UUIDsEqual(e.ID, id)),
+            GetEntityObject: async <T>(n: string) => wrap(n, {}) as T,
+            RunView: async <T>(params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+                const list = tables[params.EntityName] ?? [];
+                const f = params.ExtraFilter ?? '';
+                const rows = list.filter((r) => {
+                    if (!f || params.EntityName === 'MJ: Users') return true;
+                    if (f.startsWith('VisitorKeyHash =')) return f.includes(String(r.VisitorKeyHash));
+                    if (f.startsWith('ID =')) return f.toLowerCase().includes(String(r.ID).toLowerCase());
+                    if (f.startsWith('MergedIntoVisitorID')) return Boolean(r.MergedIntoVisitorID) && f.toLowerCase().includes(String(r.MergedIntoVisitorID).toLowerCase());
+                    if (f.includes('PrincipalEntityID')) {
+                        const matchesExactVarChar = r.PrincipalRecordID ? f.includes(`'${String(r.PrincipalRecordID)}'`) : false;
+                        const matchesVis = r.VisitorID ? f.toLowerCase().includes(String(r.VisitorID).toLowerCase()) : false;
+                        return matchesExactVarChar || matchesVis;
+                    }
+                    if (params.EntityName === 'MJ: Conversations') {
+                        return r.VisitorKey ? f.includes(`'${String(r.VisitorKey)}'`) : false;
+                    }
+                    if (params.EntityName === 'MJ: AI Agent Notes') {
+                        return r.PrimaryScopeRecordID ? f.includes(`'${String(r.PrimaryScopeRecordID)}'`) : false;
+                    }
+                    return true;
+                });
+                return {
+                    Success: true,
+                    Results: (params.ResultType === 'entity_object' ? rows.map((r) => wrap(params.EntityName, r)) : rows) as T[],
+                    RowCount: rows.length,
+                    TotalRowCount: rows.length,
+                    ExecutionTime: 0,
+                    ErrorMessage: '',
+                };
+            },
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        const sysUser = new UserInfo(null, { ID: upperUserId, Name: 'Sys', Email: 'sys@example.com', IsActive: true });
+
+        // 1. ResolveIdentityByEmail canonicalizes single-UUID PK from SQL Server uppercase to lowercase
+        const resolved = await CoreVisitorService.Instance.ResolveIdentityByEmail('alice@example.com', sysUser, provider);
+        expect(resolved).toBeDefined();
+        expect(resolved?.RecordID).toBe(lowerUserId);
+
+        const v1 = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'uuid-case-k1' }, sysUser, provider);
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: v1.Visitor.ID, Principal: resolved!, ResolutionSource: 'Login' },
+            sysUser,
+            provider,
+        );
+        tables['MJ: Engagement Events'].push({
+            ID: crypto.randomUUID(),
+            VisitorID: v1.Visitor.ID,
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            EventType: 'Page View',
+            Channel: 'Web',
+            IsMachineEvent: false,
+            OccurredAt: new Date(),
+        });
+
+        // 2. Re-promoting with opposite-case UUID succeeds (no false conflicting_verified_principal)
+        const repromote = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: v1.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: upperUserId }, ResolutionSource: 'Login' },
+            sysUser,
+            provider,
+        );
+        expect(repromote.Success).toBe(true);
+
+        // 3. Cross-device merge with opposite-case UUID merges cleanly into canonical visitor
+        const v2 = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'uuid-case-k2' }, sysUser, provider);
+        const promotedV2 = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: v2.Visitor.ID, Principal: { EntityID: usersEntityId, RecordID: upperUserId }, ResolutionSource: 'Login' },
+            sysUser,
+            provider,
+        );
+        expect(promotedV2.Success).toBe(true);
+        expect(UUIDsEqual(promotedV2.CanonicalVisitor?.ID, v1.Visitor.ID)).toBe(true);
+
+        // 4. QueryRetroactiveAttribution with uppercase UUID finds visitor & event on case-sensitive PostgreSQL
+        const attributed = await EngagementEventService.Instance.QueryRetroactiveAttribution(
+            { Principal: { EntityID: usersEntityId, RecordID: upperUserId } },
+            sysUser,
+            provider,
+        );
+        expect(attributed).toHaveLength(1);
+        expect(attributed[0].EffectivePrincipalRecordID).toBe(lowerUserId);
+
+        // 5. Widget conversation already linked with uppercase UUID still re-keys AI Agent Notes when merged with lowercase UUID
+        const convoId = crypto.randomUUID().toUpperCase();
+        const appId = crypto.randomUUID();
+        const widgetCookie = 'uuid-case-widget-k3';
+        tables['MJ: Conversations'].push({
+            ID: convoId,
+            ApplicationID: appId,
+            VisitorKey: HashVisitorKey(widgetCookie),
+            LinkedEntityID: usersEntityId,
+            LinkedRecordID: upperUserId,
+        });
+        tables['MJ: AI Agent Notes'].push({
+            ID: crypto.randomUUID(),
+            PrimaryScopeEntityID: conversationsEntityId,
+            PrimaryScopeRecordID: convoId.toLowerCase(),
+        });
+        await CoreVisitorService.Instance.MergeWidgetVisitorIdentity(
+            {
+                RawVisitorKey: widgetCookie,
+                ApplicationID: appId,
+                Principal: { EntityID: usersEntityId, RecordID: lowerUserId },
+            },
+            sysUser,
+            provider,
+        );
+        expect(tables['MJ: AI Agent Notes'][0].PrimaryScopeEntityID).toBe(usersEntityId);
+        expect(tables['MJ: AI Agent Notes'][0].PrimaryScopeRecordID).toBe(lowerUserId);
+
+        // 6. BuildRetroactiveAttributionSQL emits case-insensitive UUID match on PG while preserving strict case for non-UUID / composite PKs
+        const pgUuidSql = BuildRetroactiveAttributionSQL({
+            Platform: 'postgresql',
+            Provider: provider,
+            PrincipalEntityID: usersEntityId,
+            PrincipalRecordID: upperUserId,
+        });
+        expect(pgUuidSql).toContain(`LOWER(COALESCE(e."PrincipalRecordID", v."PrincipalRecordID")) = '${lowerUserId}'`);
+
+        const pgNonUuidSql = BuildRetroactiveAttributionSQL({
+            Platform: 'postgresql',
+            Provider: provider,
+            PrincipalEntityID: nonUuidEntityId,
+            PrincipalRecordID: upperUserId,
+        });
+        expect(pgNonUuidSql).toContain(`COALESCE(e."PrincipalRecordID", v."PrincipalRecordID") = '${upperUserId}'`);
+        expect(pgNonUuidSql).not.toContain('LOWER(');
+
+        const pgCompositeSql = BuildRetroactiveAttributionSQL({
+            Platform: 'postgresql',
+            Provider: provider,
+            PrincipalEntityID: compositeEntityId,
+            PrincipalRecordID: upperUserId,
+        });
+        expect(pgCompositeSql).toContain(`COALESCE(e."PrincipalRecordID", v."PrincipalRecordID") = '${upperUserId}'`);
+        expect(pgCompositeSql).not.toContain('LOWER(');
+
+        // 7. Non-UUID PK entity with UUID-shaped string stays strictly case-sensitive on promotion
+        const vNonUuid = await CoreVisitorService.Instance.GetOrCreateVisitor({ RawVisitorKey: 'non-uuid-case-k4' }, sysUser, provider);
+        await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: vNonUuid.Visitor.ID, Principal: { EntityID: nonUuidEntityId, RecordID: upperUserId }, ResolutionSource: 'Login' },
+            sysUser,
+            provider,
+        );
+        const nonUuidConflict = await CoreVisitorService.Instance.PromoteVerifiedIdentity(
+            { VisitorID: vNonUuid.Visitor.ID, Principal: { EntityID: nonUuidEntityId, RecordID: lowerUserId }, ResolutionSource: 'Login' },
+            sysUser,
+            provider,
+        );
+        expect(nonUuidConflict.Success).toBe(false);
+        expect(nonUuidConflict.Reason).toBe('conflicting_verified_principal');
+
+        // 8. EngagementEventService.EnqueueEvent canonicalizes single-UUID PrincipalRecordID via resolvePair
+        const svc = EngagementEventService.Instance;
+        svc.ResetBufferForTesting();
+        const enq = svc.EnqueueEvent({
+            EventType: 'Page View',
+            PrincipalEntityID: usersEntityId,
+            PrincipalRecordID: upperUserId,
+        });
+        expect(enq.Accepted).toBe(true);
+        expect(enq.NormalizedEvent?.PrincipalRecordID).toBe(lowerUserId);
+        svc.ResetBufferForTesting();
     });
 });
