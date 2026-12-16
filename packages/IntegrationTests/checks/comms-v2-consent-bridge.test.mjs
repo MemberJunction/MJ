@@ -632,4 +632,109 @@ describe('Cross-Stack Comms V2 & ConsentBridge Integration Check (Dual-DBMS)', (
             'PostgreSQL stale claim must compute cutoff using INTERVAL',
         );
     });
+
+    it('in-memory simulation: exercises runCommsV2ConsentBridgeDbCheck end-to-end on SQL Server dialect with uppercase UUIDs', async () => {
+        const sqlProvider = createCommsV2WorldProvider('sqlserver');
+        const usersEntityId = '55555555-5555-4555-8555-5555555555FE';
+        const { EntityInfo } = await import('../../MJCore/dist/index.js');
+        const makeExtraEntity = (id, name) =>
+            new EntityInfo({
+                ID: id,
+                Name: name,
+                DisplayName: name,
+                Status: 'Active',
+                EntityFields: [
+                    { ID: `${id}-pk`, EntityID: id, Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', ReadOnly: false, AllowUpdateAPI: true },
+                ],
+                EntityPermissions: [
+                    {
+                        EntityID: id,
+                        RoleID: '99990000-0000-4000-8000-000000000001',
+                        Role: 'Administrator',
+                        CanRead: true,
+                        CanCreate: true,
+                        CanUpdate: true,
+                        CanDelete: true,
+                    },
+                ],
+            });
+        const extraEntities = [
+            [usersEntityId, 'MJ: Users'],
+            ['55555555-5555-4555-8555-5555555555E1', 'MJ: Communication Providers'],
+            ['55555555-5555-4555-8555-5555555555E2', 'MJ: Communication Provider Message Types'],
+            ['55555555-5555-4555-8555-5555555555E3', 'MJ: Communication Base Message Types'],
+            ['55555555-5555-4555-8555-5555555555E4', 'MJ: Entity Communication Message Types'],
+            ['55555555-5555-4555-8555-5555555555E5', 'MJ: Entity Communication Fields'],
+            ['55555555-5555-4555-8555-5555555555E6', 'MJ: Communication Principals'],
+            ['55555555-5555-4555-8555-5555555555E7', 'MJ: Communication Sender Types'],
+            ['55555555-5555-4555-8555-5555555555E8', 'MJ: Jurisdictions'],
+            ['55555555-5555-4555-8555-5555555555E9', 'MJ: Jurisdiction Members'],
+            ['55555555-5555-4555-8555-5555555555EA', 'MJ: Communication Compliance Regimes'],
+            ['55555555-5555-4555-8555-5555555555EB', 'MJ: Communication Compliance Rule Types'],
+            ['55555555-5555-4555-8555-5555555555EC', 'MJ: Communication Compliance Regime Rules'],
+            ['55555555-5555-4555-8555-5555555555ED', 'MJ: Communication Compliance Regime Jurisdictions'],
+            ['55555555-5555-4555-8555-5555555555EE', 'MJ: Communication Suppression Policies'],
+        ];
+        sqlProvider.Entities.push(...extraEntities.map(([id, name]) => makeExtraEntity(id, name)));
+        // SQL Server returns uniqueidentifier primary keys in uppercase hex.
+        sqlProvider.Tables['MJ: Users'] = [
+            { ID: 'B6210000-ABCD-4FFF-8AAA-1234567890A1', Name: 'Admin Upper A', Email: 'admin-upper-a@meridian.example', Type: 'Owner', IsActive: true },
+            { ID: 'B6210000-ABCD-4FFF-8AAA-1234567890A2', Name: 'Admin Upper B', Email: 'admin-upper-b@meridian.example', Type: 'User', IsActive: true },
+        ];
+        sqlProvider.Tables['MJ: Communication Base Message Types'] = [
+            { ID: COMMS_V2_WORLD.channels.Email.toUpperCase(), Name: 'Email', Type: 'Email' },
+        ];
+        sqlProvider.Tables['MJ: Communication Providers'] = [
+            {
+                ID: COMMS_V2_WORLD.providers.PrimaryEmail.toUpperCase(),
+                Name: 'SendGrid',
+                Status: 'Active',
+                SupportsSending: true,
+                RequireVerifiedDomain: false,
+                DeliveryGuarantee: 'At Most Once',
+                MessageTypes: [
+                    {
+                        ID: COMMS_V2_WORLD.providers.PrimaryEmailMessageType.toUpperCase(),
+                        Name: 'Email',
+                        CommunicationProviderID: COMMS_V2_WORLD.providers.PrimaryEmail.toUpperCase(),
+                        CommunicationBaseMessageTypeID: COMMS_V2_WORLD.channels.Email.toUpperCase(),
+                    },
+                ],
+            },
+        ];
+        sqlProvider.Tables['MJ: Communication Provider Message Types'] = [
+            {
+                ID: COMMS_V2_WORLD.providers.PrimaryEmailMessageType.toUpperCase(),
+                Name: 'Email',
+                CommunicationProviderID: COMMS_V2_WORLD.providers.PrimaryEmail.toUpperCase(),
+                CommunicationBaseMessageTypeID: COMMS_V2_WORLD.channels.Email.toUpperCase(),
+            },
+        ];
+        sqlProvider.Tables['MJ: Communication Senders'] = [
+            {
+                ...COMMS_V2_WORLD.senders[0],
+                ID: COMMS_V2_WORLD.senders[0].ID.toUpperCase(),
+                CommunicationProviderID: COMMS_V2_WORLD.providers.PrimaryEmail.toUpperCase(),
+                Name: 'Default Organization',
+            },
+        ];
+
+        const { CommunicationEngineBase } = await import('../../Communication/base-types/dist/index.js');
+        CommunicationEngineBase.Instance['_loaded'] = false;
+        CommunicationEngineBase.Instance['_provider'] = undefined;
+
+        const report = await runCommsV2ConsentBridgeDbCheck(sqlProvider);
+        assert.equal(report.passed, true);
+        assert.equal(report.platform, 'sqlserver');
+        assert.equal(report.assertionsPassed, 6);
+        const claimSql = sqlProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.claimDueDeferredLogs');
+        assert.ok(claimSql, 'SQL Server claimDueDeferredLogs SQL must execute');
+        assert.equal(claimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
+        assert.ok(claimSql.sql.includes('WITH (UPDLOCK, READPAST)'), 'SQL Server deferral sweep must use UPDLOCK, READPAST');
+        assert.ok(claimSql.sql.includes("WHERE target.Status = 'Pending'"), 'SQL Server deferral sweep must guard target.Status = Pending');
+        const staleClaimSql = sqlProvider.RecordedSql.find((c) => c.description === 'CommunicationSendService.tryAtomicClaimLog');
+        assert.ok(staleClaimSql, 'SQL Server tryAtomicClaimLog SQL must execute');
+        assert.equal(staleClaimSql.sql.toUpperCase().includes('GETUTCDATE'), false);
+        assert.ok(staleClaimSql.sql.includes('SYSDATETIMEOFFSET()'), 'SQL Server stale claim must use DB clock SYSDATETIMEOFFSET()');
+    });
 });

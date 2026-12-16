@@ -10,7 +10,7 @@ import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
 import { PostgreSQLDataProvider, PostgreSQLProviderConfigData } from '../../PostgreSQLDataProvider/dist/index.js';
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '../../SQLServerDataProvider/dist/index.js';
 import '../../ServerBootstrapLite/dist/index.js';
-import { EscapeSQLString, MJGlobal, RegisterClass, UUIDsEqual } from '../../MJGlobal/dist/index.js';
+import { EscapeSQLString, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '../../MJGlobal/dist/index.js';
 import {
     BaseCommunicationConsentBridge,
     CommunicationEngineBase,
@@ -1077,7 +1077,8 @@ export async function runCommsV2ConsentBridgeDbCheck(providerOverride = null) {
         assert.equal(audiencePreview.ExcludedCount, 1);
         assert.equal(audiencePreview.WillReceiveCount, 1);
         assert.equal(audiencePreview.Results.length, 0);
-        assert.equal(audiencePreview.PreviewRecipients[0]?.CorrelationData?.LiveDbArm, `arm-${userA.ID.slice(0, 8)}`);
+        assert.equal(audiencePreview.PreviewRecipients[0]?.RecordID, NormalizeUUID(userA.ID));
+        assert.equal(audiencePreview.PreviewRecipients[0]?.CorrelationData?.LiveDbArm, `arm-${NormalizeUUID(userA.ID).slice(0, 8)}`);
         record(`live-db-send-to-audience-holdout-and-preview-${platform}`);
 
         // 5. Live DB Agent Endpoint opt-out inheritance + dual-format payload dispatch
