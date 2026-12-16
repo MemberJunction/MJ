@@ -68,7 +68,7 @@
     "ora-classic": "^5.4.2",
     "tree-kill": "^1.2.2",
     "typescript": "^5.9.3",
-    "uuid": "^13.0.0",
+    "uuid": "^13.0.1",
     "zod": "^3.25.0"
   },
   "repository": {

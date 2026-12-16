@@ -36,7 +36,7 @@
     "@memberjunction/sql-parser": "5.51.10",
     "@memberjunction/queue": "5.51.10",
     "sql-formatter": "^15.7.0",
-    "uuid": "^13.0.0"
+    "uuid": "^13.0.1"
   },
   "repository": {
     "type": "git",
