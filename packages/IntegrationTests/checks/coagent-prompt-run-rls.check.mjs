@@ -230,7 +230,7 @@ function createSensitiveRlsDbProvider(db, platform, createdIds) {
                                     `UPDATE ${tbl(platform, 'AIAgentRun')} SET ` +
                                         `${col(platform, 'Status')} = ${sqlLit(state.Status)}, ` +
                                         `${col(platform, 'CompletedAt')} = ${sqlLit(state.CompletedAt)}, ` +
-                                        `${col(platform, 'Success')} = ${state.Success == null ? 'NULL' : boolLit(platform, state.Success)}, ` +
+                                        `${col(platform, 'Success')} = ${boolLit(platform, Boolean(state.Success))}, ` +
                                         `${col(platform, 'TotalPromptTokensUsed')} = ${state.TotalPromptTokensUsed ?? 'NULL'}, ` +
                                         `${col(platform, 'TotalCompletionTokensUsed')} = ${state.TotalCompletionTokensUsed ?? 'NULL'}, ` +
                                         `${col(platform, 'TotalTokensUsed')} = ${state.TotalTokensUsed ?? 'NULL'}, ` +
@@ -307,7 +307,7 @@ function createSensitiveRlsDbProvider(db, platform, createdIds) {
                                 `SELECT ${col(platform, 'ID')} AS "ID", ${col(platform, 'PromptID')} AS "PromptID", ` +
                                     `${col(platform, 'ModelID')} AS "ModelID", ${col(platform, 'VendorID')} AS "VendorID", ` +
                                     `${col(platform, 'AgentID')} AS "AgentID", ${col(platform, 'UserID')} AS "UserID", ` +
-                                    `${col(platform, 'RunAt')} AS "RunAt", ${col(platform, 'Status')} AS "Status", ` +
+                                    `${col(platform, 'RunAt')} AS "RunAt", ${col(platform, 'Status')} AS "Status", ${col(platform, 'Success')} AS "Success", ` +
                                     `${col(platform, 'TokensPrompt')} AS "TokensPrompt", ${col(platform, 'TokensCompletion')} AS "TokensCompletion", ` +
                                     `${col(platform, 'TokensUsed')} AS "TokensUsed", ${col(platform, 'Cost')} AS "Cost", ` +
                                     `${col(platform, 'TotalCost')} AS "TotalCost", ${col(platform, 'CostCurrency')} AS "CostCurrency", ` +
@@ -362,7 +362,7 @@ function createSensitiveRlsDbProvider(db, platform, createdIds) {
                                 `UPDATE ${tbl(platform, 'AIPromptRun')} SET ` +
                                     `${col(platform, 'Status')} = ${sqlLit(state.Status)}, ` +
                                     `${col(platform, 'CompletedAt')} = ${sqlLit(state.CompletedAt)}, ` +
-                                    `${col(platform, 'Success')} = ${state.Success == null ? 'NULL' : boolLit(platform, state.Success)}, ` +
+                                    `${col(platform, 'Success')} = ${boolLit(platform, Boolean(state.Success))}, ` +
                                     `${col(platform, 'TokensPrompt')} = ${state.TokensPrompt ?? 'NULL'}, ` +
                                     `${col(platform, 'TokensCompletion')} = ${state.TokensCompletion ?? 'NULL'}, ` +
                                     `${col(platform, 'TokensUsed')} = ${state.TokensUsed ?? 'NULL'}, ` +

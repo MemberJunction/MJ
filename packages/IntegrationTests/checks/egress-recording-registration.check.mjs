@@ -170,7 +170,7 @@ function makeDbBackedMetadataProvider(db, p, createdFileIds, createdConversation
                     await db.query(
                         `INSERT INTO ${tbl(p, 'Conversation')} ` +
                             `(${col(p, 'ID')}, ${col(p, 'UserID')}, ${col(p, 'Name')}, ${col(p, 'TypeID')}, ${col(p, 'ExternalID')}, ${col(p, 'ApplicationScope')}, ${col(p, 'RecordingFileID')}, ${col(p, 'EgressID')}) ` +
-                            `VALUES (${sqlLit(entity.ID)}, ${sqlLit(entity.UserID)}, ${sqlLit(entity.Name)}, ${sqlLit(entity.TypeID)}, ${sqlLit(entity.ExternalID)}, ${sqlLit(entity.ApplicationScope)}, ${sqlLit(entity.RecordingFileID)}, ${sqlLit(entity.EgressID)})`
+                            `VALUES (${sqlLit(entity.ID)}, ${sqlLit(entity.UserID)}, ${sqlLit(entity.Name)}, ${sqlLit(entity.TypeID)}, ${sqlLit(entity.ExternalID)}, ${sqlLit(entity.ApplicationScope ?? 'Global')}, ${sqlLit(entity.RecordingFileID)}, ${sqlLit(entity.EgressID)})`
                     );
                 } else {
                     await db.query(
@@ -346,7 +346,7 @@ export async function runEgressRecordingRegistrationCheck(dbOverride = null) {
         for (const conv of EGRESS_RECORDING_REGISTRATION_WORLD.conversations) {
             await db.query(
                 `INSERT INTO ${tbl(p, 'Conversation')} (${col(p, 'ID')}, ${col(p, 'Name')}, ${col(p, 'UserID')}, ${col(p, 'TypeID')}, ${col(p, 'ExternalID')}, ${col(p, 'ApplicationScope')}) ` +
-                    `VALUES (${sqlLit(conv.ID)}, ${sqlLit(conv.Name)}, ${sqlLit(conv.UserID)}, ${sqlLit(BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM)}, ${sqlLit(conv.ExternalID)}, 'Application')`
+                    `VALUES (${sqlLit(conv.ID)}, ${sqlLit(conv.Name)}, ${sqlLit(conv.UserID)}, ${sqlLit(BUILT_IN_CONVERSATION_TYPE_IDS.MEETING_ROOM)}, ${sqlLit(conv.ExternalID)}, 'Global')`
             );
         }
         recordAssertion(`world-seeded-${countSeededEgressRecordingWorldRecords()}-records`);
