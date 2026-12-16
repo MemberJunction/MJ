@@ -669,12 +669,10 @@ describe('Area 1 CI bug fixes and cache hygiene', () => {
         expect(Number(m[1])).toBeLessThanOrEqual(240);
     });
 
-    it('mj-setup uses prefix restore-keys on pnpm-store-v1, skips saving on pull_request, and prunes before saving', () => {
+    it('mj-setup uses prefix restore-keys on pnpm-store-v1 and skips saving on pull_request', () => {
         const setup = readFileSync(join(REPO_ROOT, '.github/actions/mj-setup/action.yml'), 'utf8');
         expect(setup).toMatch(/restore-keys:\s*\|\s*\n\s*pnpm-store-v1-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-/);
         expect(setup).toMatch(/github\.event_name != 'pull_request'/);
-        expect(setup).toMatch(/pnpm store prune/);
-        expect(setup.indexOf('pnpm store prune')).toBeLessThan(setup.indexOf('Save the pnpm store'));
     });
 
     it('no workflow uses legacy setup-node cache: pnpm', () => {

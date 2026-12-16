@@ -542,7 +542,7 @@ jobs:
       # with the other pure-file guards and runs on every PR.
       #
       # Monitors all concrete bootstrap `@RegisterClass` families (excluding non-bootstrap families
-      # loaded by other mechanisms — see `SKIPPED_BASE_CLASSES` in the script). Catching missing
+      # loaded by other mechanisms — see `EXCLUDED_BASE_CLASSES` in the script). Catching missing
       # entries here fails PRs in seconds; ordering/whitespace and `lazy-feature-config.ts` drift
       # remain covered by the full-suite freshness gate.
       - name: Class-registration manifest gate
