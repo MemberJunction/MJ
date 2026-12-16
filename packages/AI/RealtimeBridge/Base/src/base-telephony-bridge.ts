@@ -34,6 +34,7 @@
 import { LogError } from '@memberjunction/core';
 import {
     BaseRealtimeBridge,
+    BridgeConfigurationRecord,
     BridgeConnectResult,
     BridgeDisconnectReason,
     RealtimeBridgeContext,
@@ -139,7 +140,7 @@ export interface ITelephonyCallSdk {
      * @param args Provider-specific dial parameters (resolved credential refs, region, recording flags, …).
      * @returns The platform-native call identifier (e.g. Twilio Call SID) for the placed call.
      */
-    dial(toNumber: string, fromNumber: string, args?: Record<string, unknown>): Promise<string>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+    dial(toNumber: string, fromNumber: string, args?: BridgeConfigurationRecord): Promise<string>;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
 
     /**
      * Answers an **inbound** call that has routed to the agent's number.
@@ -248,7 +249,7 @@ export interface ITelephonyCallSdk {
  * @param config The resolved provider/session configuration (region, credential refs already resolved upstream).
  * @returns The telephony call SDK instance to drive the call with.
  */
-export type TelephonyCallSdkFactory = (config?: Record<string, unknown>) => ITelephonyCallSdk;
+export type TelephonyCallSdkFactory = (config?: BridgeConfigurationRecord) => ITelephonyCallSdk;
 
 /**
  * Abstract base class for a **telephony** Realtime Bridge driver. Extends {@link BaseRealtimeBridge}
@@ -386,38 +387,49 @@ export abstract class BaseTelephonyBridge extends BaseRealtimeBridge {
      * @throws {Error} when no SDK factory is bound, or an inbound connect has no `InboundCallId`.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        if (!ctx.Features.DetachedMediaPlane) {
-            this.RequireFeature('AudioIn'); // a phone call requires bidirectional audio at minimum
-            this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            if (!ctx.Features.DetachedMediaPlane) {
+                this.RequireFeature('AudioIn'); // a phone call requires bidirectional audio at minimum
+                this.RequireFeature('AudioOut');
+            }
+
+            const config = ctx.Configuration ?? {};
+            this.direction = this.readDirection(config);
+            this.fromNumber = this.readStringConfig(config, FROM_NUMBER_CONFIG_KEY) ?? '';
+            // The engine forwards the realtime session's sample rates here; default 24 kHz when absent.
+            this.modelInputRate = this.readNumberConfig(config, INBOUND_SAMPLE_RATE_CONFIG_KEY) ?? 24000;
+            this.modelOutputRate = this.readNumberConfig(config, OUTBOUND_SAMPLE_RATE_CONFIG_KEY) ?? 24000;
+            // The carrier's media rate — 8 kHz G.711 (Twilio/Vonage) by default, or a wideband SIP rate (e.g.
+            // 16 kHz for the RingCentral softphone's OPUS/16000) when the driver/service sets it.
+            this.carrierSampleRate = this.readNumberConfig(config, CARRIER_SAMPLE_RATE_CONFIG_KEY) ?? TELEPHONY_SAMPLE_RATE;
+            this.inboundResampler = this.carrierSampleRate === this.modelInputRate ? null : new StreamingResampler(this.carrierSampleRate, this.modelInputRate);
+            this.outboundResampler = this.modelOutputRate === this.carrierSampleRate ? null : new StreamingResampler(this.modelOutputRate, this.carrierSampleRate);
+            this.handedOff = false;
+
+            this.sdk = this.sdkFactory(ctx.Configuration);
+            this.wireInboundAudio(this.sdk);
+            this.wireInboundDtmf(this.sdk);
+            this.sdk.onCallEnded(() => this.handleCallEnded());
+
+            this.callId = this.direction === 'Outbound'
+                ? await this.placeOutboundCall(this.sdk, ctx)
+                : await this.answerInboundCall(this.sdk, config, ctx);
+
+            if (!this.sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error(`${this.constructor.name} connection attempt was superseded by disconnect`);
+            }
+
+            // Seed the single-party roster (caller + agent) now that the call is up.
+            this.emitRoster();
+
+            return { BotParticipantId: BaseTelephonyBridge.AGENT_PARTICIPANT_ID, ExternalConnectionId: this.callId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-
-        const config = ctx.Configuration ?? {};
-        this.direction = this.readDirection(config);
-        this.fromNumber = this.readStringConfig(config, FROM_NUMBER_CONFIG_KEY) ?? '';
-        // The engine forwards the realtime session's sample rates here; default 24 kHz when absent.
-        this.modelInputRate = this.readNumberConfig(config, INBOUND_SAMPLE_RATE_CONFIG_KEY) ?? 24000;
-        this.modelOutputRate = this.readNumberConfig(config, OUTBOUND_SAMPLE_RATE_CONFIG_KEY) ?? 24000;
-        // The carrier's media rate — 8 kHz G.711 (Twilio/Vonage) by default, or a wideband SIP rate (e.g.
-        // 16 kHz for the RingCentral softphone's OPUS/16000) when the driver/service sets it.
-        this.carrierSampleRate = this.readNumberConfig(config, CARRIER_SAMPLE_RATE_CONFIG_KEY) ?? TELEPHONY_SAMPLE_RATE;
-        this.inboundResampler = this.carrierSampleRate === this.modelInputRate ? null : new StreamingResampler(this.carrierSampleRate, this.modelInputRate);
-        this.outboundResampler = this.modelOutputRate === this.carrierSampleRate ? null : new StreamingResampler(this.modelOutputRate, this.carrierSampleRate);
-        this.handedOff = false;
-
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.wireInboundDtmf(this.sdk);
-        this.sdk.onCallEnded(() => this.handleCallEnded());
-
-        this.callId = this.direction === 'Outbound'
-            ? await this.placeOutboundCall(this.sdk, ctx)
-            : await this.answerInboundCall(this.sdk, config, ctx);
-
-        // Seed the single-party roster (caller + agent) now that the call is up.
-        this.emitRoster();
-
-        return { BotParticipantId: BaseTelephonyBridge.AGENT_PARTICIPANT_ID, ExternalConnectionId: this.callId };
     }
 
     /**
@@ -426,6 +438,9 @@ export abstract class BaseTelephonyBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (telephony teardown is uniform — the bot hangs up).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'Telephony bridge disconnected' : 'Telephony bridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         const callId = this.callId;
         const handedOff = this.handedOff;
@@ -658,7 +673,7 @@ export abstract class BaseTelephonyBridge extends BaseRealtimeBridge {
     /** Answers the routed inbound call (gated by `InboundRouting`) and returns its platform call id. */
     private async answerInboundCall(
         sdk: ITelephonyCallSdk,
-        config: Record<string, unknown>,
+        config: object,
         ctx: RealtimeBridgeContext,
     ): Promise<string> {
         this.RequireFeature('InboundRouting');
@@ -698,8 +713,11 @@ export abstract class BaseTelephonyBridge extends BaseRealtimeBridge {
         sdk.onDtmf((digits: string) => this.dtmfHandler?.(digits));
     }
 
-    /** Handles the SDK's call-ended signal: empty the roster and notify the engine's handler. */
+    /** Handles the SDK's call-ended signal: update readiness, empty the roster, and notify the engine's handler. */
     private handleCallEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'Telephony bridge disconnected: call ended' : 'Telephony call ended before becoming ready',
+        );
         this.participantHandler?.([]);
         this.callEndedHandler?.();
     }
@@ -728,20 +746,20 @@ export abstract class BaseTelephonyBridge extends BaseRealtimeBridge {
     }
 
     /** Reads + validates the call {@link BridgeConnectDirection} from config, defaulting to `'Outbound'`. */
-    private readDirection(config: Record<string, unknown>): BridgeConnectDirection {
-        const raw = config[DIRECTION_CONFIG_KEY];
+    private readDirection(config: object): BridgeConnectDirection {
+        const raw = Reflect.get(config, DIRECTION_CONFIG_KEY);
         return raw === 'Inbound' ? 'Inbound' : 'Outbound';
     }
 
     /** Reads a string config value, returning `undefined` when absent or not a string. */
-    private readStringConfig(config: Record<string, unknown>, key: string): string | undefined {
-        const value = config[key];
+    private readStringConfig(config: object, key: string): string | undefined {
+        const value = Reflect.get(config, key);
         return typeof value === 'string' ? value : undefined;
     }
 
     /** Reads a positive-number config value (accepts numeric strings), returning `undefined` when absent/invalid. */
-    private readNumberConfig(config: Record<string, unknown>, key: string): number | undefined {
-        const value = config[key];
+    private readNumberConfig(config: object, key: string): number | undefined {
+        const value = Reflect.get(config, key);
         const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
         return Number.isFinite(n) && n > 0 ? n : undefined;
     }

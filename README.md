@@ -86,6 +86,7 @@ const result = await ai.ChatCompletion({
 - **Multi-channel messaging** — Email (SendGrid, Gmail, MSGraph), SMS (Twilio)
 - **Actions framework** — Metadata-driven business logic for workflows and agents
 - **Durable work queues & isolated workflows** — [TaskGraph](./packages/TaskGraph/README.md) (`InProcess`/`Worker`/`Process`/`Container` isolation, queued dispatch, `Enqueue` fan-out) and [WorkQueue](./packages/WorkQueue/README.md) across Database, AWS SQS, Azure Service Bus, and Google Cloud Pub/Sub
+- **Public-facing marketing & engagement** — Server-rendered public pages, Brand Kits, cross-channel split tests, visitor identity and engagement events, audience sends, and workflow enrollment, all on the same entities and permissions. Start with the [Public-Facing Architecture Guide](./guides/PUBLIC_FACING_ARCHITECTURE_GUIDE.md), then the [MJ Pages](./guides/MJ_PAGES_GUIDE.md), [Brand Kits](./guides/BRAND_KITS_AND_BRANDS_GUIDE.md), [Split Tests](./guides/SPLIT_TESTS_GUIDE.md), [Visitors & Engagement Events](./guides/VISITORS_AND_ENGAGEMENT_EVENTS_GUIDE.md), [Communications](./guides/COMMUNICATIONS_GUIDE.md) and [Workflows](./guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md) guides
 - **Scheduled jobs** — Cron-based scheduling with distributed locking
 - **Template engine** — Nunjucks templates with AI-powered content generation
 
@@ -327,6 +328,7 @@ AI infrastructure -- model abstractions, provider implementations, vector operat
 | [Engine](./packages/AI/Engine/README.md) | `@memberjunction/aiengine` | AI orchestration engine handling automatic execution of Entity AI Actions using AI Models |
 | [Prompts](./packages/AI/Prompts/README.md) | `@memberjunction/ai-prompts` | Prompt execution engine with hierarchical template composition, system placeholders, parallel execution, and output validation |
 | [Agents](./packages/AI/Agents/README.md) | `@memberjunction/ai-agents` | AI agent execution and management with metadata-driven agent types and sub-agent delegation |
+| [Clustering](./packages/AI/Clustering/README.md) | `@memberjunction/clustering-engine` | Pluggable `BaseClusterAlgorithm` clustering (`InProcessClusterDriver` and optional streaming `RemoteEMeansClusterDriver`), Auto-K (Silhouette/X-Means), seeded reproducibility, sampled UMAP/silhouette, and `MJ: Cluster Analysis` persistence |
 | [Reranker](./packages/AI/Reranker/README.md) | `@memberjunction/ai-reranker` | AI reranker service and LLM-based reranking for two-stage retrieval |
 
 #### Protocol and Server Packages
@@ -421,7 +423,7 @@ Vector storage, search, and synchronization (10 packages).
 | [Core](./packages/AI/Vectors/Core/README.md) | `@memberjunction/ai-vectors` | Core vector operations and abstractions for entity vectorization |
 | [Database](./packages/AI/Vectors/Database/README.md) | `@memberjunction/ai-vectordb` | Vector database abstraction layer (index management, query operations) |
 | [Dupe](./packages/AI/Vectors/Dupe/README.md) | `@memberjunction/ai-vector-dupe` | Duplicate record detection using vector similarity |
-| [Memory](./packages/AI/Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | In-memory vector utilities |
+| [Memory](./packages/AI/Vectors/Memory/README.md) | `@memberjunction/ai-vectors-memory` | In-memory vector similarity search, seeded clustering, and bounded silhouette scoring |
 | [Sync](./packages/AI/Vectors/Sync/README.md) | `@memberjunction/ai-vector-sync` | Synchronization between MemberJunction entities and vector databases |
 
 #### [AI / AgentManager](./packages/AI/AgentManager/README.md)
@@ -723,6 +725,8 @@ Packages at the top level of the `packages/` directory, not part of a multi-pack
 | [MJExportEngine](./packages/MJExportEngine/README.md) | `@memberjunction/export-engine` | Export engine for Excel, CSV, and JSON with sampling and formatting |
 | [MJQueue](./packages/MJQueue/README.md) | `@memberjunction/queue` | Server-side queue management |
 | [QueryGen](./packages/QueryGen/README.md) | `@memberjunction/query-gen` | AI-powered SQL query template generation with automatic testing and refinement |
+| [SplitTests](./packages/SplitTests/README.md) | `@memberjunction/split-tests` | Server-side experimentation engine with stratified audience partitioning, HMAC cross-channel carryover, Bayesian/frequentist statistics, bandits, guardrail kill-switches, and Core Actions |
+| [SplitTestsClient](./packages/SplitTestsClient/README.md) | `@memberjunction/split-tests-client` | Zero-server-dependency split test surface adapters and `?mj_stg=` carryover helpers for Pages, Comms, Prompts, Agents, Checkout, and Guided Tours |
 | [TaskGraph](./packages/TaskGraph/README.md) | `@memberjunction/task-graph` | DAG workflow orchestration with per-graph isolation runners, queued dispatch, and durable `Enqueue` steps |
 | [VersionHistory](./packages/VersionHistory/README.md) | `@memberjunction/version-history` | Label-based versioning, dependency-graph snapshots, cross-entity diffs, and point-in-time restore |
 | [WorkQueue](./packages/WorkQueue/README.md) | `@memberjunction/work-queue-engine` | Durable work queue across Database, AWS SNS/SQS (`work-queue-aws`), Azure Service Bus (`work-queue-azure`), and GCP Pub/Sub (`work-queue-gcp`) |

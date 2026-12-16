@@ -740,11 +740,6 @@ jobs:
           NODE_VER="$(node -v | tr -cd 'A-Za-z0-9._-')"
           echo "test_seed_prefix=turbo-test-v1-${{ runner.os }}-${NODE_VER}-${SETUP_HASH}-" >> "$GITHUB_OUTPUT"
 
-      # `test:types` = the spec type-check gate (tsc --noEmit -p tsconfig.spec.json in each
-      # DOM-testing package). Vitest/esbuild is transpile-only — it strips types and silently
-      # erases broken `import type` statements — so without this gate a spec can be
-      # vitest-green while carrying real type errors. Backstops populate the type-check
-      # cache here. PRs run the same check in the ESM job alongside the unit shards.
       - name: Build
         id: build
         env:
@@ -759,9 +754,6 @@ jobs:
             npx turbo run build --log-order=stream "$TURBO_FILTER"
           else
             pnpm run build
-            if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
-              npx turbo run test:types
-            fi
           fi
 
       # Re-run leakage AFTER the build regenerated the manifests, and BEFORE the freshness
@@ -873,7 +865,7 @@ jobs:
           restore-keys: |
             shard-timings-v1-${{ runner.os }}-
 
-      # Cold PRs bypass the test seed, so give the largest suites dedicated runners.
+      # Cold PRs bypass the test seed. Give split suites only short tasks before each half.
       # Backstops keep whole test tasks cacheable for subsequent PRs. Smaller PRs
       # still split a long Vitest suite only when it exceeds the mean shard load.
       - name: Plan test shards
@@ -1170,7 +1162,13 @@ jobs:
             shard_arg="${spec##*:}"
             echo "Running split package ${pkg} (--shard=${shard_arg})..."
             if npx turbo run build --filter="$pkg" "${EXTRA_BUILDS[@]}" 2>&1 | tee -a /tmp/shard-test.log; then
-              npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+              # Split suites run alone. Give the import-heavy AI Agents suite the full
+              # four-worker budget, keeping the package defaults on smaller runners.
+              WORKER_ARGS=()
+              if [[ "$pkg" == '@memberjunction/ai-agents' && "$(nproc)" -ge 4 ]]; then
+                WORKER_ARGS+=(--maxWorkers=4)
+              fi
+              npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" "${WORKER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
             else
               STATUS=1
             fi
@@ -1297,22 +1295,70 @@ jobs:
             pnpm run build
           fi
 
-      # On large affected PRs this used to block the start of all unit shards for
-      # another 185–213s after compilation (runs 49649539012 and 49651903997).
-      # The ESM job always runs after a successful build, even with no unit shards,
-      # and the required unit-tests gate consumes its result.
-      # Full PRs also have the root postbuild's generated manifests here.
+      # Vitest strips types. Keep the spec check mandatory even with no unit
+      # shards, but let workers start as soon as the verified build is ready.
+      # Reuse next's type checks separately so publishing a build no longer
+      # waits for them. A miss simply makes Turbo run the checks locally.
+      - name: Restore next spec check cache
+        id: restore_types
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/type-seed
+          key: turbo-types-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-types-v1-${{ runner.os }}-
+
+      - name: Merge cached spec checks
+        id: merge_types
+        if: steps.restore_types.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p .turbo/cache
+          printf '%s\n' .turbo/cache/*.tar.zst > "$RUNNER_TEMP/materialized.txt"
+          if [[ -d .turbo/type-seed ]]; then
+            mv .turbo/type-seed "$RUNNER_TEMP/prior-types"
+            cp -rn "$RUNNER_TEMP/prior-types/." .turbo/cache/
+          fi
+
       - name: Type-check all tests
-        if: github.event_name == 'pull_request' && needs.build.outputs.turbo_filter == ''
+        if: needs.build.outputs.turbo_filter == ''
         env:
           MJ_CI_MANIFEST_CONCURRENCY: '3'
-        run: npx turbo run test:types
+        run: npx turbo run test:types --summarize
 
       - name: Type-check affected tests
         if: needs.build.outputs.turbo_filter != ''
         env:
           TURBO_FILTER: ${{ needs.build.outputs.turbo_filter }}
         run: npx turbo run test:types "$TURBO_FILTER"
+
+      # Include type-only build dependencies (e.g. mj_explorer) and warm hits.
+      # Omit the root build already carried by turbo-v1 and stale prior hashes.
+      - name: Collect current spec check entries
+        id: type_seed
+        if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && steps.merge_types.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir .turbo/type-seed
+          jq -er --rawfile builds "$RUNNER_TEMP/materialized.txt" '
+            ($builds | split("\n")) as $existing |
+            .tasks[] | .hash as $hash |
+            select(.task == "test:types" or ($existing | index(".turbo/cache/" + $hash + ".tar.zst") == null)) |
+            $hash
+          ' .turbo/runs/*.json > "$RUNNER_TEMP/type-hashes.txt"
+          while read -r hash; do
+            [[ "$hash" =~ ^[a-f0-9]{16}$ ]] || exit 1
+            cp ".turbo/cache/$hash.tar.zst" ".turbo/cache/$hash-meta.json" .turbo/type-seed/
+          done < "$RUNNER_TEMP/type-hashes.txt"
+
+      - name: Save next spec check cache
+        if: steps.type_seed.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/type-seed
+          key: turbo-types-v1-${{ runner.os }}-${{ github.sha }}
 
       - name: Native-ESM import guard
         env:
@@ -1352,7 +1398,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------
   # The single check humans (and any future branch-protection rule) read. Every lane above
-  # reports here. A successful build always requires ESM and PR spec validation.
+  # reports here. A successful build always requires ESM and spec validation.
   # ---------------------------------------------------------------------------------------
   unit-tests:
     name: Run unit tests
@@ -1372,7 +1418,7 @@ jobs:
         run: |
           echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
           # Docs can skip the build, and an empty test matrix can skip the shards.
-          # After a build, skipping ESM would also silently drop the PR type check.
+          # After a build, skipping ESM would also silently drop the type check.
           BAD="$(jq -r '
             .build.result as $build |
             [to_entries[] |
@@ -1579,7 +1625,7 @@ jobs:
           gh api --paginate --slurp "repos/$REPO/actions/caches?per_page=100" > /tmp/caches.json
 
           TOTAL=$(jq '[.[] | .actions_caches[]] | length' /tmp/caches.json)
-          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-"; do
+          for PREFIX in "turbo-v1-Linux-" "turbo-test-v1-Linux-" "turbo-types-v1-Linux-" "turbo-index-v1-Linux-" "shard-timings-v1-Linux-"; do
             SEEDS=$(jq --arg p "$PREFIX" '[.[] | .actions_caches[] | select(.key | startswith($p))] | length' /tmp/caches.json)
             echo "caches: $TOTAL total, $SEEDS ${PREFIX}* seeds, keeping the newest $KEEP"
 

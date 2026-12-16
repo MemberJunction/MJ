@@ -284,6 +284,9 @@ export {
   FormatDateTimeLocalValue,
   CreateDefaultMeetingScheduleDraft,
   FormatMeetingJoinUrl,
+  CheckWallClockInTimeZone,
+  DescribeNonexistentWallClock,
+  ResolveMeetPublicBaseUrl,
   ValidateMeetingScheduleDraft,
   FormatMeetingInviteText,
   type MeetingScheduleAccessPolicy,
@@ -296,6 +299,8 @@ export {
   type MeetingScheduleValidationError,
   type MeetingScheduleValidationResult,
   type MeetingInviteTextInput,
+  type MeetingWallClockKind,
+  type MeetingWallClockCheck,
 } from './meeting-schedule-draft';
 
 export {
@@ -314,8 +319,69 @@ export {
 export {
   DEFAULT_STARTING_SOON_THRESHOLD_MINUTES,
   ResolveMeetingEmbedCardViewModel,
+  ResolveMeetingArtifactReadiness,
+  ARTIFACT_BADGE_LABELS,
+  type ArtifactBadgeKind,
+  type MeetingArtifactReadiness,
+  type MeetingRecordingMediaKind,
   type MeetingEmbedCardState,
   type MeetingEmbedCardTone,
   type MeetingEmbedCardInput,
   type MeetingEmbedCardViewModel,
 } from './meeting-embed-card';
+
+export {
+  FormatMeetingTimestamp,
+  FormatMeetingRange,
+  FormatMeetingElapsed,
+  ResolveMeetingDisplayTimeZone,
+  GetLocalTimeZone,
+  ParseMeetingDate,
+  type MeetingTimestampStyle,
+  type MeetingTimestampFormatOptions,
+} from './meeting-timestamp-format';
+
+export {
+  DEFAULT_MEET_AGENT_BEHAVIOR_MODE,
+  MEET_AGENT_BEHAVIOR_PRESETS,
+  IsMeetAgentBehaviorMode,
+  GetMeetAgentBehaviorPreset,
+  MapMeetAgentBehaviorToTurnSettings,
+  InferMeetAgentBehaviorMode,
+  ResolveMeetAgentPresenceStatus,
+  type MeetAgentBehaviorMode,
+  type MeetAgentTurnMode,
+  type MeetAgentTurnAddressing,
+  type MeetAgentVoiceOutput,
+  type MeetAgentBehaviorPreset,
+  type MeetAgentTurnSettings,
+  type MeetAgentPresenceStatus,
+} from './meet-agent-behavior';
+
+export {
+  INITIAL_MEET_OVERLAY_STATE,
+  CreateMeetOverlayState,
+  NormalizeMeetOverlayState,
+  ReduceMeetOverlayState,
+  HasOpenMeetOverlay,
+  type MeetDrawerTab,
+  type MeetPopover,
+  type MeetModal,
+  type MeetStageMode,
+  type MeetOverlayCoordinatorState,
+  type MeetOverlayAction,
+} from './meet-overlay-coordinator';
+
+export {
+  MJ_WHITEBOARD_ARTIFACT_TYPE_ID,
+  BuildLegacyWhiteboardArtifactDescription,
+  IsWhiteboardArtifactForMeeting,
+  WHITEBOARD_ARTIFACT_MEETING_ID_KEY,
+  WHITEBOARD_ARTIFACT_ROOM_NAME_KEY,
+  WHITEBOARD_ARTIFACT_MEETING_MARKER_PREFIX,
+  BuildWhiteboardArtifactMeetingMarker,
+  BuildWhiteboardArtifactDescription,
+  BuildWhiteboardArtifactAssociation,
+  ParseWhiteboardArtifactMeetingMarker,
+  type WhiteboardArtifactMeetingAssociation,
+} from './meeting-whiteboard-association';

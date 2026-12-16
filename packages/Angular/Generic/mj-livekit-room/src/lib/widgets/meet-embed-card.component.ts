@@ -20,9 +20,12 @@ import {
   BuildMeetingIcs,
   FormatMeetingJoinUrl,
   ResolveMeetingEmbedCardViewModel,
+  type MeetingEmbedCardInput,
   type MeetingEmbedCardViewModel,
 } from '@memberjunction/livekit-room-core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { UUIDsEqual } from '@memberjunction/global';
+import { LogError } from '@memberjunction/core';
 import {
   MJMeetingCardWidgetComponent,
   type AfterCopyGuestLinkEventArgs,
@@ -37,6 +40,17 @@ import {
   MeetReplayRequestedEventArgs,
   TriggerIcsFileDownload,
 } from './meet-widget-events';
+import { ClassifyMeetRecordingSegment, ResolveMeetShareBaseUrl } from './meet-home-rows';
+
+/**
+ * Post-call artifact flags the host already knows (e.g. from its own summary / notes store). Any flag left `undefined`
+ * is derived by the card where it can be (recording presence from the meeting's recording segments, transcript from
+ * `TranscriptID`) and otherwise treated as absent — the card never claims an artifact it cannot see.
+ */
+export type MeetEmbedCardArtifactFlags = Pick<
+  MeetingEmbedCardInput,
+  'HasRecording' | 'RecordingProcessing' | 'RecordingMediaKind' | 'HasNotes' | 'HasSummary' | 'HasWhiteboard'
+>;
 
 /** Default fallback duration (30 minutes) used when building an `.ics` for an unscheduled instant meeting. */
 const DEFAULT_ICS_DURATION_MS = 30 * 60 * 1000; // 30-minute default event window when ScheduledEndAt is unset
@@ -179,8 +193,16 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
   @Input() Compact = false;
   @Input() PublicBaseUrl: string | null = null;
   @Input() MeetingClientOverride: GraphQLMeetingClient | null = null;
+  /** Host-known post-call artifact flags (see {@link MeetEmbedCardArtifactFlags}). */
+  @Input() ArtifactFlags: MeetEmbedCardArtifactFlags | null = null;
+  /**
+   * For ended meetings with no host-supplied `HasRecording`, look up the meeting's recording segments so the card can
+   * honestly offer `Open Replay` (playable media) vs `View Recap` (notes only). Off = recording is treated as absent.
+   */
+  @Input() ProbeRecordingArtifacts = true;
 
   @Output() JoinRequested = new EventEmitter<MeetJoinRequestedEventArgs>();
+  /** Open the post-call recap (`<mj-meeting-replay>`), for both `Open Replay` (video) and `View Recap` (notes only). */
   @Output() ReplayRequested = new EventEmitter<MeetReplayRequestedEventArgs>();
   @Output() AttachMeetingRequested = new EventEmitter<MeetAttachRequestedEventArgs>();
   @Output() GuestLinkCopied = new EventEmitter<string>();
@@ -196,6 +218,8 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
   private readonly cdr = inject(ChangeDetectorRef);
   private hasInitialized = false;
   private loadRequestSeq = 0;
+  private probeSeq = 0;
+  private probedArtifacts: MeetEmbedCardArtifactFlags | null = null;
 
   ngOnInit(): void {
     this.hasInitialized = true;
@@ -208,6 +232,8 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
     }
     if (changes['Meeting'] || changes['MeetingID'] || changes['PublicBaseUrl']) {
       void this.syncFromInputs();
+    } else if (changes['ArtifactFlags'] && this.ActiveMeeting) {
+      this.setMeeting(this.ActiveMeeting);
     }
   }
 
@@ -300,6 +326,9 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
   }
 
   private setMeeting(meeting: MeetingInfo | null): void {
+    if (!meeting || !this.ActiveMeeting || !UUIDsEqual(meeting.ID, this.ActiveMeeting.ID)) {
+      this.probedArtifacts = null;
+    }
     this.ActiveMeeting = meeting;
     if (!meeting) {
       this.ResolvedViewModel = null;
@@ -318,7 +347,7 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
       EndedAt: meeting.EndedAt ?? null,
       HostName: meeting.HostUserName ?? null,
       JoinCode: meeting.JoinCode ?? null,
-      BaseUrl: this.PublicBaseUrl,
+      BaseUrl: ResolveMeetShareBaseUrl(this.PublicBaseUrl),
       AllowPhoneDialIn: meeting.AllowPhoneDialIn,
       DialInPhoneNumber: meeting.DialInPhoneNumber ?? null,
       DialInCode: meeting.DialInCode ?? null,
@@ -328,10 +357,57 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
       IsRecording: meeting.IsRecording,
       TranscriptID: meeting.TranscriptID ?? null,
       ParticipantCount: meeting.Participants?.length ?? null,
+      ...this.resolveArtifactFlags(),
     });
 
     this.ResolvedIcsContent = this.buildMeetingIcs(meeting);
     this.cdr.markForCheck();
+    this.maybeProbeRecording(meeting);
+  }
+
+  /** Host flags win; probed recording presence fills `HasRecording` / `RecordingProcessing` when the host is silent. */
+  private resolveArtifactFlags(): MeetEmbedCardArtifactFlags {
+    const host = this.ArtifactFlags ?? {};
+    const probed = this.probedArtifacts ?? {};
+    return {
+      HasRecording: host.HasRecording ?? probed.HasRecording,
+      RecordingProcessing: host.RecordingProcessing ?? probed.RecordingProcessing,
+      RecordingMediaKind: host.RecordingMediaKind ?? probed.RecordingMediaKind,
+      HasNotes: host.HasNotes,
+      HasSummary: host.HasSummary,
+      HasWhiteboard: host.HasWhiteboard,
+    };
+  }
+
+  /** For an ended meeting, checks its recording segments once so replay is offered only with playable media. */
+  private maybeProbeRecording(meeting: MeetingInfo): void {
+    if (!this.ProbeRecordingArtifacts || meeting.Status !== 'Ended' || this.probedArtifacts || this.ArtifactFlags?.HasRecording !== undefined) {
+      return;
+    }
+    const seq = ++this.probeSeq;
+    void this.probeRecording(meeting.ID).then((flags) => {
+      if (seq !== this.probeSeq || !this.ActiveMeeting || !UUIDsEqual(this.ActiveMeeting.ID, meeting.ID)) {
+        return;
+      }
+      this.probedArtifacts = flags;
+      this.setMeeting(this.ActiveMeeting);
+    });
+  }
+
+  private async probeRecording(meetingId: string): Promise<MeetEmbedCardArtifactFlags> {
+    try {
+      const segments = await this.resolveMeetingClient().MeetingRecordingSegments(meetingId);
+      // Only playable media earns a replay: Video + Recap with a video segment, Audio + Recap with sound only.
+      const media = segments.map((s) => ClassifyMeetRecordingSegment(s)).filter((m): m is 'video' | 'audio' => m !== null);
+      const ready = media.length > 0;
+      const processing = !ready && segments.some((s) => s.Status === 'Processing' || s.Status === 'Recording');
+      return { HasRecording: ready, RecordingProcessing: processing, RecordingMediaKind: ready ? (media.includes('video') ? 'video' : 'audio') : null };
+    } catch (err) {
+      // A failed probe is not evidence of "no recording": leave the flags unknown (the card offers the recap, which
+      // reports the lookup failure with Retry).
+      LogError(`MeetEmbedCard: recording lookup failed for ${meetingId}: ${err instanceof Error ? err.message : String(err)}`);
+      return {};
+    }
   }
 
   private buildMeetingIcs(meeting: MeetingInfo): string | null {
@@ -350,8 +426,9 @@ export class MJMeetEmbedCardComponent extends BaseAngularComponent implements On
         ? parsedEnd
         : new Date(startsAt.getTime() + DEFAULT_ICS_DURATION_MS);
 
+    // An .ics invite is read outside the app: its join link must be absolute (origin-anchored when the base is relative).
     const joinUrl = meeting.JoinCode
-      ? FormatMeetingJoinUrl(meeting.JoinCode, this.PublicBaseUrl)
+      ? FormatMeetingJoinUrl(meeting.JoinCode, ResolveMeetShareBaseUrl(this.PublicBaseUrl))
       : null;
 
     return BuildMeetingIcs({

@@ -26,6 +26,7 @@ import {
   CreateInstantMeetingInput,
   UpdateMeetingInput,
   RSVPMeetingInput,
+  StartMeetingInput,
   MeetingChatMessageType,
   SendMeetingChatMessageInput,
   SendMeetingChatMessageResult,
@@ -203,8 +204,9 @@ export class MeetingResolver extends ResolverBase {
       }
       return await ExecuteMeetingRecordingSegments(provider, user, meetingID);
     } catch (error) {
+      // Propagate: an empty list must only ever mean "nothing was recorded", never "the lookup failed".
       LogError(`[MeetingResolver] MeetingRecordingSegments failed: ${error instanceof Error ? error.message : String(error)}`);
-      return [];
+      throw error;
     }
   }
 
@@ -316,6 +318,7 @@ export class MeetingResolver extends ResolverBase {
   async StartMeeting(
     @Arg('meetingID', () => String) meetingID: string,
     @Ctx() context: AppContext = {} as AppContext,
+    @Arg('options', () => StartMeetingInput, { nullable: true }) options: StartMeetingInput | null = null,
   ): Promise<StartMeetingResult> {
     try {
       const user = this.GetUserFromPayload(context.userPayload);
@@ -326,7 +329,7 @@ export class MeetingResolver extends ResolverBase {
       if (!provider) {
         return { Success: false, ErrorMessage: 'Database provider is not available.' };
       }
-      return await ExecuteStartMeeting(provider, user, meetingID, this.sessionManager, this.getHelperOverrides());
+      return await ExecuteStartMeeting(provider, user, meetingID, this.sessionManager, this.getHelperOverrides(), options);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       LogError(`[MeetingResolver] StartMeeting exception: ${msg}`);

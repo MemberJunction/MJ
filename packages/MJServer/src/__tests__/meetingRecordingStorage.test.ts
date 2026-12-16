@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   resolveAccountStorageConfig: vi.fn(),
   resolveAccount: vi.fn((): string | null => 'acct-1'),
   correlate: vi.fn(async () => true),
+  registerEgress: vi.fn(async () => ({ Success: true, RecordingFileID: 'file-1' })),
   startRoomRecording: vi.fn(async (params: StartRecordingParams) => ({ EgressID: 'eg-1', RoomName: params.RoomName, Status: 'EGRESS_STARTING' })),
   pauseRecording: vi.fn(async (params: { RoomName: string; EgressID?: string }) => ({
     EgressID: params.EgressID ?? 'eg-1',
@@ -22,6 +23,19 @@ const h = vi.hoisted(() => ({
   isRoomE2EERegistry: vi.fn(async (): Promise<boolean> => false),
   isRoomE2EEParticipant: vi.fn(async (): Promise<boolean> => false),
   runView: vi.fn(async () => ({ Success: true, Results: [] })),
+  startTrackRecording: vi.fn(async (params: { RoomName: string; TrackID: string }) => ({
+    EgressID: 'eg-trk-1',
+    RoomName: params.RoomName,
+    TrackID: params.TrackID,
+    RecordingMode: 'PerTrack' as const,
+    Status: 'EGRESS_STARTING',
+  })),
+  stopRecording: vi.fn(async (egressId: string) => ({
+    EgressID: egressId,
+    RoomName: 'room-1',
+    Status: 'EGRESS_COMPLETE',
+    OutputLocation: 'room-1/out.ogg',
+  })),
 }));
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -46,6 +60,8 @@ vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
     ...actual,
     LiveKitEgressService: class extends actual.LiveKitEgressService {
       override StartRoomRecording = h.startRoomRecording as never;
+      override StartTrackRecording = h.startTrackRecording as never;
+      override StopRecording = h.stopRecording as never;
       override PauseRecording = h.pauseRecording as never;
       override GetRoomForEgress = h.getRoomForEgress as never;
     },
@@ -62,6 +78,7 @@ vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
 
 vi.mock('../resolvers/meetingRecordingRegistration.js', () => ({
   CorrelateRecordingStart: h.correlate,
+  RegisterEgressRecordingFile: h.registerEgress,
   ResolveStorageAccountForProvider: h.resolveAccount,
 }));
 

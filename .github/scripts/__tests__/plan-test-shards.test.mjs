@@ -297,18 +297,37 @@ describe('planShards — cold full suite', () => {
         ]),
     };
 
-    it('isolates every half, reserves concurrent capacity and covers every remaining package exactly once', () => {
+    it('limits each half to a short concurrent block, reserves concurrent capacity and covers every remaining package exactly once', () => {
         const plan = planShards(names, 8, options);
         expect(plan).toHaveLength(18);
         expect(planShards([...names].reverse(), 8, options)).toEqual(plan);
         const splits = plan.filter((s) => s.splitPackages);
         expect(splits.map((s) => s.splitPackages)).toEqual(['agents:1/2', 'agents:2/2', 'dashboards:1/2', 'dashboards:2/2', 'server:1/2', 'server:2/2']);
-        expect(splits.every((s) => s.packages === '')).toBe(true);
+        for (const shard of splits) {
+            const assigned = shard.packages.split(',').filter(Boolean);
+            expect(assigned.length).toBeGreaterThan(0);
+            expect(assigned.every((name) => name.startsWith('small'))).toBe(true);
+            // 11406s of concurrent work / (12 + 6/3) / 3 allows two 93s suites per half.
+            expect(assigned.length).toBeLessThanOrEqual(2);
+        }
         expect(allPackages(plan).sort()).toEqual(names.filter((n) => !['agents', 'dashboards', 'server'].includes(n)).sort());
         for (const [index, shard] of plan.entries()) {
             expect(shard).toMatchObject({ index: index + 1, total: plan.length });
             expect(shard.packages || shard.splitPackages).toBeTruthy();
             expect(shard.packages.split(',').filter((name) => packages[name] > 540).length).toBeLessThanOrEqual(1);
+        }
+    });
+
+    it('keeps heavy suites on concurrent workers even when they fit the split workers’ allowance', () => {
+        const suites = Array.from({ length: 60 }, (_, i) => `heavy${i}`);
+        const plan = planShards(['server', ...suites], 8, {
+            ...options,
+            packages: { server: 605, ...Object.fromEntries(suites.map((name) => [name, 210])) },
+        });
+        expect(plan.filter((s) => s.splitPackages).map((s) => s.packages)).toEqual(['', '']);
+        expect(allPackages(plan).sort()).toEqual(suites.sort());
+        for (const shard of plan.filter((s) => !s.splitPackages)) {
+            expect([3, 4]).toContain(shard.packages.split(',').length);
         }
     });
 
@@ -596,12 +615,12 @@ describe('CLI end to end (real turbo graph)', () => {
         expect(Math.max(...weights)).toBeLessThanOrEqual(Math.min(...weights) * 1.1);
     });
 
-    it('uses the broad runner budget for a cold full run and isolates split parts', () => {
-        const out = runCli(['--shards=8', '--broad-shards=18', '--split-above=540', '--turbo-args=']);
+    it('uses the broad runner budget for a cold full run and shares short work across split parts', () => {
+        const out = runCli(['--shards=8', '--broad-shards=18', '--split-above=240', '--turbo-args=']);
         expect(out).toContain('→ 18 shard(s)');
         const splitLines = out.split('\n').filter((line) => line.includes('split sub-shard'));
         expect(splitLines).toHaveLength(6);
-        for (const line of splitLines) expect(line).toContain(': 0 package(s) + 1 split sub-shard(s)');
+        for (const line of splitLines) expect(line).toMatch(/: [1-9]\d* package\(s\) \+ 1 split sub-shard\(s\)/);
     });
 
     // The FILTERED path — the one the space-form bug broke, and the one a root/global PR

@@ -3,7 +3,7 @@
  *
  * Balance the in-scope test tasks longest-first (LPT) against measured per-package durations
  * in test-shard-weights.json. A broad, cold run can opt into more runners, reserving some
- * exclusively for the longest Vitest suites so their halves never queue behind other tests.
+ * for the longest Vitest halves plus a smaller share of short whole suites.
  *
  * The weights are a HINT, never a gate. An unlisted package (new, or renamed since the table
  * was recorded) gets `_defaultSeconds` until repeated measurements show it is slow.
@@ -167,8 +167,8 @@ export function broadScopeOptions(names, weights, coldTests, budget) {
 /**
  * On a cold full run the mean aggregate weight hides the wall time of a single slow task:
  * two whole packages can run concurrently, but a split part runs serially after that block.
- * Reserve at most a third of the runners (three pairs out of 18) for isolated halves.
- * Keeping the rest in the concurrent pool protects throughput on hundreds of smaller suites.
+ * Reserve at most a third of the runners for halves (three pairs out of 18). Each half
+ * still runs alone, after a shorter concurrent block that excludes heavy packages.
  */
 function planBroadShards(names, count, options, weightOf, canSplit) {
     const { commands, splitThresholdSeconds } = options;
@@ -180,16 +180,12 @@ function planBroadShards(names, count, options, weightOf, canSplit) {
         .slice(0, maxPairs);
 
     const halves = longest.flatMap((name) => [1, 2].map((part) => ({
-        packages: '',
-        ...splitFields([`${name}:${part}/2`], options.splitBuilds),
-        weight: Math.round(weightOf(name) / 2 * SPLIT_SERIAL_COST_FACTOR),
+        spec: `${name}:${part}/2`,
+        weight: weightOf(name) / 2 * SPLIT_SERIAL_COST_FACTOR,
     })));
-    const whole = planShards(names.filter((name) => !longest.includes(name)), count - halves.length, {
-        packages: options.packages,
-        defaultSeconds: options.defaultSeconds,
-        packingHints: options.packingHints,
-    });
-    return [...halves, ...whole].map((shard, i, all) => ({ ...shard, index: i + 1, total: all.length }));
+    const whole = names.filter((name) => !longest.includes(name))
+        .map((name) => wholeItem(name, weightOf(name), options.packingHints));
+    return packItems(whole, count, options.splitBuilds, halves);
 }
 
 /**
@@ -254,27 +250,43 @@ export function planShards(
         } else {
             // Unlisted suites can affect bin placement only. Keep the cold estimate,
             // mean and all split decisions independent of provisional measurements.
-            const weight = options.packingHints?.has(name)
-                ? options.packingHints.get(name) + PER_TASK_OVERHEAD_SECONDS : w;
-            workItems.push({ kind: 'whole', name, spec: name, weight, heavy: weight >= HEAVY_SUITE_SECONDS });
+            workItems.push(wholeItem(name, w, options.packingHints));
         }
     }
+    return packItems(workItems, shardCount, options.splitBuilds);
+}
 
-    const effective = Math.min(shardCount, workItems.length);
-    if (effective === 0) return [];
+function wholeItem(name, seconds, hints) {
+    const weight = hints?.has(name) ? hints.get(name) + PER_TASK_OVERHEAD_SECONDS : seconds;
+    return { kind: 'whole', name, spec: name, weight, heavy: weight >= HEAVY_SUITE_SECONDS };
+}
+
+function packItems(workItems, shardCount, splitBuilds, halves = []) {
+    const effective = Math.min(shardCount, workItems.length + halves.length);
+    // In 12 broad runs, the median split worker finished ~400s ahead of the last
+    // worker. Give each one up to 1/3 of a normal worker's whole-package load.
+    // A virtual starting weight keeps the concurrent pool first in line.
+    const share = 1 / 3;
+    const capacity = effective - halves.length + halves.length * share;
+    const targetWeight = workItems.reduce((sum, item) => sum + item.weight, 0) / capacity;
+    const allowance = targetWeight * share;
 
     // Heaviest first; ties broken by spec so the plan is deterministic for a given input.
     workItems.sort((a, b) => b.weight - a.weight || a.spec.localeCompare(b.spec));
 
-    const bins = Array.from({ length: effective }, () => ({ packages: [], splitPackages: [], weight: 0, heavy: 0 }));
+    const bins = Array.from({ length: effective }, (_, i) => ({
+        packages: [], splitPackages: halves[i] ? [halves[i].spec] : [], weight: 0, heavy: 0,
+        reserved: halves[i] ? targetWeight - allowance : 0,
+    }));
     for (const item of workItems) {
         // A heavy item may only go to a bin holding the fewest heavy items so far; among the
         // eligible bins the lightest wins, ties to the lowest index for determinism.
-        const fewestHeavy = item.heavy ? Math.min(...bins.map((b) => b.heavy)) : null;
+        const fewestHeavy = item.heavy ? Math.min(...bins.slice(halves.length).map((b) => b.heavy)) : null;
         let target = null;
         for (const bin of bins) {
+            if (bin.reserved && (item.heavy || bin.weight + item.weight > allowance)) continue;
             if (fewestHeavy !== null && bin.heavy !== fewestHeavy) continue;
-            if (target === null || bin.weight < target.weight) target = bin;
+            if (target === null || bin.weight + bin.reserved < target.weight + target.reserved) target = bin;
         }
         if (item.kind === 'split') target.splitPackages.push(item.spec);
         else target.packages.push(item.name);
@@ -289,8 +301,8 @@ export function planShards(
             total: arr.length,
             // Sorted within the shard purely for readable logs; order does not affect turbo.
             packages: b.packages.slice().sort().join(','),
-            ...splitFields(b.splitPackages, options.splitBuilds),
-            weight: Math.round(b.weight),
+            ...splitFields(b.splitPackages, splitBuilds),
+            weight: Math.round(b.weight + (halves[i]?.weight ?? 0)),
         }));
 }
 

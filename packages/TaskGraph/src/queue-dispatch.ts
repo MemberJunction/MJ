@@ -32,6 +32,13 @@ export interface TaskGraphWorkQueuePublishRequest<TPayload> {
     Payload: TPayload;
     CorrelationId: string;
     IdempotencyKey: string;
+    /**
+     * Opt-in queue-level de-duplication key. When set, the host publisher hands it to the WorkQueue
+     * engine's real `PublishRequest.DeduplicationKey`, so a second publish of the same key inside the
+     * topic's de-duplication TTL returns `Duplicate` instead of enqueueing the work twice.
+     * (`IdempotencyKey` alone is only an attribute — the engine's ledger never reads it.)
+     */
+    DeduplicationKey?: string;
     SubjectType: string;
     SubjectId: string;
     MaxAttempts?: number;
@@ -40,8 +47,20 @@ export interface TaskGraphWorkQueuePublishRequest<TPayload> {
 /** Outcome of publishing one message through {@link TaskGraphWorkQueuePublisher}. */
 export interface TaskGraphWorkQueuePublishResult {
     WorkItemId: string;
+    /** WorkQueue publish status — `Accepted`, `Duplicate` or `Rejected` (test doubles may report others). */
     Status: string;
     MessageId?: string;
+    /** For a `Rejected` publish: the WorkQueue error code (e.g. `PayloadTooLarge`, `TransportUnavailable`). */
+    ErrorCode?: string;
+    /** For a `Rejected` publish: why it was refused. */
+    ErrorMessage?: string;
+    /** For a `Rejected` publish: whether publishing the same request again can succeed. */
+    Retryable?: boolean;
+}
+
+/** Whether a publish result means the message was NOT enqueued (a rejection need not throw). */
+export function IsRejectedPublishResult(result: TaskGraphWorkQueuePublishResult | undefined): boolean {
+    return !result || result.Status === 'Rejected';
 }
 
 /** Host-registered bridge to the active WorkQueue engine/transport. */
