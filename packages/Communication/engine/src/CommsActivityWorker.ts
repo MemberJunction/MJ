@@ -27,15 +27,19 @@ import type {
 } from '@memberjunction/core-entities';
 import {
   EscapeSQLString,
+  IsValidUUID,
   MJGlobal,
+  NormalizeUUID,
   RegisterClass,
   UUIDMap,
   UUIDsEqual,
 } from '@memberjunction/global';
 import { NotifyConsentBridgesBatch } from './ConsentService';
 import {
+  BuildPrincipalRecordIdSqlFilter,
   ComputeEndpointHash,
   NormalizeEndpointAddress,
+  NormalizePrincipalRecordID,
 } from './DefaultCommunicationPrincipal';
 
 const DEFAULT_SOFT_BOUNCE_THRESHOLD = 5; // fallback when the Soft Bounce suppression policy sets no threshold; matches the seeded policy
@@ -348,6 +352,32 @@ export class CommsActivityWorker {
     return event;
   }
 
+  private resolveCanonicalPrincipalIds(
+    entityID: string | null | undefined,
+    recordID: string | null | undefined,
+  ): { EntityID: string | null; RecordID: string | null } {
+    const md = this.getProvider();
+    const canonicalEntityId =
+      entityID && IsValidUUID(entityID) ? NormalizeUUID(entityID) : (entityID ?? null);
+    const canonicalRecordId =
+      canonicalEntityId && recordID
+        ? NormalizePrincipalRecordID(canonicalEntityId, recordID, md)
+        : (recordID ?? null);
+    return { EntityID: canonicalEntityId, RecordID: canonicalRecordId };
+  }
+
+  private normalizeEventPrincipal(event: NormalizedActivityEvent): void {
+    if (!event.Principal) return;
+    const canonical = this.resolveCanonicalPrincipalIds(
+      event.Principal.EntityID,
+      event.Principal.RecordID,
+    );
+    event.Principal = {
+      EntityID: canonical.EntityID ?? event.Principal.EntityID,
+      RecordID: canonical.RecordID ?? event.Principal.RecordID,
+    };
+  }
+
   private async processSingleEvent(
     event: NormalizedActivityEvent,
     persistActivity: boolean,
@@ -355,6 +385,7 @@ export class CommsActivityWorker {
     preCorrelatedLog?: MJCommunicationLogEntity,
   ): Promise<ConsentChangeEvent[]> {
     const log = preCorrelatedLog ?? (await this.correlateEvent(event, contextUser));
+    this.normalizeEventPrincipal(event);
 
     if (
       (event.EventType === 'Opened' || event.EventType === 'Clicked') &&
@@ -976,6 +1007,19 @@ export class CommsActivityWorker {
   ): Promise<void> {
     if (!event.Principal) return;
 
+    const md = this.getProvider();
+    const canonical = this.resolveCanonicalPrincipalIds(
+      event.Principal.EntityID,
+      event.Principal.RecordID,
+    );
+    const canonicalEntityId = canonical.EntityID ?? event.Principal.EntityID;
+    const canonicalRecordId = canonical.RecordID ?? event.Principal.RecordID;
+    const recordIdFilter = BuildPrincipalRecordIdSqlFilter(
+      'RecordID',
+      canonicalEntityId,
+      canonicalRecordId,
+      md,
+    );
     const senderClause = senderID
       ? `CommunicationSenderID='${EscapeSQLString(senderID)}'`
       : `CommunicationSenderID IS NULL`;
@@ -983,7 +1027,7 @@ export class CommsActivityWorker {
     const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
       {
         EntityName: 'MJ: Communication Principal Preferences',
-        ExtraFilter: `EntityID='${EscapeSQLString(event.Principal.EntityID)}' AND RecordID='${EscapeSQLString(event.Principal.RecordID)}' AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
+        ExtraFilter: `EntityID='${EscapeSQLString(canonicalEntityId)}' AND ${recordIdFilter} AND CommunicationPreferenceID='${EscapeSQLString(preferenceID)}' AND ${senderClause}`,
         ResultType: 'entity_object',
       },
       contextUser,
@@ -994,7 +1038,6 @@ export class CommsActivityWorker {
     // fls-guard: system-only audit log snapshot persisted internally, never egressed to a caller
     const previousValue = existing ? JSON.stringify(existing.GetAll()) : null;
 
-    const md = this.getProvider();
     const pref =
       existing ??
       (await md.GetEntityObject<MJCommunicationPrincipalPreferenceEntity>(
@@ -1003,13 +1046,17 @@ export class CommsActivityWorker {
       ));
 
     if (!existing) {
-      pref.EntityID = event.Principal.EntityID;
-      pref.RecordID = event.Principal.RecordID;
+      pref.EntityID = canonicalEntityId;
+      pref.RecordID = canonicalRecordId;
       pref.CommunicationPreferenceID = preferenceID;
       pref.CommunicationSenderID = senderID;
+    } else if (pref.RecordID !== canonicalRecordId) {
+      pref.RecordID = canonicalRecordId;
     }
 
     pref.State = 'Opted Out';
+    pref.ConfirmationToken = null;
+    pref.ConfirmedAt = null;
     pref.ConsentSource = event.Source ?? 'Provider Webhook';
     pref.ConsentAt = event.OccurredAt;
     pref.CommunicationLogID = event.CommunicationLogID ?? null;
@@ -1132,14 +1179,21 @@ export class CommsActivityWorker {
     fields: Parameters<CommsActivityWorker['createSuppression']>[0],
     contextUser: UserInfo,
   ): Promise<MJCommunicationSuppressionEntity | undefined> {
+    const md = this.getProvider();
+    const { EntityID: canonicalEntityId, RecordID: canonicalRecordId } =
+      this.resolveCanonicalPrincipalIds(fields.EntityID, fields.RecordID);
     const eq = (column: string, value: string | null | undefined): string =>
       value ? `${column}='${EscapeSQLString(value)}'` : `${column} IS NULL`;
+    const recordIdFilter =
+      canonicalEntityId && canonicalRecordId
+        ? BuildPrincipalRecordIdSqlFilter('RecordID', canonicalEntityId, canonicalRecordId, md)
+        : eq('RecordID', canonicalRecordId);
     const filter = [
       `Status='Active'`,
       `Reason='${EscapeSQLString(fields.Reason)}'`,
       eq('CommunicationEndpointID', fields.CommunicationEndpointID),
-      eq('EntityID', fields.EntityID),
-      eq('RecordID', fields.RecordID),
+      eq('EntityID', canonicalEntityId),
+      recordIdFilter,
       eq('CommunicationSenderID', fields.CommunicationSenderID),
       eq('CommunicationPreferenceID', fields.CommunicationPreferenceID),
       eq('CommunicationSuppressionPolicyID', fields.CommunicationSuppressionPolicyID),
@@ -1185,13 +1239,15 @@ export class CommsActivityWorker {
     contextUser: UserInfo,
   ): Promise<MJCommunicationSuppressionEntity | undefined> {
     const md = this.getProvider();
+    const { EntityID: canonicalEntityId, RecordID: canonicalRecordId } =
+      this.resolveCanonicalPrincipalIds(fields.EntityID, fields.RecordID);
     const suppression = await md.GetEntityObject<MJCommunicationSuppressionEntity>(
       'MJ: Communication Suppressions',
       contextUser,
     );
     suppression.CommunicationEndpointID = fields.CommunicationEndpointID ?? null;
-    suppression.EntityID = fields.EntityID ?? null;
-    suppression.RecordID = fields.RecordID ?? null;
+    suppression.EntityID = canonicalEntityId;
+    suppression.RecordID = canonicalRecordId;
     suppression.CommunicationSenderID = fields.CommunicationSenderID ?? null;
     suppression.CommunicationPreferenceID = fields.CommunicationPreferenceID ?? null;
     suppression.BaseMessageTypeID = fields.BaseMessageTypeID ?? null;

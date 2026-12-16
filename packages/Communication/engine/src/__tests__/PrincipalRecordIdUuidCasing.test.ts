@@ -6,7 +6,14 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
-import { CommunicationEngineBase } from '@memberjunction/communication-types';
+import {
+  BaseCommunicationConsentBridge,
+  CommunicationEngineBase,
+  type ConsentChangeEvent,
+  type ExternalConsentDecision,
+  type ExternalConsentEvalContext,
+} from '@memberjunction/communication-types';
+import { RegisterClass } from '@memberjunction/global';
 import { FakeCommsDb } from './helpers/FakeCommsDb';
 import {
   ENTITY,
@@ -16,6 +23,7 @@ import {
   SeedEndpoint,
   SeedSender,
 } from './helpers/CommsDispatchHarness';
+import { CommsActivityWorker } from '../CommsActivityWorker';
 import { CommunicationEngine } from '../Engine';
 import { CommunicationSendService } from '../CommunicationSendService';
 import { ComplianceGate } from '../compliance/ComplianceGate';
@@ -625,5 +633,225 @@ describe('Principal RecordID UUID casing consistency across Comms compliance pip
     expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(1);
     expect(db.Rows(ENTITY.PrincipalPreferences)[0].RecordID).toBe(lowerUuid);
     expect(db.Rows(ENTITY.PrincipalPreferences)[0].State).toBe('Opted In');
+  });
+});
+
+const activityUuidCaseBridgeEvents: ConsentChangeEvent[] = [];
+let activityUuidCaseBridgeEnabled = false;
+
+@RegisterClass(BaseCommunicationConsentBridge, 'activity-uuid-case-repro-bridge')
+class ActivityUuidCaseReproBridge extends BaseCommunicationConsentBridge {
+  public get BridgeKey(): string {
+    return 'activity-uuid-case-repro-bridge';
+  }
+
+  public AppliesToEntity(entityID: string): boolean {
+    return (
+      activityUuidCaseBridgeEnabled &&
+      (entityID.toLowerCase() === IDS.ContactsEntity.toLowerCase() ||
+        entityID.toLowerCase() === NON_UUID_ENTITY_ID.toLowerCase())
+    );
+  }
+
+  public async EvaluateExternalConsent(_ctx: ExternalConsentEvalContext): Promise<ExternalConsentDecision> {
+    return { State: 'Unknown' };
+  }
+
+  public async OnConsentChanged(ev: ConsentChangeEvent): Promise<void> {
+    activityUuidCaseBridgeEvents.push(ev);
+  }
+}
+void ActivityUuidCaseReproBridge;
+
+describe('CommsActivityWorker UUID RecordID canonicalization & token clearing', () => {
+  afterEach(() => {
+    activityUuidCaseBridgeEnabled = false;
+    activityUuidCaseBridgeEvents.length = 0;
+    vi.restoreAllMocks();
+  });
+
+  it('canonicalizes uppercase UUID RecordID, queries both casings via IN (...), clears ConfirmationToken & ConfirmedAt, and emits canonical bridge events', async () => {
+    activityUuidCaseBridgeEnabled = true;
+    activityUuidCaseBridgeEvents.length = 0;
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    const ep = SeedEndpoint(db, 'unsub-case@example.test');
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'News',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted In',
+      CommunicationSenderID: null,
+    });
+
+    const contactsEntity = makeContactsEntity();
+    const dbProvider = installEntitiesOnProvider(CommunicationEngineBase.Instance.ProviderToUse, [
+      contactsEntity,
+    ]);
+
+    const lowerUuid = 'd1e2f3a4-b5c6-4789-abcd-ef1234567890';
+    const upperUuid = lowerUuid.toUpperCase();
+    await InitiateDoubleOptIn(
+      {
+        Principal: { EntityID: IDS.ContactsEntity, RecordID: lowerUuid },
+        PreferenceID: IDS.Preference,
+        SenderID: IDS.Sender,
+        Provider: dbProvider,
+      },
+      users.CallerUser,
+    );
+
+    db.Seed(ENTITY.Logs, {
+      ID: '88888888-8888-4888-8888-888888888888',
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      Status: 'Complete',
+      Direction: 'Sending',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: IDS.Preference,
+      CommunicationEndpointID: ep.ID,
+      EntityID: IDS.ContactsEntity,
+      RecordID: upperUuid,
+      UnsubscribeToken: '99999999-9999-4999-8999-999999999999',
+    });
+
+    const callsBeforeWorker = db.RunViewCalls.length;
+    const worker = new CommsActivityWorker();
+    await worker.ProcessActivityBatch(
+      [
+        {
+          CommunicationProviderID: IDS.Provider,
+          EventType: 'Unsubscribed',
+          OccurredAt: new Date('2026-12-10T00:00:00Z'),
+          UnsubscribeToken: '99999999-9999-4999-8999-999999999999',
+          Source: 'One-Click Header',
+          IsMachineEvent: false,
+        },
+      ],
+      users.CallerUser,
+      { PersistActivity: false },
+    );
+
+    const workerCalls = db.RunViewCalls.slice(callsBeforeWorker);
+    const prefLookup = workerCalls.find(
+      (c) => c.EntityName === ENTITY.PrincipalPreferences && String(c.ExtraFilter).includes(upperUuid),
+    );
+    expect(String(prefLookup?.ExtraFilter)).toContain(`IN ('${lowerUuid}','${upperUuid}')`);
+    expect(db.Rows(ENTITY.PrincipalPreferences)).toHaveLength(1);
+    expect(db.Rows(ENTITY.PrincipalPreferences)[0].RecordID).toBe(lowerUuid);
+    expect(db.Rows(ENTITY.PrincipalPreferences)[0].State).toBe('Opted Out');
+    expect(db.Rows(ENTITY.PrincipalPreferences)[0].ConfirmationToken).toBeNull();
+    expect(db.Rows(ENTITY.PrincipalPreferences)[0].ConfirmedAt).toBeNull();
+
+    const suppLookup = workerCalls.find(
+      (c) => c.EntityName === ENTITY.Suppressions && String(c.ExtraFilter).includes(upperUuid),
+    );
+    expect(String(suppLookup?.ExtraFilter)).toContain(`IN ('${lowerUuid}','${upperUuid}')`);
+    expect(db.Rows(ENTITY.Suppressions)).toHaveLength(1);
+    expect(db.Rows(ENTITY.Suppressions)[0].RecordID).toBe(lowerUuid);
+    expect(activityUuidCaseBridgeEvents[0]?.Principal.RecordID).toBe(lowerUuid);
+  });
+
+  it('canonicalizes a legacy uppercase PrincipalPreference row in-place and preserves exact casing for non-UUID entities', async () => {
+    activityUuidCaseBridgeEnabled = true;
+    activityUuidCaseBridgeEvents.length = 0;
+    const db = new FakeCommsDb();
+    const users = InstallCommsEngine(db);
+    SeedSender(db);
+    const epUuid = SeedEndpoint(db, 'legacy-upper@example.test');
+    const epNonUuid = SeedEndpoint(db, 'nonuuid-case@example.test');
+    db.Seed(ENTITY.Preferences, {
+      ID: IDS.Preference,
+      Name: 'News',
+      Status: 'Active',
+      MessageClass: 'Marketing',
+      DefaultState: 'Opted In',
+      CommunicationSenderID: null,
+    });
+
+    const contactsEntity = makeContactsEntity();
+    const accountsEntity = makeNonUuidAccountsEntity();
+    installEntitiesOnProvider(CommunicationEngineBase.Instance.ProviderToUse, [
+      contactsEntity,
+      accountsEntity,
+    ]);
+
+    const lowerUuid = 'e2f3a4b5-c6d7-4890-abcd-ef1234567891';
+    const upperUuid = lowerUuid.toUpperCase();
+    db.Seed(ENTITY.PrincipalPreferences, {
+      ID: '11112222-3333-4444-8555-666677778888',
+      EntityID: IDS.ContactsEntity,
+      RecordID: upperUuid,
+      CommunicationPreferenceID: IDS.Preference,
+      CommunicationSenderID: IDS.Sender,
+      State: 'Opted In',
+      OptInMethod: 'Double',
+      ConfirmationToken: 'stale-confirmed-token',
+      ConfirmedAt: new Date('2026-11-01T00:00:00Z'),
+      ConsentSource: 'Signup Form',
+      ConsentAt: new Date('2026-11-01T00:00:00Z'),
+    });
+    db.Seed(ENTITY.Logs, {
+      ID: '88888888-8888-4888-8888-888888888889',
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      Status: 'Complete',
+      Direction: 'Sending',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: IDS.Preference,
+      CommunicationEndpointID: epUuid.ID,
+      EntityID: IDS.ContactsEntity,
+      RecordID: lowerUuid,
+      UnsubscribeToken: '99999999-9999-4999-8999-999999999991',
+    });
+    db.Seed(ENTITY.Logs, {
+      ID: '88888888-8888-4888-8888-888888888890',
+      CommunicationProviderID: IDS.Provider,
+      CommunicationProviderMessageTypeID: IDS.ProviderMessageType,
+      Status: 'Complete',
+      Direction: 'Sending',
+      CommunicationSenderID: IDS.Sender,
+      CommunicationPreferenceID: IDS.Preference,
+      CommunicationEndpointID: epNonUuid.ID,
+      EntityID: NON_UUID_ENTITY_ID,
+      RecordID: 'Acct-ABC',
+      UnsubscribeToken: '99999999-9999-4999-8999-999999999992',
+    });
+
+    const worker = new CommsActivityWorker();
+    await worker.ProcessActivityBatch(
+      [
+        {
+          CommunicationProviderID: IDS.Provider,
+          EventType: 'Unsubscribed',
+          OccurredAt: new Date('2026-12-10T01:00:00Z'),
+          UnsubscribeToken: '99999999-9999-4999-8999-999999999991',
+          Source: 'One-Click Header',
+          IsMachineEvent: false,
+        },
+        {
+          CommunicationProviderID: IDS.Provider,
+          EventType: 'Unsubscribed',
+          OccurredAt: new Date('2026-12-10T01:05:00Z'),
+          UnsubscribeToken: '99999999-9999-4999-8999-999999999992',
+          Source: 'One-Click Header',
+          IsMachineEvent: false,
+        },
+      ],
+      users.CallerUser,
+      { PersistActivity: false },
+    );
+
+    const uuidPref = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.EntityID.toLowerCase() === IDS.ContactsEntity.toLowerCase());
+    expect(uuidPref?.RecordID).toBe(lowerUuid);
+    expect(uuidPref?.State).toBe('Opted Out');
+    expect(uuidPref?.ConfirmationToken).toBeNull();
+    expect(uuidPref?.ConfirmedAt).toBeNull();
+
+    const nonUuidPref = db.Rows(ENTITY.PrincipalPreferences).find((r) => r.EntityID.toLowerCase() === NON_UUID_ENTITY_ID.toLowerCase());
+    expect(nonUuidPref?.RecordID).toBe('Acct-ABC');
+    expect(activityUuidCaseBridgeEvents.map((e) => e.Principal.RecordID)).toEqual([lowerUuid, 'Acct-ABC']);
   });
 });
