@@ -11,6 +11,9 @@ export const NOTETAKER_APPLICATION_ID = '45869FB3-9BB8-475A-803B-E9F4510CF150';
 /** `MJ: Instance Configurations` key controlling org-wide Notetaker application visibility. */
 export const NOTETAKER_ENABLED_CONFIG_KEY = 'Notetaker.Enabled';
 
+/** Stable `MJ: Applications.ID` of the Meet Explorer application. */
+export const MEET_APPLICATION_ID = '4FBD1C76-BE86-448D-815F-42100DCEC010';
+
 /**
  * Represents a user's application configuration including visibility and order
  */

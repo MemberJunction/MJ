@@ -1,5 +1,5 @@
 import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, Metadata, RunView, WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { LiveKitAgentRoomCoordinator } from './livekit-agent-room-coordinator.js';
 
 export const DEFAULT_SIP_CALL_ROOM_PREFIX = 'call-';
@@ -8,6 +8,8 @@ export const SIP_CALL_ROOM_PREFIX = DEFAULT_SIP_CALL_ROOM_PREFIX;
 export interface RoomAuthorizationResult {
   Authorized: boolean;
   Reason?: string;
+  /** True when the authorized caller is the primary meeting host (`Meeting.HostUserID`). */
+  IsMeetingHost?: boolean;
 }
 
 export type RoomAuthorizerFn = (
@@ -36,6 +38,9 @@ interface MeetingLookupRow {
   ID: string;
   Status: string;
   HostUserID: string;
+  AccessPolicy?: string | null;
+  WaitingRoomEnabled?: boolean | null;
+  LockState?: string | null;
 }
 
 interface InteractionLookupRow {
@@ -59,6 +64,8 @@ interface ParticipantLookupRow {
   ID: string;
   InviteStatus: string;
   UserID: string;
+  Role?: string | null;
+  BannedAt?: string | Date | null;
 }
 
 interface AgentSessionLookupRow {
@@ -160,10 +167,16 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
     const escapedRoom = EscapeSQLString(trimmedRoom);
     const escapedUserID = EscapeSQLString(user.ID);
 
+    const effectiveProvider = provider ?? Metadata.Provider;
+    const systemUser = effectiveProvider ? await WellKnownUserSource.Instance.GetSystemUser(effectiveProvider) : null;
+    const lookupUser = systemUser ?? user;
+
     const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
 
     try {
       // Batch initial lookups for Meetings, Interactions, Interaction Offers, and Agent Session Bridges
+      // using the privileged lookupUser so RLS filters (e.g. on MJ: Meetings) never hide an existing
+      // meeting and cause authorization to fall through to the ad-hoc room branch.
       const [meetingResult, interactionResult, offerResult, bridgeResult] = await rv.RunViews<
         MeetingLookupRow | InteractionLookupRow | OfferLookupRow | BridgeLookupRow
       >(
@@ -171,7 +184,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
           {
             EntityName: 'MJ: Meetings',
             ExtraFilter: `RoomName = '${escapedRoom}'`,
-            Fields: ['ID', 'Status', 'HostUserID'],
+            Fields: ['ID', 'Status', 'HostUserID', 'AccessPolicy', 'WaitingRoomEnabled', 'LockState'],
             ResultType: 'simple',
           },
           {
@@ -193,7 +206,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
             ResultType: 'simple',
           },
         ],
-        user,
+        lookupUser,
       );
 
       if (!meetingResult.Success) {
@@ -235,23 +248,32 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
 
       // 1. Check if room is tied to an MJ: Meetings record
       if (meetings.length > 0) {
+        // Anonymous magic-link sessions share the single Anonymous principal and MUST enter meetings
+        // exclusively through GuestMeetingResolver (waiting room / passcode / scoped guest token).
+        if (user.IsMagicLinkAnonymous) {
+          return {
+            Authorized: false,
+            Reason: 'Anonymous magic-link sessions cannot authorize meeting rooms directly; use guest meeting admission.',
+          };
+        }
+
         const meeting = meetings[0];
         if (meeting.Status === 'Cancelled') {
           return { Authorized: false, Reason: 'Meeting is cancelled.' };
         }
 
         if (UUIDsEqual(meeting.HostUserID, user.ID)) {
-          return { Authorized: true };
+          return { Authorized: true, IsMeetingHost: true };
         }
 
         const participantResult = await rv.RunView<ParticipantLookupRow>(
           {
             EntityName: 'MJ: Meeting Participants',
             ExtraFilter: `MeetingID = '${EscapeSQLString(meeting.ID)}' AND UserID = '${escapedUserID}'`,
-            Fields: ['ID', 'InviteStatus', 'UserID'],
+            Fields: ['ID', 'InviteStatus', 'UserID', 'Role', 'BannedAt'],
             ResultType: 'simple',
           },
-          user,
+          lookupUser,
         );
 
         if (!participantResult.Success) {
@@ -262,10 +284,20 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
         const participants = (participantResult.Results ?? []) as ParticipantLookupRow[];
         if (participants.length > 0) {
           const participant = participants[0];
+          if (participant.BannedAt != null) {
+            return { Authorized: false, Reason: 'Participant is banned from this meeting.' };
+          }
           if (participant.InviteStatus === 'Declined') {
             return { Authorized: false, Reason: 'User declined the invitation to this meeting.' };
           }
+          if (meeting.LockState === 'Locked' && participant.Role !== 'Host' && participant.Role !== 'CoHost') {
+            return { Authorized: false, Reason: 'Meeting is locked by the host.' };
+          }
           return { Authorized: true };
+        }
+
+        if (meeting.LockState === 'Locked') {
+          return { Authorized: false, Reason: 'Meeting is locked by the host.' };
         }
 
         return { Authorized: false, Reason: 'User is not a host or participant in this meeting.' };
@@ -300,7 +332,7 @@ export class RoomAuthorizationService extends BaseSingleton<RoomAuthorizationSer
               Fields: ['ID', 'UserID'],
               ResultType: 'simple',
             },
-            user,
+            lookupUser,
           );
 
           if (!sessionResult.Success) {

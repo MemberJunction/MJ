@@ -1803,7 +1803,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /** Toggle an application group's expanded/collapsed state */
   public ToggleAppGroup(groupId: string): void {
     this.StateService.toggleAppGroupExpanded(groupId);
-    const group = this.AppEntityGroups.find(g => g.applicationId === groupId);
+    const group = this.AppEntityGroups.find(g => UUIDsEqual(g.applicationId, groupId));
     if (group) {
       group.isExpanded = !group.isExpanded;
     }

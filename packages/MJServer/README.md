@@ -885,6 +885,12 @@ startup wiring that connects the Communication engine to the work queue, and the
 
 ### Public `/comms` routes
 
+`MountPublicCoreRoutes()` (`src/coreRoutes.ts`) also mounts the signed LiveKit webhook router (`CreateLiveKitWebhookRouter()` from `src/rest/LiveKitWebhookHandler.ts`) at `ApiRoute('/livekit/webhook')` (with `/livekit` reserved in `serverExtensionReservedRoots.ts`). It validates raw-body HMAC/JWT signatures (`401` on invalid signature, `400` on parsed non-raw body), acknowledges `200 OK` immediately, and dispatches `egress_ended` idempotently into `RegisterMeetingRecordingFile`.
+
+In `RealtimeBridgeResolver`, `StopLiveKitAgentRoomSession` enforces `RoomAuthorizationService.Instance.AuthorizeRoomAccess` across every MJAPI instance (looking up durable `MJ: AI Agent Session Bridges` rows when not held locally, failing closed if missing, evicting the bot via `RoomServiceClient.removeParticipant`, and updating `LiveKitRoomRegistry`), while `GetLiveKitRoomTurnState` is deprecated for in-room viewers in favor of native `mj.turn` participant attribute updates with `LiveKitRoomRegistry` cross-instance fallback.
+
+### Communications routes
+
 `MountPublicCoreRoutes()` (`src/coreRoutes.ts`) mounts the router from `CreateCommsWebhookHandler()` at
 `ApiRoute('/comms')`, ahead of the authentication middleware, so the routes sit under `MJAPI_BASE_PATH` like
 every other core route. `/comms` is a reserved root for server extensions. No route requires a signed-in user;
@@ -1645,6 +1651,22 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 - **Authorization & Configuration Gates**: Marked with `@RefuseScopeLimitedPrincipals()`, requires an authenticated caller, enforces `configInfo.viewingSystem.enableSmartFilters === true`, validates `prompt` length against `SMART_FILTER_PREVIEW_MAX_PROMPT_LENGTH` (4,096 characters), verifies `view:run` (target entity) and `prompt:execute` API key scopes, checks `CanRead` permission on the target entity, and validates any `alternateBaseView` is registered and `IsUsable`.
 - **FLS-Filtered Prompt Assembly**: Instantiates an unsaved `MJ: User Views` entity with `ContextCurrentUser` set so `MJUserViewEntityServer` omits FLS-denied fields and unreadable related/FK/`MJ: Lists` metadata from the LLM prompt.
 - **Fail-Closed SQL Screening**: Rejects any generated `WhereClause` that fails `assertClientClauseUsesEntityBaseViews` (`LeaveUnparseableToProvider: false`), `ScanSQLForScreening` lexical checks (comments, unclassifiable tokens, DML/DDL keywords, semicolons, `xp_`), or `FieldSecuritySQLGate.FindViolation` AST field-level security screening.
+
+## Meeting Collaboration Resolver (`MeetingResolver`)
+
+`MeetingResolver` exposes typed GraphQL queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting` with a collision-safe 10-character `JoinCode` and zero required AI agent), lobby admissions, dial-in codes, ordered recording segments (`MeetingRecordingSegments`, strictly enforcing Host or unbanned participant authorization alongside database RLS), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`, `UpdateMeetingScreenSharePolicy`, `SetParticipantScreenSharePermission`), `MeetingChatMessages` (backed by DB RLS DM isolation), `SendMeetingChatMessage`, `ToggleMeetingChatReaction`, `UpdateMeetingChatPolicy`, and server `BaseSpeechToText` live captions (`StartMeetingCaptions`, `StopMeetingCaptions`) with WebVTT sidecar persistence (`Meeting.TranscriptID`, `Meeting.CaptionsFileID`). The resolver retains class-level `@RefuseScopeLimitedPrincipals()` so external guest credentials cannot invoke workspace meeting endpoints.
+
+`RealtimeBridgeResolver` complements this with `@RefuseScopeLimitedPrincipals()`-protected multi-segment recording controls (`StartLiveKitRecording`, `StartLiveKitRoomRecording`, `PauseLiveKitRoomRecording`, `ResumeLiveKitRoomRecording`, `StopLiveKitRecording`, and `RecordingStorageStatus`), supporting `Composite` and `AudioOnly` modes, E2EE refusal (`E2EE_RECORDING_UNSUPPORTED`), `RecordingPaused`/`RecordingResumed` `mj.moderation` broadcasts, and idempotent `egress_ended` registration into `MJ: Meeting Recording Segments` and `MJ: Files`.
+
+## External Guest Access & Pre-JWT Waiting Room (`GuestMeetingResolver`)
+
+`GuestMeetingResolver` provides fail-closed unauthenticated guest meeting entry (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`) and a pre-JWT Waiting Room workflow (`RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`) paired with `@RefuseScopeLimitedPrincipals()` host management mutations (`ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`):
+
+- **Configuration (`magicLink.meetingGuestSharing.enabled`)**: Controlled under `mj.config.cjs` / `configInfo.magicLink.meetingGuestSharing.enabled` (boolean, defaults to `true`). Setting `enabled: false` fails closed on both `CreateMeetingGuestInvite` minting and Magic Link redemption (`MagicLinkService`) for `MJ: Meetings` resource-share invitations.
+- **Scoped Magic Link Credentials**: Guest sessions bind `MagicLinkScope` (`{ ResourceType: 'MJ: Meetings', ResourceID }`) onto RS256 session tokens so a guest token for one meeting is rejected on every other meeting.
+- **Passcode Hashing & Dual-Key Rate Limiting**: Passcodes use salted `scrypt` digests verified in constant time and are guarded by `PasscodeRateLimiter` across both `(ClientIp, MeetingID)` and aggregate `MeetingID` buckets.
+- **Zero Pre-Admission LiveKit JWTs**: While `WaitingRoomEnabled` is active or a Waiting Room entry status is `Waiting` or `Denied`, `StartGuestMeetingSession` and `PollGuestAdmissionStatus` never issue a LiveKit room JWT or expose internal `RoomName`.
+- **Native Database Row-Level Security**: `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries` enforce database RLS filters restricting reads and writes to the host, unbanned participants/co-hosts, and linked entries.
 
 ## Public Edge Security & Anonymous Embeds
 

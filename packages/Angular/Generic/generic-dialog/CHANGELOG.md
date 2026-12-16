@@ -1,5 +1,16 @@
 # Change Log - @memberjunction/ng-generic-dialog
 
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [583550d]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [e566359]
+- Updated dependencies [f06203a]
+- Updated dependencies [3d22d7c]
+  - @memberjunction/ng-ui-components@6.3.0-edge.5
+
 ## 6.3.0-edge.4
 
 ### Patch Changes

@@ -47,6 +47,10 @@ vi.mock('../rest/SignatureWebhookHandler.js', () => ({ CreateSignatureWebhookHan
 vi.mock('../rest/CommsWebhookHandler.js', () => ({ CreateCommsWebhookHandler: stubRouter }));
 vi.mock('../rest/MediaStreamHandler.js', () => ({ CreateMediaStreamRouter: stubRouter }));
 vi.mock('../rest/RealtimeSdpBrokerHandler.js', () => ({ CreateRealtimeSdpBrokerRouter: stubRouter }));
+vi.mock('../rest/LiveKitWebhookHandler.js', () => ({
+    CreateLiveKitWebhookRouter: stubRouter,
+    LIVEKIT_WEBHOOK_ROUTE_PATH: '/livekit/webhook',
+}));
 vi.mock('../auth/AuthProviderCatalogRouter.js', () => ({ CreateAuthProviderCatalogRouter: stubRouter, AUTH_CATALOG_MOUNT_PATH: '/auth' }));
 vi.mock('../auth/magicLink/index.js', () => ({
     CreateMagicLinkHandler: stubHandler,
@@ -130,6 +134,7 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/pages', // MJ Pages SSR edge (Slice 7)
     '/media',
     '/realtime/sdp-exchange',
+    '/livekit/webhook',
     '/magic-link',
     '/widget',
     '/realtime/verify',

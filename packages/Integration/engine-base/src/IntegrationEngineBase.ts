@@ -1,5 +1,5 @@
 import { BaseEngine, BaseEnginePropertyConfig, BaseEntity, IMetadataProvider, IRunViewProvider, RunView, UserInfo, RegisterForStartup } from '@memberjunction/core';
-import { EscapeSQLString, IsBrowser, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsBrowser, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJIntegrationEntity,
     MJIntegrationSourceTypeEntity,
@@ -23,6 +23,13 @@ import {
     ProjectCatalogFields,
     ProjectCatalogObjects,
 } from './CompanyIntegrationCatalog.js';
+import { SharedFieldID, SharedObjectID } from './SharedCatalogIDs.js';
+
+/** A declared field as a drift check needs it. */
+export interface DeclaredDriftField {
+    Name: string;
+    SharedFieldID: string | null;
+}
 
 /**
  * How a catalog read was answered. Returned alongside the rows so a caller — and a support
@@ -418,6 +425,27 @@ export class IntegrationEngineBase extends BaseEngine<IntegrationEngineBase> {
         const shared = this._integrationObjects.find(o => UUIDsEqual(o.ID, objectID));
         if (shared) return shared;
         return this.GetCompanyIntegrationObjectByID(objectID);
+    }
+
+    /**
+     * The fixed ID of an object for the shared run record. SCOPE-AWARE: inside a connection's
+     * catalog scope it follows the per-connection row's link. Null when the object is not declared.
+     */
+    public GetSharedIntegrationObjectID(integrationID: string, objectName: string): string | null {
+        const obj = this.GetIntegrationObject(integrationID, objectName);
+        if (!obj) return null;
+        return SharedObjectID(obj, IndexByUUID(this._integrationObjects));
+    }
+
+    /** The declared fields of an object (either catalog), with the fixed ID of each, for drift checks. */
+    public GetDeclaredFieldsForDrift(objectID: string): DeclaredDriftField[] {
+        const sharedFieldsByID = IndexByUUID(this._integrationObjectFields);
+        return this.GetIntegrationObjectFields(objectID)
+            .filter(f => f.MetadataSource === 'Declared')
+            .map(f => ({
+                Name: f.Name,
+                SharedFieldID: SharedFieldID(f, sharedFieldsByID),
+            }));
     }
 
     /**
