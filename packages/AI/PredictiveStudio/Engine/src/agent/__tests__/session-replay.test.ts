@@ -805,3 +805,61 @@ describe('G4.5: a target-entity column the request names that the plan leaves ou
     expect(AgentControlPath.RequestedFieldsAbsent(withoutRegion(), 'renewal by region and personid', fields)).toEqual([]);
   });
 });
+
+describe('Defect 2: all-empty target features are excluded at the profile while empty related-entity features stay', () => {
+  const PEOPLE = new EntityInfo({
+    ID: '6A1D2E3F-0000-4000-8000-0000000A4499', Name: 'People', SchemaName: 'pstest', BaseTable: 'People', BaseView: 'vwPeople',
+    Fields: [
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A449A', Name: 'ID', Type: 'nvarchar', Length: 50, IsPrimaryKey: true, Sequence: 1 },
+      { ID: '6A1D2E3F-0000-4000-8000-0000000A449B', Name: 'Status', Type: 'nvarchar', Length: 50, Sequence: 2 },
+    ],
+  });
+
+  const withEmptyFeatures = (): ModelingPlanSpec => ({
+    ...plan(),
+    CandidateFeatures: [
+      { Name: 'EventsAttended', SourceRef: 'Years', Kind: 'numeric', Why: 'engagement' },
+      { Name: 'IPCountry', SourceRef: 'Years', Kind: 'categorical', Why: 'country' },
+      { Name: 'Status', SourceRef: 'People', Kind: 'categorical', Why: 'person status' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'logistic_regression', FeatureSet: ['EventsAttended', 'IPCountry', 'Status'], Rationale: 'baseline', Priority: 1 }],
+  });
+
+  const emptyProfile = (features: readonly string[]): ProfileResult => {
+    const emptyFields = features.filter((f) => f === 'IPCountry' || f === 'Status');
+    return { ...profileResult('signal'), emptyFields };
+  };
+
+  let origEntities: EntityInfo[];
+  let origEntityByName: IMetadataProvider['EntityByName'];
+
+  beforeEach(() => {
+    origEntities = provider.Entities;
+    origEntityByName = provider.EntityByName;
+    Object.assign(provider, {
+      Entities: [YEARS, PEOPLE],
+      EntityByName: (n: string) => (n.toLowerCase() === 'years' ? YEARS : n.toLowerCase() === 'people' ? PEOPLE : undefined),
+    });
+  });
+
+  afterEach(() => {
+    Object.assign(provider, { Entities: origEntities, EntityByName: origEntityByName });
+  });
+
+  it('excludes an empty target feature but keeps an empty related-entity feature', async () => {
+    profileFor = emptyProfile;
+    const r = await drive('RUN1', null, withEmptyFeatures());
+    expect(decisions()).toEqual(['1:draft-unit', '2:profile', '3:profile', '4:draft-protocol', '5:present-plan']);
+    expect(r.Saved.CandidateFeatures.map((f) => f.Name)).toEqual(['EventsAttended', 'Status']);
+    expect(r.Saved.ProposedExperiments[0].FeatureSet).toEqual(['EventsAttended', 'Status']);
+    expect(r.Saved.LeakageNotes).toEqual([{ Field: 'IPCountry', Action: 'exclude', Risk: 'all values empty in development rows' }]);
+    expect(table[1].ToolCalls).toContain('exclude-empty-features');
+    expect(table[2].ToolCalls).not.toContain('exclude-empty-features');
+  });
+
+  it('replays the exclude-empty-features call to the recorded payload hash', async () => {
+    profileFor = emptyProfile;
+    await drive('RUN1', null, withEmptyFeatures());
+    expect(await AgentSessionReplay.Replay('RUN1', provider, USER)).toEqual({ planHash: table[table.length - 1].ResultingPayloadHash, steps: table.length });
+  });
+});

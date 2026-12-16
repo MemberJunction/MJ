@@ -51,7 +51,8 @@ import {
 import { ProfileVerdict } from './profile-verdict';
 import { PredictiveStudioAgentNotePolicy } from './agent-note-policy';
 import { AgentDecisionLog, type AgentDecision, type LogDiverged, type LoggedDecision } from './decision-log';
-import { ADD_REQUESTED_FIELDS_CALL, AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { ADD_REQUESTED_FIELDS_CALL, AgentSessionReplay, CLAIM_CALL, DROP_UNRESOLVED_CALL, EXCLUDE_EMPTY_FEATURES_CALL, EXCLUDE_IDENTIFIERS_CALL, EXCLUDE_LEAK_SUSPECTS_CALL, EXCLUDE_NAME_FLAGGED_CALL, PRESENT_PLAN_CALL, PROMPT_OUTPUT_CALL } from './session-replay';
+import { PredictiveStudioPipelineBuilder } from './pipeline-builder';
 import { PredictiveStudioPipelineBuilderAgent, type PredictiveStudioBuilderPayload } from './pipeline-builder-agent';
 import { PlanMetadataValidator, type LabelNamedAsInput, type TargetNearMiss } from './plan-metadata-validator';
 import { CatalogRenderer } from './catalog-renderer';
@@ -441,8 +442,10 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const parsedVerdict: ProfileResult['verdict'] = kind === 'small-data' ? { kind: 'small-data', resolvedRows: resolved, minorityRows: minority, minResolved: 200, minMinority: 50 }
       : improvement ? { kind: 'no-usable-signal', improvement } : null;
     const glm = value['glmVsDummy'] === null || value['glmVsDummy'] === undefined ? null : ProfileContract.MetricOf(value['glmVsDummy'], 'glmVsDummy', []);
+    const emptyFields = JsonParse.JsonStringArray(value, 'emptyFields');
     return {
       resolvedRows: resolved, minorityRows: minority, classCounts: {}, fields: [], leakSuspects: JsonParse.JsonStringArray(value, 'leakSuspects') || [],
+      ...(emptyFields ? { emptyFields } : {}),
       glmVsDummy: glm, computeSeconds: JsonParse.JsonNumber(value, 'computeSeconds') || 0,
       holdoutRowsRead: 0, holdoutRowsExcluded: JsonParse.JsonNumber(value, 'holdoutRowsExcluded') || 0, verdict: parsedVerdict,
     };
@@ -755,14 +758,17 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     const identifiers = profile.verdict ? [] : AgentControlPath.IdentifierFeatures(payload, PredictiveStudioModelDevAgent.NearUniqueFieldsOf(json));
     const leaks = profile.verdict ? [] : AgentControlPath.LeakSuspectFeatures(payload, PredictiveStudioModelDevAgent.StrongLeakFieldsOf(json));
     const named = profile.verdict ? [] : AgentControlPath.NameFlaggedFeatures(payload, this.personRequestOf(params)).filter((f) => !identifiers.includes(f) && !leaks.includes(f));
+    const empty = profile.verdict ? [] : this.targetEmptyFeatures(payload, profile.emptyFields || []).filter((f) => !identifiers.includes(f) && !leaks.includes(f) && !named.includes(f));
     const excluded = (identifiers.length > 0 ? ` Excluded as identifiers (a distinct value on nearly every row): ${identifiers.join(', ')}.` : '')
       + (leaks.length > 0 ? ` Excluded as leaks (implausibly strong alone): ${leaks.join(', ')}.` : '')
-      + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '');
+      + (named.length > 0 ? ` Excluded as leakage suspects by name (future or outcome information): ${named.join(', ')}.` : '')
+      + (empty.length > 0 ? ` Excluded as empty on every development row: ${empty.join(', ')}.` : '');
     const rationale = `Profiled ${profile.resolvedRows} resolved development rows (${profile.minorityRows} in the smaller class, 0 holdout rows read), ${profile.computeSeconds.toFixed(2)} s of sidecar compute.${verdict}${excluded}`;
     const calls: AgentDecisionToolCall[] = [...(added ? [added] : []), { action: PROFILE_ACTION_NAME, paramsHash: hash, result: json }];
     if (identifiers.length > 0) calls.push({ action: EXCLUDE_IDENTIFIERS_CALL, paramsHash: hash, result: { Fields: identifiers } });
     if (leaks.length > 0) calls.push({ action: EXCLUDE_LEAK_SUSPECTS_CALL, paramsHash: hash, result: { Fields: leaks } });
     if (named.length > 0) calls.push({ action: EXCLUDE_NAME_FLAGGED_CALL, paramsHash: hash, result: { Fields: named } });
+    if (empty.length > 0) calls.push({ action: EXCLUDE_EMPTY_FEATURES_CALL, paramsHash: hash, result: { Fields: empty } });
     // The exclusions are effects replay re-applies (`AgentSessionReplay.ApplyCall`); the changed features are profiled again.
     const excludedPlan = calls.reduce((p, c) => AgentSessionReplay.ApplyCall(p, c), before);
     const phantoms = profile.verdict ? [] : AgentControlPath.DroppableReferences(await this.unresolvedNames(params, excludedPlan));
@@ -775,6 +781,26 @@ export class PredictiveStudioModelDevAgent extends BaseAgent {
     if (refused !== null) return refused;
     // The framework's generic `P` is this agent's payload; see `codeStep`.
     return after === before ? result : { ...result, newPayload: after as P };
+  }
+
+  /**
+   * Empty fields from the profile whose CandidateFeature resolves to the target entity (`ResolveEntity` + `UUIDsEqual`).
+   * Related-entity features look empty on the target row because the profile only reads target rows, so they stay.
+   */
+  private targetEmptyFeatures(payload: PredictiveStudioBuilderPayload, emptyFields: readonly string[]): string[] {
+    if (emptyFields.length === 0) return [];
+    const provider = this.ProviderToUse;
+    const targetName = payload.TargetDefinition?.EntityName;
+    const target = provider && targetName ? PredictiveStudioPipelineBuilder.ResolveEntity(targetName, provider) : undefined;
+    if (!provider || !target) return [];
+    const emptySet = new Set(emptyFields.map((n) => n.trim().toLowerCase()));
+    return (payload.CandidateFeatures || [])
+      .filter((f) => {
+        if (!emptySet.has(f.Name.trim().toLowerCase())) return false;
+        const source = f.SourceRef ? PredictiveStudioPipelineBuilder.ResolveEntity(f.SourceRef, provider) : undefined;
+        return source !== undefined && UUIDsEqual(source.ID, target.ID);
+      })
+      .map((f) => f.Name);
   }
 
   /** The payload the profile profiles: `payload` with the request-named fields it left out added ({@link requestedFieldsCall}). */

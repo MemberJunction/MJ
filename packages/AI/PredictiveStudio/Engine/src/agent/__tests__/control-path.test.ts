@@ -752,3 +752,28 @@ describe('Task 14c: a chat that asks the person nothing while the plan is incomp
     expect(AgentControlPath.Gate('gather', chat('Done.'), PLAN).step).toBe('Chat');
   });
 });
+
+describe('Defect 2: all-empty feature exclusion', () => {
+  const slices = {
+    CandidateFeatures: [
+      { Name: 'SeverityZ', SourceRef: 'Scn_C4', Kind: 'numeric' as const, Why: 'severity' },
+      { Name: 'IPCountry', SourceRef: 'Scn_C4', Kind: 'categorical' as const, Why: 'country' },
+    ],
+    ProposedExperiments: [{ Label: 'lr', AlgorithmName: 'LogisticRegression', FeatureSet: ['SeverityZ', 'IPCountry'], Rationale: 'baseline', Priority: 1 }],
+    LeakageNotes: [{ Field: 'ipcountry', Risk: 'none', Action: 'allow' as const }, { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' as const }],
+  };
+
+  it('drops empty features from CandidateFeatures and every FeatureSet and writes the exclude note', () => {
+    const out = AgentControlPath.ExcludeEmptyFeatures(slices, ['IPCountry']);
+    expect(out.CandidateFeatures.map((f) => f.Name)).toEqual(['SeverityZ']);
+    expect(out.ProposedExperiments[0].FeatureSet).toEqual(['SeverityZ']);
+    expect(out.LeakageNotes).toEqual([
+      { Field: 'ProxyOfTarget', Risk: 'proxy', Action: 'exclude' },
+      { Field: 'IPCountry', Risk: 'all values empty in development rows', Action: 'exclude' },
+    ]);
+  });
+
+  it('with no empty features returns the same payload', () => {
+    expect(AgentControlPath.ExcludeEmptyFeatures(slices, [])).toBe(slices);
+  });
+});

@@ -312,6 +312,11 @@ export class AgentControlPath {
       `${field} alone predicts the outcome implausibly well on the development rows (half of the outcome's uncertainty or more): it is recorded with or after the outcome, so it is excluded.`);
   }
 
+  /** The plan without the all-empty `fields`, each with an `exclude` leakage note (see {@link ExcludeIdentifierFeatures}). */
+  public static ExcludeEmptyFeatures<T extends Pick<ModelingPlanSpec, 'CandidateFeatures' | 'ProposedExperiments' | 'LeakageNotes'>>(payload: T, fields: readonly string[]): T {
+    return AgentControlPath.excludeFeatures(payload, fields, () => 'all values empty in development rows');
+  }
+
   /**
    * The words that mark a feature's name as holding future or outcome information (Task 14c, A7b C4 `NextPeriodFlag`),
    * by where they stand among the name's words (split at `_` and at camel-case boundaries, compared case-insensitively):

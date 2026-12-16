@@ -1155,3 +1155,37 @@ describe('TrainingEngine — the carve decides which rows training sees', () => 
     expect(storedResults(trained.run.ValidationResults)).toMatchObject({ status: 'completed', carve: { developmentRowCount: 4, holdoutRowCount: 2, excludedAfterHoldoutEnd: 1 } });
   });
 });
+
+describe('TrainingEngine — all-empty feature columns (defect 2)', () => {
+  const yearsWithEmpty = (firstValue: string | null): SourceRow[] =>
+    UnitYearsWorld.Years().map((r, i) => ({ ...r, IPCountry: i === 0 ? firstValue : null }));
+  const metadataWithIPCountry = () => {
+    const yearsEntity = {
+      ...UnitYearsWorld.YearsEntity,
+      Fields: [...UnitYearsWorld.YearsEntity.Fields, { Name: 'IPCountry', SqlType: 'nvarchar', TSType: 'string' as const, AllowUpdateAPI: false, IsPrimaryKey: false, RelatedEntity: null, IsVirtual: false }],
+    };
+    const byName = new Map([yearsEntity, UnitYearsWorld.PeopleEntity].map((e) => [e.Name, e] as const));
+    return { Entity: (name: string) => byName.get(name) || null };
+  };
+  const steps: FeatureStepGraph = { Steps: [{ Id: 's1', Kind: 'select', Columns: ['EventsAttended', 'IPCountry'] }] };
+
+  it('refuses training when a feature column is empty on every row', async () => {
+    const { engine, deps, trainer, pipeline, runs, models } = TrainingHarness.ForUnit(yearsWithEmpty(null), UnitYearsWorld.UnitColumns(), steps);
+    deps.assemblyMetadata = metadataWithIPCountry();
+    await expect(engine.trainModel({ pipelineId: pipeline.ID }, deps)).rejects.toMatchObject({
+      Refusal: { stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } },
+    });
+    expect(trainer.Requests).toHaveLength(0);
+    expect(models).toHaveLength(0);
+    const results = storedResults(runs[0].ValidationResults);
+    expect(results.status === 'refused' ? results.refusal : null).toEqual({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } });
+  });
+
+  it('trains when a feature column has at least one value', async () => {
+    const { engine, deps, pipeline, models } = TrainingHarness.ForUnit(yearsWithEmpty('US'), UnitYearsWorld.UnitColumns(), steps);
+    deps.assemblyMetadata = metadataWithIPCountry();
+    const trained = await engine.trainModel({ pipelineId: pipeline.ID }, deps);
+    expect(trained.model).not.toBeNull();
+    expect(models).toHaveLength(1);
+  });
+});

@@ -105,6 +105,7 @@ import { AsOfFeatureAssembler, type AsOfAssembledMatrix, type AsOfAssemblyResult
 import { FeatureResolver, type FeaturePinsByStep } from '../feature-assembly/as-of/feature-resolution';
 import { FeaturePinResolver } from '../feature-assembly/as-of/feature-pin-resolver';
 import { FeaturePinCheck, type NamedFeaturePin } from '../scoring/feature-pin-check';
+import { ScoringChecks } from '../scoring/scoring-checks';
 import { RunViewRecordHistoryReader } from '../feature-assembly/as-of/record-history';
 import { SeriesFeatures, type SeriesHistory, type SeriesPoint } from '../feature-assembly/as-of/series-features';
 import { PredictionUnitRowReader, type UnitRow, type UnitRowReadResult } from '../prediction-unit/unit-row-reader';
@@ -366,6 +367,8 @@ export class TrainingEngine {
         ProtocolExclusions: protocol.Protocol.exclusions, Carve: rowCarve,
       });
       if (assembly.Assembled.Status === 'refused') throw new TrainingRefusedError({ stage: 'assembly', reason: assembly.Assembled.Refusal });
+      const emptyColumns = TrainingEngine.EmptyFeatureColumns(assembly.Assembled);
+      if (emptyColumns.length > 0) throw new TrainingRefusedError({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: emptyColumns } });
       const { Snapshot: snapshot, Carve: carve } = await this.freezeSnapshot(resolved, assembly, assembly.Assembled, rowCarve, snapshotFiles, protocol, deps);
       run.TrainingSnapshotID = snapshot.Entity.ID;
       const unitResolved: ResolvedPipeline = { ...resolved, targetEntityName: unitRead.RowEntity.Name, targetVariable: LABEL_COLUMN, problemType: TaskTypeRules.LegacyProblemTypeForTask(unit.label.outcome) };
@@ -1063,6 +1066,13 @@ export class TrainingEngine {
       ...(carve ? { DevelopmentRowsOf: (rows: readonly CarvedRowRef[]) => TrainingEngine.developmentIds(carve.CarveRows(rows)) } : {}),
     });
     return { Unit: unit, UnitRead: unitRead, Features: resolution.Columns, Assembled: assembled };
+  }
+
+  /** Feature columns whose cell value satisfies {@link ScoringChecks.IsEmptyCell} on every assembled row. Pure. */
+  public static EmptyFeatureColumns(assembled: AsOfAssembledMatrix): string[] {
+    return assembled.Columns
+      .filter((_, i) => assembled.Rows.every((row) => ScoringChecks.IsEmptyCell(row.Values[i])))
+      .map((c) => c.Name);
   }
 
   /**

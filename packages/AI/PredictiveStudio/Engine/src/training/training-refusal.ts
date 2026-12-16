@@ -47,6 +47,7 @@ export class TrainingRefusedError extends Error {
       case 'unsupported-step-kind': return `Refused (unsupported-step-kind): step ${reason.stepId} is a ${reason.stepKind} step, which has no as-of reading.`;
       case 'series-without-key': return `Refused (series-without-key): ${reason.feature} is a lag or rolling window of the unit's own series, but ${reason.entity}'s rows carry no series key (each grain row is its own entity), so every value would be empty; select an earlier period's column with a period offset instead.`;
       case 'invalid-date-in-history': return `Refused (invalid-date-in-history): ${reason.entity}.${reason.field} holds "${reason.value}", written as a timestamp that names no valid instant, so its history cannot be checked; correct the value.`;
+      case 'empty-feature-column': return `Refused (empty-feature-column): ${reason.columns.join(', ')} has no value on any training row; drop it from the plan.`;
       case 'trainer-failed': return `Refused (trainer-failed): the trainer stopped at stage ${reason.stage} after ${reason.computeSeconds}s: ${reason.message}`;
       case 'lineage-incomplete': return `Refused (lineage-incomplete): the trainer's CodeVersion lacks ${reason.gaps.join(', ')}.`;
       case 'selection-invalid': return `Refused (selection-invalid): ${reason.reason} — ${reason.detail}`;

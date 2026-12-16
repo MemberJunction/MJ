@@ -87,4 +87,9 @@ describe('TrainingRefusedError.DescribeTrainingRefusal — the gate stage', () =
     expect(TrainingRefusedError.DescribeTrainingRefusal({ stage: 'gate', reason: { kind: 'missing-comparison', comparison: 'glmVsDummy' } }))
       .toBe('Refused (missing-comparison): the trainer returned no "glmVsDummy" comparison, so the gate cannot be decided.');
   });
+
+  it('states an empty-feature-column assembly refusal naming the empty column', () => {
+    expect(TrainingRefusedError.DescribeTrainingRefusal({ stage: 'assembly', reason: { kind: 'empty-feature-column', columns: ['IPCountry'] } }))
+      .toBe('Refused (empty-feature-column): IPCountry has no value on any training row; drop it from the plan.');
+  });
 });

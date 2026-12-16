@@ -125,6 +125,7 @@ const assemblyRefusalSchema: z.ZodType<AssemblyRefusal> = z.discriminatedUnion('
   z.object({ kind: z.literal('unsupported-step-kind'), stepId: z.string(), stepKind: z.string() }),
   z.object({ kind: z.literal('invalid-date-in-history'), entity: z.string(), field: z.string(), value: z.string() }),
   z.object({ kind: z.literal('series-without-key'), entity: z.string(), feature: z.string() }),
+  z.object({ kind: z.literal('empty-feature-column'), columns: z.array(z.string()) }),
 ]);
 const trainerRefusalSchema: z.ZodType<TrainerRefusal> = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('trainer-failed'), stage: TrainerResultSchemas.TrainerFailureStage, message: z.string(), computeSeconds: z.number().nonnegative() }),

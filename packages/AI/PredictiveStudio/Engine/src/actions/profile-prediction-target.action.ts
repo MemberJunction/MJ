@@ -85,11 +85,12 @@ export class ProfilePredictionTargetAction extends BasePredictiveStudioAction {
   public static async Profile(unit: UnitDraft, features: readonly string[], deps: ProfileTargetDeps): Promise<ProfileOutcome> {
     const read = await deps.ReadDevelopmentRows(unit);
     if (read.Status !== 'read') return { Kind: 'refused', Reason: read.Reason, HoldoutRowsRead: 0 };
-    if (unit.TaskType.kind === 'continuous') return ProfilePredictionTargetAction.ContinuousProfile(read.Rows.length, read.HoldoutRowsExcluded);
+    const emptyFields = ProfilePredictionTargetAction.EmptyFeatures(read.Rows, features);
+    if (unit.TaskType.kind === 'continuous') return ProfilePredictionTargetAction.ContinuousProfile(read.Rows.length, read.HoldoutRowsExcluded, emptyFields);
     const counts = ProfilePredictionTargetAction.ClassCounts(read.Rows);
     const minority = Math.min(...Object.values(counts), read.Rows.length);
     const small = ProfileVerdict.SmallData(read.Rows.length, Object.keys(counts).length < 2 ? 0 : minority);
-    const base = { resolvedRows: read.Rows.length, minorityRows: Object.keys(counts).length < 2 ? 0 : minority, classCounts: counts, holdoutRowsRead: 0 as const, holdoutRowsExcluded: read.HoldoutRowsExcluded };
+    const base = { resolvedRows: read.Rows.length, minorityRows: Object.keys(counts).length < 2 ? 0 : minority, classCounts: counts, emptyFields, holdoutRowsRead: 0 as const, holdoutRowsExcluded: read.HoldoutRowsExcluded };
     if (small !== null) return { Kind: 'profiled', Result: { ...base, fields: [], leakSuspects: [], glmVsDummy: null, computeSeconds: 0, verdict: small } };
     const answer = await deps.Profile(ProfilePredictionTargetAction.Request(read.Rows, features));
     const fields = ProfilePredictionTargetAction.FieldResults(answer, ProfilePredictionTargetAction.DummyLogLoss(counts, read.Rows.length));
@@ -104,15 +105,20 @@ export class ProfilePredictionTargetAction extends BasePredictiveStudioAction {
    * floor applies (the minority-class floor is met by every row) and the sidecar's `/profile`, a classification profile
    * (log-loss of a logistic GLM against the class-prior dummy), is not called; no signal verdict is drawn.
    */
-  public static ContinuousProfile(resolvedRows: number, holdoutRowsExcluded: number): ProfileOutcome {
+  public static ContinuousProfile(resolvedRows: number, holdoutRowsExcluded: number, emptyFields: readonly string[] = []): ProfileOutcome {
     const verdict = ProfileVerdict.SmallData(resolvedRows, resolvedRows);
     return {
       Kind: 'profiled',
       Result: {
-        resolvedRows, minorityRows: resolvedRows, classCounts: {}, holdoutRowsRead: 0, holdoutRowsExcluded,
+        resolvedRows, minorityRows: resolvedRows, classCounts: {}, emptyFields, holdoutRowsRead: 0, holdoutRowsExcluded,
         fields: [], leakSuspects: [], glmVsDummy: null, computeSeconds: 0, verdict,
       },
     };
+  }
+
+  /** Features whose {@link Cell} value is null on every development row. Pure. */
+  public static EmptyFeatures(rows: readonly UnitRow[], features: readonly string[]): string[] {
+    return features.filter((name) => rows.every((r) => ProfilePredictionTargetAction.Cell(r.Source, name) === null));
   }
 
   /** The `/profile` request: each feature's development-row values, aligned with the rows' labels. */
