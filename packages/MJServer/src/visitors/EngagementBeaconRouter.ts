@@ -6,10 +6,15 @@
  * Routes (relative to `ApiRoute('/engagement')`):
  * - `POST /events`  — accepts a single event or `{ events: [...] }` batch, classifies machine hits,
  *                     hashes `mj_vid`, buffers into `EngagementEventService` (`engagement.ingest`),
- *                     and answers `202 Accepted` without synchronous DB writes.
+ *                     and answers `202 Accepted` without synchronous DB writes. A new `mj_vid` is minted only
+ *                     for human traffic in a permitted jurisdiction (echoed as `visitorKey` only when
+ *                     `ReturnVisitorKeyInResponse` is enabled). Each event carries the trusted
+ *                     unknown-edge-jurisdiction `RequireOptIn` policy to the worker.
  * - `POST /beacon`  — alias supporting `navigator.sendBeacon()` (`text/plain` or `application/json`).
- * - `POST /consent` — updates `Visitor.TrackingConsentState` and `JurisdictionID`.
- * - `POST /forget`  — executes GDPR `CoreVisitorService.ForgetVisitor` and clears `mj_vid`.
+ * - `POST /consent` — updates `Visitor.TrackingConsentState` and `JurisdictionID`; a first-time explicit
+ *                     `Granted` without a key mints one (subject to GPC / category / erasure checks).
+ * - `POST /forget`  — executes GDPR `CoreVisitorService.ForgetVisitor` (on a per-request isolated
+ *                     provider; writes an erasure tombstone for not-yet-persisted keys) and clears `mj_vid`.
  *
  * @module @memberjunction/server/visitors
  */
@@ -32,6 +37,7 @@ import {
 import type {
     MJPublicEndpointEntity,
     MJPublicEndpointEntity_IPublicEndpointConfiguration,
+    MJVisitorEntity,
 } from '@memberjunction/core-entities';
 import {
     EscapeSQLString,
@@ -47,6 +53,7 @@ import {
     PublicEdgeGuard,
     PublicEndpointResolver,
     ReadRequestHeader,
+    PublicEndpointLookupError,
     type IPublicRateLimiter,
     type PublicEdgeGuardResult,
     type PublicEdgeGuardedRequest,
@@ -63,9 +70,13 @@ import {
     IsOptInTrackingJurisdiction,
     MAX_VISITOR_KEY_LENGTH,
     VISITOR_COOKIE_NAME,
+    type ForgetVisitorResult,
+    type VisitorConsentDecision,
+    type VisitorCookieOptions,
     type VisitorTrackingConsentState,
 } from './CoreVisitorService.js';
 import {
+    ClassifyIngestEngagementEventInput,
     DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST,
     EngagementEventService,
     IsValidEngagementChannel,
@@ -133,8 +144,21 @@ export interface EngagementBeaconGuardOptions {
     Guard?: PublicEdgeGuard;
     /** Resolves an `MJ: Public Endpoints` policy by publishable key. */
     ResolveEndpoint?: PublicEdgeEndpointResolver;
-    /** Provider factory used by the default `MJ: Public Endpoints` resolver. */
-    ResolveProvider?: () => IMetadataProvider | null | undefined;
+    /**
+     * Provider factory used by the default `MJ: Public Endpoints` resolver and the `/consent` / `/forget`
+     * handlers. May be async (e.g., `() => CreateIsolatedProvider()`). Invoked AT MOST ONCE per HTTP request;
+     * the result is shared by the guard's endpoint lookup and the route handler. Unless
+     * {@link EngagementBeaconGuardOptions.ProviderAlreadyIsolated} is set, `/consent` and `/forget` clone a
+     * provider exposing `CreateIndependentInstance()` once so their entity transactions never nest into (or
+     * swallow writes from) a shared provider.
+     */
+    ResolveProvider?: () => Promise<IMetadataProvider | null | undefined> | IMetadataProvider | null | undefined;
+    /**
+     * Declares that `ResolveProvider` already returns a fresh per-request isolated instance (e.g.
+     * `() => CreateIsolatedProvider()`), so `/consent` / `/forget` use it directly instead of calling
+     * `CreateIndependentInstance()` again. Default `false` (a shared provider is assumed and cloned once).
+     */
+    ProviderAlreadyIsolated?: boolean;
     /** Context user factory used by the default `MJ: Public Endpoints` resolver. */
     ResolveContextUser?: () => Promise<UserInfo | null | undefined> | UserInfo | null | undefined;
     /** Optional custom rate limiter (`IPublicRateLimiter` or {@link PublicEdgeRateLimiter}; defaults to {@link InMemoryPublicRateLimiter}). */
@@ -147,6 +171,14 @@ export interface EngagementBeaconGuardOptions {
     CacheTtlMs?: number;
     /** Optional HMAC secret forwarded to {@link PublicEdgeGuard} for signed honeypot tokens. */
     HoneypotSecret?: string;
+    /**
+     * When the edge cannot determine the caller's country (`CountryCode` null — no trusted geo header),
+     * treat the request as an opt-in jurisdiction: no `mj_vid` is minted on `/events` / `/beacon`, the
+     * ingestion worker persists those events (keyed or keyless) only for a visitor with an explicit `Granted`
+     * state, and `/consent` reports tracking allowed only for an explicit `Granted` state — regardless of any
+     * body-supplied or previously persisted jurisdiction (default `true`, privacy-safe).
+     */
+    RequireOptInWhenJurisdictionUnknown?: boolean;
 }
 
 /** Options for {@link CreateEngagementBeaconRouter} and {@link MountEngagementBeaconRoute}. */
@@ -159,8 +191,31 @@ export interface EngagementBeaconRouterOptions extends EngagementBeaconGuardOpti
     VisitorService?: CoreVisitorService;
     /** Maximum events accepted per single beacon request (default {@link DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST}). */
     MaxEventsPerRequest?: number;
-    /** Whether newly minted `mj_vid` cookies set the `Secure` attribute (default true). */
+    /** Whether newly minted `mj_vid` cookies set the `Secure` attribute (default true; forced when `CookieSameSite` is `'None'`). */
     SecureCookies?: boolean;
+    /**
+     * `SameSite` attribute for the `mj_vid` cookie (default `'Lax'`). Use `'None'` when the beacon is called
+     * cross-site (marketing site on a different registrable domain than MJAPI); `'None'` always forces `Secure`.
+     */
+    CookieSameSite?: VisitorCookieSameSite;
+    /** Optional `Domain` attribute for the `mj_vid` cookie (e.g., `.example.com` to share across subdomains). */
+    CookieDomain?: string;
+    /**
+     * Echo a newly minted `mj_vid` as `visitorKey` in the `/events`, `/beacon`, and `/consent` JSON responses
+     * (default `false`). The cookie is `HttpOnly`; returning the same value in a readable body defeats that, so
+     * enable it only for cross-site deployments whose browsers block the third-party cookie and that resend the
+     * key as `VisitorKey`. `navigator.sendBeacon()` cannot read response bodies, so such clients must use
+     * `fetch()` for the request that mints the key, and must discard the stored key after `/forget`.
+     */
+    ReturnVisitorKeyInResponse?: boolean;
+}
+
+/** Allowed `SameSite` values for the `mj_vid` cookie. */
+export type VisitorCookieSameSite = NonNullable<VisitorCookieOptions['SameSite']>;
+
+/** Minimal contract of a provider that can spawn a per-request instance with its own transaction state. */
+interface IndependentInstanceCapableProvider {
+    CreateIndependentInstance(): Promise<IMetadataProvider>;
 }
 
 interface RawBeaconEventBody {
@@ -299,6 +354,54 @@ function hasRunViewProvider(provider: IMetadataProvider): provider is IMetadataP
     );
 }
 
+function supportsIndependentInstance(
+    provider: IMetadataProvider,
+): provider is IMetadataProvider & IndependentInstanceCapableProvider {
+    return (
+        'CreateIndependentInstance' in provider &&
+        typeof (provider as Partial<IndependentInstanceCapableProvider>).CreateIndependentInstance === 'function'
+    );
+}
+
+/** Resolves the `ResolveProvider` provider for one HTTP request (memoized: at most one factory call per request). */
+export type BeaconRequestProviderResolver = (req: Request) => Promise<IMetadataProvider | null>;
+
+/**
+ * Creates the request-scoped provider resolver shared by PublicEdgeGuard (endpoint lookup) and the route
+ * handlers. A `WeakMap` keyed by the Express request memoizes the (possibly async) `ResolveProvider` result,
+ * so a per-request factory such as `CreateIsolatedProvider()` runs at most once per HTTP request; entries are
+ * garbage-collected together with the request.
+ */
+export function CreateBeaconRequestProviderResolver(options: EngagementBeaconGuardOptions): BeaconRequestProviderResolver {
+    const providersByRequest = new WeakMap<Request, Promise<IMetadataProvider | null>>();
+    return (req: Request): Promise<IMetadataProvider | null> => {
+        let pending = providersByRequest.get(req);
+        if (!pending) {
+            pending = (async () => (await options.ResolveProvider?.()) ?? null)();
+            providersByRequest.set(req, pending);
+        }
+        return pending;
+    };
+}
+
+/**
+ * Returns the provider `/consent` and `/forget` run their transactional work on. A factory that already yields a
+ * fresh per-request instance (`ProviderAlreadyIsolated`) is used as-is; otherwise a provider supporting
+ * `CreateIndependentInstance()` is cloned exactly once so entity transactions never nest into (or swallow writes
+ * from) a provider shared with other requests (MJ#2140).
+ */
+async function resolveTransactionalProvider(
+    req: Request,
+    resolveRequestProvider: BeaconRequestProviderResolver,
+    providerAlreadyIsolated: boolean,
+): Promise<IMetadataProvider | null> {
+    const provider = await resolveRequestProvider(req);
+    if (!provider || providerAlreadyIsolated || !supportsIndependentInstance(provider)) {
+        return provider;
+    }
+    return provider.CreateIndependentInstance();
+}
+
 function isCanonicalRateLimiter(
     limiter: IPublicRateLimiter | PublicEdgeRateLimiter,
 ): limiter is IPublicRateLimiter {
@@ -369,6 +472,55 @@ function toPolicyRecordFromGuardResult(result: PublicEdgeGuardResult): PublicEdg
     };
 }
 
+function toRowProjectionFromEntity(entity: MJPublicEndpointEntity): PublicEndpointRowProjection {
+    return {
+        ID: entity.ID,
+        PublicKey: entity.PublicKey,
+        Slug: entity.Slug,
+        ResourceType: entity.ResourceType,
+        ResourceTypeDetails: entity.ResourceTypeDetails,
+        ResourceEntityID: entity.ResourceEntityID,
+        ResourceRecordID: entity.ResourceRecordID,
+        Status: entity.Status,
+        AllowAnyOrigin: Boolean(entity.AllowAnyOrigin),
+        AllowedOrigins: entity.AllowedOrigins,
+        AllowedFrameDomains: entity.AllowedFrameDomains,
+        RequireTurnstile: Boolean(entity.RequireTurnstile),
+        Configuration: entity.Configuration,
+    };
+}
+
+/**
+ * Loads one `MJ: Public Endpoints` row through the request-scoped provider. Throws (never caches a miss) when the
+ * provider cannot run views or the query fails, instead of silently falling back to the global provider.
+ */
+async function loadEndpointRowFromProvider(
+    publicKey: string,
+    provider: IMetadataProvider,
+    contextUser: UserInfo,
+): Promise<PublicEndpointRowProjection | null> {
+    if (!hasRunViewProvider(provider)) {
+        throw new PublicEndpointLookupError('[EngagementBeaconRouter] The request provider does not implement RunView.');
+    }
+    const result = await RunView.FromMetadataProvider(provider).RunView<MJPublicEndpointEntity>(
+        {
+            EntityName: 'MJ: Public Endpoints',
+            ExtraFilter: `PublicKey = '${EscapeSQLString(publicKey)}'`,
+            MaxRows: 1,
+            SkipTotalRowCount: true,
+            ResultType: 'entity_object',
+        },
+        contextUser,
+    );
+    if (!result.Success) {
+        throw new PublicEndpointLookupError(
+            `[EngagementBeaconRouter] Failed to query MJ: Public Endpoints: ${result.ErrorMessage ?? 'unknown error'}`,
+        );
+    }
+    const entity = result.Results?.[0];
+    return entity ? toRowProjectionFromEntity(entity) : null;
+}
+
 function createBeaconEndpointResolver(options: EngagementBeaconGuardOptions): PublicEndpointResolver {
     const cacheTtlMs = options.CacheTtlMs ?? DEFAULT_PUBLIC_ENDPOINT_CACHE_TTL_MS;
     if (options.ResolveEndpoint) {
@@ -384,45 +536,15 @@ function createBeaconEndpointResolver(options: EngagementBeaconGuardOptions): Pu
     if (options.ResolveProvider || options.ResolveContextUser) {
         return new PublicEndpointResolver({
             CacheTtlMs: cacheTtlMs,
-            LoadByPublicKey: async (publicKey: string): Promise<PublicEndpointRowProjection | null> => {
-                const provider = options.ResolveProvider?.();
+            // Uses the request-scoped provider PublicEdgeGuard forwards (`lookupOptions.Provider`), never a
+            // second `ResolveProvider()` call or the process-global provider.
+            LoadByPublicKey: async (publicKey, lookupOptions): Promise<PublicEndpointRowProjection | null> => {
+                const provider = lookupOptions?.Provider;
                 const contextUser = await options.ResolveContextUser?.();
                 if (!provider || !contextUser) {
                     return null;
                 }
-                const rv =
-                    typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)
-                        ? RunView.FromMetadataProvider(provider)
-                        : new RunView();
-                const result = await rv.RunView<MJPublicEndpointEntity>(
-                    {
-                        EntityName: 'MJ: Public Endpoints',
-                        ExtraFilter: `PublicKey = '${EscapeSQLString(publicKey)}'`,
-                        MaxRows: 1,
-                        SkipTotalRowCount: true,
-                        ResultType: 'entity_object',
-                    },
-                    contextUser,
-                );
-                const entity = result.Success && result.Results && result.Results.length > 0 ? result.Results[0] : null;
-                if (!entity) {
-                    return null;
-                }
-                return {
-                    ID: entity.ID,
-                    PublicKey: entity.PublicKey,
-                    Slug: entity.Slug,
-                    ResourceType: entity.ResourceType,
-                    ResourceTypeDetails: entity.ResourceTypeDetails,
-                    ResourceEntityID: entity.ResourceEntityID,
-                    ResourceRecordID: entity.ResourceRecordID,
-                    Status: entity.Status,
-                    AllowAnyOrigin: Boolean(entity.AllowAnyOrigin),
-                    AllowedOrigins: entity.AllowedOrigins,
-                    AllowedFrameDomains: entity.AllowedFrameDomains,
-                    RequireTurnstile: Boolean(entity.RequireTurnstile),
-                    Configuration: entity.Configuration,
-                };
+                return loadEndpointRowFromProvider(publicKey, provider, contextUser);
             },
         });
     }
@@ -474,8 +596,14 @@ function buildBeaconPublicEdgeGuard(options: EngagementBeaconGuardOptions): Publ
  * publishable key verification, `Status === 'Active'`, fail-closed Origin/CORS allowlist,
  * `Content-Security-Policy: frame-ancestors`, max body bytes, sliding-window rate limiting,
  * bot blocking, honeypot trap defense, and trusted `Sec-GPC` / country extraction.
+ *
+ * `resolveRequestProvider` lets {@link CreateEngagementBeaconRouter} share one request-scoped provider between
+ * the guard's endpoint lookup and the route handlers (defaults to a guard-private memoizing resolver).
  */
-export function CreatePublicEdgeGuardMiddleware(options: EngagementBeaconGuardOptions = {}): RequestHandler {
+export function CreatePublicEdgeGuardMiddleware(
+    options: EngagementBeaconGuardOptions = {},
+    resolveRequestProvider: BeaconRequestProviderResolver = CreateBeaconRequestProviderResolver(options),
+): RequestHandler {
     const guard = buildBeaconPublicEdgeGuard(options);
     const trustProxy = options.TrustProxyHeaders ?? true;
 
@@ -484,61 +612,66 @@ export function CreatePublicEdgeGuardMiddleware(options: EngagementBeaconGuardOp
             const result = await guard.EvaluateRequest(req as PublicHttpRequestLike, {
                 AllowedMethods: ['POST', 'OPTIONS'],
                 SkipWriteBotChecks: true,
-                Provider: options.ResolveProvider?.() ?? undefined,
+                Provider: (await resolveRequestProvider(req)) ?? undefined,
             });
-
-            for (const [headerName, headerVal] of Object.entries(result.Headers)) {
-                res.setHeader(headerName, headerVal);
-            }
-            const allowOrigin = result.Headers['Access-Control-Allow-Origin'];
-            if (result.Allowed && result.Endpoint && !result.Endpoint.AllowAnyOrigin && allowOrigin && allowOrigin !== '*') {
-                res.setHeader('Access-Control-Allow-Credentials', 'true');
-            }
-
-            if (result.PreflightHandled) {
-                res.status(204).end();
+            applyGuardResultHeaders(res, result);
+            if (!(await admitGuardedRequest(req, res, result))) {
                 return;
             }
-            if (!result.Allowed) {
-                res.status(result.StatusCode).json({
-                    success: false,
-                    errorCode: result.ErrorCode,
-                    error: result.ErrorMessage,
-                });
-                return;
-            }
-
-            const effectiveMaxBodyBytes = resolveEffectiveMaxBodyBytes(result.Endpoint?.Configuration.MaxBodyBytes);
-            const bodyParsed = await runBeaconBodyParser(req, res, effectiveMaxBodyBytes);
-            if (!bodyParsed) {
-                return;
-            }
-
-            if (isBeaconHoneypotTripped(req, result)) {
-                res.status(403).json({
-                    success: false,
-                    errorCode: 'honeypot_failed',
-                    error: 'Request rejected by edge protection.',
-                });
-                return;
-            }
-
-            const gpcValue = ReadRequestHeader(req as PublicHttpRequestLike, 'sec-gpc');
-            const edgeContext: PublicEdgeGuardContext = {
-                Endpoint: toPolicyRecordFromGuardResult(result),
-                EdgeResult: result,
-                Origin: ReadRequestOrigin(req.headers.origin),
-                ClientIP: result.ClientIdentity?.ClientIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown',
-                CountryCode: result.ClientIdentity?.CountryCode ?? (trustProxy ? readFallbackCountryCode(req) : null),
-                GlobalPrivacyControl: gpcValue === '1',
-            };
             (req as PublicEdgeGuardedRequest).publicEdgeContext = result;
-            edgeContextByResponse.set(res, edgeContext);
+            edgeContextByResponse.set(res, buildEdgeGuardContext(req, result, trustProxy));
             next();
         } catch (err) {
             LogError(`[PublicEdgeGuard] Failed evaluating edge policy: ${err instanceof Error ? err.message : String(err)}`);
             res.status(500).json({ success: false, errorCode: 'edge_guard_error', error: 'Edge guard evaluation failed.' });
         }
+    };
+}
+
+/** Copies the guard's CORS / CSP headers and enables credentials for explicitly allow-listed origins. */
+function applyGuardResultHeaders(res: Response, result: PublicEdgeGuardResult): void {
+    for (const [headerName, headerVal] of Object.entries(result.Headers)) {
+        res.setHeader(headerName, headerVal);
+    }
+    const allowOrigin = result.Headers['Access-Control-Allow-Origin'];
+    if (result.Allowed && result.Endpoint && !result.Endpoint.AllowAnyOrigin && allowOrigin && allowOrigin !== '*') {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+}
+
+/**
+ * Answers preflight / rejected / oversized / malformed / honeypot requests itself and returns `false` for them;
+ * returns `true` only when the request may proceed to the route handler (body already parsed).
+ */
+async function admitGuardedRequest(req: Request, res: Response, result: PublicEdgeGuardResult): Promise<boolean> {
+    if (result.PreflightHandled) {
+        res.status(204).end();
+        return false;
+    }
+    if (!result.Allowed) {
+        res.status(result.StatusCode).json({ success: false, errorCode: result.ErrorCode, error: result.ErrorMessage });
+        return false;
+    }
+    const maxBodyBytes = resolveEffectiveMaxBodyBytes(result.Endpoint?.Configuration.MaxBodyBytes);
+    if (!(await runBeaconBodyParser(req, res, maxBodyBytes))) {
+        return false;
+    }
+    if (isBeaconHoneypotTripped(req, result)) {
+        res.status(403).json({ success: false, errorCode: 'honeypot_failed', error: 'Request rejected by edge protection.' });
+        return false;
+    }
+    return true;
+}
+
+/** Builds the evaluated edge context (endpoint, client IP, trusted country, `Sec-GPC`) for downstream handlers. */
+function buildEdgeGuardContext(req: Request, result: PublicEdgeGuardResult, trustProxy: boolean): PublicEdgeGuardContext {
+    return {
+        Endpoint: toPolicyRecordFromGuardResult(result),
+        EdgeResult: result,
+        Origin: ReadRequestOrigin(req.headers.origin),
+        ClientIP: result.ClientIdentity?.ClientIp ?? req.ip ?? req.socket?.remoteAddress ?? 'unknown',
+        CountryCode: result.ClientIdentity?.CountryCode ?? (trustProxy ? readFallbackCountryCode(req) : null),
+        GlobalPrivacyControl: ReadRequestHeader(req as PublicHttpRequestLike, 'sec-gpc') === '1',
     };
 }
 
@@ -563,79 +696,86 @@ function resolveEffectiveMaxBodyBytes(configuredMaxBodyBytes: number | undefined
     return DEFAULT_BEACON_MAX_BODY_BYTES;
 }
 
+/** Error codes emitted while reading a beacon request body. */
+type BeaconBodyErrorCode = 'payload_too_large' | 'invalid_body' | 'invalid_json';
+
+const BEACON_BODY_ERROR_MESSAGES: Readonly<Record<BeaconBodyErrorCode, string>> = {
+    payload_too_large: 'Beacon payload exceeds body limit.',
+    invalid_body: 'Failed reading beacon text payload.',
+    invalid_json: 'Beacon payload must be valid JSON.',
+};
+
+function sendBodyParseError(res: Response, status: number, errorCode: BeaconBodyErrorCode): void {
+    res.status(status).json({ success: false, errorCode, error: BEACON_BODY_ERROR_MESSAGES[errorCode] });
+}
+
+function isPayloadTooLargeError(err: unknown): boolean {
+    return typeof err === 'object' && err !== null && 'status' in err && err.status === 413;
+}
+
+/** True when the declared `Content-Length` already exceeds the endpoint body limit (rejected before reading). */
+function isDeclaredBodyTooLarge(req: Request, maxBodyBytes: number): boolean {
+    const contentLengthRaw = ReadRequestHeader(req as PublicHttpRequestLike, 'content-length');
+    if (!contentLengthRaw) {
+        return false;
+    }
+    const declaredBytes = Number(contentLengthRaw);
+    return Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes;
+}
+
+/**
+ * Parses the beacon body (JSON, or `text/plain` JSON from `navigator.sendBeacon()`) within `maxBodyBytes`.
+ * Sends the error response itself and resolves `false` when the body is oversized or malformed.
+ */
 function runBeaconBodyParser(req: Request, res: Response, maxBodyBytes: number): Promise<boolean> {
     if (req.body !== undefined) {
         return Promise.resolve(true);
     }
-    const contentLengthRaw = ReadRequestHeader(req as PublicHttpRequestLike, 'content-length');
-    if (contentLengthRaw) {
-        const declaredBytes = Number(contentLengthRaw);
-        if (Number.isFinite(declaredBytes) && declaredBytes > maxBodyBytes) {
-            res.status(413).json({
-                success: false,
-                errorCode: 'payload_too_large',
-                error: 'Beacon payload exceeds body limit.',
-            });
-            return Promise.resolve(false);
-        }
+    if (isDeclaredBodyTooLarge(req, maxBodyBytes)) {
+        sendBodyParseError(res, 413, 'payload_too_large');
+        return Promise.resolve(false);
     }
-
     const contentType = (req.headers['content-type'] ?? '').toLowerCase();
-    return new Promise<boolean>((resolve) => {
-        if (contentType.startsWith('text/plain')) {
-            const textParser = express.text({ type: 'text/plain', limit: maxBodyBytes });
-            textParser(req, res, (err?: unknown) => {
-                if (err) {
-                    const status =
-                        typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413
-                            ? 413
-                            : 400;
-                    res.status(status).json({
-                        success: false,
-                        errorCode: status === 413 ? 'payload_too_large' : 'invalid_body',
-                        error:
-                            status === 413
-                                ? 'Beacon payload exceeds body limit.'
-                                : 'Failed reading beacon text payload.',
-                    });
-                    resolve(false);
-                    return;
-                }
-                if (typeof req.body === 'string' && req.body.trim()) {
-                    try {
-                        req.body = JSON.parse(req.body);
-                    } catch {
-                        res.status(400).json({
-                            success: false,
-                            errorCode: 'invalid_json',
-                            error: 'Beacon payload must be valid JSON.',
-                        });
-                        resolve(false);
-                        return;
-                    }
-                } else {
-                    req.body = {};
-                }
-                resolve(true);
-            });
-            return;
-        }
+    return contentType.startsWith('text/plain')
+        ? runTextBeaconParser(req, res, maxBodyBytes)
+        : runJsonBeaconParser(req, res, maxBodyBytes);
+}
 
-        const jsonParser = express.json({ limit: maxBodyBytes });
-        jsonParser(req, res, (err?: unknown) => {
+function runTextBeaconParser(req: Request, res: Response, maxBodyBytes: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+        express.text({ type: 'text/plain', limit: maxBodyBytes })(req, res, (err?: unknown) => {
             if (err) {
-                const status =
-                    typeof err === 'object' && err !== null && 'status' in err && (err as { status: unknown }).status === 413
-                        ? 413
-                        : 400;
-                res.status(status).json({
-                    success: false,
-                    errorCode: status === 413 ? 'payload_too_large' : 'invalid_json',
-                    error:
-                        status === 413
-                            ? 'Beacon payload exceeds body limit.'
-                            : 'Beacon payload must be valid JSON.',
-                });
+                const tooLarge = isPayloadTooLargeError(err);
+                sendBodyParseError(res, tooLarge ? 413 : 400, tooLarge ? 'payload_too_large' : 'invalid_body');
+                resolve(false);
+                return;
+            }
+            resolve(parseTextBeaconJson(req, res));
+        });
+    });
+}
+
+/** Parses a `text/plain` (sendBeacon) body as JSON in place; an empty body becomes `{}`. */
+function parseTextBeaconJson(req: Request, res: Response): boolean {
+    if (typeof req.body !== 'string' || !req.body.trim()) {
+        req.body = {};
+        return true;
+    }
+    try {
+        req.body = JSON.parse(req.body);
+        return true;
+    } catch {
+        sendBodyParseError(res, 400, 'invalid_json');
+        return false;
+    }
+}
+
+function runJsonBeaconParser(req: Request, res: Response, maxBodyBytes: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+        express.json({ limit: maxBodyBytes })(req, res, (err?: unknown) => {
+            if (err) {
+                const tooLarge = isPayloadTooLargeError(err);
+                sendBodyParseError(res, tooLarge ? 413 : 400, tooLarge ? 'payload_too_large' : 'invalid_json');
                 resolve(false);
                 return;
             }
@@ -644,39 +784,28 @@ function runBeaconBodyParser(req: Request, res: Response, maxBodyBytes: number):
     });
 }
 
-function mapRawBeaconItemToInput(
-    raw: RawBeaconEventBody,
-    req: Request,
-    edgeContext: PublicEdgeGuardContext | undefined,
-    resolvedRawVisitorKey: string | undefined,
-): IngestEngagementEventInput | null {
-    const rawEventType = readStringField(raw.EventType, raw.eventType);
-    if (!IsValidEngagementEventType(rawEventType)) {
-        return null;
-    }
-    const rawChannel = readStringField(raw.Channel, raw.channel) ?? 'Web';
-    if (!IsValidEngagementChannel(rawChannel)) {
-        return null;
-    }
-    // The first-party mj_vid cookie (and request-level key) always takes precedence over any
-    // per-event VisitorKey so individual event payloads cannot override the cookie identity.
-    const itemVisitorKey = resolvedRawVisitorKey ?? readStringField(raw.VisitorKey, raw.visitorKey);
-    const rawProperties = raw.Properties ?? raw.properties;
-    const properties: Record<string, unknown> | string | null =
-        typeof rawProperties === 'string' || (typeof rawProperties === 'object' && rawProperties !== null && !Array.isArray(rawProperties))
-            ? (rawProperties as Record<string, unknown> | string)
-            : null;
-    const rawOccurredAt = readStringField(raw.OccurredAt, raw.occurredAt);
-    const referrerHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
+/** Source / split-test / campaign / UTM / referrer / page / session fields read from a raw beacon item. */
+type BeaconContentFields = Pick<
+    IngestEngagementEventInput,
+    | 'SourceEntityID'
+    | 'SourceRecordID'
+    | 'SplitTestID'
+    | 'SplitTestVariantID'
+    | 'CampaignCode'
+    | 'UTMSource'
+    | 'UTMMedium'
+    | 'UTMCampaign'
+    | 'UTMTerm'
+    | 'UTMContent'
+    | 'ClickID'
+    | 'ReferrerHost'
+    | 'PageURL'
+    | 'SessionID'
+>;
 
+function readBeaconContentFields(raw: RawBeaconEventBody, req: Request): BeaconContentFields {
+    const referrerHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
     return {
-        EventType: rawEventType as EngagementEventType,
-        Channel: rawChannel as EngagementChannel,
-        // Public beacon never trusts client-supplied VisitorID or pre-hashed VisitorKeyHash;
-        // identity comes exclusively from the first-party mj_vid cookie or an explicit raw VisitorKey.
-        VisitorID: null,
-        VisitorKeyHash: null,
-        RawVisitorKey: itemVisitorKey ?? null,
         SourceEntityID: readStringField(raw.SourceEntityID, raw.sourceEntityId),
         SourceRecordID: readStringField(raw.SourceRecordID, raw.sourceRecordId),
         SplitTestID: readStringField(raw.SplitTestID, raw.splitTestId),
@@ -691,16 +820,63 @@ function mapRawBeaconItemToInput(
         ReferrerHost: readStringField(raw.ReferrerHost, raw.referrerHost) ?? readStringField(raw.Referrer, raw.referrer) ?? referrerHeader ?? null,
         PageURL: readStringField(raw.PageURL, raw.pageUrl),
         SessionID: readStringField(raw.SessionID, raw.sessionId),
-        Properties: properties,
-        OccurredAt: rawOccurredAt ?? undefined,
+    };
+}
+
+function readBeaconProperties(raw: RawBeaconEventBody): Record<string, unknown> | string | null {
+    const rawProperties = raw.Properties ?? raw.properties;
+    return typeof rawProperties === 'string' || (typeof rawProperties === 'object' && rawProperties !== null && !Array.isArray(rawProperties))
+        ? (rawProperties as Record<string, unknown> | string)
+        : null;
+}
+
+function readBeaconBotSignals(req: Request, raw: RawBeaconEventBody): IngestEngagementEventInput['BotSignals'] {
+    const header = (name: string): string | null => {
+        const value = req.headers[name];
+        return typeof value === 'string' ? value : null;
+    };
+    return {
+        UserAgent: header('user-agent'),
+        PurposeHeader: header('sec-purpose') ?? header('purpose'),
+        XPurposeHeader: header('x-purpose'),
+        IsWebDriver: raw.IsWebDriver === true || raw.isWebDriver === true,
+    };
+}
+
+/**
+ * Maps one raw beacon item to an ingest input (or `null` for an invalid type/channel). `requireOptIn` is the
+ * trusted unknown-edge-jurisdiction policy carried through to the worker's consent evaluation.
+ */
+function mapRawBeaconItemToInput(
+    raw: RawBeaconEventBody,
+    req: Request,
+    edgeContext: PublicEdgeGuardContext | undefined,
+    resolvedRawVisitorKey: string | undefined,
+    requireOptIn: boolean,
+): IngestEngagementEventInput | null {
+    const rawEventType = readStringField(raw.EventType, raw.eventType);
+    const rawChannel = readStringField(raw.Channel, raw.channel) ?? 'Web';
+    if (!IsValidEngagementEventType(rawEventType) || !IsValidEngagementChannel(rawChannel)) {
+        return null;
+    }
+    // The first-party mj_vid cookie (and request-level key) always takes precedence over any
+    // per-event VisitorKey so individual event payloads cannot override the cookie identity.
+    const itemVisitorKey = resolvedRawVisitorKey ?? readStringField(raw.VisitorKey, raw.visitorKey);
+    return {
+        EventType: rawEventType as EngagementEventType,
+        Channel: rawChannel as EngagementChannel,
+        // Public beacon never trusts client-supplied VisitorID or pre-hashed VisitorKeyHash;
+        // identity comes exclusively from the first-party mj_vid cookie or an explicit raw VisitorKey.
+        VisitorID: null,
+        VisitorKeyHash: null,
+        RawVisitorKey: itemVisitorKey ?? null,
+        ...readBeaconContentFields(raw, req),
+        Properties: readBeaconProperties(raw),
+        OccurredAt: readStringField(raw.OccurredAt, raw.occurredAt) ?? undefined,
         JurisdictionCode: edgeContext?.CountryCode ?? null,
         GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
-        BotSignals: {
-            UserAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
-            PurposeHeader: typeof req.headers['sec-purpose'] === 'string' ? req.headers['sec-purpose'] : typeof req.headers.purpose === 'string' ? req.headers.purpose : null,
-            XPurposeHeader: typeof req.headers['x-purpose'] === 'string' ? req.headers['x-purpose'] : null,
-            IsWebDriver: raw.IsWebDriver === true || raw.isWebDriver === true,
-        },
+        RequireOptIn: requireOptIn,
+        BotSignals: readBeaconBotSignals(req, raw),
     };
 }
 
@@ -725,13 +901,50 @@ interface ResolvedConsentJurisdiction {
     JurisdictionCode: string | null;
 }
 
+/** An `MJ: Jurisdictions` row (`Status = 'Active'`) matched from a client-supplied `JurisdictionID`. */
+interface ActiveBodyJurisdiction {
+    ID: string;
+    Code: string | null;
+}
+
+async function findActiveBodyJurisdiction(
+    bodyJurisdictionID: string | null,
+    visitorService: CoreVisitorService,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+): Promise<ActiveBodyJurisdiction | null> {
+    if (!bodyJurisdictionID) {
+        return null;
+    }
+    const matched = await visitorService.FindActiveJurisdiction(bodyJurisdictionID, null, contextUser, provider);
+    return matched ? { ID: matched.ID, Code: matched.Code?.trim().toUpperCase() || null } : null;
+}
+
+/** With a trusted (non-opt-in) edge country, a client value is accepted only when it is a stricter opt-in jurisdiction. */
+function resolveWithEdgeCountry(
+    normalizedEdge: string,
+    activeBodyJurisdiction: ActiveBodyJurisdiction | null,
+    normalizedBodyCode: string | null,
+): ResolvedConsentJurisdiction {
+    if (activeBodyJurisdiction && IsOptInTrackingJurisdiction(activeBodyJurisdiction.Code)) {
+        return { JurisdictionID: activeBodyJurisdiction.ID, JurisdictionCode: activeBodyJurisdiction.Code };
+    }
+    if (normalizedBodyCode && IsOptInTrackingJurisdiction(normalizedBodyCode)) {
+        return { JurisdictionID: null, JurisdictionCode: normalizedBodyCode };
+    }
+    return { JurisdictionID: null, JurisdictionCode: normalizedEdge };
+}
+
 /**
- * Resolves the effective jurisdiction for `/consent`:
+ * Resolves the jurisdiction PERSISTED by `/consent`:
  * - Edge-detected `CountryCode` takes precedence over request-body jurisdiction fields so clients
  *   cannot spoof a permissive region to unlock tracking/enrichment in opt-in regions (e.g., EU/DE).
  * - Client-supplied `JurisdictionID` or `JurisdictionCode` is accepted only when the edge supplies
  *   no country, or when the client value is strictly stricter (an opt-in jurisdiction).
  * - Any client-supplied `JurisdictionID` is verified against `MJ: Jurisdictions` with `Status = 'Active'`.
+ *
+ * The unknown-edge opt-in POLICY is decided separately from the edge country alone (see
+ * {@link isUnknownJurisdictionOptInRequired}); a body fallback here can never relax it.
  */
 async function resolveConsentJurisdiction(
     edgeCountryCode: string | null | undefined,
@@ -743,348 +956,627 @@ async function resolveConsentJurisdiction(
 ): Promise<ResolvedConsentJurisdiction> {
     const normalizedEdge = edgeCountryCode?.trim().toUpperCase() || null;
     const normalizedBodyCode = bodyJurisdictionCode?.trim().toUpperCase() || null;
-
     if (normalizedEdge && IsOptInTrackingJurisdiction(normalizedEdge)) {
         return { JurisdictionID: null, JurisdictionCode: normalizedEdge };
     }
-
-    let activeBodyJurisdiction: { ID: string; Code: string | null } | null = null;
-    if (bodyJurisdictionID) {
-        const matched = await visitorService.FindActiveJurisdiction(
-            bodyJurisdictionID,
-            null,
-            contextUser,
-            provider,
-        );
-        if (matched) {
-            activeBodyJurisdiction = {
-                ID: matched.ID,
-                Code: matched.Code?.trim().toUpperCase() || null,
-            };
-        }
-    }
-
+    const activeBody = await findActiveBodyJurisdiction(bodyJurisdictionID, visitorService, contextUser, provider);
     if (normalizedEdge) {
-        if (activeBodyJurisdiction && IsOptInTrackingJurisdiction(activeBodyJurisdiction.Code)) {
-            return {
-                JurisdictionID: activeBodyJurisdiction.ID,
-                JurisdictionCode: activeBodyJurisdiction.Code,
-            };
-        }
-        if (normalizedBodyCode && IsOptInTrackingJurisdiction(normalizedBodyCode)) {
-            return { JurisdictionID: null, JurisdictionCode: normalizedBodyCode };
-        }
-        return { JurisdictionID: null, JurisdictionCode: normalizedEdge };
+        return resolveWithEdgeCountry(normalizedEdge, activeBody, normalizedBodyCode);
     }
-
-    if (activeBodyJurisdiction) {
-        return {
-            JurisdictionID: activeBodyJurisdiction.ID,
-            JurisdictionCode: activeBodyJurisdiction.Code ?? normalizedBodyCode,
-        };
+    if (activeBody) {
+        return { JurisdictionID: activeBody.ID, JurisdictionCode: activeBody.Code ?? normalizedBodyCode };
     }
     return { JurisdictionID: null, JurisdictionCode: normalizedBodyCode };
 }
 
+/** Resolved per-router settings shared by every beacon route handler. */
+interface BeaconRouteContext {
+    EventService: EngagementEventService;
+    VisitorService: CoreVisitorService;
+    MaxEventsPerRequest: number;
+    RequireOptInWhenJurisdictionUnknown: boolean;
+    ReturnVisitorKeyInResponse: boolean;
+    CookieOptions: VisitorCookieOptions;
+    ResolveContextUser: EngagementBeaconGuardOptions['ResolveContextUser'];
+    /** Request-scoped provider for transactional `/consent` / `/forget` work (isolated at most once per request). */
+    ResolveTransactionalProvider: (req: Request) => Promise<IMetadataProvider | null>;
+}
+
+/** Visitor-key sources read from a beacon request before any event mapping. */
+interface BeaconRequestVisitorKeys {
+    /** `mj_vid` cookie value, or the top-level body `VisitorKey` when no cookie is present. */
+    RawVisitorKey: string | undefined;
+    /** True when no request-level key exists but at least one event carries its own `VisitorKey`. */
+    HasPerEventVisitorKey: boolean;
+    /** True when any supplied key exceeds {@link MAX_VISITOR_KEY_LENGTH} (request must be rejected). */
+    KeyTooLong: boolean;
+}
+
+/** Shared cookie attributes (`Secure`, `SameSite`, `Domain`) for minting and clearing `mj_vid`. */
+function buildBeaconCookieOptions(options: EngagementBeaconRouterOptions): VisitorCookieOptions {
+    return {
+        Secure: options.SecureCookies ?? true,
+        SameSite: options.CookieSameSite ?? 'Lax',
+        Domain: options.CookieDomain?.trim() || undefined,
+    };
+}
+
+function isVisitorKeyTooLong(key: string | null | undefined): boolean {
+    return typeof key === 'string' && key.length > MAX_VISITOR_KEY_LENGTH;
+}
+
+/** Reads the cookie / top-level body / per-event visitor keys (cookie always wins). */
+function readBeaconRequestVisitorKeys(req: Request, rawItems: RawBeaconEventBody[]): BeaconRequestVisitorKeys {
+    let rawVisitorKey = ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME);
+    if (!rawVisitorKey && req.body && typeof req.body === 'object') {
+        const topBody = req.body as Record<string, unknown>;
+        const bodyKey = readStringField(topBody.VisitorKey, topBody.visitorKey);
+        if (isVisitorKeyTooLong(bodyKey)) {
+            return { RawVisitorKey: undefined, HasPerEventVisitorKey: false, KeyTooLong: true };
+        }
+        rawVisitorKey = bodyKey ?? undefined;
+    }
+    if (rawVisitorKey) {
+        return { RawVisitorKey: rawVisitorKey, HasPerEventVisitorKey: false, KeyTooLong: false };
+    }
+    let hasPerEventVisitorKey = false;
+    for (const item of rawItems) {
+        const itemKey = readStringField(item.VisitorKey, item.visitorKey);
+        if (isVisitorKeyTooLong(itemKey)) {
+            return { RawVisitorKey: undefined, HasPerEventVisitorKey: false, KeyTooLong: true };
+        }
+        hasPerEventVisitorKey ||= Boolean(itemKey);
+    }
+    return { RawVisitorKey: undefined, HasPerEventVisitorKey: hasPerEventVisitorKey, KeyTooLong: false };
+}
+
+/** Maps raw beacon items into ingest inputs, counting items rejected for invalid type/channel. */
+function mapRawBeaconItems(
+    rawItems: RawBeaconEventBody[],
+    req: Request,
+    edgeContext: PublicEdgeGuardContext | undefined,
+    rawVisitorKey: string | undefined,
+    requireOptIn: boolean,
+): { Inputs: IngestEngagementEventInput[]; InvalidCount: number } {
+    const inputs: IngestEngagementEventInput[] = [];
+    let invalidCount = 0;
+    for (const item of rawItems) {
+        const mapped = mapRawBeaconItemToInput(item, req, edgeContext, rawVisitorKey, requireOptIn);
+        if (mapped) {
+            inputs.push(mapped);
+        } else {
+            invalidCount++;
+        }
+    }
+    return { Inputs: inputs, InvalidCount: invalidCount };
+}
+
 /**
- * Creates the public engagement beacon Express router protected by {@link PublicEdgeGuard}.
- * Mount exclusively through {@link MountEngagementBeaconRoute} (or `app.use(ApiRoute(...), ...)`).
+ * The trusted unknown-jurisdiction policy: true when the EDGE could not determine the caller's country and
+ * the router treats that as an opt-in jurisdiction. Decided from the edge country only — body or persisted
+ * jurisdiction codes are never consulted, so they can never relax it.
  */
-export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOptions = {}): Router {
-    const router = express.Router();
-    const eventService = options.EventService ?? EngagementEventService.Instance;
-    const visitorService = options.VisitorService ?? CoreVisitorService.Instance;
-    const maxEventsPerRequest = Math.max(1, options.MaxEventsPerRequest ?? DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST);
-    const secureCookies = options.SecureCookies ?? true;
-    const guardMiddleware = options.PublicEdgeGuard ?? CreatePublicEdgeGuardMiddleware(options);
+function isUnknownJurisdictionOptInRequired(
+    edgeContext: PublicEdgeGuardContext | undefined,
+    requireOptInWhenUnknown: boolean,
+): boolean {
+    return requireOptInWhenUnknown && !edgeContext?.CountryCode;
+}
 
-    // Evaluate PublicEdgeGuard BEFORE parsing the request body so missing/unknown keys,
-    // inactive endpoints, disallowed origins, oversized Content-Length headers, and rate-limited
-    // callers are rejected without reading or JSON-parsing untrusted payloads.
-    router.use(guardMiddleware);
-    router.use(async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-        if (req.body !== undefined) {
-            next();
-            return;
-        }
-        const edgeContext = GetPublicEdgeGuardContext(res);
-        const maxBodyBytes = resolveEffectiveMaxBodyBytes(edgeContext?.Endpoint.Configuration?.MaxBodyBytes);
-        const parsed = await runBeaconBodyParser(req, res, maxBodyBytes);
-        if (parsed) {
-            next();
-        }
+/**
+ * Whether a cookie-less, key-less request may receive a freshly minted `mj_vid`: tracking must be allowed
+ * for an `Unknown` consent state in the edge jurisdiction, and an undetectable jurisdiction is treated as
+ * opt-in when `requireOptInWhenUnknown` is set.
+ */
+function isVisitorKeyMintPermitted(
+    edgeContext: PublicEdgeGuardContext | undefined,
+    requireOptInWhenUnknown: boolean,
+): boolean {
+    return EvaluateVisitorConsent({
+        TrackingConsentState: 'Unknown',
+        JurisdictionCode: edgeContext?.CountryCode ?? null,
+        RequireOptIn: isUnknownJurisdictionOptInRequired(edgeContext, requireOptInWhenUnknown),
+        GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
+        IsErased: false,
+    }).TrackingAllowed;
+}
+
+/**
+ * Mints a new raw `mj_vid` only when at least one valid input is human (non-machine) traffic, and attaches
+ * it to those human inputs. Bot/crawler/scanner-only batches get no key (returns `undefined`).
+ */
+function mintVisitorKeyForHumanInputs(inputs: IngestEngagementEventInput[]): string | undefined {
+    const humanInputs = inputs.filter((input) => !ClassifyIngestEngagementEventInput(input).IsMachineEvent);
+    if (humanInputs.length === 0) {
+        return undefined;
+    }
+    const mintedKey = GenerateVisitorKey();
+    for (const input of humanInputs) {
+        input.RawVisitorKey = mintedKey;
+    }
+    return mintedKey;
+}
+
+/** Mints (and `Set-Cookie`s) a key for a key-less human request in a permitted jurisdiction; else `undefined`. */
+function mintBeaconVisitorKeyIfPermitted(
+    res: Response,
+    inputs: IngestEngagementEventInput[],
+    keys: BeaconRequestVisitorKeys,
+    edgeContext: PublicEdgeGuardContext | undefined,
+    ctx: BeaconRouteContext,
+): string | undefined {
+    if (
+        keys.RawVisitorKey ||
+        keys.HasPerEventVisitorKey ||
+        !isVisitorKeyMintPermitted(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown)
+    ) {
+        return undefined;
+    }
+    const mintedVisitorKey = mintVisitorKeyForHumanInputs(inputs);
+    if (mintedVisitorKey) {
+        res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader(mintedVisitorKey, ctx.CookieOptions));
+    }
+    return mintedVisitorKey;
+}
+
+/**
+ * JSON `visitorKey` field for a newly minted key. Emitted only when the deployment opts in via
+ * `ReturnVisitorKeyInResponse`: otherwise the HttpOnly cookie value is never readable from script.
+ */
+function buildVisitorKeyResponseField(
+    mintedVisitorKey: string | undefined,
+    returnVisitorKeyInResponse: boolean,
+): { visitorKey?: string } {
+    return mintedVisitorKey && returnVisitorKeyInResponse ? { visitorKey: mintedVisitorKey } : {};
+}
+
+function sendInvalidVisitorKey(res: Response): void {
+    res.status(400).json({
+        success: false,
+        errorCode: 'invalid_visitor_key',
+        error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
     });
+}
 
-    const handleBeaconIngest = (req: Request, res: Response): void => {
+function sendMissingVisitorKey(res: Response): void {
+    res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+}
+
+function sendServiceUnavailable(res: Response): void {
+    res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
+}
+
+/** Returns an error response body when the batch is empty or exceeds `maxEventsPerRequest`. */
+function validateBeaconBatchSize(
+    rawItems: RawBeaconEventBody[],
+    maxEventsPerRequest: number,
+): { errorCode: string; error: string } | null {
+    if (rawItems.length === 0) {
+        return { errorCode: 'empty_events', error: 'At least one event is required.' };
+    }
+    if (rawItems.length > maxEventsPerRequest) {
+        return {
+            errorCode: 'batch_limit_exceeded',
+            error: `At most ${maxEventsPerRequest} events are allowed per beacon request.`,
+        };
+    }
+    return null;
+}
+
+/**
+ * Builds the `/events` + `/beacon` handler. Raw items are mapped and bot-classified BEFORE any `mj_vid`
+ * is minted, so machine-only traffic never receives a `Set-Cookie`. Every input carries the trusted
+ * unknown-edge-jurisdiction `RequireOptIn` policy to the worker. A newly minted key is echoed as `visitorKey`
+ * only when `ReturnVisitorKeyInResponse` is enabled (cross-site deployments whose cookies are blocked).
+ */
+function createBeaconIngestHandler(ctx: BeaconRouteContext): (req: Request, res: Response) => void {
+    return (req: Request, res: Response): void => {
         const edgeContext = GetPublicEdgeGuardContext(res);
         const rawItems = extractRawEventsFromBody(req.body);
-        if (rawItems.length === 0) {
-            res.status(400).json({ success: false, errorCode: 'empty_events', error: 'At least one event is required.' });
+        const batchError = validateBeaconBatchSize(rawItems, ctx.MaxEventsPerRequest);
+        if (batchError) {
+            res.status(400).json({ success: false, ...batchError });
             return;
         }
-        if (rawItems.length > maxEventsPerRequest) {
-            res.status(400).json({
-                success: false,
-                errorCode: 'batch_limit_exceeded',
-                error: `At most ${maxEventsPerRequest} events are allowed per beacon request.`,
-            });
+        const keys = readBeaconRequestVisitorKeys(req, rawItems);
+        if (keys.KeyTooLong) {
+            sendInvalidVisitorKey(res);
             return;
         }
-
-        let rawVisitorKey = ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME);
-        if (!rawVisitorKey && req.body && typeof req.body === 'object') {
-            const topBody = req.body as Record<string, unknown>;
-            const bodyKey = readStringField(topBody.VisitorKey, topBody.visitorKey);
-            if (bodyKey && bodyKey.length > MAX_VISITOR_KEY_LENGTH) {
-                res.status(400).json({
-                    success: false,
-                    errorCode: 'invalid_visitor_key',
-                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-                });
-                return;
-            }
-            rawVisitorKey = bodyKey ?? undefined;
-        }
-
-        let hasPerEventVisitorKey = false;
-        if (!rawVisitorKey) {
-            for (const item of rawItems) {
-                const itemKey = readStringField(item.VisitorKey, item.visitorKey);
-                if (itemKey) {
-                    if (itemKey.length > MAX_VISITOR_KEY_LENGTH) {
-                        res.status(400).json({
-                            success: false,
-                            errorCode: 'invalid_visitor_key',
-                            error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-                        });
-                        return;
-                    }
-                    hasPerEventVisitorKey = true;
-                }
-            }
-        }
-
-        const initialConsent = EvaluateVisitorConsent({
-            TrackingConsentState: 'Unknown',
-            JurisdictionCode: edgeContext?.CountryCode ?? null,
-            GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
-            IsErased: false,
-        });
-        if (!rawVisitorKey && !hasPerEventVisitorKey && initialConsent.TrackingAllowed) {
-            rawVisitorKey = GenerateVisitorKey();
-            res.setHeader(
-                'Set-Cookie',
-                BuildVisitorSetCookieHeader(rawVisitorKey, { Secure: secureCookies }),
-            );
-        }
-
-        const inputs: IngestEngagementEventInput[] = [];
-        let invalidCount = 0;
-        for (const item of rawItems) {
-            const mapped = mapRawBeaconItemToInput(item, req, edgeContext, rawVisitorKey);
-            if (mapped) {
-                inputs.push(mapped);
-            } else {
-                invalidCount++;
-            }
-        }
-
-        const batchResult = eventService.EnqueueBatch(inputs);
+        const requireOptIn = isUnknownJurisdictionOptInRequired(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown);
+        const { Inputs: inputs, InvalidCount: invalidCount } = mapRawBeaconItems(rawItems, req, edgeContext, keys.RawVisitorKey, requireOptIn);
+        const mintedVisitorKey = mintBeaconVisitorKeyIfPermitted(res, inputs, keys, edgeContext, ctx);
+        const batchResult = ctx.EventService.EnqueueBatch(inputs);
         res.status(202).json({
             success: true,
             accepted: batchResult.AcceptedCount,
             rejected: batchResult.RejectedCount + invalidCount,
             machineEvents: batchResult.MachineEventCount,
             overflowDropped: batchResult.OverflowDroppedCount,
+            ...buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
         });
     };
+}
 
-    router.post('/events', handleBeaconIngest);
-    router.post('/beacon', handleBeaconIngest);
+/** Provider + context user a transactional handler runs with. */
+interface BeaconHandlerDependencies {
+    Provider: IMetadataProvider;
+    ContextUser: UserInfo;
+}
 
-    router.post('/consent', async (req: Request, res: Response): Promise<void> => {
+async function resolveHandlerDependencies(req: Request, ctx: BeaconRouteContext): Promise<BeaconHandlerDependencies | null> {
+    const provider = await ctx.ResolveTransactionalProvider(req);
+    const contextUser = await ctx.ResolveContextUser?.();
+    return provider && contextUser ? { Provider: provider, ContextUser: contextUser } : null;
+}
+
+/** Cookie-or-body visitor key shared by `/consent` and `/forget` (cookie always wins). */
+interface CookieOrBodyVisitorKey {
+    RawVisitorKey: string | undefined;
+    TooLong: boolean;
+}
+
+function readCookieOrBodyVisitorKey(req: Request, body: { VisitorKey?: unknown; visitorKey?: unknown }): CookieOrBodyVisitorKey {
+    const rawVisitorKey =
+        ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
+        readStringField(body.VisitorKey, body.visitorKey) ??
+        undefined;
+    return { RawVisitorKey: rawVisitorKey, TooLong: isVisitorKeyTooLong(rawVisitorKey) };
+}
+
+/** Validated `/consent` request. */
+interface ParsedConsentRequest {
+    ConsentState: VisitorTrackingConsentState;
+    /** Existing cookie / body key; `undefined` only for a first-time explicit `Granted` (key bootstrap). */
+    RawVisitorKey: string | undefined;
+    BodyJurisdictionID: string | null;
+    BodyJurisdictionCode: string | null;
+    Categories: Record<string, boolean> | undefined;
+}
+
+function readConsentCategories(body: ConsentRequestBody): Record<string, boolean> | undefined {
+    const rawCategories = body.ConsentCategories ?? body.consentCategories;
+    return typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
+        ? (rawCategories as Record<string, boolean>)
+        : undefined;
+}
+
+/** Validates the `/consent` body; sends the 400 response itself and returns `null` when invalid. */
+function parseConsentRequest(req: Request, res: Response): ParsedConsentRequest | null {
+    const body = (req.body ?? {}) as ConsentRequestBody;
+    const consentState = body.TrackingConsentState ?? body.trackingConsentState;
+    if (!isValidConsentState(consentState)) {
+        res.status(400).json({ success: false, errorCode: 'invalid_consent_state', error: "TrackingConsentState must be 'Unknown', 'Granted', or 'Denied'." });
+        return null;
+    }
+    const key = readCookieOrBodyVisitorKey(req, body);
+    if (key.TooLong) {
+        sendInvalidVisitorKey(res);
+        return null;
+    }
+    // Only an explicit grant may bootstrap a brand-new key; `Unknown` / `Denied` still require an existing key.
+    if (!key.RawVisitorKey && consentState !== 'Granted') {
+        sendMissingVisitorKey(res);
+        return null;
+    }
+    return {
+        ConsentState: consentState,
+        RawVisitorKey: key.RawVisitorKey,
+        BodyJurisdictionID: readStringField(body.JurisdictionID, body.jurisdictionId),
+        BodyJurisdictionCode: readStringField(body.JurisdictionCode, body.jurisdictionCode),
+        Categories: readConsentCategories(body),
+    };
+}
+
+/** Everything a `/consent` request has resolved before persistence. */
+interface ConsentRequestContext {
+    Request: ParsedConsentRequest;
+    Jurisdiction: ResolvedConsentJurisdiction;
+    /** Trusted unknown-edge-jurisdiction policy (edge country only; never relaxed by body/persisted jurisdiction). */
+    RequireOptIn: boolean;
+    GlobalPrivacyControl: boolean;
+    Dependencies: BeaconHandlerDependencies;
+}
+
+/** Consent decision for the request as submitted (used to gate first-time key bootstrap). */
+function evaluateRequestedConsent(consent: ConsentRequestContext): VisitorConsentDecision {
+    return EvaluateVisitorConsent({
+        TrackingConsentState: consent.Request.ConsentState,
+        JurisdictionCode: consent.Jurisdiction.JurisdictionCode,
+        RequireOptIn: consent.RequireOptIn,
+        GlobalPrivacyControl: consent.GlobalPrivacyControl,
+        IsErased: false,
+        ConsentCategories: consent.Request.Categories ?? null,
+    });
+}
+
+/** Persisted visitor after a `/consent` upsert. */
+interface PersistedConsentVisitor {
+    Visitor: MJVisitorEntity;
+    IsErased: boolean;
+}
+
+/** Upserts the visitor for `rawVisitorKey` and applies the consent update (erased visitors are never revived). */
+async function persistVisitorConsent(
+    rawVisitorKey: string,
+    consent: ConsentRequestContext,
+    visitorService: CoreVisitorService,
+): Promise<PersistedConsentVisitor> {
+    const { Request: request, Jurisdiction: jurisdiction, Dependencies: deps } = consent;
+    const existingOrNew = await visitorService.GetOrCreateVisitor(
+        {
+            RawVisitorKey: rawVisitorKey,
+            JurisdictionID: jurisdiction.JurisdictionID,
+            JurisdictionCode: jurisdiction.JurisdictionCode,
+            TrackingConsentState: request.ConsentState,
+            GlobalPrivacyControl: consent.GlobalPrivacyControl,
+            RequireOptIn: consent.RequireOptIn,
+            Configuration: request.Categories ? { ConsentCategories: request.Categories } : undefined,
+        },
+        deps.ContextUser,
+        deps.Provider,
+    );
+    if (existingOrNew.Created || existingOrNew.IsErased) {
+        return { Visitor: existingOrNew.Visitor, IsErased: existingOrNew.IsErased };
+    }
+    const updatedVisitor = await visitorService.UpdateConsentState(
+        {
+            VisitorID: existingOrNew.Visitor.ID,
+            TrackingConsentState: request.ConsentState,
+            JurisdictionID: jurisdiction.JurisdictionID ?? undefined,
+            JurisdictionCode: jurisdiction.JurisdictionCode,
+            GlobalPrivacyControl: consent.GlobalPrivacyControl,
+            ConsentCategories: request.Categories,
+        },
+        deps.ContextUser,
+        deps.Provider,
+    );
+    // A concurrent `/forget` can erase the visitor between the upsert and the consent update (UpdateConsentState then
+    // returns the erased row unchanged), so report the TRUE persisted erasure state — never a hardcoded `false`.
+    const effectiveVisitor = updatedVisitor ?? existingOrNew.Visitor;
+    return { Visitor: effectiveVisitor, IsErased: Boolean(effectiveVisitor.IsErased || existingOrNew.IsErased) };
+}
+
+/** Merged consent categories persisted on the visitor (typed accessor first, raw JSON fallback), else `null`. */
+function readPersistedConsentCategories(visitor: MJVisitorEntity): Record<string, boolean> | null {
+    if (visitor.ConfigurationObject?.ConsentCategories) {
+        return visitor.ConfigurationObject.ConsentCategories;
+    }
+    if (typeof visitor.Configuration !== 'string' || !visitor.Configuration.trim()) {
+        return null;
+    }
+    try {
+        const parsedCfg = JSON.parse(visitor.Configuration) as { ConsentCategories?: Record<string, boolean> };
+        return parsedCfg?.ConsentCategories ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Final `/consent` decision: the persisted jurisdiction may only ADD an opt-in requirement (it is consulted when
+ * the request resolved no jurisdiction code), while `RequireOptIn` stays the edge-derived policy.
+ */
+async function evaluateEffectiveConsent(
+    persisted: PersistedConsentVisitor,
+    consent: ConsentRequestContext,
+    visitorService: CoreVisitorService,
+): Promise<VisitorConsentDecision> {
+    let jurisdictionCode = consent.Jurisdiction.JurisdictionCode;
+    if (!jurisdictionCode && persisted.Visitor.JurisdictionID) {
+        const { ContextUser: contextUser, Provider: provider } = consent.Dependencies;
+        const persistedJurisdiction = await visitorService.FindActiveJurisdiction(persisted.Visitor.JurisdictionID, null, contextUser, provider);
+        jurisdictionCode = persistedJurisdiction?.Code?.trim().toUpperCase() ?? null;
+    }
+    return EvaluateVisitorConsent({
+        TrackingConsentState: consent.Request.ConsentState,
+        JurisdictionCode: jurisdictionCode,
+        RequireOptIn: consent.RequireOptIn,
+        GlobalPrivacyControl: consent.GlobalPrivacyControl,
+        IsErased: persisted.IsErased,
+        ConsentCategories: readPersistedConsentCategories(persisted.Visitor) ?? consent.Request.Categories ?? null,
+    });
+}
+
+function sendConsentDecision(
+    res: Response,
+    consentState: VisitorTrackingConsentState,
+    decision: VisitorConsentDecision,
+    extra: { visitorKey?: string } = {},
+): void {
+    res.status(200).json({
+        success: true,
+        trackingConsentState: consentState,
+        trackingAllowed: decision.TrackingAllowed,
+        enrichmentAllowed: decision.EnrichmentAllowed,
+        ...extra,
+    });
+}
+
+/**
+ * Resolves the key `/consent` persists under: the existing cookie/body key, or — for a first-time explicit
+ * `Granted` that GPC / denied categories / erasure do not override — a freshly minted key. Returns `undefined`
+ * when a keyless grant is overridden (nothing is persisted and no key is minted).
+ */
+function resolveConsentVisitorKey(consent: ConsentRequestContext): { RawVisitorKey?: string; Minted: boolean } {
+    if (consent.Request.RawVisitorKey) {
+        return { RawVisitorKey: consent.Request.RawVisitorKey, Minted: false };
+    }
+    if (!evaluateRequestedConsent(consent).TrackingAllowed) {
+        return { Minted: false };
+    }
+    return { RawVisitorKey: GenerateVisitorKey(), Minted: true };
+}
+
+/** Persists consent, evaluates the effective decision, and emits the bootstrap cookie for a minted key. */
+async function completeConsent(res: Response, consent: ConsentRequestContext, ctx: BeaconRouteContext): Promise<void> {
+    const key = resolveConsentVisitorKey(consent);
+    if (!key.RawVisitorKey) {
+        sendConsentDecision(res, consent.Request.ConsentState, evaluateRequestedConsent(consent));
+        return;
+    }
+    const persisted = await persistVisitorConsent(key.RawVisitorKey, consent, ctx.VisitorService);
+    const decision = await evaluateEffectiveConsent(persisted, consent, ctx.VisitorService);
+    const mintedVisitorKey = key.Minted && decision.TrackingAllowed ? key.RawVisitorKey : undefined;
+    if (mintedVisitorKey) {
+        res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader(mintedVisitorKey, ctx.CookieOptions));
+    }
+    sendConsentDecision(
+        res,
+        consent.Request.ConsentState,
+        decision,
+        buildVisitorKeyResponseField(mintedVisitorKey, ctx.ReturnVisitorKeyInResponse),
+    );
+}
+
+/**
+ * Builds the `/consent` handler: validates the request, decides the unknown-edge opt-in policy from the EDGE
+ * country BEFORE any jurisdiction fallback, resolves the persisted jurisdiction, then persists and answers.
+ */
+function createConsentHandler(ctx: BeaconRouteContext): (req: Request, res: Response) => Promise<void> {
+    return async (req: Request, res: Response): Promise<void> => {
         try {
-            const provider = options.ResolveProvider?.();
-            const contextUser = await options.ResolveContextUser?.();
-            if (!provider || !contextUser) {
-                res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
+            const request = parseConsentRequest(req, res);
+            if (!request) {
                 return;
             }
-            const body = (req.body ?? {}) as ConsentRequestBody;
-            const consentState = body.TrackingConsentState ?? body.trackingConsentState;
-            if (!isValidConsentState(consentState)) {
-                res.status(400).json({ success: false, errorCode: 'invalid_consent_state', error: "TrackingConsentState must be 'Unknown', 'Granted', or 'Denied'." });
+            const deps = await resolveHandlerDependencies(req, ctx);
+            if (!deps) {
+                sendServiceUnavailable(res);
                 return;
             }
-            const rawVisitorKey =
-                ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
-                readStringField(body.VisitorKey, body.visitorKey) ??
-                undefined;
-            if (!rawVisitorKey) {
-                res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
-                return;
-            }
-            if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
-                res.status(400).json({
-                    success: false,
-                    errorCode: 'invalid_visitor_key',
-                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-                });
-                return;
-            }
-
             const edgeContext = GetPublicEdgeGuardContext(res);
-            const bodyJurisdictionID = readStringField(body.JurisdictionID, body.jurisdictionId);
-            const bodyJurisdictionCode = readStringField(body.JurisdictionCode, body.jurisdictionCode);
-            const resolvedJurisdiction = await resolveConsentJurisdiction(
+            const requireOptIn = isUnknownJurisdictionOptInRequired(edgeContext, ctx.RequireOptInWhenJurisdictionUnknown);
+            const jurisdiction = await resolveConsentJurisdiction(
                 edgeContext?.CountryCode,
-                bodyJurisdictionID,
-                bodyJurisdictionCode,
-                visitorService,
-                contextUser,
-                provider,
+                request.BodyJurisdictionID,
+                request.BodyJurisdictionCode,
+                ctx.VisitorService,
+                deps.ContextUser,
+                deps.Provider,
             );
-            const rawCategories = body.ConsentCategories ?? body.consentCategories;
-            const categories =
-                typeof rawCategories === 'object' && rawCategories !== null && !Array.isArray(rawCategories)
-                    ? (rawCategories as Record<string, boolean>)
-                    : undefined;
-
-            const existingOrNew = await visitorService.GetOrCreateVisitor(
-                {
-                    RawVisitorKey: rawVisitorKey,
-                    JurisdictionID: resolvedJurisdiction.JurisdictionID,
-                    JurisdictionCode: resolvedJurisdiction.JurisdictionCode,
-                    TrackingConsentState: consentState,
-                    GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
-                    Configuration: categories ? { ConsentCategories: categories } : undefined,
-                },
-                contextUser,
-                provider,
+            const globalPrivacyControl = edgeContext?.GlobalPrivacyControl ?? false;
+            await completeConsent(
+                res,
+                { Request: request, Jurisdiction: jurisdiction, RequireOptIn: requireOptIn, GlobalPrivacyControl: globalPrivacyControl, Dependencies: deps },
+                ctx,
             );
-            let persistedVisitor = existingOrNew.Visitor;
-            if (!existingOrNew.Created && !existingOrNew.IsErased) {
-                const updatedVisitor = await visitorService.UpdateConsentState(
-                    {
-                        VisitorID: existingOrNew.Visitor.ID,
-                        TrackingConsentState: consentState,
-                        JurisdictionID: resolvedJurisdiction.JurisdictionID ?? undefined,
-                        JurisdictionCode: resolvedJurisdiction.JurisdictionCode,
-                        GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
-                        ConsentCategories: categories,
-                    },
-                    contextUser,
-                    provider,
-                );
-                if (updatedVisitor) {
-                    persistedVisitor = updatedVisitor;
-                }
-            }
-            let effectiveJurisdictionCode = resolvedJurisdiction.JurisdictionCode;
-            if (!effectiveJurisdictionCode && persistedVisitor.JurisdictionID) {
-                const persistedJurisdiction = await visitorService.FindActiveJurisdiction(
-                    persistedVisitor.JurisdictionID,
-                    null,
-                    contextUser,
-                    provider,
-                );
-                effectiveJurisdictionCode = persistedJurisdiction?.Code?.trim().toUpperCase() ?? null;
-            }
-            let effectiveCategories: Record<string, boolean> | null = categories ?? null;
-            if (persistedVisitor.ConfigurationObject?.ConsentCategories) {
-                effectiveCategories = persistedVisitor.ConfigurationObject.ConsentCategories;
-            } else if (typeof persistedVisitor.Configuration === 'string' && persistedVisitor.Configuration.trim()) {
-                try {
-                    const parsedCfg = JSON.parse(persistedVisitor.Configuration) as { ConsentCategories?: Record<string, boolean> };
-                    if (parsedCfg?.ConsentCategories) {
-                        effectiveCategories = parsedCfg.ConsentCategories;
-                    }
-                } catch {
-                    // fall back to request categories
-                }
-            }
-            const decision = EvaluateVisitorConsent({
-                TrackingConsentState: consentState,
-                JurisdictionCode: effectiveJurisdictionCode,
-                GlobalPrivacyControl: edgeContext?.GlobalPrivacyControl ?? false,
-                IsErased: existingOrNew.IsErased,
-                ConsentCategories: effectiveCategories,
-            });
-            res.status(200).json({
-                success: true,
-                trackingConsentState: consentState,
-                trackingAllowed: decision.TrackingAllowed,
-                enrichmentAllowed: decision.EnrichmentAllowed,
-            });
         } catch (err) {
             LogError(`[EngagementBeaconRouter] /consent failed: ${err instanceof Error ? err.message : String(err)}`);
             res.status(500).json({ success: false, errorCode: 'consent_update_failed', error: 'Failed updating consent state.' });
         }
-    });
+    };
+}
 
-    router.post('/forget', async (req: Request, res: Response): Promise<void> => {
+function sendForgetFailure(res: Response): void {
+    res.status(500).json({ success: false, errorCode: 'forget_failed', error: 'Failed erasing visitor.' });
+}
+
+/** Clears `mj_vid` (matching attributes) only after a durable, successful erasure. */
+function sendForgetResult(res: Response, result: ForgetVisitorResult, cookieOptions: VisitorCookieOptions): void {
+    if (!result.Success) {
+        LogError(`[EngagementBeaconRouter] /forget failed: ${result.Errors.join('; ') || 'visitor erasure unsuccessful'}`);
+        sendForgetFailure(res);
+        return;
+    }
+    res.setHeader('Set-Cookie', BuildVisitorSetCookieHeader('', { ...cookieOptions, MaxAgeSeconds: 0 }));
+    res.status(200).json({
+        success: true,
+        visitorsErased: result.VisitorsErased,
+        eventsAnonymized: result.EventsAnonymized,
+        notesArchived: result.NotesArchived,
+        conversationsCleared: result.ConversationsCleared,
+    });
+}
+
+/** Builds the `/forget` handler: GDPR erasure (with a durable tombstone for not-yet-persisted keys). */
+function createForgetHandler(ctx: BeaconRouteContext): (req: Request, res: Response) => Promise<void> {
+    return async (req: Request, res: Response): Promise<void> => {
         try {
-            const provider = options.ResolveProvider?.();
-            const contextUser = await options.ResolveContextUser?.();
-            if (!provider || !contextUser) {
-                res.status(503).json({ success: false, errorCode: 'service_unavailable', error: 'Visitor service provider unavailable.' });
-                return;
-            }
             const body = (req.body ?? {}) as ForgetRequestBody;
-            const rawVisitorKey =
-                ExtractVisitorKeyFromCookieHeader(req.headers.cookie, VISITOR_COOKIE_NAME) ??
-                readStringField(body.VisitorKey, body.visitorKey) ??
-                undefined;
-            if (!rawVisitorKey) {
-                res.status(400).json({ success: false, errorCode: 'missing_visitor_key', error: 'mj_vid cookie or visitorKey is required.' });
+            const key = readCookieOrBodyVisitorKey(req, body);
+            if (key.TooLong) {
+                sendInvalidVisitorKey(res);
                 return;
             }
-            if (rawVisitorKey.length > MAX_VISITOR_KEY_LENGTH) {
-                res.status(400).json({
-                    success: false,
-                    errorCode: 'invalid_visitor_key',
-                    error: `Visitor key exceeds maximum length of ${MAX_VISITOR_KEY_LENGTH} characters.`,
-                });
+            if (!key.RawVisitorKey) {
+                sendMissingVisitorKey(res);
+                return;
+            }
+            const deps = await resolveHandlerDependencies(req, ctx);
+            if (!deps) {
+                sendServiceUnavailable(res);
                 return;
             }
             const applicationID = readStringField(body.ApplicationID, body.applicationId) ?? undefined;
-
-            const result = await visitorService.ForgetVisitor(
-                {
-                    RawVisitorKey: rawVisitorKey,
-                    ApplicationID: applicationID,
-                },
-                contextUser,
-                provider,
+            const result = await ctx.VisitorService.ForgetVisitor(
+                { RawVisitorKey: key.RawVisitorKey, ApplicationID: applicationID },
+                deps.ContextUser,
+                deps.Provider,
             );
-            if (!result.Success) {
-                LogError(
-                    `[EngagementBeaconRouter] /forget failed: ${result.Errors.join('; ') || 'visitor erasure unsuccessful'}`,
-                );
-                res.status(500).json({
-                    success: false,
-                    errorCode: 'forget_failed',
-                    error: 'Failed erasing visitor.',
-                });
-                return;
-            }
-            res.setHeader(
-                'Set-Cookie',
-                BuildVisitorSetCookieHeader('', { MaxAgeSeconds: 0, Secure: secureCookies }),
-            );
-            res.status(200).json({
-                success: true,
-                visitorsErased: result.VisitorsErased,
-                eventsAnonymized: result.EventsAnonymized,
-                notesArchived: result.NotesArchived,
-                conversationsCleared: result.ConversationsCleared,
-            });
+            sendForgetResult(res, result, ctx.CookieOptions);
         } catch (err) {
             LogError(`[EngagementBeaconRouter] /forget failed: ${err instanceof Error ? err.message : String(err)}`);
-            res.status(500).json({ success: false, errorCode: 'forget_failed', error: 'Failed erasing visitor.' });
+            sendForgetFailure(res);
         }
-    });
+    };
+}
 
+/** Parses the body (within the endpoint's MaxBodyBytes) when an externally supplied guard did not. */
+function createDeferredBodyParserMiddleware(): RequestHandler {
+    return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+        if (req.body !== undefined) {
+            next();
+            return;
+        }
+        const edgeContext = GetPublicEdgeGuardContext(res);
+        const maxBodyBytes = resolveEffectiveMaxBodyBytes(edgeContext?.Endpoint.Configuration?.MaxBodyBytes);
+        if (await runBeaconBodyParser(req, res, maxBodyBytes)) {
+            next();
+        }
+    };
+}
+
+function buildBeaconRouteContext(
+    options: EngagementBeaconRouterOptions,
+    resolveRequestProvider: BeaconRequestProviderResolver,
+): BeaconRouteContext {
+    const providerAlreadyIsolated = options.ProviderAlreadyIsolated ?? false;
+    return {
+        EventService: options.EventService ?? EngagementEventService.Instance,
+        VisitorService: options.VisitorService ?? CoreVisitorService.Instance,
+        MaxEventsPerRequest: Math.max(1, options.MaxEventsPerRequest ?? DEFAULT_ENGAGEMENT_MAX_EVENTS_PER_REQUEST),
+        RequireOptInWhenJurisdictionUnknown: options.RequireOptInWhenJurisdictionUnknown ?? true,
+        ReturnVisitorKeyInResponse: options.ReturnVisitorKeyInResponse ?? false,
+        CookieOptions: buildBeaconCookieOptions(options),
+        ResolveContextUser: options.ResolveContextUser,
+        ResolveTransactionalProvider: (req: Request) =>
+            resolveTransactionalProvider(req, resolveRequestProvider, providerAlreadyIsolated),
+    };
+}
+
+/**
+ * Creates the public engagement beacon Express router protected by {@link PublicEdgeGuard}.
+ * Mount exclusively through {@link MountEngagementBeaconRoute} (or `app.use(ApiRoute(...), ...)`).
+ * One request-scoped provider (at most one `ResolveProvider()` call per request) is shared by the guard's
+ * endpoint lookup and the `/consent` / `/forget` handlers.
+ */
+export function CreateEngagementBeaconRouter(options: EngagementBeaconRouterOptions = {}): Router {
+    const router = express.Router();
+    const resolveRequestProvider = CreateBeaconRequestProviderResolver(options);
+    const ctx = buildBeaconRouteContext(options, resolveRequestProvider);
+
+    // Evaluate PublicEdgeGuard BEFORE parsing the request body so missing/unknown keys,
+    // inactive endpoints, disallowed origins, oversized Content-Length headers, and rate-limited
+    // callers are rejected without reading or JSON-parsing untrusted payloads.
+    router.use(options.PublicEdgeGuard ?? CreatePublicEdgeGuardMiddleware(options, resolveRequestProvider));
+    router.use(createDeferredBodyParserMiddleware());
+
+    const handleBeaconIngest = createBeaconIngestHandler(ctx);
+    router.post('/events', handleBeaconIngest);
+    router.post('/beacon', handleBeaconIngest);
+    router.post('/consent', createConsentHandler(ctx));
+    router.post('/forget', createForgetHandler(ctx));
     return router;
 }
 

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import express, { type Application } from 'express';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import {
     EntityInfo,
@@ -8,7 +10,7 @@ import {
     type RunViewResult,
     type UserInfo,
 } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-engine';
 import type { WorkContext, WorkJson, WorkMessage } from '@memberjunction/work-queue-core';
 import { BotEventClassifier, ClassifyEngagementEvent } from '../../visitors/BotEventClassifier.js';
@@ -24,9 +26,14 @@ import {
     EngagementIngestWorkHandler,
     ExtractReferrerHost,
     SanitizePageURL,
+    type EngagementBatchProcessResult,
     type EngagementIngestWorkPayload,
     type NormalizedEngagementEventItem,
 } from '../../visitors/EngagementEventService.js';
+import {
+    CreateEngagementBeaconRouter,
+    type PublicEdgePolicyRecord,
+} from '../../visitors/EngagementBeaconRouter.js';
 
 interface MemoryRow {
     ID: string;
@@ -58,7 +65,7 @@ class MemoryEntityProxy {
         if (!this.state.ID) {
             this.state.ID = crypto.randomUUID();
         }
-        const idx = rows.findIndex((r) => r.ID.toLowerCase() === this.state.ID.toLowerCase());
+        const idx = rows.findIndex((r) => UUIDsEqual(r.ID, this.state.ID));
         if (idx >= 0) {
             rows[idx] = { ...this.state };
         } else {
@@ -896,7 +903,7 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
     });
 
     it('handles cross-replica duplicate-key inserts idempotently and retries only transient failures without duplicating saved events', async () => {
-        const persistedById = new Map<string, string>();
+        const persistedById = new UUIDMap<string>();
         let transientFailureRemaining = 1;
         const eventsEntityInfo = new EntityInfo({
             ID: '30000000-0000-0000-0000-000000000002',
@@ -939,14 +946,14 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
                     transientFailureRemaining--;
                     throw new Error('ETIMEDOUT transient connection reset');
                 }
-                if (persistedById.has(id)) {
+                if (persistedById.Has(id)) {
                     const dupErr = Object.assign(
                         new Error('duplicate key value violates unique constraint "PK_EngagementEvent"'),
                         { code: '23505' },
                     );
                     throw dupErr;
                 }
-                persistedById.set(id, pageUrl);
+                persistedById.Set(id, pageUrl);
                 return [];
             },
         } as Partial<IMetadataProvider> as IMetadataProvider;
@@ -1036,16 +1043,16 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         replica1.BindExecutionContext({ ContextUser: user, Provider: directProvider });
         const attempt1 = await replica1.Handle(msg, ctx);
         expect(attempt1.Kind).toBe('Retry');
-        expect(persistedById.size).toBe(1);
+        expect(persistedById.Size).toBe(1);
 
         // Replica 2 (fresh instance, no in-memory state): Event A hits PK 23505 -> idempotent skip; Event B persists -> Complete
         const replica2 = new EngagementIngestWorkHandler();
         replica2.BindExecutionContext({ ContextUser: user, Provider: directProvider });
         const attempt2 = await replica2.Handle(msg, { ...ctx, Attempt: 2 });
         expect(attempt2.Kind).toBe('Complete');
-        expect(persistedById.size).toBe(2);
-        expect(persistedById.has(eventAId)).toBe(true);
-        expect(persistedById.has(eventBId)).toBe(true);
+        expect(persistedById.Size).toBe(2);
+        expect(persistedById.Has(eventAId)).toBe(true);
+        expect(persistedById.Has(eventBId)).toBe(true);
     });
 
     it('produces identical FirstTouchAttribution and LastTouchAttribution snapshots regardless of event arrival order (metamorphic)', async () => {
@@ -1294,6 +1301,58 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
     });
 
+    it('never auto-creates an MJ: Visitors row for IsMachineEvent = true bot hits while still creating one for human hits', async () => {
+        EngagementEventService.Instance.Configure({ AutoCreateVisitors: true });
+        const harness = createEventTestHarness();
+        const botHash = HashVisitorKey('crawler-minted-cookie');
+        const humanHash = HashVisitorKey('human-browser-cookie');
+        const makeEvent = (visitorKeyHash: string, isMachineEvent: boolean): NormalizedEngagementEventItem => ({
+            EventID: crypto.randomUUID(),
+            EventType: 'Page View',
+            Channel: 'Web',
+            VisitorID: null,
+            VisitorKeyHash: visitorKeyHash,
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            SourceEntityID: null,
+            SourceRecordID: null,
+            SplitTestID: null,
+            SplitTestVariantID: null,
+            CampaignCode: null,
+            UTMSource: null,
+            UTMMedium: null,
+            UTMCampaign: null,
+            UTMTerm: null,
+            UTMContent: null,
+            ClickID: null,
+            ReferrerHost: null,
+            PageURL: isMachineEvent ? 'https://example.com/crawled' : 'https://example.com/human',
+            SessionID: null,
+            IsMachineEvent: isMachineEvent,
+            Properties: null,
+            OccurredAt: new Date().toISOString(),
+            JurisdictionCode: 'US',
+            GlobalPrivacyControl: false,
+        });
+        const createSpy = vi.spyOn(CoreVisitorService.Instance, 'GetOrCreateVisitor');
+        try {
+            await EngagementEventService.Instance.ProcessIngestBatch(
+                [makeEvent(botHash, true), makeEvent(humanHash, false)],
+                harness.User,
+                harness.Provider,
+            );
+
+            const visitors = harness.Tables.get('MJ: Visitors') ?? [];
+            expect(visitors).toHaveLength(1);
+            expect(visitors[0].VisitorKeyHash).toBe(humanHash);
+            expect(visitors.some((v) => v.VisitorKeyHash === botHash)).toBe(false);
+            expect(createSpy).toHaveBeenCalledTimes(1);
+            expect(createSpy.mock.calls[0][0].VisitorKeyHash).toBe(humanHash);
+        } finally {
+            createSpy.mockRestore();
+        }
+    });
+
     it('does not call WorkQueueEngine.Publish on Flush when ConfigureEngagementWorkQueue(false) disables the work queue', async () => {
         const publishSpy = vi.spyOn(WorkQueueEngine.Instance, 'Publish').mockResolvedValue([]);
         try {
@@ -1314,5 +1373,419 @@ describe('EngagementEventService & engagement.ingest WorkQueue handler', () => {
         } finally {
             publishSpy.mockRestore();
         }
+    });
+});
+
+/** Open (any-origin, no honeypot) endpoint policy for router → worker tests. */
+function openEndpoint(PublicKey: string): PublicEdgePolicyRecord {
+    return {
+        ID: 'ep-1',
+        PublicKey,
+        Status: 'Active',
+        AllowAnyOrigin: true,
+        AllowedOrigins: null,
+        AllowedFrameDomains: null,
+        RequireTurnstile: false,
+        Configuration: null,
+    };
+}
+
+async function withTestServer<T>(app: Application, fn: (baseUrl: string) => Promise<T>): Promise<T> {
+    const server = app.listen(0, '127.0.0.1');
+    try {
+        await new Promise<void>((resolve) => server.once('listening', () => resolve()));
+        const { port } = server.address() as AddressInfo;
+        return await fn(`http://127.0.0.1:${port}`);
+    } finally {
+        server.close();
+    }
+}
+
+describe('router → worker unknown-jurisdiction propagation (H1)', () => {
+    const HUMAN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+
+    beforeEach(() => {
+        EngagementEventService.Instance.ResetBufferForTesting();
+    });
+
+    /** Posts one human page view (no trusted country header) through the real router, then runs the worker. */
+    async function ingestThroughRouter(
+        harness: ReturnType<typeof createEventTestHarness>,
+        options: { Path: 'events' | 'beacon'; VisitorKey?: string; RequireOptInWhenUnknown: boolean },
+    ): Promise<{ Published: NormalizedEngagementEventItem[]; Result: EngagementBatchProcessResult }> {
+        const published: NormalizedEngagementEventItem[] = [];
+        EngagementEventService.Instance.Configure({
+            AutoCreateVisitors: true,
+            FlushIntervalMs: 60_000,
+            PublishBatch: async (batch) => {
+                published.push(...batch.Events);
+            },
+        });
+        const app = express();
+        app.use(CreateEngagementBeaconRouter({
+            ResolveProvider: () => harness.Provider,
+            ResolveContextUser: () => harness.User,
+            ResolveEndpoint: async (PublicKey) => openEndpoint(PublicKey),
+            RequireOptInWhenJurisdictionUnknown: options.RequireOptInWhenUnknown,
+        }));
+        const body = { EventType: 'Page View', PageURL: 'https://marketing.example.com/', ...(options.VisitorKey ? { VisitorKey: options.VisitorKey } : {}) };
+        await withTestServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/${options.Path}?publicKey=pk_live_marketing_pages`, {
+                method: 'POST',
+                body: JSON.stringify(body),
+                headers: {
+                    // navigator.sendBeacon() posts text/plain; /events posts JSON.
+                    'content-type': options.Path === 'beacon' ? 'text/plain' : 'application/json',
+                    'user-agent': HUMAN_UA,
+                    origin: 'https://marketing.example.com',
+                },
+            });
+            expect(res.status).toBe(202);
+        });
+        await EngagementEventService.Instance.Flush();
+        const result = await EngagementEventService.Instance.ProcessIngestBatch(published, harness.User, harness.Provider);
+        return { Published: published, Result: result };
+    }
+
+    it.each([
+        { Path: 'events' as const, Keyed: true },
+        { Path: 'events' as const, Keyed: false },
+        { Path: 'beacon' as const, Keyed: true },
+        { Path: 'beacon' as const, Keyed: false },
+    ])('drops /$Path (keyed=$Keyed) events with an unknown edge country when RequireOptInWhenJurisdictionUnknown is true', async ({ Path, Keyed }) => {
+        const harness = createEventTestHarness();
+        const { Published, Result } = await ingestThroughRouter(harness, {
+            Path,
+            VisitorKey: Keyed ? `h1-${Path}-keyed` : undefined,
+            RequireOptInWhenUnknown: true,
+        });
+
+        expect(Published).toHaveLength(1);
+        expect(Published[0].RequireOptIn).toBe(true);
+        expect(Published[0].VisitorKeyHash).toBe(Keyed ? HashVisitorKey(`h1-${Path}-keyed`) : null);
+        expect(Result.PersistedCount).toBe(0);
+        expect(Result.SkippedConsentOrErasedCount).toBe(1);
+        expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(0);
+        expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+    });
+
+    it.each([
+        { Path: 'events' as const, Keyed: true },
+        { Path: 'events' as const, Keyed: false },
+        { Path: 'beacon' as const, Keyed: true },
+        { Path: 'beacon' as const, Keyed: false },
+    ])('persists /$Path (keyed=$Keyed) events with an unknown edge country when RequireOptInWhenJurisdictionUnknown is false', async ({ Path, Keyed }) => {
+        const harness = createEventTestHarness();
+        const { Published, Result } = await ingestThroughRouter(harness, {
+            Path,
+            VisitorKey: Keyed ? `h1-${Path}-keyed` : undefined,
+            RequireOptInWhenUnknown: false,
+        });
+
+        expect(Published).toHaveLength(1);
+        expect(Published[0].RequireOptIn).toBe(false);
+        // A keyless human request is minted a key when the jurisdiction policy permits it.
+        expect(Published[0].VisitorKeyHash).not.toBeNull();
+        expect(Result.PersistedCount).toBe(1);
+        expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(1);
+    });
+
+    it('preserves an explicit Granted grant but blocks a persisted Unknown visitor on the canonical-visitor path', async () => {
+        const harness = createEventTestHarness();
+        const seenAt = new Date().toISOString();
+        const seed = (rawKey: string, consent: 'Granted' | 'Unknown', id: string) => ({
+            ID: id,
+            VisitorKeyHash: HashVisitorKey(rawKey),
+            MergedIntoVisitorID: null,
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: consent,
+            // Persisted US jurisdiction must not relax the unknown-edge requirement either.
+            JurisdictionID: '10000000-0000-0000-0000-000000000002',
+            IsErased: false,
+            Configuration: null,
+            FirstSeenAt: seenAt,
+            LastSeenAt: seenAt,
+        });
+        harness.Tables.get('MJ: Visitors')?.push(
+            seed('h1-granted', 'Granted', '40000000-0000-0000-0000-000000000001'),
+            seed('h1-unknown', 'Unknown', '40000000-0000-0000-0000-000000000002'),
+        );
+
+        const granted = await ingestThroughRouter(harness, { Path: 'events', VisitorKey: 'h1-granted', RequireOptInWhenUnknown: true });
+        expect(granted.Result.PersistedCount).toBe(1);
+
+        const unknown = await ingestThroughRouter(harness, { Path: 'events', VisitorKey: 'h1-unknown', RequireOptInWhenUnknown: true });
+        expect(unknown.Result.PersistedCount).toBe(0);
+        expect(unknown.Result.SkippedConsentOrErasedCount).toBe(1);
+    });
+
+    it('defaults RequireOptIn to false for internal callers that omit it', () => {
+        const enqueued = EngagementEventService.Instance.EnqueueEvent({
+            EventType: 'Page View',
+            BotSignals: { UserAgent: HUMAN_UA },
+        });
+        expect(enqueued.NormalizedEvent?.RequireOptIn).toBe(false);
+        EngagementEventService.Instance.ResetBufferForTesting();
+    });
+});
+
+describe('deferred ingestion consent & erasure (cross-model review regression, H1–H3)', () => {
+    it('enforces consent and erasure through deferred ingestion', async () => {
+        const { Provider, User, Tables } = createEventTestHarness();
+        const service = EngagementEventService.Instance;
+        const events: NormalizedEngagementEventItem[] = [];
+
+        service.ResetBufferForTesting();
+        service.Configure({
+            AutoCreateVisitors: true,
+            PublishBatch: async batch => {
+                events.push(...batch.Events);
+            },
+        });
+
+        const app = express();
+        app.use(CreateEngagementBeaconRouter({
+            ResolveProvider: () => Provider,
+            ResolveContextUser: () => User,
+            ResolveEndpoint: async PublicKey => ({
+                ID: 'ep-1',
+                PublicKey,
+                Status: 'Active',
+                AllowAnyOrigin: true,
+                AllowedOrigins: null,
+                AllowedFrameDomains: null,
+                RequireTurnstile: false,
+                Configuration: null,
+            }),
+        }));
+
+        const server = app.listen(0, '127.0.0.1');
+        try {
+            await new Promise<void>(resolve =>
+                server.once('listening', resolve)
+            );
+            const address = server.address();
+            if (!address || typeof address === 'string') {
+                throw Error('Missing test server port');
+            }
+
+            const post = (path: string, body: object, country = '') =>
+                fetch(`http://127.0.0.1:${address.port}/${path}?publicKey=pk_live_marketing_pages`, {
+                    method: 'POST',
+                    body: JSON.stringify(body),
+                    headers: {
+                        'content-type': 'application/json',
+                        'user-agent': 'Mozilla/5.0 Chrome/131.0',
+                        origin: 'https://marketing.example.com',
+                        'cf-ipcountry': country,
+                    },
+                });
+
+            const page = { EventType: 'Page View' };
+
+            await post('events', { ...page, VisitorKey: 'a' });
+            await post('beacon', page);
+
+            const consent = await post('consent', {
+                VisitorKey: 'b',
+                TrackingConsentState: 'Unknown',
+                JurisdictionCode: 'US',
+            });
+
+            expect.soft(await consent.json()).toMatchObject({
+                trackingAllowed: false,
+            });
+
+            await post('events', { ...page, VisitorKey: 'c' }, 'US');
+            expect((await post('forget', { VisitorKey: 'c' })).status)
+                .toBe(200);
+
+            await service.Flush();
+            const result = await service.ProcessIngestBatch(
+                events, User, Provider,
+            );
+
+            expect.soft(result.PersistedCount).toBe(0);
+            expect(Tables.get('MJ: Visitors')?.some(visitor =>
+                visitor.VisitorKeyHash === HashVisitorKey('c') &&
+                !visitor.IsErased
+            )).toBe(false);
+        } finally {
+            server.close();
+            service.ResetBufferForTesting();
+        }
+    });
+});
+
+describe('in-flight worker racing /forget (H3 TOCTOU)', () => {
+    const RACE_KEY = 'in-flight-forget-race-key';
+
+    function buildPiiEvent(overrides: Partial<NormalizedEngagementEventItem> = {}): NormalizedEngagementEventItem {
+        return {
+            EventID: crypto.randomUUID(),
+            EventType: 'Page View',
+            Channel: 'Web',
+            VisitorID: null,
+            VisitorKeyHash: HashVisitorKey(RACE_KEY),
+            PrincipalEntityID: null,
+            PrincipalRecordID: null,
+            SourceEntityID: null,
+            SourceRecordID: null,
+            SplitTestID: null,
+            SplitTestVariantID: null,
+            CampaignCode: null,
+            UTMSource: null,
+            UTMMedium: null,
+            UTMCampaign: null,
+            UTMTerm: null,
+            UTMContent: null,
+            ClickID: null,
+            ReferrerHost: null,
+            PageURL: null,
+            SessionID: 'sess-pii-123',
+            IsMachineEvent: false,
+            Properties: JSON.stringify({ email: 'ada@example.com' }),
+            OccurredAt: new Date().toISOString(),
+            JurisdictionCode: 'US',
+            GlobalPrivacyControl: false,
+            RequireOptIn: false,
+            ...overrides,
+        };
+    }
+
+    async function seedGrantedVisitor(harness: ReturnType<typeof createEventTestHarness>): Promise<string> {
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: RACE_KEY, JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        expect(created.ConsentDecision.TrackingAllowed).toBe(true);
+        return created.Visitor.ID;
+    }
+
+    function expectNoPiiBearingEventSurvives(harness: ReturnType<typeof createEventTestHarness>): void {
+        for (const row of harness.Tables.get('MJ: Engagement Events') ?? []) {
+            expect(row.SessionID ?? null).toBeNull();
+            expect(row.Properties ?? null).toBeNull();
+            expect(row.ClickID ?? null).toBeNull();
+            expect(String(row.PageURL ?? '')).not.toContain('?');
+        }
+    }
+
+    it('skips the event when /forget commits after the batch preload resolved the visitor (fresh BypassCache pre-insert check)', async () => {
+        const harness = createEventTestHarness();
+        await seedGrantedVisitor(harness);
+        const service = CoreVisitorService.Instance;
+        const realPreload = service.FindVisitorsByHashes.bind(service);
+        const preload = vi.spyOn(service, 'FindVisitorsByHashes').mockImplementation(async (hashes, user, provider) => {
+            const staleMap = await realPreload(hashes, user, provider);
+            // `/forget` commits right after the worker loaded (non-erased) visitor state.
+            const forgot = await service.ForgetVisitor({ RawVisitorKey: RACE_KEY }, harness.User, harness.Provider);
+            expect(forgot.Success).toBe(true);
+            return staleMap;
+        });
+        const findByHash = vi.spyOn(service, 'FindVisitorByHash');
+        try {
+            const result = await EngagementEventService.Instance.ProcessIngestBatch([buildPiiEvent()], harness.User, harness.Provider);
+            expect(result.PersistedCount).toBe(0);
+            expect(result.SkippedConsentOrErasedCount).toBe(1);
+            expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+            expect(findByHash).toHaveBeenCalledWith(
+                HashVisitorKey(RACE_KEY),
+                harness.User,
+                harness.Provider,
+                expect.objectContaining({ BypassCache: true }),
+            );
+        } finally {
+            preload.mockRestore();
+            findByHash.mockRestore();
+        }
+    });
+
+    it('anonymizes the just-inserted event when /forget commits during the INSERT itself (post-insert re-check)', async () => {
+        const harness = createEventTestHarness();
+        const visitorID = await seedGrantedVisitor(harness);
+        let forgetCommitted = false;
+        const racingProvider = {
+            ...harness.Provider,
+            async GetEntityObject<T>(entityName: string, user?: UserInfo): Promise<T> {
+                const entity = await harness.Provider.GetEntityObject<T>(entityName, user);
+                if (entityName !== 'MJ: Engagement Events') {
+                    return entity;
+                }
+                const host = entity as T & { Save: () => Promise<boolean> };
+                const realSave = host.Save;
+                host.Save = async () => {
+                    // `/forget` commits after the pre-insert check but before this INSERT is visible, so its own
+                    // event anonymization pass cannot see the row we are about to write.
+                    const forgot = await CoreVisitorService.Instance.ForgetVisitor(
+                        { RawVisitorKey: RACE_KEY },
+                        harness.User,
+                        harness.Provider,
+                    );
+                    forgetCommitted = forgot.Success;
+                    return realSave();
+                };
+                return host;
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        const event = buildPiiEvent({ PageURL: 'https://marketing.example.com/pricing?email=ada@example.com', ClickID: 'gclid-pii' });
+        const result = await EngagementEventService.Instance.ProcessIngestBatch([event], harness.User, racingProvider);
+
+        expect(forgetCommitted).toBe(true);
+        expect(result.PersistedCount).toBe(0);
+        expect(result.SkippedConsentOrErasedCount).toBe(1);
+        const rows = harness.Tables.get('MJ: Engagement Events') ?? [];
+        expect(rows).toHaveLength(1);
+        expect(UUIDsEqual(String(rows[0].VisitorID), visitorID)).toBe(true);
+        expect(rows[0].PageURL).toBe('https://marketing.example.com/pricing');
+        expectNoPiiBearingEventSurvives(harness);
+    });
+
+    it('fails closed (retryable, nothing persisted) when the batch visitor preload RunView fails', async () => {
+        const harness = createEventTestHarness();
+        await seedGrantedVisitor(harness);
+        const failingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.EntityName === 'MJ: Visitors') {
+                    return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'db unavailable' };
+                }
+                return harness.Provider.RunView<T>(params);
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await expect(
+            EngagementEventService.Instance.ProcessIngestBatch([buildPiiEvent()], harness.User, failingProvider),
+        ).rejects.toThrow(/batch visitor lookup failed: db unavailable/);
+        expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
+    });
+
+    it('fails closed when the visitor jurisdiction lookup fails instead of silently dropping the opt-in requirement', async () => {
+        const harness = createEventTestHarness();
+        await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: RACE_KEY, JurisdictionCode: 'DE', TrackingConsentState: 'Unknown' },
+            harness.User,
+            harness.Provider,
+        );
+        const failingProvider = {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                if (params.EntityName === 'MJ: Jurisdictions') {
+                    return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'jurisdiction table locked' };
+                }
+                return harness.Provider.RunView<T>(params);
+            },
+        } as IMetadataProvider & IRunViewProvider;
+
+        await expect(
+            EngagementEventService.Instance.ProcessIngestBatch(
+                [buildPiiEvent({ JurisdictionCode: null })],
+                harness.User,
+                failingProvider,
+            ),
+        ).rejects.toThrow(/jurisdiction lookup failed: jurisdiction table locked/);
+        expect(harness.Tables.get('MJ: Engagement Events') ?? []).toHaveLength(0);
     });
 });

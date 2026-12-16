@@ -13,7 +13,15 @@ const mockConfig = vi.hoisted(() => ({
 }));
 vi.mock('../../config.js', () => mockConfig);
 
-import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import {
+    UserInfo,
+    type EntityTransactionScope,
+    type IMetadataProvider,
+    type IRunViewProvider,
+    type RunViewParams,
+    type RunViewResult,
+} from '@memberjunction/core';
+import type { MJVisitorEntity } from '@memberjunction/core-entities';
 import {
     CoreVisitorService,
     HashVisitorKey,
@@ -34,6 +42,7 @@ import {
     EngagementBeaconRouter,
     InMemorySlidingWindowRateLimiter,
     PUBLIC_ENDPOINT_KEY_HEADER,
+    type EngagementBeaconRouterOptions,
     type PublicEdgePolicyRecord,
 } from '../../visitors/EngagementBeaconRouter.js';
 import { MountEngagementBeaconRoute } from '../../visitors/MountEngagementBeaconRoute.js';
@@ -1120,6 +1129,64 @@ describe('/engagement/consent jurisdiction precedence and active-status enforcem
         });
     });
 
+    it('reports the TRUE persisted erasure when /forget commits between the /consent upsert and the consent update', async () => {
+        const store = createConsentTestStore();
+        const endpoint = makeEndpoint();
+        const rawKey = 'consent-vs-forget-race-cookie';
+        store.visitors.push({
+            ID: '20000000-0000-4000-8000-0000000000aa',
+            VisitorKeyHash: HashVisitorKey(rawKey),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Granted',
+            JurisdictionID: store.usId,
+            IsErased: false,
+        });
+        const service = CoreVisitorService.Instance;
+        const realUpdate = service.UpdateConsentState.bind(service);
+        const update = vi.spyOn(service, 'UpdateConsentState').mockImplementation(async (input, user, provider) => {
+            // A concurrent `/forget` commits after GetOrCreateVisitor returned the (still non-erased) visitor.
+            const row = store.visitors.find((v) => v.VisitorKeyHash === HashVisitorKey(rawKey));
+            if (row) {
+                Object.assign(row, { IsErased: true, TrackingConsentState: 'Denied', Configuration: null });
+            }
+            return realUpdate(input, user, provider);
+        });
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => store.provider,
+            ResolveContextUser: async () => store.user,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        });
+
+        try {
+            await withServer(app, async (baseUrl) => {
+                const res = await fetch(`${baseUrl}/engagement/consent`, {
+                    method: 'POST',
+                    headers: {
+                        'content-type': 'application/json',
+                        origin: 'https://marketing.example.com',
+                        cookie: `${VISITOR_COOKIE_NAME}=${rawKey}`,
+                        'cf-ipcountry': 'US',
+                        [PUBLIC_ENDPOINT_KEY_HEADER]: endpoint.PublicKey,
+                    },
+                    body: JSON.stringify({ TrackingConsentState: 'Granted' }),
+                });
+                expect(res.status).toBe(200);
+                const body = (await res.json()) as { trackingAllowed: boolean; enrichmentAllowed: boolean };
+                expect(update).toHaveBeenCalledTimes(1);
+                expect(body.trackingAllowed).toBe(false);
+                expect(body.enrichmentAllowed).toBe(false);
+                expect(res.headers.get('set-cookie') ?? '').not.toContain(`${VISITOR_COOKIE_NAME}=${rawKey}`);
+            });
+            const persisted = store.visitors.find((v) => v.VisitorKeyHash === HashVisitorKey(rawKey));
+            expect(persisted?.IsErased).toBe(true);
+            expect(persisted?.TrackingConsentState).toBe('Denied');
+        } finally {
+            update.mockRestore();
+        }
+    });
+
     it('accepts stricter client opt-in jurisdiction over edge US and rejects inactive JurisdictionID rows', async () => {
         const store = createConsentTestStore();
         const endpoint = makeEndpoint();
@@ -1188,5 +1255,681 @@ describe('/engagement/consent jurisdiction precedence and active-status enforcem
             );
             expect(noEdgeVisitor?.JurisdictionID).toBeNull();
         });
+    });
+
+    function mountConsentStore(
+        store: ReturnType<typeof createConsentTestStore>,
+        overrides: Partial<EngagementBeaconRouterOptions> = {},
+    ): Application {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => store.provider,
+            ResolveContextUser: async () => store.user,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+            ...overrides,
+        });
+        return app;
+    }
+
+    async function postConsent(
+        baseUrl: string,
+        body: Record<string, unknown>,
+        headers: Record<string, string> = {},
+    ): Promise<{ status: number; setCookie: string | null; json: ConsentResponseJson }> {
+        const res = await fetch(`${baseUrl}/engagement/consent`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: 'https://marketing.example.com',
+                [PUBLIC_ENDPOINT_KEY_HEADER]: makeEndpoint().PublicKey,
+                ...headers,
+            },
+            body: JSON.stringify(body),
+        });
+        return { status: res.status, setCookie: res.headers.get('set-cookie'), json: (await res.json()) as ConsentResponseJson };
+    }
+
+    it('never lets a body JurisdictionCode / JurisdictionID relax the unknown-edge opt-in requirement (H2 body fallback)', async () => {
+        const store = createConsentTestStore();
+        await withServer(mountConsentStore(store), async (baseUrl) => {
+            const byCode = await postConsent(
+                baseUrl,
+                { TrackingConsentState: 'Unknown', JurisdictionCode: 'US' },
+                { cookie: `${VISITOR_COOKIE_NAME}=h2-body-code` },
+            );
+            expect(byCode.status).toBe(200);
+            expect(byCode.json.trackingAllowed).toBe(false);
+            expect(byCode.json.enrichmentAllowed).toBe(false);
+            // The body jurisdiction is still persisted as the visitor's jurisdiction — it just cannot relax the policy.
+            expect(store.visitors.find((v) => v.VisitorKeyHash === HashVisitorKey('h2-body-code'))?.JurisdictionID).toBe(store.usId);
+
+            const byID = await postConsent(
+                baseUrl,
+                { TrackingConsentState: 'Unknown', JurisdictionID: store.usId },
+                { cookie: `${VISITOR_COOKIE_NAME}=h2-body-id` },
+            );
+            expect(byID.json.trackingAllowed).toBe(false);
+
+            // An explicit grant is still honoured with an unknown edge country.
+            const granted = await postConsent(
+                baseUrl,
+                { TrackingConsentState: 'Granted', JurisdictionCode: 'US' },
+                { cookie: `${VISITOR_COOKIE_NAME}=h2-body-granted` },
+            );
+            expect(granted.json.trackingAllowed).toBe(true);
+        });
+
+        await withServer(mountConsentStore(createConsentTestStore(), { RequireOptInWhenJurisdictionUnknown: false }), async (baseUrl) => {
+            const relaxed = await postConsent(
+                baseUrl,
+                { TrackingConsentState: 'Unknown', JurisdictionCode: 'US' },
+                { cookie: `${VISITOR_COOKIE_NAME}=h2-body-code` },
+            );
+            expect(relaxed.json.trackingAllowed).toBe(true);
+        });
+    });
+
+    it('never lets a persisted visitor jurisdiction relax the unknown-edge opt-in requirement (H2 persisted fallback)', async () => {
+        const store = createConsentTestStore();
+        const seenAt = new Date();
+        for (const rawKey of ['h2-persisted-us', 'h2-persisted-us-edge']) {
+            store.visitors.push({
+                ID: rawKey === 'h2-persisted-us' ? '20000000-0000-4000-8000-0000000000a1' : '20000000-0000-4000-8000-0000000000a2',
+                VisitorKeyHash: HashVisitorKey(rawKey),
+                MergedIntoVisitorID: null,
+                JurisdictionID: store.usId,
+                TrackingConsentState: 'Unknown',
+                IdentityConfidence: 'Anonymous',
+                IsErased: false,
+                Configuration: null,
+                FirstSeenAt: seenAt,
+                LastSeenAt: seenAt,
+            });
+        }
+        const getOrCreate = vi.spyOn(CoreVisitorService.Instance, 'GetOrCreateVisitor');
+        try {
+            await withServer(mountConsentStore(store), async (baseUrl) => {
+                const noEdge = await postConsent(baseUrl, { TrackingConsentState: 'Unknown' }, { cookie: `${VISITOR_COOKIE_NAME}=h2-persisted-us` });
+                expect(noEdge.status).toBe(200);
+                expect(noEdge.json.trackingAllowed).toBe(false);
+                expect(getOrCreate.mock.calls[0][0].RequireOptIn).toBe(true);
+
+                // Control: with a trusted US edge country the same persisted visitor may be tracked.
+                const usEdge = await postConsent(
+                    baseUrl,
+                    { TrackingConsentState: 'Unknown' },
+                    { cookie: `${VISITOR_COOKIE_NAME}=h2-persisted-us-edge`, 'cf-ipcountry': 'US' },
+                );
+                expect(usEdge.json.trackingAllowed).toBe(true);
+                expect(getOrCreate.mock.calls[1][0].RequireOptIn).toBe(false);
+            });
+        } finally {
+            getOrCreate.mockRestore();
+        }
+    });
+
+    it('bootstraps, persists, and cookies a fresh key for a first-time explicit Granted without an existing key (M4)', async () => {
+        const store = createConsentTestStore();
+        await withServer(mountConsentStore(store), async (baseUrl) => {
+            const res = await postConsent(baseUrl, { TrackingConsentState: 'Granted' }, { 'cf-ipcountry': 'DE' });
+            expect(res.status).toBe(200);
+            expect(res.json.trackingAllowed).toBe(true);
+            expect(res.json.visitorKey).toBeUndefined();
+            const mintedKey = readMintedCookieKey(res.setCookie);
+            expect(mintedKey).not.toBe('');
+            expect(res.setCookie).toContain('HttpOnly');
+            const persisted = store.visitors.find((v) => v.VisitorKeyHash === HashVisitorKey(mintedKey));
+            expect(persisted?.TrackingConsentState).toBe('Granted');
+            expect(persisted?.JurisdictionID).toBe(store.deId);
+        });
+
+        const optInStore = createConsentTestStore();
+        await withServer(mountConsentStore(optInStore, { ReturnVisitorKeyInResponse: true }), async (baseUrl) => {
+            // Unknown edge country: an explicit grant still satisfies the opt-in requirement.
+            const res = await postConsent(baseUrl, { TrackingConsentState: 'Granted' });
+            expect(res.json.trackingAllowed).toBe(true);
+            expect(res.json.visitorKey).toBe(readMintedCookieKey(res.setCookie));
+            expect(optInStore.visitors).toHaveLength(1);
+        });
+    });
+
+    it('never bootstraps a key when GPC or denied categories override the grant, and still requires a key for Unknown / Denied (M4)', async () => {
+        const store = createConsentTestStore();
+        await withServer(mountConsentStore(store, { ReturnVisitorKeyInResponse: true }), async (baseUrl) => {
+            const gpc = await postConsent(baseUrl, { TrackingConsentState: 'Granted' }, { 'cf-ipcountry': 'US', 'sec-gpc': '1' });
+            expect(gpc.status).toBe(200);
+            expect(gpc.json.trackingAllowed).toBe(false);
+            expect(gpc.setCookie).toBeNull();
+            expect(gpc.json.visitorKey).toBeUndefined();
+
+            const categoriesDenied = await postConsent(
+                baseUrl,
+                { TrackingConsentState: 'Granted', ConsentCategories: { analytics: false, enrichment: false } },
+                { 'cf-ipcountry': 'US' },
+            );
+            expect(categoriesDenied.json.trackingAllowed).toBe(false);
+            expect(categoriesDenied.setCookie).toBeNull();
+            expect(store.visitors).toHaveLength(0);
+
+            for (const state of ['Unknown', 'Denied']) {
+                const keyless = await postConsent(baseUrl, { TrackingConsentState: state }, { 'cf-ipcountry': 'US' });
+                expect(keyless.status).toBe(400);
+                expect(keyless.json.errorCode).toBe('missing_visitor_key');
+                expect(keyless.setCookie).toBeNull();
+            }
+            expect(store.visitors).toHaveLength(0);
+        });
+    });
+});
+
+const HUMAN_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+const BOT_USER_AGENT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+/** Extracts the raw `mj_vid` value from a `Set-Cookie` header ('' when absent). */
+function readMintedCookieKey(setCookie: string | null): string {
+    const match = setCookie?.match(new RegExp(`${VISITOR_COOKIE_NAME}=([^;]*)`));
+    return match ? decodeURIComponent(match[1]) : '';
+}
+
+function makeSystemUser(): UserInfo {
+    return new UserInfo(null, { ID: 'u-sys', Name: 'sys', Email: 'sys@example.com', IsActive: true, Type: 'Owner' });
+}
+
+function makeRunViewResult<T>(rows: T[]): RunViewResult<T> {
+    return {
+        Success: true,
+        Results: rows,
+        UserViewRunID: '',
+        RowCount: rows.length,
+        TotalRowCount: rows.length,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+    };
+}
+
+function makeTransactionScope(): EntityTransactionScope {
+    return { IsNested: false, Commit: vi.fn(async () => undefined), Rollback: vi.fn(async () => undefined) };
+}
+
+/** Transaction surface `RunInEntityTransaction` probes on a provider. */
+interface TransactionalFakeProvider {
+    SupportsEntityTransactions: boolean;
+    BeginEntityTransaction: () => Promise<EntityTransactionScope>;
+}
+
+/** JSON body returned by `/engagement/consent` (success or error). */
+interface ConsentResponseJson {
+    success: boolean;
+    errorCode?: string;
+    trackingAllowed?: boolean;
+    enrichmentAllowed?: boolean;
+    visitorKey?: string;
+}
+
+/** Single beacon event sent by the minting tests. */
+interface BeaconTestEvent {
+    EventType: string;
+    PageURL?: string;
+    isWebDriver?: boolean;
+}
+
+/** A single event, or an `{ events: [...] }` batch. */
+type BeaconTestBody = BeaconTestEvent | { events: BeaconTestEvent[] };
+
+/** Minimal erasable visitor row returned by the fake provider's RunView. */
+interface FakeErasableVisitor {
+    ID: string;
+    MergedIntoVisitorID: string | null;
+    IsErased: boolean;
+    LatestResult: { CompleteMessage: string };
+    Save: () => Promise<boolean>;
+}
+
+describe('/engagement/forget transaction isolation (TestRatchet)', () => {
+    function mountForget(provider: IMetadataProvider): Application {
+        const app = express();
+        app.use(
+            '/engagement',
+            CreateEngagementBeaconRouter({
+                PublicEdgeGuard: (_req, _res, next) => next(),
+                ResolveProvider: async () => provider,
+                ResolveContextUser: () => makeSystemUser(),
+            }),
+        );
+        return app;
+    }
+
+    async function postForget(
+        app: Application,
+        cookieValue: string,
+    ): Promise<{ status: number; setCookie: string | null; json: { success: boolean; visitorsErased: number } }> {
+        return withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/forget`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', cookie: `${VISITOR_COOKIE_NAME}=${cookieValue}` },
+                body: '{}',
+            });
+            const json = (await res.json()) as { success: boolean; visitorsErased: number };
+            return { status: res.status, setCookie: res.headers.get('set-cookie'), json };
+        });
+    }
+
+    it('returns 200 for an unknown visitor without opening a transaction on the shared provider', async () => {
+        const begin = vi.fn(async (): Promise<EntityTransactionScope> => makeTransactionScope());
+        const shared = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: begin,
+            RunView: vi.fn(async <T>(): Promise<RunViewResult<T>> => makeRunViewResult<T>([])),
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider & IRunViewProvider> & TransactionalFakeProvider as IMetadataProvider;
+
+        const res = await postForget(mountForget(shared), 'never-seen-visitor-key');
+
+        expect(res.status).toBe(200);
+        expect(begin).not.toHaveBeenCalled();
+        expect(res.json.success).toBe(true);
+        expect(res.json.visitorsErased).toBe(0);
+    });
+
+    it('runs ForgetVisitor on a per-request CreateIndependentInstance() provider, never the shared one', async () => {
+        const visitor: FakeErasableVisitor = {
+            ID: '33333333-3333-4333-8333-333333333333',
+            MergedIntoVisitorID: null,
+            IsErased: false,
+            LatestResult: { CompleteMessage: '' },
+            Save: vi.fn(async () => true),
+        };
+        const beginIsolated = vi.fn(async (): Promise<EntityTransactionScope> => makeTransactionScope());
+        const isolated = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: beginIsolated,
+            RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> =>
+                makeRunViewResult<T>(
+                    (typeof p.ExtraFilter === 'string' && p.ExtraFilter.includes('VisitorKeyHash') ? [visitor] : []) as T[],
+                ),
+            ),
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider & IRunViewProvider> & TransactionalFakeProvider as IMetadataProvider;
+        const beginShared = vi.fn(async (): Promise<EntityTransactionScope> => makeTransactionScope());
+        const sharedRunView = vi.fn(async <T>(): Promise<RunViewResult<T>> => makeRunViewResult<T>([]));
+        const createIndependentInstance = vi.fn(async (): Promise<IMetadataProvider> => isolated);
+        const shared = {
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: beginShared,
+            CreateIndependentInstance: createIndependentInstance,
+            RunView: sharedRunView,
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            EntityByName: () => undefined,
+        } as Partial<IMetadataProvider & IRunViewProvider> & TransactionalFakeProvider as IMetadataProvider;
+
+        const res = await postForget(mountForget(shared), 'isolated-forget-key');
+
+        expect(res.status).toBe(200);
+        expect(createIndependentInstance).toHaveBeenCalledTimes(1);
+        expect(beginShared).not.toHaveBeenCalled();
+        expect(sharedRunView).not.toHaveBeenCalled();
+        expect(beginIsolated).toHaveBeenCalledTimes(1);
+        expect(visitor.Save).toHaveBeenCalledTimes(1);
+        expect(res.json.visitorsErased).toBe(1);
+        expect(res.setCookie).toContain('Max-Age=0');
+    });
+});
+
+describe('request-scoped provider composition (one provider per request)', () => {
+    /** A fake provider that records every entity it served views for. */
+    interface TrackedProvider {
+        Provider: IMetadataProvider;
+        ServedEntities: string[];
+    }
+
+    function endpointRow(): Record<string, unknown> {
+        return {
+            ID: 'ep-composition',
+            PublicKey: 'pk_live_marketing_pages',
+            Slug: null,
+            ResourceType: 'Page',
+            ResourceTypeDetails: null,
+            ResourceEntityID: '',
+            ResourceRecordID: '',
+            Status: 'Active',
+            AllowAnyOrigin: true,
+            AllowedOrigins: null,
+            AllowedFrameDomains: null,
+            RequireTurnstile: false,
+            Configuration: null,
+        };
+    }
+
+    function createTrackedProvider(cloneFactory?: () => Promise<IMetadataProvider>): TrackedProvider {
+        const served: string[] = [];
+        const provider = {
+            EntityByName: () => undefined,
+            RunView: vi.fn(async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
+                served.push(p.EntityName ?? '');
+                return makeRunViewResult<T>((p.EntityName === 'MJ: Public Endpoints' ? [endpointRow()] : []) as T[]);
+            }),
+            RunViews: vi.fn(async <T>(): Promise<RunViewResult<T>[]> => []),
+            ...(cloneFactory ? { CreateIndependentInstance: cloneFactory } : {}),
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+        return { Provider: provider, ServedEntities: served };
+    }
+
+    /** Visitor service whose consent / erasure calls record the provider they were handed. */
+    function createRecordingVisitorService(handledBy: IMetadataProvider[]): CoreVisitorService {
+        const visitorService = new CoreVisitorService();
+        vi.spyOn(visitorService, 'ForgetVisitor').mockImplementation(async (_input, _user, provider) => {
+            handledBy.push(provider);
+            return { Success: true, Errors: [], VisitorsErased: 0, ErasedVisitorIDs: [], EventsAnonymized: 0, NotesArchived: 0, ConversationsCleared: 0 };
+        });
+        vi.spyOn(visitorService, 'GetOrCreateVisitor').mockImplementation(async (_input, _user, provider) => {
+            handledBy.push(provider);
+            return {
+                Visitor: { ID: 'vis-composition', JurisdictionID: null, Configuration: null, ConfigurationObject: null } as MJVisitorEntity,
+                Created: true,
+                VisitorKeyHash: HashVisitorKey('composition'),
+                IsErased: false,
+                ConsentDecision: { TrackingAllowed: true, EnrichmentAllowed: true, Reason: 'allowed' },
+            };
+        });
+        return visitorService;
+    }
+
+    async function post(baseUrl: string, path: string, cookieKey: string, body: Record<string, unknown>): Promise<number> {
+        const res = await fetch(`${baseUrl}/engagement/${path}`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json',
+                origin: 'https://marketing.example.com',
+                'user-agent': HUMAN_USER_AGENT,
+                'cf-ipcountry': 'US',
+                cookie: `${VISITOR_COOKIE_NAME}=${cookieKey}`,
+                [PUBLIC_ENDPOINT_KEY_HEADER]: 'pk_live_marketing_pages',
+            },
+            body: JSON.stringify(body),
+        });
+        return res.status;
+    }
+
+    it('creates exactly one isolated instance per request (production ProviderAlreadyIsolated composition), distinct across concurrent requests', async () => {
+        const created: TrackedProvider[] = [];
+        // Mirrors coreRoutes: `ResolveProvider: () => CreateIsolatedProvider()` (one CreateIndependentInstance per call).
+        const createIsolatedProvider = vi.fn(async (): Promise<IMetadataProvider> => {
+            const tracked = createTrackedProvider();
+            created.push(tracked);
+            return tracked.Provider;
+        });
+        const handledBy: IMetadataProvider[] = [];
+        const app = express();
+        app.use('/engagement', CreateEngagementBeaconRouter({
+            ResolveProvider: () => createIsolatedProvider(),
+            ProviderAlreadyIsolated: true,
+            ResolveContextUser: () => makeSystemUser(),
+            CacheTtlMs: 0, // cold endpoint cache on every request
+            VisitorService: createRecordingVisitorService(handledBy),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        }));
+
+        await withServer(app, async (baseUrl) => {
+            const statuses = await Promise.all([
+                post(baseUrl, 'forget', 'composition-forget-1', {}),
+                post(baseUrl, 'consent', 'composition-consent', { TrackingConsentState: 'Granted' }),
+                post(baseUrl, 'forget', 'composition-forget-2', {}),
+                post(baseUrl, 'events', 'composition-events', { EventType: 'Page View' }),
+            ]);
+            expect(statuses).toEqual([200, 200, 200, 202]);
+        });
+
+        expect(createIsolatedProvider).toHaveBeenCalledTimes(4);
+        expect(new Set(created.map((c) => c.Provider)).size).toBe(4);
+        // Each request's single instance served its own endpoint lookup (the guard never resolved a second one) ...
+        for (const tracked of created) {
+            expect(tracked.ServedEntities.filter((e) => e === 'MJ: Public Endpoints')).toHaveLength(1);
+        }
+        // ... and the same instance (never a re-clone) ran the transactional consent / erasure work.
+        expect(handledBy).toHaveLength(3);
+        expect(new Set(handledBy).size).toBe(3);
+        for (const provider of handledBy) {
+            expect(created.some((c) => c.Provider === provider)).toBe(true);
+        }
+    });
+
+    it('resolves a shared provider once per request and clones it exactly once for /forget when not already isolated', async () => {
+        const isolated = createTrackedProvider();
+        const cloneShared = vi.fn(async (): Promise<IMetadataProvider> => isolated.Provider);
+        const shared = createTrackedProvider(cloneShared);
+        const resolveProvider = vi.fn(() => shared.Provider);
+        const handledBy: IMetadataProvider[] = [];
+        const app = express();
+        app.use('/engagement', CreateEngagementBeaconRouter({
+            ResolveProvider: resolveProvider,
+            ResolveContextUser: () => makeSystemUser(),
+            CacheTtlMs: 0,
+            VisitorService: createRecordingVisitorService(handledBy),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+        }));
+
+        await withServer(app, async (baseUrl) => {
+            expect(await post(baseUrl, 'forget', 'shared-forget', {})).toBe(200);
+            expect(resolveProvider).toHaveBeenCalledTimes(1);
+            expect(cloneShared).toHaveBeenCalledTimes(1);
+            expect(handledBy).toEqual([isolated.Provider]);
+            expect(shared.ServedEntities).toEqual(['MJ: Public Endpoints']);
+
+            expect(await post(baseUrl, 'events', 'shared-events', { EventType: 'Page View' })).toBe(202);
+            expect(resolveProvider).toHaveBeenCalledTimes(2);
+            expect(cloneShared).toHaveBeenCalledTimes(1);
+        });
+    });
+});
+
+describe('/engagement/events visitor-key minting: bots, cross-site cookies, and unknown jurisdictions', () => {
+    let publishedBatches: EngagementIngestWorkPayload[];
+
+    beforeEach(() => {
+        mockConfig.configInfo.apiBasePath = '/';
+        publishedBatches = [];
+        EngagementEventService.Instance.ResetBufferForTesting();
+        EngagementEventService.Instance.Configure({
+            FlushIntervalMs: 60_000,
+            MaxBatchSize: 100,
+            PublishBatch: async (payload) => {
+                publishedBatches.push(payload);
+            },
+        });
+    });
+
+    function mountBeacon(overrides: Partial<EngagementBeaconRouterOptions> = {}): Application {
+        const endpoint = makeEndpoint();
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            RateLimiter: new InMemoryPublicRateLimiter(),
+            ...overrides,
+        });
+        return app;
+    }
+
+    async function postEvents(
+        app: Application,
+        body: BeaconTestBody,
+        headers: Record<string, string>,
+    ): Promise<{ status: number; setCookie: string | null; json: { visitorKey?: string; machineEvents: number } }> {
+        return withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/events`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: makeEndpoint().PublicKey,
+                    ...headers,
+                },
+                body: JSON.stringify(body),
+            });
+            const json = (await res.json()) as { visitorKey?: string; machineEvents: number };
+            return { status: res.status, setCookie: res.headers.get('set-cookie'), json };
+        });
+    }
+
+    async function flushedEvents(): Promise<EngagementIngestWorkPayload['Events']> {
+        await EngagementEventService.Instance.Flush();
+        return publishedBatches.flatMap((b) => b.Events);
+    }
+
+    it('does not mint mj_vid, Set-Cookie, or visitorKey for a cookie-less bot request', async () => {
+        const result = await postEvents(
+            mountBeacon(),
+            { EventType: 'Page View', PageURL: 'https://marketing.example.com/' },
+            { 'user-agent': BOT_USER_AGENT, 'cf-ipcountry': 'US' },
+        );
+
+        expect(result.status).toBe(202);
+        expect(result.setCookie).toBeNull();
+        expect(result.json.visitorKey).toBeUndefined();
+        expect(result.json.machineEvents).toBe(1);
+        const events = await flushedEvents();
+        expect(events).toHaveLength(1);
+        expect(events[0].IsMachineEvent).toBe(true);
+        expect(events[0].VisitorKeyHash).toBeNull();
+    });
+
+    it('sets the minted mj_vid cookie but never echoes it as visitorKey by default (ReturnVisitorKeyInResponse: false)', async () => {
+        const result = await postEvents(
+            mountBeacon(),
+            { EventType: 'Page View', PageURL: 'https://marketing.example.com/' },
+            { 'user-agent': HUMAN_USER_AGENT, 'cf-ipcountry': 'US' },
+        );
+
+        expect(result.status).toBe(202);
+        expect(result.json.visitorKey).toBeUndefined();
+        const visitorKey = readMintedCookieKey(result.setCookie);
+        expect(visitorKey).not.toBe('');
+        expect(result.setCookie).toContain('SameSite=Lax');
+        expect(result.setCookie).toContain('HttpOnly');
+        const events = await flushedEvents();
+        expect(events).toHaveLength(1);
+        expect(events[0].VisitorKeyHash).toBe(HashVisitorKey(visitorKey));
+    });
+
+    it('echoes the minted key as visitorKey in the 202 body only when ReturnVisitorKeyInResponse is true', async () => {
+        const result = await postEvents(
+            mountBeacon({ ReturnVisitorKeyInResponse: true }),
+            { EventType: 'Page View', PageURL: 'https://marketing.example.com/' },
+            { 'user-agent': HUMAN_USER_AGENT, 'cf-ipcountry': 'US' },
+        );
+
+        expect(result.status).toBe(202);
+        const cookieKey = readMintedCookieKey(result.setCookie);
+        expect(result.json.visitorKey).toBe(cookieKey);
+        const events = await flushedEvents();
+        expect(events[0].VisitorKeyHash).toBe(HashVisitorKey(cookieKey));
+    });
+
+    it('attaches a minted key only to the human events of a mixed human + automation batch', async () => {
+        const result = await postEvents(
+            mountBeacon(),
+            {
+                events: [
+                    { EventType: 'Page View', PageURL: 'https://marketing.example.com/human' },
+                    { EventType: 'Page View', PageURL: 'https://marketing.example.com/driver', isWebDriver: true },
+                ],
+            },
+            { 'user-agent': HUMAN_USER_AGENT, 'cf-ipcountry': 'US' },
+        );
+
+        expect(result.status).toBe(202);
+        const visitorKey = readMintedCookieKey(result.setCookie);
+        expect(visitorKey).not.toBe('');
+        const events = await flushedEvents();
+        expect(events).toHaveLength(2);
+        expect(events[0].IsMachineEvent).toBe(false);
+        expect(events[0].VisitorKeyHash).toBe(HashVisitorKey(visitorKey));
+        expect(events[1].IsMachineEvent).toBe(true);
+        expect(events[1].VisitorKeyHash).toBeNull();
+    });
+
+    it("emits SameSite=None; Secure (even with SecureCookies: false) plus Domain for cross-site deployments", async () => {
+        const result = await postEvents(
+            mountBeacon({ CookieSameSite: 'None', SecureCookies: false, CookieDomain: '.example.com' }),
+            { EventType: 'Page View' },
+            { 'user-agent': HUMAN_USER_AGENT, 'cf-ipcountry': 'US' },
+        );
+
+        expect(result.status).toBe(202);
+        expect(result.setCookie).toContain('SameSite=None');
+        expect(result.setCookie).toContain('Secure');
+        expect(result.setCookie).toContain('Domain=.example.com');
+    });
+
+    it('blocks mj_vid minting by default (RequireOptInWhenJurisdictionUnknown: true) when the edge CountryCode is unknown', async () => {
+        const result = await postEvents(mountBeacon(), { EventType: 'Page View' }, { 'user-agent': HUMAN_USER_AGENT });
+
+        expect(result.status).toBe(202);
+        expect(result.setCookie).toBeNull();
+        expect(result.json.visitorKey).toBeUndefined();
+    });
+
+    it('mints mj_vid for an unknown edge CountryCode when RequireOptInWhenJurisdictionUnknown is false', async () => {
+        const result = await postEvents(
+            mountBeacon({ RequireOptInWhenJurisdictionUnknown: false, ReturnVisitorKeyInResponse: true }),
+            { EventType: 'Page View' },
+            { 'user-agent': HUMAN_USER_AGENT },
+        );
+
+        expect(result.status).toBe(202);
+        expect(result.setCookie).toContain(`${VISITOR_COOKIE_NAME}=`);
+        expect(result.json.visitorKey).toBe(readMintedCookieKey(result.setCookie));
+    });
+});
+
+describe('/engagement/consent RequireOptInWhenJurisdictionUnknown', () => {
+    function mountConsent(requireOptInWhenUnknown: boolean | undefined): Application {
+        const endpoint = makeEndpoint();
+        const visitorService = new CoreVisitorService();
+        vi.spyOn(visitorService, 'GetOrCreateVisitor').mockResolvedValue({
+            Visitor: { ID: 'vis-unknown-jurisdiction' } as MJVisitorEntity,
+            Created: true,
+            VisitorKeyHash: HashVisitorKey('unknown-jurisdiction-cookie'),
+            IsErased: false,
+            ConsentDecision: { TrackingAllowed: true, EnrichmentAllowed: true, Reason: 'allowed' },
+        });
+        const app = express();
+        MountEngagementBeaconRoute(app, {
+            ResolveEndpoint: async (key) => (key === endpoint.PublicKey ? endpoint : null),
+            ResolveProvider: () => ({ Entities: [], EntityByName: () => undefined }) as Partial<IMetadataProvider> as IMetadataProvider,
+            ResolveContextUser: async () => makeSystemUser(),
+            VisitorService: visitorService,
+            RateLimiter: new InMemoryPublicRateLimiter(),
+            RequireOptInWhenJurisdictionUnknown: requireOptInWhenUnknown,
+        });
+        return app;
+    }
+
+    async function postUnknownConsent(app: Application): Promise<{ trackingAllowed: boolean }> {
+        return withServer(app, async (baseUrl) => {
+            const res = await fetch(`${baseUrl}/engagement/consent`, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                    origin: 'https://marketing.example.com',
+                    cookie: `${VISITOR_COOKIE_NAME}=unknown-jurisdiction-cookie`,
+                    [PUBLIC_ENDPOINT_KEY_HEADER]: makeEndpoint().PublicKey,
+                },
+                body: JSON.stringify({ TrackingConsentState: 'Unknown' }),
+            });
+            expect(res.status).toBe(200);
+            return (await res.json()) as { trackingAllowed: boolean };
+        });
+    }
+
+    it('reports tracking blocked for an Unknown consent state with no jurisdiction by default', async () => {
+        expect((await postUnknownConsent(mountConsent(undefined))).trackingAllowed).toBe(false);
+    });
+
+    it('reports tracking allowed for an Unknown consent state with no jurisdiction when the option is false', async () => {
+        expect((await postUnknownConsent(mountConsent(false))).trackingAllowed).toBe(true);
     });
 });

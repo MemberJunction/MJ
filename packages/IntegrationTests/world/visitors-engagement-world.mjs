@@ -143,8 +143,8 @@ export const VISITORS_ENGAGEMENT_WORLD = {
         lukasEuOptIn: 'mj_vid_lukas_de_optin_token_v1',
     },
     enrichmentProfiles: {
-        elenaRb2b: {
-            Provider: 'RB2B',
+        elenaIntentProfile: {
+            Provider: 'NorthstarIntent',
             MatchedAt: '2026-12-10T11:30:00.000Z',
             Confidence: 0.91,
             Email: 'elena.rostova@northstar.example',

@@ -340,7 +340,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
             {
                 VisitorID: euVisitor.ID,
                 EnrichmentProfile: {
-                    Provider: 'Clearbit',
+                    Provider: 'AcmeEnrichment',
                     MatchedAt: '2026-12-12T15:05:00.000Z',
                     Email: 'lukas.weber@rheinland.example',
                 },
@@ -354,7 +354,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         const elenaEnrich = await CoreVisitorService.Instance.RecordEnrichment(
             {
                 VisitorID: desktopVisitor.ID,
-                EnrichmentProfile: VISITORS_ENGAGEMENT_WORLD.enrichmentProfiles.elenaRb2b,
+                EnrichmentProfile: VISITORS_ENGAGEMENT_WORLD.enrichmentProfiles.elenaIntentProfile,
             },
             systemUser,
             provider,
@@ -363,7 +363,7 @@ export async function runVisitorEngagementLifecycleCheck(provider) {
         assert.equal(elenaEnrich.Visitor.IdentityConfidence, 'Enrichment Inferred');
         assert.equal(elenaEnrich.Visitor.PrincipalEntityID, null);
         assert.equal(elenaEnrich.Visitor.PrincipalRecordID, null);
-        assert.equal(elenaEnrich.Visitor.EnrichmentProfileObject.Provider, 'RB2B');
+        assert.equal(elenaEnrich.Visitor.EnrichmentProfileObject.Provider, 'NorthstarIntent');
         recordAssertion('enrichment-isolated-until-verified');
 
         // 6. Verify identity via email + unify realtimeWidget + merge mobile into desktop
@@ -899,7 +899,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
                 {
                     VisitorID: euVisitor.ID,
                     EnrichmentProfile: {
-                        Provider: 'Clearbit',
+                        Provider: 'AcmeEnrichment',
                         MatchedAt: '2026-12-12T15:05:00.000Z',
                         Email: `eu-${tag}@example.org`,
                     },
@@ -913,7 +913,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             const enriched = await CoreVisitorService.Instance.RecordEnrichment(
                 {
                     VisitorID: desktopVisitor.ID,
-                    EnrichmentProfile: VISITORS_ENGAGEMENT_WORLD.enrichmentProfiles.elenaRb2b,
+                    EnrichmentProfile: VISITORS_ENGAGEMENT_WORLD.enrichmentProfiles.elenaIntentProfile,
                 },
                 systemUser,
                 provider,
@@ -922,7 +922,7 @@ export async function runVisitorEngagementLifecycleDbCheck(providerOverride = nu
             assert.equal(enriched.Visitor.IdentityConfidence, 'Enrichment Inferred');
             assert.equal(enriched.Visitor.PrincipalEntityID, null);
             assert.equal(enriched.Visitor.PrincipalRecordID, null);
-            assert.equal(enriched.Visitor.EnrichmentProfileObject?.Provider, 'RB2B');
+            assert.equal(enriched.Visitor.EnrichmentProfileObject?.Provider, 'NorthstarIntent');
             recordAssertion('db-enrichment-isolated-and-eu-gated');
 
             // 6. Default MJ: Users email resolution + cross-device merge inside real DB transaction

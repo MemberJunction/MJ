@@ -162,8 +162,15 @@ export interface PublicEndpointResolverOptions {
     MaxNegativeCacheEntries?: number;
     /** Configured lookup principal email/ID (defaults to server configured principal). */
     ContextUserForLookup?: string;
-    /** Optional custom loader used by unit tests to supply endpoint rows without a DB. */
-    LoadByPublicKey?: (publicKey: string) => Promise<PublicEndpointRowProjection | null>;
+    /**
+     * Optional custom loader supplying endpoint rows without the default `MJ: Public Endpoints` query
+     * (unit tests, or hosts such as the engagement beacon that bind lookups to a request-scoped provider).
+     * Receives the per-lookup options, including the request `Provider` forwarded by {@link PublicEdgeGuard}.
+     */
+    LoadByPublicKey?: (
+        publicKey: string,
+        options?: ResolvePublicEndpointOptions,
+    ) => Promise<PublicEndpointRowProjection | null>;
     /** Optional custom loader used by unit tests to supply endpoint rows by slug without a DB. */
     LoadBySlug?: (
         slug: string,
@@ -402,7 +409,10 @@ export class PublicEndpointResolver {
     private readonly maxCacheEntries: number;
     private readonly maxNegativeCacheEntries: number;
     private readonly contextUserForLookup?: string;
-    private readonly customLoadByPublicKey?: (publicKey: string) => Promise<PublicEndpointRowProjection | null>;
+    private readonly customLoadByPublicKey?: (
+        publicKey: string,
+        options?: ResolvePublicEndpointOptions,
+    ) => Promise<PublicEndpointRowProjection | null>;
     private readonly customLoadBySlug?: (
         slug: string,
         resourceType?: MJPublicEndpointEntity['ResourceType'],
@@ -452,7 +462,7 @@ export class PublicEndpointResolver {
         }
 
         const row = this.customLoadByPublicKey
-            ? await this.customLoadByPublicKey(normalizedKey)
+            ? await this.customLoadByPublicKey(normalizedKey, options)
             : await this.querySingleEndpoint(`PublicKey = '${EscapeSQLString(normalizedKey)}'`, options);
 
         const resolved = row ? ParsePublicEndpointRecord(row) : null;
@@ -614,7 +624,13 @@ export class PublicEndpointResolver {
         }
 
         const provider = options?.Provider ?? Metadata.Provider; // global-provider-ok: pre-auth edge route fallback when caller has no per-request provider
-        const rv = isRunViewProvider(provider) ? new RunView(provider) : new RunView();
+        if (!isRunViewProvider(provider)) {
+            // Never silently fall back to the static RunView provider: a supplied provider without RunView is a wiring bug.
+            const message = `[PublicEdge] Cannot resolve ${PUBLIC_ENDPOINT_ENTITY}: the metadata provider does not implement RunView.`;
+            LogError(message);
+            throw new PublicEndpointLookupError(message);
+        }
+        const rv = RunView.FromMetadataProvider(provider);
         let result;
         try {
             result = await rv.RunView<PublicEndpointRowProjection>(

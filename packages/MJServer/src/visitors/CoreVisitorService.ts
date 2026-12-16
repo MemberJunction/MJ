@@ -155,6 +155,14 @@ export interface VisitorConsentDecision {
     Reason: VisitorConsentReason;
 }
 
+/** Options for single-visitor lookups ({@link CoreVisitorService.FindVisitorByHash} / `FindVisitorByID`). */
+export interface VisitorLookupOptions {
+    /** Walk `MergedIntoVisitorID` to the canonical surviving visitor. */
+    FollowMergeChain?: boolean;
+    /** Skip the server RunView cache (use for erasure / consent re-checks that must see committed DB state). */
+    BypassCache?: boolean;
+}
+
 /** Input for {@link CoreVisitorService.GetOrCreateVisitor}. */
 export interface GetOrCreateVisitorInput {
     /** Raw opaque `mj_vid` cookie secret. Hashed via SHA-256; never persisted. */
@@ -171,6 +179,12 @@ export interface GetOrCreateVisitorInput {
     TrackingConsentState?: VisitorTrackingConsentState;
     /** Whether the client presented `Sec-GPC: 1`. */
     GlobalPrivacyControl?: boolean;
+    /**
+     * Treat the interaction as an opt-in jurisdiction regardless of `JurisdictionCode` (e.g. the public edge
+     * could not determine the caller's country and `RequireOptInWhenJurisdictionUnknown` is on). Tracking is
+     * then allowed only for an explicit `Granted` consent state. Defaults to `false`.
+     */
+    RequireOptIn?: boolean;
     /** Optional attribution snapshot from the current interaction. */
     Attribution?: VisitorAttributionSnapshot | null;
     /** Optional configuration hints (locale, timezone, consent categories). */
@@ -373,6 +387,8 @@ export function ExtractVisitorKeyFromCookieHeader(
 /**
  * Builds a hardened `Set-Cookie` header value for the first-party `mj_vid` cookie.
  * Set `MaxAgeSeconds: 0` to instruct the browser to clear the cookie (e.g., after GDPR erasure).
+ * `SameSite=None` always forces the `Secure` attribute (browsers reject `SameSite=None` cookies
+ * without `Secure`), regardless of `options.Secure`.
  */
 export function BuildVisitorSetCookieHeader(
     rawVisitorKey: string,
@@ -382,7 +398,7 @@ export function BuildVisitorSetCookieHeader(
     const maxAge = options.MaxAgeSeconds ?? DEFAULT_VISITOR_COOKIE_MAX_AGE_SECONDS;
     const path = options.Path ?? '/';
     const sameSite = options.SameSite ?? 'Lax';
-    const secure = options.Secure ?? true;
+    const secure = sameSite === 'None' ? true : options.Secure ?? true;
     const httpOnly = options.HttpOnly ?? true;
 
     const segments = [
@@ -494,10 +510,14 @@ function stripPageUrlQueryString(pageUrl: string | null | undefined): string | n
     return queryIdx >= 0 ? pageUrl.slice(0, queryIdx) : pageUrl;
 }
 
+/** `MJ: Engagement Events` key column an anonymization pass filters on (all events of erased visitors, or specific events). */
+type EngagementEventAnonymizationKey = 'VisitorID' | 'ID';
+
 function buildAnonymizeEngagementEventsSQL(
     provider: DirectSqlUpdateProvider,
     tableRef: string,
-    visitorCount: number,
+    keyCount: number,
+    keyColumn: EngagementEventAnonymizationKey,
 ): string {
     const q = (col: string): string => provider.QuoteIdentifier(col);
     const principalEntityCol = q('PrincipalEntityID');
@@ -506,9 +526,9 @@ function buildAnonymizeEngagementEventsSQL(
     const sessionCol = q('SessionID');
     const clickCol = q('ClickID');
     const pageUrlCol = q('PageURL');
-    const visitorIdCol = q('VisitorID');
+    const keyCol = q(keyColumn);
     const updatedCountCol = q('UpdatedCount');
-    const placeholders = Array.from({ length: visitorCount }, (_, idx) =>
+    const placeholders = Array.from({ length: keyCount }, (_, idx) =>
         provider.BuildParameterPlaceholder(idx),
     ).join(', ');
     const isPg =
@@ -526,7 +546,7 @@ function buildAnonymizeEngagementEventsSQL(
             `${clickCol} = NULL, ` +
             `${pageUrlCol} = CASE WHEN POSITION(CHR(63) IN ${pageUrlCol}) > 0 ` +
             `THEN LEFT(${pageUrlCol}, POSITION(CHR(63) IN ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
-            `WHERE ${visitorIdCol} IN (${placeholders}) ` +
+            `WHERE ${keyCol} IN (${placeholders}) ` +
             `RETURNING 1) ` +
             `SELECT COUNT(*)::int AS ${updatedCountCol} FROM updated`
         );
@@ -542,7 +562,7 @@ function buildAnonymizeEngagementEventsSQL(
         `${clickCol} = NULL, ` +
         `${pageUrlCol} = CASE WHEN CHARINDEX(CHAR(63), ${pageUrlCol}) > 0 ` +
         `THEN LEFT(${pageUrlCol}, CHARINDEX(CHAR(63), ${pageUrlCol}) - 1) ELSE ${pageUrlCol} END ` +
-        `WHERE ${visitorIdCol} IN (${placeholders}); ` +
+        `WHERE ${keyCol} IN (${placeholders}); ` +
         `SELECT @@ROWCOUNT AS ${updatedCountCol};`
     );
 }
@@ -561,11 +581,62 @@ function isEntityTransactionCapable(provider: IMetadataProvider): provider is IM
     );
 }
 
+/** Builds a zero-count {@link ForgetVisitorResult} (no-op success or failure with `errors`). */
+function buildEmptyForgetVisitorResult(success: boolean, errors: string[]): ForgetVisitorResult {
+    return {
+        Success: success,
+        Errors: errors,
+        VisitorsErased: 0,
+        ErasedVisitorIDs: [],
+        EventsAnonymized: 0,
+        NotesArchived: 0,
+        ConversationsCleared: 0,
+    };
+}
+
+/**
+ * Binds a {@link RunView} to the caller-supplied provider. Throws instead of silently falling back to the
+ * process-global provider when `provider` cannot run views, so visitor reads never cross provider boundaries.
+ */
 function createRunViewForProvider(provider: IMetadataProvider): RunView {
-    if (typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)) {
-        return RunView.FromMetadataProvider(provider);
+    if (!hasRunViewProvider(provider)) {
+        throw new Error('[CoreVisitorService] The supplied metadata provider does not implement RunView.');
     }
-    return new RunView();
+    return RunView.FromMetadataProvider(provider);
+}
+
+/** Merges persisted and incoming granular consent categories (incoming wins per key), or `null` when neither exists. */
+function mergeConsentCategories(
+    existingConfig: VisitorConfiguration | null,
+    incoming: VisitorConfiguration | null | undefined,
+): Record<string, boolean> | null {
+    if (!existingConfig?.ConsentCategories && !incoming?.ConsentCategories) {
+        return null;
+    }
+    return { ...(existingConfig?.ConsentCategories ?? {}), ...(incoming?.ConsentCategories ?? {}) };
+}
+
+/**
+ * Conservatively merges persisted and incoming consent categories: a category denied on EITHER side stays denied,
+ * so a request that lost a creation race can never relax categories the winning row already denied.
+ */
+function mergeConsentCategoriesConservatively(
+    persisted: Record<string, boolean> | null | undefined,
+    incoming: Record<string, boolean> | null | undefined,
+): Record<string, boolean> | null {
+    if (!persisted && !incoming) {
+        return null;
+    }
+    const merged: Record<string, boolean> = { ...(incoming ?? {}) };
+    for (const [category, allowed] of Object.entries(persisted ?? {})) {
+        merged[category] = allowed === false ? false : merged[category] ?? allowed;
+    }
+    return merged;
+}
+
+/** Erased-visitor consent decision (tracking and enrichment always blocked). */
+function buildErasedConsentDecision(): VisitorConsentDecision {
+    return EvaluateVisitorConsent({ TrackingConsentState: 'Denied', IsErased: true });
 }
 
 function higherIdentityConfidence(
@@ -767,7 +838,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         rawVisitorKey: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        options?: { FollowMergeChain?: boolean },
+        options?: VisitorLookupOptions,
     ): Promise<MJVisitorEntity | null> {
         const hash = HashVisitorKey(rawVisitorKey);
         return this.FindVisitorByHash(hash, contextUser, provider, options);
@@ -781,31 +852,13 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitorKeyHash: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        options?: { FollowMergeChain?: boolean },
+        options?: VisitorLookupOptions,
     ): Promise<MJVisitorEntity | null> {
         const normalizedHash = visitorKeyHash.trim().toLowerCase();
         if (!IsValidVisitorKeyHash(normalizedHash)) {
             return null;
         }
-        const rv = createRunViewForProvider(provider);
-        const result = await rv.RunView<MJVisitorEntity>(
-            {
-                EntityName: VISITORS_ENTITY,
-                ExtraFilter: `VisitorKeyHash = '${EscapeSQLString(normalizedHash)}'`,
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'entity_object',
-            },
-            contextUser,
-        );
-        if (!result.Success || !result.Results || result.Results.length === 0) {
-            return null;
-        }
-        const visitor = result.Results[0];
-        if (options?.FollowMergeChain) {
-            return this.ResolveCanonicalVisitor(visitor, contextUser, provider);
-        }
-        return visitor;
+        return this.findSingleVisitor(`VisitorKeyHash = '${EscapeSQLString(normalizedHash)}'`, contextUser, provider, options);
     }
 
     /** Loads a visitor record by primary key ID. */
@@ -813,29 +866,46 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitorID: string,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-        options?: { FollowMergeChain?: boolean },
+        options?: VisitorLookupOptions,
     ): Promise<MJVisitorEntity | null> {
         const trimmed = visitorID.trim();
         if (!trimmed) {
             return null;
         }
+        return this.findSingleVisitor(`ID = '${EscapeSQLString(trimmed)}'`, contextUser, provider, options);
+    }
+
+    /**
+     * Loads at most one visitor matching `extraFilter`. A failed lookup throws (fail closed) rather than returning
+     * `null`, so callers never mistake a database error for "no visitor" and skip an erasure / consent check.
+     */
+    private async findSingleVisitor(
+        extraFilter: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        options: VisitorLookupOptions | undefined,
+    ): Promise<MJVisitorEntity | null> {
         const rv = createRunViewForProvider(provider);
         const result = await rv.RunView<MJVisitorEntity>(
             {
                 EntityName: VISITORS_ENTITY,
-                ExtraFilter: `ID = '${EscapeSQLString(trimmed)}'`,
+                ExtraFilter: extraFilter,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'entity_object',
+                ...(options?.BypassCache ? { BypassCache: true } : {}),
             },
             contextUser,
         );
-        if (!result.Success || !result.Results || result.Results.length === 0) {
+        if (!result.Success) {
+            throw new Error(`[CoreVisitorService] visitor lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
+        }
+        const visitor = result.Results?.[0];
+        if (!visitor) {
             return null;
         }
-        const visitor = result.Results[0];
         if (options?.FollowMergeChain) {
-            return this.ResolveCanonicalVisitor(visitor, contextUser, provider);
+            return this.ResolveCanonicalVisitor(visitor, contextUser, provider, { BypassCache: options.BypassCache });
         }
         return visitor;
     }
@@ -848,6 +918,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitor: MJVisitorEntity,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        options?: Pick<VisitorLookupOptions, 'BypassCache'>,
     ): Promise<MJVisitorEntity> {
         let current = visitor;
         const visited = new UUIDSet();
@@ -858,7 +929,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             if (!nextID || visited.Has(nextID)) {
                 break;
             }
-            const nextVisitor = await this.FindVisitorByID(nextID, contextUser, provider);
+            const nextVisitor = await this.FindVisitorByID(nextID, contextUser, provider, {
+                BypassCache: options?.BypassCache,
+            });
             if (!nextVisitor) {
                 break;
             }
@@ -895,12 +968,14 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
                 EntityName: VISITORS_ENTITY,
                 ExtraFilter: `VisitorKeyHash IN (${inList})`,
                 ResultType: 'entity_object',
+                // Erasure / consent state must never be served from a cache a concurrent `/forget` or `/consent` raced.
+                BypassCache: true,
             },
             contextUser,
         );
         if (!result.Success) {
-            LogError(`[CoreVisitorService] batch visitor lookup failed: ${result.ErrorMessage}`);
-            return byHash;
+            // Fail closed: an empty map would let erased / GPC / denied visitors be treated as unknown.
+            throw new Error(`[CoreVisitorService] batch visitor lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
         }
         for (const row of result.Results ?? []) {
             if (row.VisitorKeyHash) {
@@ -972,28 +1047,8 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             provider,
         );
         visitor.TrackingConsentState = input.TrackingConsentState;
-        if (jurisdiction) {
-            visitor.JurisdictionID = jurisdiction.ID;
-        } else if (input.JurisdictionID === null) {
-            visitor.JurisdictionID = null;
-        }
-
-        const existingConfig = readVisitorConfiguration(visitor) ?? {};
-        const nextConfig: VisitorConfiguration = {
-            ...existingConfig,
-            ...(input.GlobalPrivacyControl !== undefined
-                ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
-                : {}),
-            ...(input.ConsentCategories
-                ? {
-                    ConsentCategories: {
-                        ...(existingConfig.ConsentCategories ?? {}),
-                        ...input.ConsentCategories,
-                    },
-                }
-                : {}),
-        };
-        this.assignConfiguration(visitor, nextConfig);
+        this.applyConsentJurisdiction(visitor, input, jurisdiction);
+        this.assignConfiguration(visitor, this.buildConsentConfiguration(visitor, input));
 
         const saved = await visitor.Save();
         if (!saved) {
@@ -1356,6 +1411,12 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
      *   every cluster member's `VisitorKeyHash` plus any supplied `RawVisitorKey`).
      * - Executes cluster saves, event anonymization, and widget cleanup inside `RunInEntityTransaction`
      *   when supported by `provider`, returning `Success: false` with `Errors` if any step fails.
+     * - When no visitor matches a supplied key, persists a durable erased tombstone row for that key hash
+     *   (`IsErased = true`, `TrackingConsentState = 'Denied'`) so buffered / queued / cross-replica events for
+     *   the key can never auto-create an active visitor afterwards. `VisitorsErased` stays `0` in that case.
+     * - When no visitor matches and no tombstone can be written (no key, or a provider without
+     *   `GetEntityObject`) and no `ApplicationID` cleanup is requested, returns a zero-count success
+     *   immediately WITHOUT opening a transaction.
      */
     public async ForgetVisitor(
         input: ForgetVisitorInput,
@@ -1364,50 +1425,18 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
     ): Promise<ForgetVisitorResult> {
         try {
             const visitorsToErase = await this.collectVisitorClusterForErasure(input, contextUser, provider);
+            const tombstoneHash =
+                visitorsToErase.length === 0 ? this.resolveErasureTombstoneHash(input, provider) : null;
+            if (visitorsToErase.length === 0 && !tombstoneHash && !input.ApplicationID) {
+                // Nothing to erase, no tombstone possible, no widget cleanup: never open a transaction for a no-op.
+                return buildEmptyForgetVisitorResult(true, []);
+            }
             const txResult = await this.runOptionalTransaction(provider, async () => {
-                const batchErasedIDs: string[] = [];
-                for (const visitor of visitorsToErase) {
-                    this.clearVisitorPiiFields(visitor);
-                    if (await visitor.Save()) {
-                        batchErasedIDs.push(visitor.ID);
-                    } else {
-                        const msg = `Failed to save erased visitor ${visitor.ID}: ${
-                            visitor.LatestResult?.CompleteMessage ?? 'unknown'
-                        }`;
-                        LogError(`[CoreVisitorService] ForgetVisitor ${msg}`);
-                        throw new Error(msg);
-                    }
+                if (tombstoneHash) {
+                    await this.saveErasureTombstone(tombstoneHash, contextUser, provider);
                 }
-
-                const batchEventsAnonymized =
-                    batchErasedIDs.length > 0
-                        ? await this.anonymizeEngagementEventsForVisitors(batchErasedIDs, contextUser, provider)
-                        : 0;
-
-                let batchNotesArchived = 0;
-                let batchConversationsCleared = 0;
-                if (input.ApplicationID) {
-                    const clusterWidgetKeys = this.collectWidgetKeysForCluster(visitorsToErase, input);
-                    if (clusterWidgetKeys.length > 0) {
-                        const widgetResult = await this.forgetWidgetConversationsAndNotes(
-                            clusterWidgetKeys,
-                            input.ApplicationID,
-                            contextUser,
-                            provider,
-                        );
-                        batchNotesArchived = widgetResult.NotesArchived;
-                        batchConversationsCleared = widgetResult.ConversationsCleared;
-                    }
-                }
-
-                return {
-                    ErasedVisitorIDs: batchErasedIDs,
-                    EventsAnonymized: batchEventsAnonymized,
-                    NotesArchived: batchNotesArchived,
-                    ConversationsCleared: batchConversationsCleared,
-                };
+                return this.eraseVisitorCluster(visitorsToErase, input, contextUser, provider);
             });
-
             return {
                 Success: true,
                 Errors: [],
@@ -1420,15 +1449,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             LogError(`[CoreVisitorService] ForgetVisitor failed: ${message}`);
-            return {
-                Success: false,
-                Errors: [message],
-                VisitorsErased: 0,
-                ErasedVisitorIDs: [],
-                EventsAnonymized: 0,
-                NotesArchived: 0,
-                ConversationsCleared: 0,
-            };
+            return buildEmptyForgetVisitorResult(false, [message]);
         }
     }
 
@@ -1488,6 +1509,38 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return Array.from(collected.Values());
     }
 
+    /** Applies a resolved jurisdiction (or an explicit `JurisdictionID: null` clear) during a consent update. */
+    private applyConsentJurisdiction(
+        visitor: MJVisitorEntity,
+        input: UpdateVisitorConsentInput,
+        jurisdiction: MJJurisdictionEntity | null,
+    ): void {
+        if (jurisdiction) {
+            visitor.JurisdictionID = jurisdiction.ID;
+        } else if (input.JurisdictionID === null) {
+            visitor.JurisdictionID = null;
+        }
+    }
+
+    /** Merges `Sec-GPC` and granular consent categories from a consent update onto the visitor configuration. */
+    private buildConsentConfiguration(visitor: MJVisitorEntity, input: UpdateVisitorConsentInput): VisitorConfiguration {
+        const existingConfig = readVisitorConfiguration(visitor) ?? {};
+        return {
+            ...existingConfig,
+            ...(input.GlobalPrivacyControl !== undefined
+                ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
+                : {}),
+            ...(input.ConsentCategories
+                ? {
+                    ConsentCategories: {
+                        ...(existingConfig.ConsentCategories ?? {}),
+                        ...input.ConsentCategories,
+                    },
+                }
+                : {}),
+        };
+    }
+
     private resolveInputVisitorHash(input: GetOrCreateVisitorInput): {
         Hash: string;
         GeneratedRawVisitorKey?: string;
@@ -1517,33 +1570,44 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         seenAt: Date,
     ): Promise<GetOrCreateVisitorResult> {
         const existingConfig = readVisitorConfiguration(existing);
-        const gpc = input.GlobalPrivacyControl ?? existingConfig?.GlobalPrivacyControl ?? false;
-        const effectiveConsent = input.TrackingConsentState ?? existing.TrackingConsentState;
-        const mergedConsentCategories =
-            existingConfig?.ConsentCategories || input.Configuration?.ConsentCategories
-                ? {
-                    ...(existingConfig?.ConsentCategories ?? {}),
-                    ...(input.Configuration?.ConsentCategories ?? {}),
-                }
-                : null;
+        const mergedConsentCategories = mergeConsentCategories(existingConfig, input.Configuration);
         const decision = EvaluateVisitorConsent({
-            TrackingConsentState: effectiveConsent,
+            TrackingConsentState: input.TrackingConsentState ?? existing.TrackingConsentState,
             JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
-            GlobalPrivacyControl: gpc,
+            RequireOptIn: input.RequireOptIn === true,
+            GlobalPrivacyControl: input.GlobalPrivacyControl ?? existingConfig?.GlobalPrivacyControl ?? false,
             IsErased: existing.IsErased,
             ConsentCategories: mergedConsentCategories,
         });
-
+        const result: GetOrCreateVisitorResult = {
+            Visitor: existing,
+            Created: false,
+            VisitorKeyHash: hash,
+            IsErased: existing.IsErased,
+            ConsentDecision: decision,
+        };
         if (existing.IsErased) {
-            return {
-                Visitor: existing,
-                Created: false,
-                VisitorKeyHash: hash,
-                IsErased: true,
-                ConsentDecision: decision,
-            };
+            // Erased visitors (including `/forget` tombstones) are never re-hydrated or touched.
+            return result;
         }
+        const stateChanged = this.applyVisitStateUpdates(existing, input, jurisdiction, existingConfig, mergedConsentCategories);
+        const touched = decision.TrackingAllowed && this.applyVisitTouch(existing, input.Attribution ?? null, seenAt);
+        if ((stateChanged || touched) && !(await existing.Save())) {
+            throw new Error(
+                `Failed to update visitor ${existing.ID}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return result;
+    }
 
+    /** Applies consent state, jurisdiction, and configuration changes from a visit; returns true when anything changed. */
+    private applyVisitStateUpdates(
+        existing: MJVisitorEntity,
+        input: GetOrCreateVisitorInput,
+        jurisdiction: MJJurisdictionEntity | null,
+        existingConfig: VisitorConfiguration | null,
+        mergedConsentCategories: Record<string, boolean> | null,
+    ): boolean {
         let dirty = false;
         if (input.TrackingConsentState && input.TrackingConsentState !== existing.TrackingConsentState) {
             existing.TrackingConsentState = input.TrackingConsentState;
@@ -1554,55 +1618,41 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             dirty = true;
         }
         if (input.GlobalPrivacyControl !== undefined || input.Configuration) {
-            const mergedConfig: VisitorConfiguration = {
+            this.assignConfiguration(existing, {
                 ...(existingConfig ?? {}),
                 ...(input.Configuration ?? {}),
                 ...(mergedConsentCategories ? { ConsentCategories: mergedConsentCategories } : {}),
-                ...(input.GlobalPrivacyControl !== undefined
-                    ? { GlobalPrivacyControl: input.GlobalPrivacyControl }
-                    : {}),
-            };
-            this.assignConfiguration(existing, mergedConfig);
+                ...(input.GlobalPrivacyControl !== undefined ? { GlobalPrivacyControl: input.GlobalPrivacyControl } : {}),
+            });
             dirty = true;
         }
-        if (decision.TrackingAllowed) {
-            if (input.Attribution) {
-                const snapshot: VisitorAttributionSnapshot = {
-                    CapturedAt: seenAt.toISOString(),
-                    ...input.Attribution,
-                };
-                if (ApplyVisitorTouchAttribution(existing, snapshot, seenAt)) {
-                    dirty = true;
-                }
-            } else {
-                const existingFirstMs = toTimestampMs(existing.FirstSeenAt);
-                if (existingFirstMs == null || seenAt.getTime() < existingFirstMs) {
-                    existing.FirstSeenAt = seenAt;
-                    dirty = true;
-                }
-                const existingLastMs = toTimestampMs(existing.LastSeenAt);
-                if (existingLastMs == null || seenAt.getTime() > existingLastMs) {
-                    existing.LastSeenAt = seenAt;
-                    dirty = true;
-                }
-            }
-        }
+        return dirty;
+    }
 
-        if (dirty) {
-            const saved = await existing.Save();
-            if (!saved) {
-                throw new Error(
-                    `Failed to update visitor ${existing.ID}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                );
-            }
+    /**
+     * Records a tracked visit: chronological touch attribution when an attribution snapshot is supplied,
+     * otherwise just widens `FirstSeenAt` / `LastSeenAt`. Returns true when the visitor changed.
+     */
+    private applyVisitTouch(
+        existing: MJVisitorEntity,
+        attribution: VisitorAttributionSnapshot | null,
+        seenAt: Date,
+    ): boolean {
+        if (attribution) {
+            return ApplyVisitorTouchAttribution(existing, { CapturedAt: seenAt.toISOString(), ...attribution }, seenAt);
         }
-        return {
-            Visitor: existing,
-            Created: false,
-            VisitorKeyHash: hash,
-            IsErased: false,
-            ConsentDecision: decision,
-        };
+        let dirty = false;
+        const existingFirstMs = toTimestampMs(existing.FirstSeenAt);
+        if (existingFirstMs == null || seenAt.getTime() < existingFirstMs) {
+            existing.FirstSeenAt = seenAt;
+            dirty = true;
+        }
+        const existingLastMs = toTimestampMs(existing.LastSeenAt);
+        if (existingLastMs == null || seenAt.getTime() > existingLastMs) {
+            existing.LastSeenAt = seenAt;
+            dirty = true;
+        }
+        return dirty;
     }
 
     private async createNewVisitor(
@@ -1613,62 +1663,18 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<GetOrCreateVisitorResult> {
-        const consentState: VisitorTrackingConsentState = input.TrackingConsentState ?? 'Unknown';
-        const gpc = input.GlobalPrivacyControl === true;
         const decision = EvaluateVisitorConsent({
-            TrackingConsentState: consentState,
+            TrackingConsentState: input.TrackingConsentState ?? 'Unknown',
             JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
-            GlobalPrivacyControl: gpc,
+            RequireOptIn: input.RequireOptIn === true,
+            GlobalPrivacyControl: input.GlobalPrivacyControl === true,
             IsErased: false,
             ConsentCategories: input.Configuration?.ConsentCategories ?? null,
         });
-
-        const visitor = await provider.GetEntityObject<MJVisitorEntity>(VISITORS_ENTITY, contextUser);
-        visitor.NewRecord();
-        visitor.VisitorKeyHash = keyResolution.Hash;
-        visitor.IdentityConfidence = 'Anonymous';
-        visitor.TrackingConsentState = consentState;
-        visitor.JurisdictionID = jurisdiction?.ID ?? null;
-        visitor.FirstSeenAt = seenAt;
-        visitor.LastSeenAt = seenAt;
-        visitor.IsErased = false;
-
-        if (gpc || input.Configuration) {
-            this.assignConfiguration(visitor, {
-                ...(input.Configuration ?? {}),
-                ...(gpc ? { GlobalPrivacyControl: true } : {}),
-            });
+        const visitor = await this.buildNewVisitorRecord(input, keyResolution.Hash, jurisdiction, seenAt, decision, contextUser, provider);
+        if (!(await visitor.Save())) {
+            return this.adoptRacedVisitor(visitor, keyResolution, input, jurisdiction, contextUser, provider);
         }
-        if (decision.TrackingAllowed && input.Attribution) {
-            const snapshot: VisitorAttributionSnapshot = {
-                CapturedAt: seenAt.toISOString(),
-                ...input.Attribution,
-            };
-            this.assignFirstTouchAttribution(visitor, snapshot);
-            this.assignLastTouchAttribution(visitor, snapshot);
-        }
-
-        const saved = await visitor.Save();
-        if (!saved) {
-            // Handle concurrent creation race on UQ_Visitor_VisitorKeyHash
-            const raced = await this.FindVisitorByHash(keyResolution.Hash, contextUser, provider, {
-                FollowMergeChain: true,
-            });
-            if (raced) {
-                return {
-                    Visitor: raced,
-                    Created: false,
-                    GeneratedRawVisitorKey: keyResolution.GeneratedRawVisitorKey,
-                    VisitorKeyHash: keyResolution.Hash,
-                    IsErased: raced.IsErased,
-                    ConsentDecision: decision,
-                };
-            }
-            throw new Error(
-                `Failed to create visitor record: ${visitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-            );
-        }
-
         return {
             Visitor: visitor,
             Created: true,
@@ -1677,6 +1683,104 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             IsErased: false,
             ConsentDecision: decision,
         };
+    }
+
+    /** Populates (but does not save) a new anonymous visitor; attribution is captured only when tracking is allowed. */
+    private async buildNewVisitorRecord(
+        input: GetOrCreateVisitorInput,
+        hash: string,
+        jurisdiction: MJJurisdictionEntity | null,
+        seenAt: Date,
+        decision: VisitorConsentDecision,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<MJVisitorEntity> {
+        const gpc = input.GlobalPrivacyControl === true;
+        const visitor = await provider.GetEntityObject<MJVisitorEntity>(VISITORS_ENTITY, contextUser);
+        visitor.NewRecord();
+        visitor.VisitorKeyHash = hash;
+        visitor.IdentityConfidence = 'Anonymous';
+        visitor.TrackingConsentState = input.TrackingConsentState ?? 'Unknown';
+        visitor.JurisdictionID = jurisdiction?.ID ?? null;
+        visitor.FirstSeenAt = seenAt;
+        visitor.LastSeenAt = seenAt;
+        visitor.IsErased = false;
+        if (gpc || input.Configuration) {
+            this.assignConfiguration(visitor, { ...(input.Configuration ?? {}), ...(gpc ? { GlobalPrivacyControl: true } : {}) });
+        }
+        if (decision.TrackingAllowed && input.Attribution) {
+            const snapshot: VisitorAttributionSnapshot = { CapturedAt: seenAt.toISOString(), ...input.Attribution };
+            this.assignFirstTouchAttribution(visitor, snapshot);
+            this.assignLastTouchAttribution(visitor, snapshot);
+        }
+        return visitor;
+    }
+
+    /**
+     * Handles a lost creation race on `UQ_Visitor_VisitorKeyHash` by adopting the row that won. The winning row may be
+     * an erasure tombstone (concurrent `ForgetVisitor`) or carry a stricter persisted consent (`Denied`, GPC, denied
+     * categories, opt-in jurisdiction), so consent is re-evaluated against the winner's persisted state — the losing
+     * request's own (possibly permissive) decision is never reused. No attribution is written to the adopted row.
+     */
+    private async adoptRacedVisitor(
+        failedVisitor: MJVisitorEntity,
+        keyResolution: { Hash: string; GeneratedRawVisitorKey?: string },
+        input: GetOrCreateVisitorInput,
+        jurisdiction: MJJurisdictionEntity | null,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<GetOrCreateVisitorResult> {
+        const raced = await this.FindVisitorByHash(keyResolution.Hash, contextUser, provider, {
+            FollowMergeChain: true,
+            BypassCache: true,
+        });
+        if (!raced) {
+            throw new Error(
+                `Failed to create visitor record: ${failedVisitor.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+        return {
+            Visitor: raced,
+            Created: false,
+            GeneratedRawVisitorKey: keyResolution.GeneratedRawVisitorKey,
+            VisitorKeyHash: keyResolution.Hash,
+            IsErased: raced.IsErased,
+            ConsentDecision: raced.IsErased
+                ? buildErasedConsentDecision()
+                : await this.evaluateRacedVisitorConsent(raced, input, jurisdiction, contextUser, provider),
+        };
+    }
+
+    /**
+     * Consent for a raced (adopted) visitor: the winner's persisted `Denied` state, GPC flag, denied categories and
+     * opt-in jurisdiction all take conservative precedence over the losing request's inputs.
+     */
+    private async evaluateRacedVisitorConsent(
+        raced: MJVisitorEntity,
+        input: GetOrCreateVisitorInput,
+        jurisdiction: MJJurisdictionEntity | null,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<VisitorConsentDecision> {
+        const racedConfig = readVisitorConfiguration(raced);
+        const racedJurisdictionCode = UUIDsEqual(raced.JurisdictionID, jurisdiction?.ID)
+            ? jurisdiction?.Code ?? null
+            : await this.resolveJurisdictionCodeForVisitor(raced, null, contextUser, provider);
+        const trackingConsentState =
+            raced.TrackingConsentState === 'Denied'
+                ? 'Denied'
+                : input.TrackingConsentState ?? raced.TrackingConsentState;
+        return EvaluateVisitorConsent({
+            TrackingConsentState: trackingConsentState,
+            JurisdictionCode: jurisdiction?.Code ?? input.JurisdictionCode ?? null,
+            RequireOptIn: input.RequireOptIn === true || IsOptInTrackingJurisdiction(racedJurisdictionCode),
+            GlobalPrivacyControl: racedConfig?.GlobalPrivacyControl === true || input.GlobalPrivacyControl === true,
+            IsErased: raced.IsErased,
+            ConsentCategories: mergeConsentCategoriesConservatively(
+                racedConfig?.ConsentCategories,
+                input.Configuration?.ConsentCategories,
+            ),
+        });
     }
 
     private async resolveVisitorLocator(
@@ -1726,10 +1830,11 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             },
             contextUser,
         );
-        if (!result.Success || !result.Results || result.Results.length === 0) {
-            return null;
+        if (!result.Success) {
+            // Fail closed: a null jurisdiction would silently drop opt-in (e.g. EU) consent requirements.
+            throw new Error(`[CoreVisitorService] jurisdiction lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
         }
-        return result.Results[0];
+        return result.Results?.[0] ?? null;
     }
 
     private async resolveJurisdictionCodeForVisitor(
@@ -1969,6 +2074,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         visitor: MJVisitorEntity,
         contextUser: UserInfo,
         provider: IMetadataProvider,
+        options?: Pick<VisitorLookupOptions, 'BypassCache'>,
     ): Promise<MJVisitorEntity> {
         let current = visitor;
         const visited = new UUIDSet();
@@ -2028,6 +2134,87 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         return Array.from(cluster.Values());
     }
 
+    /**
+     * Returns the key hash to tombstone when erasure found no visitor row, or `null` when no tombstone can be
+     * written (erasure addressed by `VisitorID` only, or a provider that cannot create entity objects).
+     */
+    private resolveErasureTombstoneHash(input: ForgetVisitorInput, provider: IMetadataProvider): string | null {
+        if (typeof provider.GetEntityObject !== 'function') {
+            return null;
+        }
+        if (input.VisitorKeyHash?.trim()) {
+            const normalized = input.VisitorKeyHash.trim().toLowerCase();
+            return IsValidVisitorKeyHash(normalized) ? normalized : null;
+        }
+        return input.RawVisitorKey?.trim() ? HashVisitorKey(input.RawVisitorKey) : null;
+    }
+
+    /**
+     * Persists a durable erased `MJ: Visitors` tombstone for a key hash that has no visitor row yet. Events for
+     * that key already accepted (in-process buffer, durable `engagement.ingest` queue, other replicas) then
+     * resolve to an erased visitor in the worker and are dropped instead of auto-creating an active visitor.
+     */
+    private async saveErasureTombstone(
+        visitorKeyHash: string,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<void> {
+        const now = new Date();
+        const tombstone = await provider.GetEntityObject<MJVisitorEntity>(VISITORS_ENTITY, contextUser);
+        tombstone.NewRecord();
+        tombstone.VisitorKeyHash = visitorKeyHash;
+        tombstone.IdentityConfidence = 'Anonymous';
+        tombstone.TrackingConsentState = 'Denied';
+        tombstone.IsErased = true;
+        tombstone.FirstSeenAt = now;
+        tombstone.LastSeenAt = now;
+        if (!(await tombstone.Save())) {
+            throw new Error(
+                `Failed to persist erasure tombstone: ${tombstone.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            );
+        }
+    }
+
+    /** Erases every cluster member, anonymizes their events, and runs optional widget cleanup (inside the caller's transaction). */
+    private async eraseVisitorCluster(
+        visitorsToErase: MJVisitorEntity[],
+        input: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ ErasedVisitorIDs: string[]; EventsAnonymized: number; NotesArchived: number; ConversationsCleared: number }> {
+        const erasedIDs: string[] = [];
+        for (const visitor of visitorsToErase) {
+            this.clearVisitorPiiFields(visitor);
+            if (!(await visitor.Save())) {
+                const msg = `Failed to save erased visitor ${visitor.ID}: ${visitor.LatestResult?.CompleteMessage ?? 'unknown'}`;
+                LogError(`[CoreVisitorService] ForgetVisitor ${msg}`);
+                throw new Error(msg);
+            }
+            erasedIDs.push(visitor.ID);
+        }
+        const eventsAnonymized =
+            erasedIDs.length > 0 ? await this.anonymizeEngagementEventsForVisitors(erasedIDs, contextUser, provider) : 0;
+        const widgetResult = await this.forgetWidgetDataForErasure(visitorsToErase, input, contextUser, provider);
+        return { ErasedVisitorIDs: erasedIDs, EventsAnonymized: eventsAnonymized, ...widgetResult };
+    }
+
+    /** Clears widget conversations / archives widget notes for the erased cluster when `ApplicationID` is supplied. */
+    private async forgetWidgetDataForErasure(
+        visitorsToErase: MJVisitorEntity[],
+        input: ForgetVisitorInput,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<{ NotesArchived: number; ConversationsCleared: number }> {
+        if (!input.ApplicationID) {
+            return { NotesArchived: 0, ConversationsCleared: 0 };
+        }
+        const clusterWidgetKeys = this.collectWidgetKeysForCluster(visitorsToErase, input);
+        if (clusterWidgetKeys.length === 0) {
+            return { NotesArchived: 0, ConversationsCleared: 0 };
+        }
+        return this.forgetWidgetConversationsAndNotes(clusterWidgetKeys, input.ApplicationID, contextUser, provider);
+    }
+
     private clearVisitorPiiFields(visitor: MJVisitorEntity): void {
         visitor.EnrichmentProfile = null;
         visitor.FirstTouchAttribution = null;
@@ -2053,7 +2240,29 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<number> {
-        const uniqueIDs = Array.from(new UUIDSet(erasedVisitorIDs));
+        return this.anonymizeEngagementEventsByKey('VisitorID', erasedVisitorIDs, contextUser, provider);
+    }
+
+    /**
+     * Anonymizes the same PII-bearing columns as erasure on specific `MJ: Engagement Events` rows by event ID.
+     * Used by ingestion to scrub an event that was inserted while a concurrent `/forget` committed, so no
+     * PII-bearing event survives an erasure. Idempotent; returns the number of rows updated.
+     */
+    public async AnonymizeEngagementEventIDs(
+        eventIDs: ReadonlyArray<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> {
+        return this.anonymizeEngagementEventsByKey('ID', eventIDs, contextUser, provider);
+    }
+
+    private async anonymizeEngagementEventsByKey(
+        keyColumn: EngagementEventAnonymizationKey,
+        keys: ReadonlyArray<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<number> {
+        const uniqueIDs = Array.from(new UUIDSet(keys));
         if (uniqueIDs.length === 0) {
             return 0;
         }
@@ -2067,7 +2276,7 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
 
             for (let offset = 0; offset < uniqueIDs.length; offset += ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE) {
                 const batch = uniqueIDs.slice(offset, offset + ENGAGEMENT_EVENT_ERASURE_BATCH_SIZE);
-                const sql = buildAnonymizeEngagementEventsSQL(provider, tableRef, batch.length);
+                const sql = buildAnonymizeEngagementEventsSQL(provider, tableRef, batch.length, keyColumn);
                 const rows = await provider.ExecuteSQL<{ UpdatedCount?: number | string }>(
                     sql,
                     batch,
@@ -2090,8 +2299,9 @@ export class CoreVisitorService extends BaseSingleton<CoreVisitorService> {
             const result = await rv.RunView<MJEngagementEventEntity>(
                 {
                     EntityName: ENGAGEMENT_EVENTS_ENTITY,
-                    ExtraFilter: `VisitorID IN (${inList})`,
+                    ExtraFilter: `${keyColumn} IN (${inList})`,
                     ResultType: 'entity_object',
+                    BypassCache: true,
                 },
                 contextUser,
             );

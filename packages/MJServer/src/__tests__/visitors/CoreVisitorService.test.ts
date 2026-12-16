@@ -24,6 +24,8 @@ import {
     MergeVisitorIdentity as WidgetMergeVisitorIdentity,
     ResolveIdentityByEmail as WidgetResolveIdentityByEmail,
 } from '../../realtimeWidget/visitorIdentity.js';
+import { UUIDsEqual } from '@memberjunction/global';
+import type { MJVisitorEntity } from '@memberjunction/core-entities';
 
 interface MemoryRow {
     ID: string;
@@ -62,7 +64,7 @@ class InMemoryVisitorEntityProxy {
                 return false;
             }
         }
-        const idx = rows.findIndex((r) => r.ID.toLowerCase() === this.state.ID.toLowerCase());
+        const idx = rows.findIndex((r) => UUIDsEqual(r.ID, this.state.ID));
         if (idx >= 0) {
             rows[idx] = { ...this.state };
         } else {
@@ -355,7 +357,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         const blockedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
             {
                 VisitorID: deVisitor.Visitor.ID,
-                EnrichmentProfile: { Provider: 'Clearbit', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
+                EnrichmentProfile: { Provider: 'AcmeEnrichment', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
             },
             harness.User,
             harness.Provider,
@@ -372,7 +374,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         const allowedEnrich = await CoreVisitorService.Instance.RecordEnrichment(
             {
                 VisitorID: deVisitor.Visitor.ID,
-                EnrichmentProfile: { Provider: 'Clearbit', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
+                EnrichmentProfile: { Provider: 'AcmeEnrichment', MatchedAt: new Date().toISOString(), Email: 'inferred@corp.de' },
             },
             harness.User,
             harness.Provider,
@@ -388,7 +390,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         );
 
         const enrichment: VisitorEnrichmentProfile = {
-            Provider: 'RB2B',
+            Provider: 'NorthstarIntent',
             MatchedAt: '2026-12-14T12:00:00.000Z',
             Confidence: 0.87,
             Email: 'cto@acme.example',
@@ -408,7 +410,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(result.Visitor?.PrincipalEntityID).toBeNull();
         expect(result.Visitor?.PrincipalRecordID).toBeNull();
         expect(result.Visitor?.EnrichmentProfileObject?.Email).toBe('cto@acme.example');
-        expect(result.Visitor?.EnrichmentProfileObject?.Provider).toBe('RB2B');
+        expect(result.Visitor?.EnrichmentProfileObject?.Provider).toBe('NorthstarIntent');
     });
 
     it('merges visitors via MergeVisitorIdentity setting MergedIntoVisitorID while preserving attribution and blocking cycles', async () => {
@@ -465,7 +467,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(merged.CanonicalVisitor?.FirstTouchAttributionObject?.UTMCampaign).toBe('first-touch');
         expect(merged.CanonicalVisitor?.LastTouchAttributionObject?.UTMCampaign).toBe('last-touch');
 
-        const storedSource = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => r.ID === earlyAnon.Visitor.ID);
+        const storedSource = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => UUIDsEqual(r.ID, earlyAnon.Visitor.ID));
         expect(storedSource?.MergedIntoVisitorID).toBe(laterKnown.Visitor.ID);
         // Canonical principal is propagated onto source so 1-hop EngagementEvent LEFT JOIN Visitor
         // queries immediately attribute pre-merge source events via COALESCE(e.PrincipalRecordID, v.PrincipalRecordID)
@@ -504,7 +506,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             harness.Provider,
         );
         expect(secondMerge.Success).toBe(true);
-        const repointedFirst = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => r.ID === earlyAnon.Visitor.ID);
+        const repointedFirst = (harness.Tables.get('MJ: Visitors') ?? []).find((r) => UUIDsEqual(r.ID, earlyAnon.Visitor.ID));
         expect(repointedFirst?.MergedIntoVisitorID).toBe(thirdDevice.Visitor.ID);
         expect(repointedFirst?.PrincipalRecordID).toBe('20000000-0000-0000-0000-000000000001');
 
@@ -543,7 +545,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         await CoreVisitorService.Instance.RecordEnrichment(
             {
                 VisitorID: canonical.Visitor.ID,
-                EnrichmentProfile: { Provider: '6sense', MatchedAt: '2026-12-14T12:00:00.000Z', Email: 'erase-me@corp.example' },
+                EnrichmentProfile: { Provider: 'ContosoFirmographics', MatchedAt: '2026-12-14T12:00:00.000Z', Email: 'erase-me@corp.example' },
             },
             harness.User,
             harness.Provider,
@@ -631,9 +633,9 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
 
         // Verify EngagementEvent PII columns are nulled and PageURL query string stripped for erased visitors
         const events = harness.Tables.get('MJ: Engagement Events') ?? [];
-        const ev1 = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000001');
-        const ev2 = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000002');
-        const evOther = events.find((e) => e.ID === '80000000-0000-0000-0000-000000000003');
+        const ev1 = events.find((e) => UUIDsEqual(e.ID, '80000000-0000-0000-0000-000000000001'));
+        const ev2 = events.find((e) => UUIDsEqual(e.ID, '80000000-0000-0000-0000-000000000002'));
+        const evOther = events.find((e) => UUIDsEqual(e.ID, '80000000-0000-0000-0000-000000000003'));
         expect(ev1?.PrincipalEntityID).toBeNull();
         expect(ev1?.PrincipalRecordID).toBeNull();
         expect(ev1?.Properties).toBeNull();
@@ -655,7 +657,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         const afterForget = await CoreVisitorService.Instance.RecordEnrichment(
             {
                 RawVisitorKey: 'forget-target-cookie',
-                EnrichmentProfile: { Provider: 'RB2B', MatchedAt: '2026-12-14T13:00:00.000Z', Email: 'resurrect@corp.example' },
+                EnrichmentProfile: { Provider: 'NorthstarIntent', MatchedAt: '2026-12-14T13:00:00.000Z', Email: 'resurrect@corp.example' },
             },
             harness.User,
             harness.Provider,
@@ -1116,7 +1118,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         const makeEntity = (row: MemoryRow) => ({
             ...row,
             LatestResult: { CompleteMessage: 'boom' },
-            Save: vi.fn(async () => row.ID !== SOURCE),
+            Save: vi.fn(async () => !UUIDsEqual(row.ID, SOURCE)),
         });
         const scope = { IsNested: false, Commit: vi.fn(async () => {}), Rollback: vi.fn(async () => {}) };
         const runView = async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
@@ -1183,7 +1185,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         const makeEntity = (row: MemoryRow) => ({
             ...row,
             LatestResult: { CompleteMessage: 'child repoint conflict' },
-            Save: vi.fn(async () => row.ID !== CHILD),
+            Save: vi.fn(async () => !UUIDsEqual(row.ID, CHILD)),
         });
         const scope = { IsNested: false, Commit: vi.fn(async () => {}), Rollback: vi.fn(async () => {}) };
         const runView = async <T>(p: RunViewParams): Promise<RunViewResult<T>> => {
@@ -1202,7 +1204,7 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
             const mergedMatch = /^MergedIntoVisitorID = '([^']+)'$/.exec(p.ExtraFilter ?? '');
             if (mergedMatch) {
                 const matched = Object.values(rows)
-                    .filter((r) => r.MergedIntoVisitorID === mergedMatch[1])
+                    .filter((r) => typeof r.MergedIntoVisitorID === 'string' && UUIDsEqual(r.MergedIntoVisitorID, mergedMatch[1]))
                     .map((r) => makeEntity(r)) as T[];
                 return {
                     Success: true,
@@ -1349,13 +1351,280 @@ describe('CoreVisitorService — SHA-256 VisitorKeyHash, consent, enrichment iso
         expect(result.NotesArchived).toBe(2);
 
         const convos = harness.Tables.get('MJ: Conversations') ?? [];
-        expect(convos.find((c) => c.ID === convoSourceRawId)?.VisitorKey).toBeNull();
-        expect(convos.find((c) => c.ID === convoTargetHashId)?.VisitorKey).toBeNull();
-        expect(convos.find((c) => c.ID === convoUnrelatedId)?.VisitorKey).toBe(HashVisitorKey(unrelatedRawKey));
+        expect(convos.find((c) => UUIDsEqual(c.ID, convoSourceRawId))?.VisitorKey).toBeNull();
+        expect(convos.find((c) => UUIDsEqual(c.ID, convoTargetHashId))?.VisitorKey).toBeNull();
+        expect(convos.find((c) => UUIDsEqual(c.ID, convoUnrelatedId))?.VisitorKey).toBe(HashVisitorKey(unrelatedRawKey));
 
         const notes = harness.Tables.get('MJ: AI Agent Notes') ?? [];
-        expect(notes.find((n) => n.ID === '70000000-0000-0000-0000-000000000011')?.Status).toBe('Archived');
-        expect(notes.find((n) => n.ID === '70000000-0000-0000-0000-000000000012')?.Status).toBe('Archived');
-        expect(notes.find((n) => n.ID === '70000000-0000-0000-0000-000000000013')?.Status).toBe('Active');
+        expect(notes.find((n) => UUIDsEqual(n.ID, '70000000-0000-0000-0000-000000000011'))?.Status).toBe('Archived');
+        expect(notes.find((n) => UUIDsEqual(n.ID, '70000000-0000-0000-0000-000000000012'))?.Status).toBe('Archived');
+        expect(notes.find((n) => UUIDsEqual(n.ID, '70000000-0000-0000-0000-000000000013'))?.Status).toBe('Active');
+    });
+});
+
+describe('CoreVisitorService — durable /forget tombstone for not-yet-persisted keys (H3)', () => {
+    it('persists an erased tombstone when no visitor exists yet, so later visitor resolution stays erased', async () => {
+        const harness = createVisitorTestHarness();
+        const result = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'queued-but-never-persisted' },
+            harness.User,
+            harness.Provider,
+        );
+
+        expect(result.Success).toBe(true);
+        expect(result.VisitorsErased).toBe(0);
+        expect(result.ErasedVisitorIDs).toEqual([]);
+        const rows = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(rows).toHaveLength(1);
+        expect(rows[0].VisitorKeyHash).toBe(HashVisitorKey('queued-but-never-persisted'));
+        expect(rows[0].IsErased).toBe(true);
+        expect(rows[0].TrackingConsentState).toBe('Denied');
+        expect(rows[0].IdentityConfidence).toBe('Anonymous');
+
+        const resolved = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            { RawVisitorKey: 'queued-but-never-persisted', JurisdictionCode: 'US', TrackingConsentState: 'Granted' },
+            harness.User,
+            harness.Provider,
+        );
+        expect(resolved.Created).toBe(false);
+        expect(resolved.IsErased).toBe(true);
+        expect(resolved.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(harness.Tables.get('MJ: Visitors')).toHaveLength(1);
+    });
+
+    it('never reports an allowed decision when visitor creation races a concurrent erasure tombstone', async () => {
+        const harness = createVisitorTestHarness();
+        await CoreVisitorService.Instance.ForgetVisitor({ RawVisitorKey: 'race-key' }, harness.User, harness.Provider);
+        // Simulate the worker's lookup running BEFORE the tombstone committed: the insert then hits UQ_Visitor_VisitorKeyHash.
+        const lookup = vi.spyOn(CoreVisitorService.Instance, 'FindVisitorByHash').mockResolvedValueOnce(null);
+        try {
+            const raced = await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: 'race-key', JurisdictionCode: 'US' },
+                harness.User,
+                harness.Provider,
+            );
+            expect(raced.Created).toBe(false);
+            expect(raced.IsErased).toBe(true);
+            expect(raced.ConsentDecision.TrackingAllowed).toBe(false);
+            expect(raced.ConsentDecision.Reason).toBe('visitor_erased');
+        } finally {
+            lookup.mockRestore();
+        }
+    });
+
+    it('fails the erasure (so /forget keeps the cookie) when the tombstone cannot be saved', async () => {
+        const harness = createVisitorTestHarness();
+        const failingProvider = {
+            ...harness.Provider,
+            RunView: harness.Provider.RunView.bind(harness.Provider),
+            RunViews: harness.Provider.RunViews.bind(harness.Provider),
+            GetEntityObject: async <T>(): Promise<T> =>
+                ({
+                    NewRecord: () => undefined,
+                    Save: async () => false,
+                    LatestResult: { CompleteMessage: 'simulated tombstone failure' },
+                }) as Partial<MJVisitorEntity> as T,
+        } as IMetadataProvider & IRunViewProvider;
+
+        const result = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'tombstone-save-fails' },
+            harness.User,
+            failingProvider,
+        );
+        expect(result.Success).toBe(false);
+        expect(result.Errors.join(' ')).toContain('simulated tombstone failure');
+    });
+
+    it('does not write a tombstone or open a transaction for a provider that cannot create entity objects', async () => {
+        const harness = createVisitorTestHarness();
+        const begin = vi.fn();
+        const readOnlyProvider = {
+            RunView: harness.Provider.RunView.bind(harness.Provider),
+            RunViews: harness.Provider.RunViews.bind(harness.Provider),
+            EntityByName: harness.Provider.EntityByName.bind(harness.Provider),
+            BeginEntityTransaction: begin,
+        } as Partial<IMetadataProvider & IRunViewProvider> as IMetadataProvider;
+
+        const result = await CoreVisitorService.Instance.ForgetVisitor(
+            { RawVisitorKey: 'no-entity-objects' },
+            harness.User,
+            readOnlyProvider,
+        );
+        expect(result.Success).toBe(true);
+        expect(begin).not.toHaveBeenCalled();
+        expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(0);
+    });
+});
+
+describe('CoreVisitorService — concurrent GetOrCreateVisitor race adopts the WINNER\'s persisted consent', () => {
+    const DE_ID = '10000000-0000-0000-0000-000000000001';
+
+    /** Seeds the row a concurrent request committed, then forces this request's lookup to miss it (lost race). */
+    async function raceAgainstPersistedRow(
+        harness: TestHarness,
+        rawKey: string,
+        winner: Partial<MemoryRow>,
+        input: Omit<Parameters<CoreVisitorService['GetOrCreateVisitor']>[0], 'RawVisitorKey'>,
+    ) {
+        harness.Tables.get('MJ: Visitors')?.push({
+            ID: crypto.randomUUID(),
+            VisitorKeyHash: HashVisitorKey(rawKey),
+            IdentityConfidence: 'Anonymous',
+            TrackingConsentState: 'Unknown',
+            IsErased: false,
+            JurisdictionID: null,
+            Configuration: null,
+            FirstTouchAttribution: null,
+            LastTouchAttribution: null,
+            ...winner,
+        });
+        const lookup = vi.spyOn(CoreVisitorService.Instance, 'FindVisitorByHash').mockResolvedValueOnce(null);
+        try {
+            return await CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: rawKey, Attribution: { UTMSource: 'google', PageURL: 'https://example.com/?gclid=x' }, ...input },
+                harness.User,
+                harness.Provider,
+            );
+        } finally {
+            lookup.mockRestore();
+        }
+    }
+
+    function expectWinnerUntouched(harness: TestHarness): void {
+        const rows = harness.Tables.get('MJ: Visitors') ?? [];
+        expect(rows).toHaveLength(1);
+        expect(rows[0].FirstTouchAttribution ?? null).toBeNull();
+        expect(rows[0].LastTouchAttribution ?? null).toBeNull();
+    }
+
+    it('never reports TrackingAllowed when the winning row persisted TrackingConsentState = Denied', async () => {
+        const harness = createVisitorTestHarness();
+        const raced = await raceAgainstPersistedRow(harness, 'race-denied', { TrackingConsentState: 'Denied' }, {
+            JurisdictionCode: 'US',
+            TrackingConsentState: 'Granted',
+        });
+        expect(raced.Created).toBe(false);
+        expect(raced.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(raced.ConsentDecision.Reason).toBe('consent_denied');
+        expectWinnerUntouched(harness);
+    });
+
+    it('honors the winning row\'s persisted GlobalPrivacyControl even when the losing request sent none', async () => {
+        const harness = createVisitorTestHarness();
+        const raced = await raceAgainstPersistedRow(
+            harness,
+            'race-gpc',
+            { TrackingConsentState: 'Granted', Configuration: JSON.stringify({ GlobalPrivacyControl: true }) },
+            { JurisdictionCode: 'US', TrackingConsentState: 'Granted', GlobalPrivacyControl: false },
+        );
+        expect(raced.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(raced.ConsentDecision.Reason).toBe('global_privacy_control');
+        expectWinnerUntouched(harness);
+    });
+
+    it('keeps categories the winning row denied denied even when the losing request allows them', async () => {
+        const harness = createVisitorTestHarness();
+        const raced = await raceAgainstPersistedRow(
+            harness,
+            'race-categories',
+            {
+                TrackingConsentState: 'Granted',
+                Configuration: JSON.stringify({ ConsentCategories: { analytics: false, enrichment: false } }),
+            },
+            { JurisdictionCode: 'US', Configuration: { ConsentCategories: { analytics: true, enrichment: true } } },
+        );
+        expect(raced.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(raced.ConsentDecision.EnrichmentAllowed).toBe(false);
+        expect(raced.ConsentDecision.Reason).toBe('category_denied');
+    });
+
+    it('applies the winning row\'s opt-in (DE) jurisdiction even when the losing request resolved US', async () => {
+        const harness = createVisitorTestHarness();
+        const raced = await raceAgainstPersistedRow(
+            harness,
+            'race-jurisdiction',
+            { TrackingConsentState: 'Unknown', JurisdictionID: DE_ID },
+            { JurisdictionCode: 'US' },
+        );
+        expect(raced.ConsentDecision.TrackingAllowed).toBe(false);
+        expect(raced.ConsentDecision.Reason).toBe('opt_in_jurisdiction_requires_consent');
+        expectWinnerUntouched(harness);
+    });
+
+    it('still allows tracking when the winning row is permissive (no false negatives)', async () => {
+        const harness = createVisitorTestHarness();
+        const raced = await raceAgainstPersistedRow(harness, 'race-permissive', { TrackingConsentState: 'Granted' }, {
+            JurisdictionCode: 'US',
+        });
+        expect(raced.ConsentDecision.TrackingAllowed).toBe(true);
+        expect(raced.ConsentDecision.Reason).toBe('allowed');
+    });
+});
+
+describe('CoreVisitorService — fail-closed visitor & jurisdiction lookups', () => {
+    function failingRunViewProvider(harness: TestHarness, entityName: string, observed: RunViewParams[] = []) {
+        return {
+            ...harness.Provider,
+            async RunView<T>(params: RunViewParams): Promise<RunViewResult<T>> {
+                observed.push(params);
+                if (params.EntityName === entityName) {
+                    return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: 'connection reset' };
+                }
+                return harness.Provider.RunView<T>(params);
+            },
+        } as IMetadataProvider & IRunViewProvider;
+    }
+
+    it('FindVisitorsByHashes throws (instead of returning an empty map) when the batch lookup fails', async () => {
+        const harness = createVisitorTestHarness();
+        await expect(
+            CoreVisitorService.Instance.FindVisitorsByHashes(
+                [HashVisitorKey('batch-fail')],
+                harness.User,
+                failingRunViewProvider(harness, 'MJ: Visitors'),
+            ),
+        ).rejects.toThrow(/batch visitor lookup failed: connection reset/);
+    });
+
+    it('FindVisitorsByHashes bypasses the RunView cache so concurrent /forget or /consent updates are never masked', async () => {
+        const harness = createVisitorTestHarness();
+        const observed: RunViewParams[] = [];
+        const provider = failingRunViewProvider(harness, '__none__', observed);
+        await CoreVisitorService.Instance.FindVisitorsByHashes([HashVisitorKey('cache-check')], harness.User, provider);
+        expect(observed.find((p) => p.EntityName === 'MJ: Visitors')?.BypassCache).toBe(true);
+    });
+
+    it('FindVisitorByHash throws on lookup failure rather than reporting "no visitor"', async () => {
+        const harness = createVisitorTestHarness();
+        await expect(
+            CoreVisitorService.Instance.FindVisitorByHash(
+                HashVisitorKey('single-fail'),
+                harness.User,
+                failingRunViewProvider(harness, 'MJ: Visitors'),
+            ),
+        ).rejects.toThrow(/visitor lookup failed: connection reset/);
+    });
+
+    it('a jurisdiction lookup failure fails closed instead of silently relaxing EU opt-in consent', async () => {
+        const harness = createVisitorTestHarness();
+        const provider = failingRunViewProvider(harness, 'MJ: Jurisdictions');
+        await expect(
+            CoreVisitorService.Instance.FindActiveJurisdiction(null, 'DE', harness.User, provider),
+        ).rejects.toThrow(/jurisdiction lookup failed: connection reset/);
+        await expect(
+            CoreVisitorService.Instance.GetOrCreateVisitor(
+                { RawVisitorKey: 'eu-jurisdiction-fail', JurisdictionCode: 'DE' },
+                harness.User,
+                provider,
+            ),
+        ).rejects.toThrow(/jurisdiction lookup failed/);
+        expect(harness.Tables.get('MJ: Visitors') ?? []).toHaveLength(0);
+    });
+
+    it('still returns null for an inactive / unknown jurisdiction when the lookup itself succeeds', async () => {
+        const harness = createVisitorTestHarness();
+        await expect(
+            CoreVisitorService.Instance.FindActiveJurisdiction(null, 'ZZ', harness.User, harness.Provider),
+        ).resolves.toBeNull();
     });
 });

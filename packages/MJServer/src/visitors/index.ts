@@ -49,6 +49,7 @@ export {
     type MergeWidgetVisitorIdentityResult,
     type ForgetVisitorInput,
     type ForgetVisitorResult,
+    type VisitorLookupOptions,
 } from './CoreVisitorService.js';
 
 export {

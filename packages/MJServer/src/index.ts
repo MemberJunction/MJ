@@ -153,7 +153,6 @@ import { ConfigureCommsWorkQueue } from './services/CommsWorkQueueHandlers.js';
 import {
   ConfigureEngagementWorkQueue,
   ENGAGEMENT_BEACON_MOUNT_PATH,
-  MountEngagementBeaconRoute,
 } from './visitors/index.js';
 import { GetAttachmentService } from '@memberjunction/aiengine';
 import { MJStorageBlobStore } from './services/MJStorageBlobStore.js';
@@ -188,7 +187,7 @@ import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
+import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 import { CreateMetadataRefreshSignalHandler, METADATA_REFRESH_SIGNAL } from './metadataRefreshSignal.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider } from './broadcast/index.js';
@@ -1902,18 +1901,14 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   }
 
   // ─── Public core routes (unauthenticated, registered BEFORE auth) ─────
-  // OAuth callback, eSignature, media, realtime SDP broker, magic-link, widget, realtime verify — see
+  // OAuth callback, eSignature, media, realtime SDP broker, magic-link, widget, realtime verify, engagement beacon — see
   // coreRoutes.ts. New custom routes belong in Server Extensions, never in serve().
   // oauthPublicUrl is the configured public URL, derived as it always was; it is also the magic-link JWT
   // issuer, so it stays untrimmed. Outward links use ApiRoute(…, { absolute: true }) instead.
   const oauthPublicUrl = ConfiguredPublicUrl();
   startupLog.LogIf('verbose', `[OAuth] publicUrl: ${oauthPublicUrl}`);
   const coreAuthenticatedRouters = MountPublicCoreRoutes(app, oauthPublicUrl, startupLog);
-  const engagementBeaconMountPath = MountEngagementBeaconRoute(app, {
-    ResolveProvider: () => Metadata.Provider, // global-provider-ok: server startup binds core engagement beacon route to the server provider
-    ResolveContextUser: () => getSystemUser(),
-  });
-  startupLog.LogIf('verbose', `[Visitors] Public engagement beacon registered at ${engagementBeaconMountPath}/events and ${engagementBeaconMountPath}/beacon`);
+  MountEngagementBeaconPublicRoute(app, startupLog, { ResolveContextUser: () => getSystemUser() });
 
   // ─── Server extensions loader & shared service registry ───────────────────
   const extensionLoader = new ServerExtensionLoader();
@@ -2008,7 +2003,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     {
       onInvalid: (message) => LogError(message),
       onOverlap: (message) => LogStatus(message),
-      extraReservedRoots: [...CoreReservedServerExtensionRoots(), ENGAGEMENT_BEACON_MOUNT_PATH],
+      extraReservedRoots: CoreReservedServerExtensionRoots(),
       apiRootPath: ApiRootPath(),
     },
   );

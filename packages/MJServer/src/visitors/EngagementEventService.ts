@@ -31,6 +31,7 @@ import type {
 import {
     BaseSingleton,
     EscapeSQLString,
+    IsValidUUID,
     ShutdownRegistry,
     UUIDMap,
     UUIDSet,
@@ -179,6 +180,12 @@ export interface IngestEngagementEventInput {
     JurisdictionCode?: string | null;
     /** Optional `Sec-GPC: 1` signal detected at the public edge. */
     GlobalPrivacyControl?: boolean;
+    /**
+     * Trusted edge policy flag: the public edge could not determine the caller's country and the beacon is
+     * configured with `RequireOptInWhenJurisdictionUnknown`, so the worker must treat the event as an opt-in
+     * jurisdiction (tracking only with an explicit `Granted` consent). Defaults to `false` for internal callers.
+     */
+    RequireOptIn?: boolean;
     /** Request/client signals evaluated by {@link BotEventClassifier}. */
     BotSignals?: BotClassificationSignals;
     /** Explicit machine-event override; merged with `BotSignals`. */
@@ -214,6 +221,11 @@ export interface NormalizedEngagementEventItem {
     OccurredAt: string;
     JurisdictionCode: string | null;
     GlobalPrivacyControl: boolean;
+    /**
+     * Unknown-edge-jurisdiction opt-in requirement carried from the public beacon to the worker. Optional so
+     * payloads queued before this field existed still deserialize; absent is treated as `false`.
+     */
+    RequireOptIn?: boolean;
 }
 
 /** WorkQueue payload published to topic `engagement.ingest`. */
@@ -329,6 +341,19 @@ export function IsValidEngagementChannel(value: unknown): value is EngagementCha
     return typeof value === 'string' && VALID_ENGAGEMENT_CHANNELS.has(value as EngagementChannel);
 }
 
+/**
+ * Classifies a raw ingest input for bot/scanner/crawler traffic exactly as
+ * {@link EngagementEventService.EnqueueEvent} does (request `BotSignals` merged with the explicit
+ * `IsMachineEvent` override), so callers such as the public beacon can decide BEFORE buffering
+ * whether a request carries any human traffic (e.g., before minting an `mj_vid` cookie).
+ */
+export function ClassifyIngestEngagementEventInput(input: IngestEngagementEventInput): BotClassificationResult {
+    return BotEventClassifier.Classify({
+        ...(input.BotSignals ?? {}),
+        HintIsMachineEvent: input.IsMachineEvent === true || input.BotSignals?.HintIsMachineEvent === true,
+    });
+}
+
 function truncateString(value: string | null | undefined, maxLength: number): string | null {
     if (typeof value !== 'string') {
         return null;
@@ -401,8 +426,6 @@ function serializeProperties(properties: Record<string, unknown> | string | null
     }
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 const DUPLICATE_KEY_ERROR_PATTERN =
     /duplicate key|primary key constraint|unique constraint|unique index|pk_engagementevent|\b2627\b|\b2601\b|\b23505\b/i;
 
@@ -453,7 +476,7 @@ export function NormalizeUuidOrNull(value: string | null | undefined): string | 
         return null;
     }
     const trimmed = value.trim();
-    return UUID_REGEX.test(trimmed) ? trimmed : null;
+    return IsValidUUID(trimmed) ? trimmed : null;
 }
 
 function resolvePair(
@@ -562,11 +585,123 @@ function hasDirectSqlInsertProvider(provider: IMetadataProvider): provider is IM
     );
 }
 
+/**
+ * Binds a {@link RunView} to the caller-supplied provider. Throws instead of silently falling back to the
+ * process-global provider when `provider` cannot run views.
+ */
 function createRunViewForProvider(provider: IMetadataProvider): RunView {
-    if (typeof RunView.FromMetadataProvider === 'function' && hasRunViewProvider(provider)) {
-        return RunView.FromMetadataProvider(provider);
+    if (!hasRunViewProvider(provider)) {
+        throw new Error('[EngagementEventService] The supplied metadata provider does not implement RunView.');
     }
-    return new RunView();
+    return RunView.FromMetadataProvider(provider);
+}
+
+/** Hashes a raw `mj_vid` (or validates a pre-hashed key) into the normalized `VisitorKeyHash`, else `null`. */
+function resolveNormalizedVisitorKeyHash(input: IngestEngagementEventInput): string | null {
+    if (input.RawVisitorKey?.trim()) {
+        return HashVisitorKey(input.RawVisitorKey);
+    }
+    if (input.VisitorKeyHash?.trim()) {
+        const candidate = input.VisitorKeyHash.trim().toLowerCase();
+        return IsValidVisitorKeyHash(candidate) ? candidate : null;
+    }
+    return null;
+}
+
+/** Campaign / UTM / click / referrer / page / session fields of a normalized event. */
+type NormalizedEngagementAttributionFields = Pick<
+    NormalizedEngagementEventItem,
+    | 'CampaignCode'
+    | 'UTMSource'
+    | 'UTMMedium'
+    | 'UTMCampaign'
+    | 'UTMTerm'
+    | 'UTMContent'
+    | 'ClickID'
+    | 'ReferrerHost'
+    | 'PageURL'
+    | 'SessionID'
+>;
+
+/** Truncates and sanitizes campaign / UTM / referrer / page / session fields to their column widths. */
+function normalizeAttributionFields(input: IngestEngagementEventInput): NormalizedEngagementAttributionFields {
+    return {
+        CampaignCode: truncateString(input.CampaignCode, MAX_CAMPAIGN_CODE_LENGTH),
+        UTMSource: truncateString(input.UTMSource, MAX_UTM_SHORT_LENGTH),
+        UTMMedium: truncateString(input.UTMMedium, MAX_UTM_SHORT_LENGTH),
+        UTMCampaign: truncateString(input.UTMCampaign, MAX_UTM_LONG_LENGTH),
+        UTMTerm: truncateString(input.UTMTerm, MAX_UTM_LONG_LENGTH),
+        UTMContent: truncateString(input.UTMContent, MAX_UTM_LONG_LENGTH),
+        ClickID: truncateString(input.ClickID, MAX_HOST_OR_CLICK_LENGTH),
+        ReferrerHost: ExtractReferrerHost(input.ReferrerHost),
+        PageURL: SanitizePageURL(input.PageURL),
+        SessionID: truncateString(input.SessionID, MAX_SESSION_ID_LENGTH),
+    };
+}
+
+/** Consent decision for an event with no resolvable visitor row (anonymous / visitor-less persistence). */
+function evaluateVisitorlessEventConsent(event: NormalizedEngagementEventItem): boolean {
+    return EvaluateVisitorConsent({
+        TrackingConsentState: 'Unknown',
+        JurisdictionCode: event.JurisdictionCode,
+        RequireOptIn: event.RequireOptIn === true,
+        GlobalPrivacyControl: event.GlobalPrivacyControl,
+        IsErased: false,
+    }).TrackingAllowed;
+}
+
+/** Outcome of processing one worker event (persistence outcome, or skipped for consent / erasure). */
+type BatchEventOutcome = SingleEventPersistOutcome | { Status: 'consent_skipped' };
+
+/** Visitors and jurisdiction codes preloaded once per worker batch. */
+interface BatchVisitorContext {
+    VisitorsByHash: Map<string, MJVisitorEntity>;
+    JurisdictionCodesByID: UUIDMap<string>;
+}
+
+function createEmptyBatchProcessResult(): EngagementBatchProcessResult {
+    return {
+        PersistedCount: 0,
+        DuplicateSkippedCount: 0,
+        SkippedConsentOrErasedCount: 0,
+        PermanentErrorCount: 0,
+        TransientErrorCount: 0,
+        ErrorCount: 0,
+        PersistedEventIDs: [],
+        SettledIndexes: [],
+        RetryableIndexes: [],
+    };
+}
+
+/** Tallies one event outcome: everything except a transient error settles; transient errors stay retryable. */
+function recordBatchEventOutcome(result: EngagementBatchProcessResult, outcome: BatchEventOutcome, index: number): void {
+    switch (outcome.Status) {
+        case 'persisted':
+            result.PersistedCount++;
+            result.PersistedEventIDs.push(outcome.EventID);
+            break;
+        case 'duplicate':
+            result.DuplicateSkippedCount++;
+            break;
+        case 'consent_skipped':
+            result.SkippedConsentOrErasedCount++;
+            break;
+        case 'permanent_error':
+            result.PermanentErrorCount++;
+            break;
+        default:
+            result.TransientErrorCount++;
+            result.RetryableIndexes.push(index);
+            return;
+    }
+    result.SettledIndexes.push(index);
+}
+
+/** Per-event worker visitor resolution: whether the event may persist, and the visitor it links to. */
+interface EventVisitorResolution {
+    Allowed: boolean;
+    VisitorID: string | null;
+    CanonicalVisitor?: MJVisitorEntity;
 }
 
 function parseVisitorConfiguration(visitor: MJVisitorEntity): VisitorConfiguration | null {
@@ -804,10 +939,7 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             return { Accepted: false, DroppedReason: 'buffer_overflow' };
         }
 
-        const classification = BotEventClassifier.Classify({
-            ...(input.BotSignals ?? {}),
-            HintIsMachineEvent: input.IsMachineEvent === true || input.BotSignals?.HintIsMachineEvent === true,
-        });
+        const classification = ClassifyIngestEngagementEventInput(input);
         const normalized = this.normalizeEvent(input, channel, classification.IsMachineEvent);
         this.pending.push(normalized);
 
@@ -878,112 +1010,147 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         provider: IMetadataProvider,
         options?: ProcessIngestBatchOptions,
     ): Promise<EngagementBatchProcessResult> {
+        const result = createEmptyBatchProcessResult();
         if (events.length === 0) {
-            return {
-                PersistedCount: 0,
-                DuplicateSkippedCount: 0,
-                SkippedConsentOrErasedCount: 0,
-                PermanentErrorCount: 0,
-                TransientErrorCount: 0,
-                ErrorCount: 0,
-                PersistedEventIDs: [],
-                SettledIndexes: [],
-                RetryableIndexes: [],
-            };
+            return result;
         }
+        const visitorContext = await this.preloadBatchVisitors(events, contextUser, provider, options?.SkipIndexes);
+        for (let i = 0; i < events.length; i++) {
+            const outcome: BatchEventOutcome = options?.SkipIndexes?.has(i)
+                ? { Status: 'duplicate', EventID: events[i].EventID ?? '' }
+                : await this.processBatchEvent(events[i], i, visitorContext, contextUser, provider, options?.BatchID);
+            recordBatchEventOutcome(result, outcome, i);
+        }
+        result.ErrorCount = result.PermanentErrorCount + result.TransientErrorCount;
+        return result;
+    }
 
+    /** Bulk-loads the batch's visitors (by key hash) and their jurisdiction codes before per-event processing. */
+    private async preloadBatchVisitors(
+        events: ReadonlyArray<NormalizedEngagementEventItem>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        skipIndexes: ReadonlySet<number> | undefined,
+    ): Promise<BatchVisitorContext> {
         const visitorHashes = events
-            .filter((_, idx) => !options?.SkipIndexes?.has(idx))
+            .filter((_, idx) => !skipIndexes?.has(idx))
             .map((e) => e.VisitorKeyHash)
             .filter((h): h is string => Boolean(h && IsValidVisitorKeyHash(h)));
-        const visitorsByHash = await CoreVisitorService.Instance.FindVisitorsByHashes(
-            visitorHashes,
-            contextUser,
-            provider,
-        );
+        const visitorsByHash = await CoreVisitorService.Instance.FindVisitorsByHashes(visitorHashes, contextUser, provider);
         const jurisdictionCodesByID = await this.loadJurisdictionCodesForVisitors(
             Array.from(visitorsByHash.values()),
             contextUser,
             provider,
         );
+        return { VisitorsByHash: visitorsByHash, JurisdictionCodesByID: jurisdictionCodesByID };
+    }
 
-        let persistedCount = 0;
-        let duplicateSkippedCount = 0;
-        let skippedConsentOrErasedCount = 0;
-        let permanentErrorCount = 0;
-        let transientErrorCount = 0;
-        const persistedEventIDs: string[] = [];
-        const settledIndexes: number[] = [];
-        const retryableIndexes: number[] = [];
-
-        for (let i = 0; i < events.length; i++) {
-            if (options?.SkipIndexes?.has(i)) {
-                duplicateSkippedCount++;
-                settledIndexes.push(i);
-                continue;
+    /** Enforces consent / erasure for one event and persists it; classifies thrown failures as permanent or transient. */
+    private async processBatchEvent(
+        event: NormalizedEngagementEventItem,
+        index: number,
+        visitorContext: BatchVisitorContext,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+        batchID: string | undefined,
+    ): Promise<BatchEventOutcome> {
+        try {
+            const resolution = await this.resolveVisitorForEvent(
+                event,
+                visitorContext.VisitorsByHash,
+                visitorContext.JurisdictionCodesByID,
+                contextUser,
+                provider,
+            );
+            if (!resolution.Allowed) {
+                return { Status: 'consent_skipped' };
             }
-            const event = events[i];
-            try {
-                const resolution = await this.resolveVisitorForEvent(
-                    event,
-                    visitorsByHash,
-                    jurisdictionCodesByID,
-                    contextUser,
-                    provider,
-                );
-                if (!resolution.Allowed) {
-                    skippedConsentOrErasedCount++;
-                    settledIndexes.push(i);
-                    continue;
-                }
-                const eventID = deriveDeterministicEventID(event, options?.BatchID, i);
-                const persistOutcome = await this.persistSingleEvent(
-                    event,
-                    eventID,
-                    resolution.VisitorID,
-                    contextUser,
-                    provider,
-                );
-                if (persistOutcome.Status === 'persisted') {
-                    persistedCount++;
-                    persistedEventIDs.push(persistOutcome.EventID);
-                    settledIndexes.push(i);
-                } else if (persistOutcome.Status === 'duplicate') {
-                    duplicateSkippedCount++;
-                    settledIndexes.push(i);
-                } else if (persistOutcome.Status === 'permanent_error') {
-                    permanentErrorCount++;
-                    settledIndexes.push(i);
-                } else {
-                    transientErrorCount++;
-                    retryableIndexes.push(i);
-                }
-            } catch (err) {
-                const details = extractErrorDetails(err);
-                LogError(
-                    `[EngagementEventService] Failed processing engagement event '${event.EventType}': ${details.Message}`,
-                );
-                if (isPermanentEventError(details.Message, details.Code)) {
-                    permanentErrorCount++;
-                    settledIndexes.push(i);
-                } else {
-                    transientErrorCount++;
-                    retryableIndexes.push(i);
-                }
+            // `/forget` may have committed after the batch preload resolved this visitor: re-check committed state.
+            if (await this.isVisitorOrHashErased(event.VisitorKeyHash, resolution.VisitorID, contextUser, provider)) {
+                return { Status: 'consent_skipped' };
             }
+            if (resolution.CanonicalVisitor) {
+                await this.applyEventTouchAttribution(resolution.CanonicalVisitor, event);
+            }
+            const eventID = deriveDeterministicEventID(event, batchID, index);
+            const outcome = await this.persistSingleEvent(event, eventID, resolution.VisitorID, contextUser, provider);
+            return await this.scrubEventIfErasedDuringInsert(event, resolution.VisitorID, outcome, contextUser, provider);
+        } catch (err) {
+            const details = extractErrorDetails(err);
+            LogError(`[EngagementEventService] Failed processing engagement event '${event.EventType}': ${details.Message}`);
+            return isPermanentEventError(details.Message, details.Code)
+                ? { Status: 'permanent_error', Message: details.Message }
+                : { Status: 'transient_error', Message: details.Message };
         }
+    }
 
-        return {
-            PersistedCount: persistedCount,
-            DuplicateSkippedCount: duplicateSkippedCount,
-            SkippedConsentOrErasedCount: skippedConsentOrErasedCount,
-            PermanentErrorCount: permanentErrorCount,
-            TransientErrorCount: transientErrorCount,
-            ErrorCount: permanentErrorCount + transientErrorCount,
-            PersistedEventIDs: persistedEventIDs,
-            SettledIndexes: settledIndexes,
-            RetryableIndexes: retryableIndexes,
-        };
+    /**
+     * Fresh (`BypassCache`) erasure check for the event's key hash and resolved visitor, including the canonical
+     * visitor of a merge chain. Lookup failures throw (fail closed → the event is retried, never persisted blind).
+     */
+    private async isVisitorOrHashErased(
+        visitorKeyHash: string | null,
+        visitorID: string | null,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        const service = CoreVisitorService.Instance;
+        const options = { BypassCache: true };
+        const byHash = visitorKeyHash ? await service.FindVisitorByHash(visitorKeyHash, contextUser, provider, options) : null;
+        if (byHash && (await this.isVisitorOrCanonicalErased(byHash, contextUser, provider))) {
+            return true;
+        }
+        const byID = visitorID ? await service.FindVisitorByID(visitorID, contextUser, provider, options) : null;
+        return Boolean(byID && (await this.isVisitorOrCanonicalErased(byID, contextUser, provider)));
+    }
+
+    private async isVisitorOrCanonicalErased(
+        visitor: MJVisitorEntity,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<boolean> {
+        if (visitor.IsErased) {
+            return true;
+        }
+        if (!visitor.MergedIntoVisitorID) {
+            return false;
+        }
+        const canonical = await CoreVisitorService.Instance.ResolveCanonicalVisitor(visitor, contextUser, provider, {
+            BypassCache: true,
+        });
+        return canonical.IsErased;
+    }
+
+    /**
+     * Closes the TOCTOU window between the pre-insert erasure check and the INSERT: when an event linked to a
+     * visitor / key hash was stored (or already existed from a prior attempt), re-check erasure; if `/forget`
+     * committed meanwhile, anonymize that event's PII exactly as erasure does and report it as skipped.
+     * If the re-check itself fails, the event is anonymized anyway (fail closed) and the error propagates so the
+     * batch retries — the retry's `duplicate` outcome re-runs this check.
+     */
+    private async scrubEventIfErasedDuringInsert(
+        event: NormalizedEngagementEventItem,
+        visitorID: string | null,
+        outcome: SingleEventPersistOutcome,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<BatchEventOutcome> {
+        const stored = outcome.Status === 'persisted' || outcome.Status === 'duplicate';
+        if (!stored || (!event.VisitorKeyHash && !visitorID)) {
+            return outcome;
+        }
+        let erased: boolean;
+        try {
+            erased = await this.isVisitorOrHashErased(event.VisitorKeyHash, visitorID, contextUser, provider);
+        } catch (err) {
+            await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
+            throw err;
+        }
+        if (!erased) {
+            return outcome;
+        }
+        await CoreVisitorService.Instance.AnonymizeEngagementEventIDs([outcome.EventID], contextUser, provider);
+        return { Status: 'consent_skipped' };
     }
 
     /**
@@ -1085,123 +1252,110 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         channel: EngagementChannel,
         isMachineEvent: boolean,
     ): NormalizedEngagementEventItem {
-        let visitorKeyHash: string | null = null;
-        if (input.RawVisitorKey?.trim()) {
-            visitorKeyHash = HashVisitorKey(input.RawVisitorKey);
-        } else if (input.VisitorKeyHash?.trim()) {
-            const candidate = input.VisitorKeyHash.trim().toLowerCase();
-            visitorKeyHash = IsValidVisitorKeyHash(candidate) ? candidate : null;
-        }
-
         const principalPair = resolvePair(input.PrincipalEntityID, input.PrincipalRecordID);
         const sourcePair = resolvePair(input.SourceEntityID, input.SourceRecordID);
-        const occurredAtISO = BoundEventOccurredAt(input.OccurredAt);
-
         return {
             EventID: crypto.randomUUID(),
             EventType: input.EventType,
             Channel: channel,
             VisitorID: NormalizeUuidOrNull(input.VisitorID),
-            VisitorKeyHash: visitorKeyHash,
+            VisitorKeyHash: resolveNormalizedVisitorKeyHash(input),
             PrincipalEntityID: principalPair.EntityID,
             PrincipalRecordID: principalPair.RecordID,
             SourceEntityID: sourcePair.EntityID,
             SourceRecordID: sourcePair.RecordID,
             SplitTestID: NormalizeUuidOrNull(input.SplitTestID),
             SplitTestVariantID: NormalizeUuidOrNull(input.SplitTestVariantID),
-            CampaignCode: truncateString(input.CampaignCode, MAX_CAMPAIGN_CODE_LENGTH),
-            UTMSource: truncateString(input.UTMSource, MAX_UTM_SHORT_LENGTH),
-            UTMMedium: truncateString(input.UTMMedium, MAX_UTM_SHORT_LENGTH),
-            UTMCampaign: truncateString(input.UTMCampaign, MAX_UTM_LONG_LENGTH),
-            UTMTerm: truncateString(input.UTMTerm, MAX_UTM_LONG_LENGTH),
-            UTMContent: truncateString(input.UTMContent, MAX_UTM_LONG_LENGTH),
-            ClickID: truncateString(input.ClickID, MAX_HOST_OR_CLICK_LENGTH),
-            ReferrerHost: ExtractReferrerHost(input.ReferrerHost),
-            PageURL: SanitizePageURL(input.PageURL),
-            SessionID: truncateString(input.SessionID, MAX_SESSION_ID_LENGTH),
+            ...normalizeAttributionFields(input),
             IsMachineEvent: isMachineEvent,
             Properties: serializeProperties(input.Properties),
-            OccurredAt: occurredAtISO,
+            OccurredAt: BoundEventOccurredAt(input.OccurredAt),
             JurisdictionCode: input.JurisdictionCode?.trim().toUpperCase() || null,
             GlobalPrivacyControl: input.GlobalPrivacyControl === true,
+            RequireOptIn: input.RequireOptIn === true,
         };
     }
 
+    /**
+     * Resolves the visitor for one worker event and enforces consent / erasure:
+     * a known key hash (including an erasure tombstone) goes through the canonical-visitor check, an unknown
+     * human key may auto-create a visitor, and everything else is evaluated as a visitor-less event.
+     */
     private async resolveVisitorForEvent(
         event: NormalizedEngagementEventItem,
         visitorsByHash: Map<string, MJVisitorEntity>,
         jurisdictionCodesByID: UUIDMap<string>,
         contextUser: UserInfo,
         provider: IMetadataProvider,
-    ): Promise<{ Allowed: boolean; VisitorID: string | null }> {
+    ): Promise<EventVisitorResolution> {
         let visitor: MJVisitorEntity | null = null;
-
         if (event.VisitorKeyHash) {
             visitor = visitorsByHash.get(event.VisitorKeyHash) ?? null;
-            if (!visitor && this.autoCreateVisitors) {
-                // Evaluate jurisdiction opt-in and Global Privacy Control BEFORE creating any Visitor row
-                // so unconsented visitors in opt-in jurisdictions (or sending Sec-GPC) leave zero visitor records.
-                const preCreateConsent = EvaluateVisitorConsent({
-                    TrackingConsentState: 'Unknown',
-                    JurisdictionCode: event.JurisdictionCode,
-                    GlobalPrivacyControl: event.GlobalPrivacyControl,
-                    IsErased: false,
-                });
-                if (!preCreateConsent.TrackingAllowed) {
-                    return { Allowed: false, VisitorID: null };
-                }
-                const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
-                    {
-                        VisitorKeyHash: event.VisitorKeyHash,
-                        JurisdictionCode: event.JurisdictionCode,
-                        GlobalPrivacyControl: event.GlobalPrivacyControl,
-                        // Machine/bot hits never pollute human FirstTouch/LastTouch attribution snapshots
-                        Attribution: event.IsMachineEvent ? null : buildAttributionFromEvent(event),
-                        SeenAt: new Date(event.OccurredAt),
-                    },
-                    contextUser,
-                    provider,
-                );
-                visitor = created.Visitor;
-                visitorsByHash.set(event.VisitorKeyHash, visitor);
-                if (!created.ConsentDecision.TrackingAllowed) {
-                    return { Allowed: false, VisitorID: visitor.ID };
-                }
-                return { Allowed: true, VisitorID: visitor.ID };
+            // Machine/bot/crawler/scanner hits never auto-create `MJ: Visitors` rows: they fall through to the
+            // visitor-less path so automated traffic cannot inflate visitor counts.
+            if (!visitor && this.autoCreateVisitors && !event.IsMachineEvent) {
+                return this.autoCreateVisitorForEvent(event, event.VisitorKeyHash, visitorsByHash, contextUser, provider);
             }
         } else if (event.VisitorID) {
             visitor = await CoreVisitorService.Instance.FindVisitorByID(event.VisitorID, contextUser, provider);
         }
-
         if (!visitor) {
-            const anonymousConsent = EvaluateVisitorConsent({
-                TrackingConsentState: 'Unknown',
+            return { Allowed: evaluateVisitorlessEventConsent(event), VisitorID: event.VisitorID };
+        }
+        return this.evaluateExistingVisitorForEvent(event, visitor, jurisdictionCodesByID, contextUser, provider);
+    }
+
+    /**
+     * Evaluates jurisdiction opt-in, `RequireOptIn`, and Global Privacy Control BEFORE creating any Visitor row
+     * so unconsented visitors leave zero visitor records, then creates (or adopts a concurrently created /
+     * tombstoned) visitor for the key hash.
+     */
+    private async autoCreateVisitorForEvent(
+        event: NormalizedEngagementEventItem,
+        visitorKeyHash: string,
+        visitorsByHash: Map<string, MJVisitorEntity>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<EventVisitorResolution> {
+        if (!evaluateVisitorlessEventConsent(event)) {
+            return { Allowed: false, VisitorID: null };
+        }
+        const created = await CoreVisitorService.Instance.GetOrCreateVisitor(
+            {
+                VisitorKeyHash: visitorKeyHash,
                 JurisdictionCode: event.JurisdictionCode,
                 GlobalPrivacyControl: event.GlobalPrivacyControl,
-                IsErased: false,
-            });
-            return { Allowed: anonymousConsent.TrackingAllowed, VisitorID: event.VisitorID };
-        }
+                RequireOptIn: event.RequireOptIn === true,
+                Attribution: buildAttributionFromEvent(event),
+                SeenAt: new Date(event.OccurredAt),
+            },
+            contextUser,
+            provider,
+        );
+        visitorsByHash.set(visitorKeyHash, created.Visitor);
+        const allowed = !created.IsErased && created.ConsentDecision.TrackingAllowed;
+        return { Allowed: allowed, VisitorID: created.Visitor.ID };
+    }
 
+    /** Consent / erasure check against the canonical visitor (following merges), then touch attribution. */
+    private async evaluateExistingVisitorForEvent(
+        event: NormalizedEngagementEventItem,
+        visitor: MJVisitorEntity,
+        jurisdictionCodesByID: UUIDMap<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<EventVisitorResolution> {
         const canonical = visitor.MergedIntoVisitorID
             ? await CoreVisitorService.Instance.ResolveCanonicalVisitor(visitor, contextUser, provider)
             : visitor;
-
         const config = parseVisitorConfiguration(canonical);
-        if (canonical.JurisdictionID && !jurisdictionCodesByID.Has(canonical.JurisdictionID)) {
-            const extraJurisdictions = await this.loadJurisdictionCodesForVisitors([canonical], contextUser, provider);
-            const resolvedCode = extraJurisdictions.Get(canonical.JurisdictionID);
-            if (resolvedCode) {
-                jurisdictionCodesByID.Set(canonical.JurisdictionID, resolvedCode);
-            }
-        }
         const jurisdictionCode =
             event.JurisdictionCode ??
-            (canonical.JurisdictionID ? jurisdictionCodesByID.Get(canonical.JurisdictionID) ?? null : null);
-
+            (await this.resolveCanonicalJurisdictionCode(canonical, jurisdictionCodesByID, contextUser, provider));
         const consentDecision = EvaluateVisitorConsent({
             TrackingConsentState: canonical.TrackingConsentState,
             JurisdictionCode: jurisdictionCode,
+            RequireOptIn: event.RequireOptIn === true,
             GlobalPrivacyControl: event.GlobalPrivacyControl || config?.GlobalPrivacyControl === true,
             IsErased: canonical.IsErased || visitor.IsErased,
             ConsentCategories: config?.ConsentCategories ?? null,
@@ -1209,23 +1363,45 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
         if (!consentDecision.TrackingAllowed) {
             return { Allowed: false, VisitorID: canonical.ID };
         }
+        return { Allowed: true, VisitorID: visitor.ID, CanonicalVisitor: canonical };
+    }
 
-        const attribution = event.IsMachineEvent ? null : buildAttributionFromEvent(event);
-        if (attribution) {
-            const eventDate = new Date(event.OccurredAt);
-            if (ApplyVisitorTouchAttribution(canonical, attribution, eventDate)) {
-                const canonicalSaved = await canonical.Save();
-                if (!canonicalSaved) {
-                    LogError(
-                        `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
-                            canonical.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`,
-                    );
-                }
+    /** Looks up the canonical visitor's persisted jurisdiction code, caching it in `jurisdictionCodesByID`. */
+    private async resolveCanonicalJurisdictionCode(
+        canonical: MJVisitorEntity,
+        jurisdictionCodesByID: UUIDMap<string>,
+        contextUser: UserInfo,
+        provider: IMetadataProvider,
+    ): Promise<string | null> {
+        if (!canonical.JurisdictionID) {
+            return null;
+        }
+        if (!jurisdictionCodesByID.Has(canonical.JurisdictionID)) {
+            const extraJurisdictions = await this.loadJurisdictionCodesForVisitors([canonical], contextUser, provider);
+            const resolvedCode = extraJurisdictions.Get(canonical.JurisdictionID);
+            if (resolvedCode) {
+                jurisdictionCodesByID.Set(canonical.JurisdictionID, resolvedCode);
             }
         }
+        return jurisdictionCodesByID.Get(canonical.JurisdictionID) ?? null;
+    }
 
-        return { Allowed: true, VisitorID: visitor.ID };
+    /** Applies first/last touch attribution from a human event onto the canonical visitor (best effort). */
+    private async applyEventTouchAttribution(
+        canonical: MJVisitorEntity,
+        event: NormalizedEngagementEventItem,
+    ): Promise<void> {
+        const attribution = event.IsMachineEvent ? null : buildAttributionFromEvent(event);
+        if (!attribution || !ApplyVisitorTouchAttribution(canonical, attribution, new Date(event.OccurredAt))) {
+            return;
+        }
+        if (!(await canonical.Save())) {
+            LogError(
+                `[EngagementEventService] Failed updating attribution on visitor ${canonical.ID}: ${
+                    canonical.LatestResult?.CompleteMessage ?? 'unknown error'
+                }`,
+            );
+        }
     }
 
     private async persistSingleEvent(
@@ -1389,11 +1565,13 @@ export class EngagementEventService extends BaseSingleton<EngagementEventService
             },
             contextUser,
         );
-        if (result.Success && result.Results) {
-            for (const row of result.Results) {
-                if (row.ID && row.Code) {
-                    map.Set(row.ID, row.Code.trim().toUpperCase());
-                }
+        if (!result.Success) {
+            // Fail closed: a missing jurisdiction code would silently drop opt-in (e.g. EU) consent requirements.
+            throw new Error(`[EngagementEventService] jurisdiction lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
+        }
+        for (const row of result.Results ?? []) {
+            if (row.ID && row.Code) {
+                map.Set(row.ID, row.Code.trim().toUpperCase());
             }
         }
         return map;

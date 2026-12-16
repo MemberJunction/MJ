@@ -1688,10 +1688,68 @@ query PreviewSmartFilterQuery($entityName: String!, $prompt: String!, $alternate
 
 | Route (under `ApiRoute('/engagement')`) | Purpose |
 |---|---|
-| `POST /events` | Accepts a single event or `{ events: [...] }` JSON batch, buffers into `engagement.ingest`, and responds `202 Accepted` |
+| `POST /events` | Accepts a single event or `{ events: [...] }` JSON batch, buffers into `engagement.ingest`, and responds `202 Accepted` (with `visitorKey` only when a new `mj_vid` was minted **and** `ReturnVisitorKeyInResponse` is enabled — see below) |
 | `POST /beacon` | Alias supporting browser `navigator.sendBeacon()` payloads (`text/plain` or `application/json`) |
-| `POST /consent` | Updates `Visitor.TrackingConsentState`, active `JurisdictionID`, and granular consent categories; edge-detected `CountryCode` takes precedence over request-body jurisdiction fields unless the client supplies a stricter opt-in jurisdiction |
-| `POST /forget` | Executes transactional GDPR `ForgetVisitor` erasure; clears the first-party `mj_vid` cookie (`Max-Age=0`) and returns `200` only when `Success === true`, otherwise returns `500` `forget_failed` without clearing the cookie |
+| `POST /consent` | Updates `Visitor.TrackingConsentState`, active `JurisdictionID`, and granular consent categories; edge-detected `CountryCode` takes precedence over request-body jurisdiction fields unless the client supplies a stricter opt-in jurisdiction. A first-time explicit `Granted` without a cookie or `VisitorKey` mints a fresh key (see *First-time opt-in* below); `Unknown` / `Denied` still require an existing key (`400 missing_visitor_key`) |
+| `POST /forget` | Executes transactional GDPR `ForgetVisitor` erasure; clears the first-party `mj_vid` cookie (`Max-Age=0`) and returns `200` only when `Success === true` (durable erasure committed), otherwise returns `500` `forget_failed` without clearing the cookie. A key with no visitor row yet gets a durable erasure tombstone (see *Erasure tombstones* below) and returns `200` with `visitorsErased: 0` |
+
+#### Per-request isolated providers
+
+`ResolveProvider` may be sync or async and is invoked **at most once per HTTP request**: a request-scoped `WeakMap<Request, …>` shares the result between `PublicEdgeGuard`'s `MJ: Public Endpoints` lookup (forwarded to `PublicEndpointResolver` as the lookup `Provider`) and the route handler. The isolation owner is explicit:
+
+- `ProviderAlreadyIsolated: true` — the factory already returns a fresh per-request instance, which `/consent` and `/forget` use directly. MJAPI wires `ResolveProvider: () => CreateIsolatedProvider()` with this flag, so each request creates exactly **one** independent instance.
+- `ProviderAlreadyIsolated: false` (default) — the factory returns a shared provider; `/consent` and `/forget` call its `CreateIndependentInstance()` exactly once per request, so the `RunInEntityTransaction` inside `ForgetVisitor` can never nest into, or swallow writes from, a shared provider.
+
+Every database read on these paths is bound to the request provider through `RunView.FromMetadataProvider(provider)`; a supplied provider that cannot run views fails explicitly rather than silently falling back to the process-global provider.
+
+#### Visitor-key minting, bots, and cross-site embeds
+
+A cookie-less request with no request-level or per-event `VisitorKey` receives a newly minted `mj_vid` only when tracking is permitted for its edge jurisdiction (and no `Sec-GPC: 1`) **and** at least one valid event is human traffic. Events are bot-classified *before* minting: requests whose events are all `IsMachineEvent = true` (crawlers, link scanners, headless browsers, CLI clients) get no `mj_vid`, no `Set-Cookie`, and no `visitorKey`, and the ingest worker never auto-creates `MJ: Visitors` rows for machine events. In a mixed batch, the minted key is attached only to the human events.
+
+**`ReturnVisitorKeyInResponse` (default `false`).** A minted key is always delivered as the `HttpOnly` `mj_vid` cookie. Echoing the same value as `visitorKey` in the JSON body would make that `HttpOnly` secret readable from script, so the body echo is off unless a deployment explicitly opts in. Enable it only for cross-site embeds whose browsers block the third-party `mj_vid` cookie; those clients store the value first-party and send it back as `VisitorKey` on later `/events`, `/beacon`, `/consent`, and `/forget` requests (the cookie still takes precedence whenever the browser does send it). Two consequences for such clients:
+
+- `navigator.sendBeacon()` cannot read response bodies, so the request that is expected to mint a key (the first page view, or a first-time `/consent` grant) must use `fetch()`; `sendBeacon()` is fine for later requests that already carry a `VisitorKey`.
+- A client-managed fallback key must be deleted from client storage after a successful `/forget`; the server clears only the cookie.
+
+#### Unknown edge jurisdiction (`RequireOptInWhenJurisdictionUnknown`)
+
+The policy is decided from the **edge** `CountryCode` alone (`RequireOptInWhenJurisdictionUnknown && !edge CountryCode`), before any body or persisted jurisdiction fallback, and travels with every event (`RequireOptIn`) to the `engagement.ingest` worker. With an unknown edge country, the worker persists keyed or keyless events only for a visitor whose stored consent is an explicit `Granted` (GPC, denied categories, and erasure still win), never auto-creates a visitor, and `/consent` reports `trackingAllowed: true` only for `Granted` — a body-supplied `JurisdictionCode` / `JurisdictionID` or a previously persisted jurisdiction (e.g. `US`) can never relax it.
+
+#### First-time opt-in (`/consent` key bootstrap)
+
+A new visitor in an opt-in or unknown jurisdiction receives no key from `/events`. When such a visitor explicitly grants consent, `POST /consent` with `TrackingConsentState: 'Granted'` and no cookie / `VisitorKey` mints a fresh key, persists the visitor under it, and sets the `mj_vid` cookie with the router's cookie attributes (plus `visitorKey` in the body only when `ReturnVisitorKeyInResponse` is enabled). The grant is still evaluated first: if `Sec-GPC: 1` or denied consent categories override it, nothing is persisted and no key is minted (`200` with `trackingAllowed: false`).
+
+#### Erasure tombstones (`/forget` vs. buffered events)
+
+An event can be accepted (`202`) and still sit in the in-process buffer, the durable `engagement.ingest` queue, or another replica when `/forget` runs. When `ForgetVisitor` finds no visitor row for a supplied key, it persists a durable erased tombstone `MJ: Visitors` row for that `VisitorKeyHash` (`IsErased = true`, `TrackingConsentState = 'Denied'`, no PII) inside the erasure transaction. Any later worker delivery for the key resolves to the erased tombstone and is dropped instead of auto-creating an active visitor; a creation that races the tombstone loses on `UQ_Visitor_VisitorKeyHash` and adopts the erased row. A tombstone save failure fails the erasure (`500`, cookie kept) so the client can retry. Providers without `GetEntityObject` (and erasure by `VisitorID` only) skip the tombstone and return a zero-count success without opening a transaction.
+
+| Router option | Default | Effect |
+|---|---|---|
+| `CookieSameSite` | `'Lax'` | `SameSite` attribute of `mj_vid` (minting and clearing). `'None'` is required for cross-site embeds and **always forces `Secure`** (browsers reject `SameSite=None` without it), whatever `SecureCookies` says |
+| `CookieDomain` | unset | Optional `Domain` attribute (e.g. `.example.com`) |
+| `SecureCookies` | `true` | `Secure` attribute (forced on when `CookieSameSite` is `'None'`) |
+| `RequireOptInWhenJurisdictionUnknown` | `true` | When the edge supplies no `CountryCode` (no trusted geo header), treat the request as an opt-in jurisdiction: no `mj_vid` is minted on `/events` / `/beacon`, the worker persists events only for an explicit `Granted` visitor, and `/consent` reports `trackingAllowed: true` only for an explicit `Granted` state. Set `false` only when every request is guaranteed to come from a non-opt-in region |
+| `ReturnVisitorKeyInResponse` | `false` | Echo a newly minted key as `visitorKey` in `/events`, `/beacon`, and `/consent` JSON responses (cross-site fallback; see above) |
+| `ProviderAlreadyIsolated` | `false` | `ResolveProvider` already returns a per-request isolated instance; skip the extra `CreateIndependentInstance()` |
+
+#### Configuration (`engagementBeacon` in `mj.config.cjs`)
+
+MJAPI mounts the beacon through `MountEngagementBeaconPublicRoute` (`src/coreRoutes.ts`), and `/engagement` is a reserved server-extension root.
+
+```js
+module.exports = {
+  engagementBeacon: {
+    enabled: true,                              // MJ_ENGAGEMENT_BEACON_ENABLED (default true); false skips mounting /engagement
+    requireOptInWhenJurisdictionUnknown: true,  // see RequireOptInWhenJurisdictionUnknown above
+    cookieSameSite: 'Lax',                      // 'Lax' | 'Strict' | 'None' ('None' forces Secure)
+    secureCookies: true,
+    cookieDomain: undefined,                    // optional, e.g. '.example.com'
+    returnVisitorKeyInResponse: false,          // true only for cross-site embeds that need the JSON key fallback
+  },
+};
+```
+
+`MJ_ENGAGEMENT_BEACON_ENABLED` sets the default for `engagementBeacon.enabled`: unset or blank leaves it on, and a falsy value (`false`, `0`, `no`, `off`) turns it off. An explicit `engagementBeacon.enabled` in `mj.config.cjs` always overrides the variable. Every request is still gated fail-closed by an Active `MJ: Public Endpoints` row. The schema lives in `src/engagementBeaconConfigUnits.ts` (`EngagementBeaconSchema`).
 
 ## Contributing
 
