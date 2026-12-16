@@ -873,6 +873,12 @@ When the client detects a sequence gap on the same server process (e.g., after a
 - MemberJunction GraphQL API endpoint
 - Valid JWT token or MJ API key for authentication
 
+## Meeting Collaboration Client (`GraphQLMeetingClient`)
+
+`GraphQLMeetingClient` (accepting either a full `GraphQLDataProvider` or a lightweight `GraphQLMeetingExecutor` for standalone unauthenticated guest flows) exposes typed queries and mutations for meeting scheduling, instant meetings (`CreateInstantMeeting`), ordered post-meeting recording segments (`MeetingRecordingSegments`), chat archives (`MeetingChatMessages`), persistent public/DM/reply/`MJ: Files` chat (`SendMeetingChatMessage`), message reactions (`ToggleMeetingChatReaction`), host `ChatPolicy` updates (`UpdateMeetingChatPolicy`), server-driven captions + WebVTT sidecar finalization (`StartMeetingCaptions`, `StopMeetingCaptions`), host/co-host moderation (`PromoteToCoHost`, `HostMuteParticipant`, `HostMuteAll`, `RequestParticipantUnmute`, `StopParticipantVideo`, `RemoveAndBanParticipant`, `LockMeeting`, `ReclaimHost`), and external guest / Waiting Room workflows (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`, `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`, `ListWaitingRoomEntries`, `AdmitWaitingRoomEntry`, `AdmitAllWaitingRoom`, `DenyWaitingRoomEntry`, `CreateMeetingGuestInvite`).
+
+`GraphQLLiveKitClient` additionally provides `StartRecording` (with `RecordingMode` `'Composite' | 'AudioOnly'` and `E2EEEnabled`), `PauseRecording`, `ResumeRecording`, `StopRecording`, and `GetRecordingStorageStatus` for live multi-segment cloud recording.
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../LICENSE) for details.

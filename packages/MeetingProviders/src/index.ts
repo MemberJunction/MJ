@@ -17,3 +17,4 @@ export * from './providers/zoom/index.js';
 export * from './providers/teams/index.js';
 export * from './providers/google-meet/index.js';
 export * from './providers/attached-file/index.js';
+export * from './providers/mj-meet/index.js';

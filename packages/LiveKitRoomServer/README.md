@@ -38,7 +38,7 @@ LIVEKIT_API_SECRET=...
 > - **Production / real-world:** use [**LiveKit Cloud**](https://cloud.livekit.io) — a hosted `wss://…livekit.cloud`
 >   URL + API key + secret to drop into `.env`, no server to run (or a properly-networked self-host).
 
-## Token minting (fully functional)
+## Token minting, security boundaries, and server moderation
 
 ```typescript
 import { LiveKitTokenService } from '@memberjunction/livekit-room-server';
@@ -47,6 +47,11 @@ const tokens = new LiveKitTokenService();              // reads env, or pass { S
 const human = await tokens.MintClientToken('support-42', 'user-abc', 'Amith');
 // → { ServerUrl, Token, Identity, RoomName }  — hand Token to <mj-livekit-room>
 ```
+
+- **Role-scoped metadata permissions**: `MintBotToken` grants `canUpdateOwnMetadata: true` selectively to agent bot tokens so bots can publish `lk.agent.state` (`initializing`, `listening`, `thinking`, `speaking`) and `mj.agentAvatar` attributes. Human participant, host, and guest client tokens omit `canUpdateOwnMetadata` (`false`) so browser clients cannot spoof participant attributes.
+- **E2EE agent refusal**: Server-side AI bots do not hold client E2EE passphrases. `MintBotToken` (via `MintBotTokenOptions` with `E2EEEnabled: true` or room metadata inspection), `LiveKitParticipantService.IsRoomE2EE`, and `LiveKitAgentRoomCoordinator.StartAgentRoomSession` refuse agent joins into end-to-end encrypted rooms before opening a realtime model session.
+- **Server-enforced participant moderation**: `LiveKitParticipantService` exposes authoritative LiveKit Server SDK moderation controls (`MuteParticipantAudio`, `MuteAllParticipantsAudio`, `StopParticipantVideo`, targeted `mj.moderation` `RequestParticipantUnmute` packets, `SetParticipantScreenSharePermission`, `UpdateRoomLockState`, and `RemoveParticipant`).
+- **Guest identity & ban/lock room guards**: `GuestParticipantIdentity()` (`guest-<entryId>`) and `DirectGuestParticipantIdentity()` (`guest-direct-<participantId>`) stamp external guest LiveKit identities, while `RoomAuthorizationService.Instance.AuthorizeRoomAccess()` validates `BannedAt`, `InviteStatus`, and `LockState` (exempting active `Host` / `CoHost` participants) before permitting room entry.
 
 ## Agent-room session-start harness
 
@@ -222,9 +227,47 @@ and the carrier prompt `Default Text To Speech` (or pass `PromptID`). Any other 
 ## GraphQL surface
 
 These are exposed to the browser via MJServer's `RealtimeBridgeResolver`:
-`MintLiveKitClientToken`, `StartLiveKitAgentRoomSession`, `StartLiveKitRecording`, `StopLiveKitRecording`
-(returns `RecordingFileID` once registered). Call them from the browser with `GraphQLLiveKitClient` in
-`@memberjunction/graphql-dataprovider`.
+`MintLiveKitClientToken`, `StartLiveKitAgentRoomSession`, `StartLiveKitRecording`, `StartLiveKitRoomRecording`,
+`PauseLiveKitRoomRecording`, `ResumeLiveKitRoomRecording`, `StopLiveKitRecording` (returns `RecordingFileID`,
+`SegmentID`, and `SegmentIndex` once registered), and `RecordingStorageStatus`. Call them from the browser with
+`GraphQLLiveKitClient` in `@memberjunction/graphql-dataprovider`.
+
+## Multi-Segment Pause/Resume Recording, Audio-Only & E2EE Refusal (`LiveKitEgressService`)
+
+- **`RecordingMode`**: Supports `'Composite'` (default audio+video `video/mp4`), `'AudioOnly'` (passes `audioOnly: true` to LiveKit `RoomCompositeEgress` and emits `audio/mp4`), and `'PerTrack'`.
+- **Pause / Resume**: `PauseRecording()` stops the active egress cleanly while keeping the live room running and tracks the next segment index; `ResumeRecording()` launches the next ordered egress segment (`SegmentIndex + 1`).
+- **E2EE Refusal (`E2EERecordingUnsupportedError`)**: Refuses starting or resuming server-side cloud recording with error code `E2EE_RECORDING_UNSUPPORTED` whenever E2EE is enabled on the meeting/room.
+- **Storage Account Config Check (`LiveKitEgressService.GetRecordingStorageStatus`)**: Inspects `MJ_MEETING_RECORDING_STORAGE_PROVIDER` and verifies a LiveKit-egress-compatible MJStorage account (`AWS S3 Storage`, `Google Cloud Storage`, `Azure Blob Storage`) before hosts attempt to record.
+
+## Signed Webhook Handling & Idempotent `egress_ended` Dispatch
+
+`HandleLiveKitWebhookHttp` and `LiveKitWebhookDispatcher` provide a generic HTTP verification and
+asynchronous event dispatch pipeline mounted in `@memberjunction/server` via `ApiRoute('/livekit/webhook')`:
+
+- **Cryptographic verification**: Reads raw payload bytes and validates the LiveKit `Authorization` JWT + SHA-256 body digest via `LiveKitWebhookParser` (`WebhookReceiver`). Rejects non-raw JSON bodies with `400` and invalid/missing signatures with `401` before any dispatch occurs.
+- **Fast acknowledgement**: Responds `200 OK` immediately upon valid verification before scheduling downstream handlers asynchronously.
+- **Idempotent `egress_ended`**: Deduplicates webhook deliveries by `EventID` and `EgressID` (atomically backed by `LiveKitRoomRegistryService.TryClaimEgressProcessing`), invoking the registered `egress_ended` recording handler (`RegisterMeetingRecordingFile`) at most once per egress job and persisting failed egress outcomes in `RoomStateJSON`.
+- **Decoupled consumers**: `SetSipHandler`, `SetEgressEndedHandler`, `SetRegistryHandler`, and `AddListener` allow optional modules (such as `@memberjunction/telephony-adapters`) to subscribe without owning the HTTP route.
+
+## Multi-Instance Coordination (`LiveKitRoomRegistryService`)
+
+`LiveKitRoomRegistryService` (backed by the dual-DB `LiveKitRoomRegistry` entity, SQL Server & PostgreSQL) replaces process-local in-memory maps for horizontal MJAPI deployments:
+
+- **`TryClaimSipRoom` / `RenewSipLease` / `ReleaseSipClaim`**: Optimistic compare-and-set (CAS) leases with server-clock (`GETUTCDATE()` / `NOW()`) expiration bounds prevent split-brain duplicate inbound SIP agent joins.
+- **`TryAcquireWatcherLease` / `RenewWatcherLease` / `ReleaseWatcherLease`**: Ensures at most one MJAPI instance acts as the fallback SIP room watcher using well-known registry key `LIVEKIT_SIP_WATCHER_LEASE_KEY`.
+- **`AdjustSessionBridgeCount` / `UpsertRoomHost`**: Tracks active host instance IDs and agent session bridge counts across instances.
+- **`SetTurnState` / `GetTurnState`**: Persists compact turn-taking snapshots (`TurnStateJSON`) for cross-instance fallback queries.
+
+## Compact `mj.turn` Snapshot Push
+
+`LiveKitParticipantService.SetParticipantTurnSnapshot` and `LiveKitAgentRoomCoordinator.PublishRoomTurnSnapshot` push compact JSON snapshots onto the host bot's `mj.turn` (`LIVEKIT_TURN_ATTRIBUTE_KEY`) participant attribute via native LiveKit room attribute events, eliminating 1-second GraphQL polling (`GetLiveKitRoomTurnState`, now deprecated for in-room viewers). `LiveKitParticipantService.RemoveParticipant` provides server-authoritative bot eviction during cross-instance session stops.
+
+## Server Live Captions & WebVTT Sidecar (`LiveKitCaptionsScribeService`)
+
+`LiveKitCaptionsScribeService` provides an opt-in server-side transcription scribe built on `BaseSpeechToText` from `@memberjunction/ai`:
+
+- **Server-Driven STT & Broadcast**: `StartSession()`, `TranscribeAudioChunk()`, and `StopAndFinalize()` invoke server-configured `BaseSpeechToText` drivers and broadcast timed caption cues over LiveKit's `lk.transcription` topic (`LIVEKIT_TRANSCRIPTION_TOPIC`).
+- **Transcript Persistence & WebVTT Sidecar**: `MJCaptionsScribePersistence` and `DefaultCreateWebVTTFileRecord()` persist finalized caption runs and segments to `MJ: Transcripts`, `MJ: Transcription Runs`, and `MJ: Transcript Segments`, generate an RFC-compliant WebVTT cue sheet via `FormatWebVTT` / `FormatWebVTTTimestamp`, store the `.vtt` file in `MJ: Files`, and link `Meeting.TranscriptID` and `Meeting.CaptionsFileID`.
 
 ## License
 

@@ -66,6 +66,41 @@ describe('GraphQLLiveKitClient', () => {
       expect(result.SessionBridgeID).toBe('b1');
       expect(result.ClientToken).toBe('jwt');
     });
+
+    it('sends the caller-picked PreferredAvatarId in the mutation input', async () => {
+      const { provider, calls } = makeProvider({ StartLiveKitAgentRoomSession: { Success: true, SessionBridgeID: 'b1' } });
+      await new GraphQLLiveKitClient(provider).StartAgentRoomSession({ AgentID: 'a1', PreferredAvatarId: 'Avery' });
+      expect(calls[0].variables).toEqual({ input: { AgentID: 'a1', PreferredAvatarId: 'Avery' } });
+    });
+  });
+
+  describe('GetRoomAgents', () => {
+    it('queries the room roster by room name and returns the agents as the server sent them', async () => {
+      const agents = [
+        { SessionBridgeID: 'b1', AgentSessionID: 's1', TargetAgentID: 't1', Name: 'Sage', BotIdentity: 'mj-agent-s1' },
+        { SessionBridgeID: 'b2', AgentSessionID: 's2', TargetAgentID: null, Name: 'Demo', BotIdentity: 'mj-agent-s2' },
+      ];
+      const { provider, calls } = makeProvider({ GetLiveKitRoomAgents: agents });
+      const result = await new GraphQLLiveKitClient(provider).GetRoomAgents('room-1');
+
+      expect(calls[0].variables).toEqual({ roomName: 'room-1' });
+      expect(calls[0].query).toContain('GetLiveKitRoomAgents(roomName: $roomName)');
+      const fields = /GetLiveKitRoomAgents\(roomName: \$roomName\)\s*{([^}]*)}/.exec(calls[0].query)?.[1].split(/\s+/).filter(Boolean);
+      expect(fields).toEqual(['SessionBridgeID', 'AgentSessionID', 'TargetAgentID', 'Name', 'BotIdentity']);
+      expect(result).toEqual(agents);
+    });
+
+    it('resolves to an empty list when the server returns nothing', async () => {
+      const { provider } = makeProvider({});
+      expect(await new GraphQLLiveKitClient(provider).GetRoomAgents('room-1')).toEqual([]);
+    });
+
+    it('resolves to an empty list when the query fails (never throws)', async () => {
+      const { provider } = makeProvider(() => {
+        throw new Error('network down');
+      });
+      expect(await new GraphQLLiveKitClient(provider).GetRoomAgents('room-1')).toEqual([]);
+    });
   });
 
   describe('recording', () => {

@@ -1,9 +1,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import {
+    compactBuildCache,
+    estimateColdTests,
+    broadScopeOptions,
     extractTestPackages,
     extractTestGraph,
     extractTestPackageCommands,
@@ -178,6 +182,48 @@ describe('planShards — balance', () => {
     });
 });
 
+describe('affected PR scheduling', () => {
+    const tasks = [
+        { task: 'build', taskId: 'warm#build', hash: 'aaaa1111aaaa1111' },
+        { task: 'build', taskId: 'changed#build', hash: 'bbbb2222bbbb2222' },
+        { task: 'test:types', taskId: 'warm#test:types', hash: 'cccc3333cccc3333' },
+        { task: 'build', taskId: 'missing#build' },
+        { task: 'test', package: 'warm', dependencies: ['warm#build'] },
+        { task: 'test', package: 'changed', dependencies: ['changed#build'] },
+        { task: 'test', package: 'dependent', dependencies: ['warm#build', 'changed#build'] },
+        { task: 'test', package: 'other', dependencies: ['warm#test:types', 'missing#build'] },
+    ];
+    const cold = estimateColdTests(tasks, new Set(['aaaa1111aaaa1111.tar.zst']));
+
+    it('uses only direct build edges with comparable archive hashes', () => {
+        expect(cold).toEqual(new Set(['changed', 'dependent']));
+        expect(estimateColdTests(tasks, new Set(['', 'invalid.tar.zst']))).toEqual(new Set());
+    });
+
+    it('retains the normal budget for warm, narrow and unmeasured selections', () => {
+        const durations = { warm: 900, changed: 600, dependent: 600 };
+        expect(broadScopeOptions(Object.keys(durations), durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], durations, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['dependent'], {}, cold, 18)).toEqual({});
+        expect(broadScopeOptions(['changed'], { changed: 900 }, cold, undefined)).toEqual({});
+    });
+
+    it('at two thirds of measured time, splits cold suites and keeps the largest warm suite whole', () => {
+        const packages = { warm: 850, changed: 800, dependent: 800, other: 200, outside: 50 };
+        const names = ['warm', 'changed', 'dependent', 'other'];
+        const options = broadScopeOptions(names, packages, new Set([...cold, 'other']), 18);
+        expect(options.broadShards).toBe(18);
+        const plan = planShards(names, 8, {
+            ...options, packages, splitThresholdSeconds: 540,
+            commands: new Map(names.map((name) => [name, 'vitest run'])),
+        });
+        expect(allPackages(plan).sort()).toEqual(['other', 'warm']);
+        expect(plan.flatMap((s) => s.splitPackages ?? [])).toEqual([
+            'changed:1/2', 'changed:2/2', 'dependent:1/2', 'dependent:2/2',
+        ]);
+    });
+});
+
 describe('split build prerequisites', () => {
     const task = (name, dependencies) => ({ package: name, task: 'test', command: 'vitest run', dependencies });
     for (const broadShards of [undefined, 16]) {
@@ -215,6 +261,26 @@ describe('split build prerequisites', () => {
     }
 });
 
+describe('compactBuildCache', () => {
+    it('keeps build dependencies, spec checks and unknown files, removing only stale archive pairs', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'mj-turbo-'));
+        try {
+            const [dep, types, stale] = ['a', 'b', 'c'].map((c) => c.repeat(16));
+            const files = [dep, types, stale, 'other', 'd'.repeat(16)].flatMap((hash) => [hash + '.tar.zst', hash + '-meta.json']);
+            const present = () => files.filter((file) => existsSync(join(dir, file)));
+            for (const file of files) writeFileSync(join(dir, file), '');
+            const tasks = [{ task: 'build', hash: dep }, { task: 'test:types', hash: types }];
+            const restored = new Set(files.filter((file) => !file.startsWith('d')));
+            compactBuildCache([...tasks, { task: 'build' }], dir, restored);
+            expect(present()).toEqual(files);
+            compactBuildCache(tasks, dir, restored);
+            expect(present()).toEqual(files.filter((file) => !file.startsWith(stale)));
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
 describe('planShards — cold full suite', () => {
     const packages = {
         compound: 1100, missingCommand: 1000, agents: 919, dashboards: 870, server: 605,
@@ -222,7 +288,7 @@ describe('planShards — cold full suite', () => {
     };
     const names = Object.keys(packages);
     const options = {
-        packages, broadShards: 16, splitThresholdSeconds: 540,
+        packages, broadShards: 18, splitThresholdSeconds: 540,
         commands: new Map([
             ['compound', 'vitest run && tsc'],
             ['agents', 'vitest run'],
@@ -231,14 +297,20 @@ describe('planShards — cold full suite', () => {
         ]),
     };
 
-    it('isolates every half, reserves concurrent capacity and covers every remaining package exactly once', () => {
+    it('limits each half to a short concurrent block, reserves concurrent capacity and covers every remaining package exactly once', () => {
         const plan = planShards(names, 8, options);
-        expect(plan).toHaveLength(16);
+        expect(plan).toHaveLength(18);
         expect(planShards([...names].reverse(), 8, options)).toEqual(plan);
         const splits = plan.filter((s) => s.splitPackages);
-        expect(splits.map((s) => s.splitPackages)).toEqual(['agents:1/2', 'agents:2/2', 'dashboards:1/2', 'dashboards:2/2']);
-        expect(splits.every((s) => s.packages === '')).toBe(true);
-        expect(allPackages(plan).sort()).toEqual(names.filter((n) => !['agents', 'dashboards'].includes(n)).sort());
+        expect(splits.map((s) => s.splitPackages)).toEqual(['agents:1/2', 'agents:2/2', 'dashboards:1/2', 'dashboards:2/2', 'server:1/2', 'server:2/2']);
+        for (const shard of splits) {
+            const assigned = shard.packages.split(',').filter(Boolean);
+            expect(assigned.length).toBeGreaterThan(0);
+            expect(assigned.every((name) => name.startsWith('small'))).toBe(true);
+            // 11406s of concurrent work / (12 + 6/3) / 3 allows two 93s suites per half.
+            expect(assigned.length).toBeLessThanOrEqual(2);
+        }
+        expect(allPackages(plan).sort()).toEqual(names.filter((n) => !['agents', 'dashboards', 'server'].includes(n)).sort());
         for (const [index, shard] of plan.entries()) {
             expect(shard).toMatchObject({ index: index + 1, total: plan.length });
             expect(shard.packages || shard.splitPackages).toBeTruthy();
@@ -246,10 +318,23 @@ describe('planShards — cold full suite', () => {
         }
     });
 
+    it('keeps heavy suites on concurrent workers even when they fit the split workers’ allowance', () => {
+        const suites = Array.from({ length: 60 }, (_, i) => `heavy${i}`);
+        const plan = planShards(['server', ...suites], 8, {
+            ...options,
+            packages: { server: 605, ...Object.fromEntries(suites.map((name) => [name, 210])) },
+        });
+        expect(plan.filter((s) => s.splitPackages).map((s) => s.packages)).toEqual(['', '']);
+        expect(allPackages(plan).sort()).toEqual(suites.sort());
+        for (const shard of plan.filter((s) => !s.splitPackages)) {
+            expect([3, 4]).toContain(shard.packages.split(',').length);
+        }
+    });
+
     it('never splits without a verified command or a positive threshold', () => {
         for (const override of [{ commands: undefined }, { splitThresholdSeconds: 0 }]) {
             const plan = planShards(names, 8, { ...options, ...override });
-            expect(plan).toHaveLength(16);
+            expect(plan).toHaveLength(18);
             expect(allPackages(plan).sort()).toEqual([...names].sort());
         }
     });
@@ -342,7 +427,8 @@ describe('planShards — intra-package Vitest splitting', () => {
         const workflow = readFileSync(join(SCRIPTS_DIR, '..', 'workflows', 'test.yml'), 'utf8');
         const threshold = workflow.match(/plan-test-shards\.mjs\s+[^\n]*--split-above=(\d+)/);
         expect(threshold).not.toBeNull();
-        const options = { ...table, splitThresholdSeconds: Number(threshold[1]), commands: allCmds };
+        const splitThresholdSeconds = Number(threshold[1]);
+        const options = { ...table, splitThresholdSeconds, commands: allCmds };
 
         for (const shardCount of [6, 8]) {
             const full = planShards(allNames, shardCount, options);
@@ -350,11 +436,14 @@ describe('planShards — intra-package Vitest splitting', () => {
         }
 
         // Exercise the checked-in workflow and timing table together. A single slow package
-        // should use two idle runners without also running the whole package via Turbo.
+        // should split across idle runners without also running the whole package via Turbo.
         for (const name of ['@memberjunction/ng-conversations', '@memberjunction/server']) {
             const scoped = planShards([name, '@memberjunction/ng-shared'], 8, options);
             const splitShards = scoped.filter((s) => s.splitPackages);
-            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual([`${name}:1/2`, `${name}:2/2`]);
+            const expectedCount = Math.ceil((table.packages[name] + 3) / splitThresholdSeconds);
+            expect(expectedCount).toBeGreaterThanOrEqual(2);
+            const expectedSplits = Array.from({ length: expectedCount }, (_, i) => `${name}:${i + 1}/${expectedCount}`);
+            expect(splitShards.map((s) => s.splitPackages).sort()).toEqual(expectedSplits);
             expect(allPackages(scoped)).toEqual(['@memberjunction/ng-shared']);
         }
     });
@@ -526,18 +615,18 @@ describe('CLI end to end (real turbo graph)', () => {
         expect(Math.max(...weights)).toBeLessThanOrEqual(Math.min(...weights) * 1.1);
     });
 
-    it('uses the broad runner budget for a cold full run and isolates split parts', () => {
-        const out = runCli(['--shards=8', '--broad-shards=16', '--split-above=540', '--turbo-args=']);
-        expect(out).toContain('→ 16 shard(s)');
+    it('uses the broad runner budget for a cold full run and shares short work across split parts', () => {
+        const out = runCli(['--shards=8', '--broad-shards=18', '--split-above=240', '--turbo-args=']);
+        expect(out).toContain('→ 18 shard(s)');
         const splitLines = out.split('\n').filter((line) => line.includes('split sub-shard'));
-        expect(splitLines).toHaveLength(4);
-        for (const line of splitLines) expect(line).toContain(': 0 package(s) + 1 split sub-shard(s)');
+        expect(splitLines).toHaveLength(6);
+        for (const line of splitLines) expect(line).toMatch(/: [1-9]\d* package\(s\) \+ 1 split sub-shard\(s\)/);
     });
 
     // The FILTERED path — the one the space-form bug broke, and the one a root/global PR
     // (like the one introducing this workflow) can never exercise in CI.
     it('accepts a real turbo filter in the form the workflow passes it', () => {
-        const out = runCli(['--turbo-args=--filter=@memberjunction/global']);
+        const out = runCli(['--restored-builds=/dev/null', '--turbo-args=--filter=@memberjunction/global']);
         expect(out).toMatch(/1 package\(s\) with a test task → 1 shard\(s\)/);
     });
 

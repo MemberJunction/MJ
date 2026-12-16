@@ -13,8 +13,7 @@
     "postbuild": "mj explorer postbuild --dir dist/MJExplorer/browser",
     "build:stage": "NODE_OPTIONS=--max-old-space-size=16384 ng build --configuration staging",
     "postbuild:stage": "mj explorer postbuild --dir dist/MJExplorer/browser",
-    "watch": "NODE_OPTIONS=--max-old-space-size=16384 ng build --watch --configuration development",
-    "test": "echo \"No tests configured yet\""
+    "watch": "NODE_OPTIONS=--max-old-space-size=16384 ng build --watch --configuration development"
   },
   "private": true,
   "dependencies": {
@@ -111,7 +110,7 @@
     "katex": "^0.16.28",
     "leaflet": "^1.9.4",
     "lib0": "^0.2.99",
-    "livekit-client": "^2.7.4",
+    "livekit-client": "^2.19.2",
     "lodash": "^4.18.1",
     "mammoth": "^1.8.0",
     "marked": "^17.0.1",
