@@ -188,12 +188,12 @@ export class AdminSecurityWatchlistWidgetComponent extends BaseDashboardPart imp
                 ? `Top Content: ${topDash.Name}`
                 : `${snap.DormantMembers} Dormant Active Seat${snap.DormantMembers === 1 ? '' : 's'}`,
             Detail: topDash
-                ? `${topDash.TotalOpens} opens by ${topDash.UniqueUsers} member${topDash.UniqueUsers === 1 ? '' : 's'}`
+                ? `${topDash.TotalOpens} opens by ${topDash.UniqueUsers} user${topDash.UniqueUsers === 1 ? '' : 's'}`
                 : 'Active users with no recorded login in 30+ days',
             Badge: 'USAGE',
             Tone: 'info',
             TargetNav: 'Analytics & Audit',
-            TargetSection: topDash ? 'content' : 'members',
+            TargetSection: topDash ? 'content' : 'users',
         });
 
         return out;

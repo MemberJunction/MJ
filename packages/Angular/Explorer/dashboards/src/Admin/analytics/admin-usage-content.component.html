@@ -4,7 +4,100 @@
     }
 
     @if (Snapshot; as snap) {
-        <div class="ua-grid-2">
+        <div class="ua-panel-bar">
+            <div class="ua-panel-toggles" role="group" aria-label="Visible content panels">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDashboards" (click)="TogglePanel('dashboards')">
+                    <i class="fa-solid" [class.fa-eye]="ShowDashboards" [class.fa-eye-slash]="!ShowDashboards" aria-hidden="true"></i>
+                    Dashboards
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowCollections" (click)="TogglePanel('collections')">
+                    <i class="fa-solid" [class.fa-eye]="ShowCollections" [class.fa-eye-slash]="!ShowCollections" aria-hidden="true"></i>
+                    Collections
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowEntities" (click)="TogglePanel('entities')">
+                    <i class="fa-solid" [class.fa-eye]="ShowEntities" [class.fa-eye-slash]="!ShowEntities" aria-hidden="true"></i>
+                    Entities
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowRecent" (click)="TogglePanel('recent')">
+                    <i class="fa-solid" [class.fa-eye]="ShowRecent" [class.fa-eye-slash]="!ShowRecent" aria-hidden="true"></i>
+                    Recent Activity
+                </button>
+            </div>
+        </div>
+
+        @if (ShowDashboards && ShowCollections) {
+            <div class="ua-split-host">
+                <mj-split-pane
+                    Unit="percent"
+                    [PrimarySize]="TopSplitPct"
+                    [MinSize]="25"
+                    [MaxSize]="75"
+                    [DefaultSize]="50"
+                    AriaLabel="Resize Dashboards and Collections panels"
+                    (ResizeEnd)="OnTopSplitResizeEnd($event)">
+                    <section paneFirst class="ua-card">
+                        <div class="ua-card__header">
+                            <div>
+                                <h3 class="ua-card__title">
+                                    <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+                                    Top Dashboards Accessed
+                                </h3>
+                                <p class="ua-card__sub">Source: MJ: User Record Logs (Dashboards)</p>
+                            </div>
+                        </div>
+                        <div class="ua-card__body">
+                            @if (snap.TopDashboards.length > 0) {
+                                <div class="ua-bar-list">
+                                    @for (item of snap.TopDashboards; track item.RecordID) {
+                                        <div class="ua-bar-row">
+                                            <div class="ua-bar-row__top">
+                                                <span class="ua-bar-row__label">{{ item.Name }}</span>
+                                                <span class="ua-bar-row__meta">{{ item.TotalOpens }} opens &middot; {{ item.UniqueUsers }} users</span>
+                                            </div>
+                                            <div class="ua-bar-track">
+                                                <div class="ua-bar-fill" [style.width.%]="BarWidthPct(item.TotalOpens, MaxDashboardOpens)"></div>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            } @else {
+                                <p class="ua-muted">No dashboard opens recorded in the last {{ WindowDays }} days.</p>
+                            }
+                        </div>
+                    </section>
+                    <section paneSecond class="ua-card">
+                        <div class="ua-card__header">
+                            <div>
+                                <h3 class="ua-card__title">
+                                    <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
+                                    Top Collections Accessed
+                                </h3>
+                                <p class="ua-card__sub">Source: MJ: User Record Logs (Collections)</p>
+                            </div>
+                        </div>
+                        <div class="ua-card__body">
+                            @if (snap.TopCollections.length > 0) {
+                                <div class="ua-bar-list">
+                                    @for (item of snap.TopCollections; track item.RecordID) {
+                                        <div class="ua-bar-row">
+                                            <div class="ua-bar-row__top">
+                                                <span class="ua-bar-row__label">{{ item.Name }}</span>
+                                                <span class="ua-bar-row__meta">{{ item.TotalOpens }} opens &middot; {{ item.UniqueUsers }} users</span>
+                                            </div>
+                                            <div class="ua-bar-track">
+                                                <div class="ua-bar-fill ua-bar-fill--teal" [style.width.%]="BarWidthPct(item.TotalOpens, MaxCollectionOpens)"></div>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
+                            } @else {
+                                <p class="ua-muted">No collection opens recorded in the last {{ WindowDays }} days.</p>
+                            }
+                        </div>
+                    </section>
+                </mj-split-pane>
+            </div>
+        } @else if (ShowDashboards) {
             <section class="ua-card">
                 <div class="ua-card__header">
                     <div>
@@ -35,7 +128,7 @@
                     }
                 </div>
             </section>
-
+        } @else if (ShowCollections) {
             <section class="ua-card">
                 <div class="ua-card__header">
                     <div>
@@ -66,7 +159,89 @@
                     }
                 </div>
             </section>
+        }
 
+        @if (ShowEntities && ShowRecent) {
+            <div class="ua-split-host">
+                <mj-split-pane
+                    Unit="percent"
+                    [PrimarySize]="BottomSplitPct"
+                    [MinSize]="25"
+                    [MaxSize]="75"
+                    [DefaultSize]="50"
+                    AriaLabel="Resize Entity Activity and Recent Content panels"
+                    (ResizeEnd)="OnBottomSplitResizeEnd($event)">
+                    <section paneFirst class="ua-card">
+                        <div class="ua-card__header">
+                            <div>
+                                <h3 class="ua-card__title">
+                                    <i class="fa-solid fa-database" aria-hidden="true"></i>
+                                    Entity Activity Hotspots
+                                </h3>
+                                <p class="ua-card__sub">Most accessed entities (MJ: User Record Logs)</p>
+                            </div>
+                        </div>
+                        <div class="ua-table-wrap">
+                            <table class="ua-table">
+                                <thead>
+                                    <tr>
+                                        <th>Entity</th>
+                                        <th class="num">Total Opens</th>
+                                        <th class="num">Unique Users</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @for (ent of snap.TopEntities; track ent.EntityName) {
+                                        <tr>
+                                            <td><strong>{{ ent.EntityName }}</strong></td>
+                                            <td class="num">{{ ent.TotalOpens }}</td>
+                                            <td class="num">{{ ent.UniqueUsers }}</td>
+                                        </tr>
+                                    } @empty {
+                                        <tr><td colspan="3" class="ua-empty">No entity activity recorded in this window.</td></tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                    <section paneSecond class="ua-card">
+                        <div class="ua-card__header">
+                            <div>
+                                <h3 class="ua-card__title">
+                                    <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                                    Recent Content Activity
+                                </h3>
+                                <p class="ua-card__sub">Most recently opened dashboards and collections</p>
+                            </div>
+                        </div>
+                        <div class="ua-table-wrap">
+                            <table class="ua-table">
+                                <thead>
+                                    <tr>
+                                        <th>Item</th>
+                                        <th>Type</th>
+                                        <th class="num">Opens</th>
+                                        <th class="num">Last Accessed</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @for (item of CombinedRecentContent; track item.RecordID) {
+                                        <tr>
+                                            <td><strong>{{ item.Name }}</strong></td>
+                                            <td><span class="ua-role-pill">{{ item.EntityName === 'MJ: Dashboards' ? 'Dashboard' : 'Collection' }}</span></td>
+                                            <td class="num">{{ item.TotalOpens }}</td>
+                                            <td class="num ua-muted-cell">{{ FormatDate(item.LatestAt) }}</td>
+                                        </tr>
+                                    } @empty {
+                                        <tr><td colspan="4" class="ua-empty">No recent dashboard or collection access in this window.</td></tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </section>
+                </mj-split-pane>
+            </div>
+        } @else if (ShowEntities) {
             <section class="ua-card">
                 <div class="ua-card__header">
                     <div>
@@ -100,7 +275,7 @@
                     </table>
                 </div>
             </section>
-
+        } @else if (ShowRecent) {
             <section class="ua-card">
                 <div class="ua-card__header">
                     <div>
@@ -136,7 +311,7 @@
                     </table>
                 </div>
             </section>
-        </div>
+        }
     } @else if (IsLoading) {
         <mj-loading text="Loading content analytics..."></mj-loading>
     }

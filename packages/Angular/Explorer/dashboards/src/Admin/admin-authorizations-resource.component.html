@@ -3,8 +3,48 @@
         <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
     }
 
-    <div class="admin-authz__grid">
-        <section class="admin-authz__panel" aria-label="Authorization hierarchy">
+    <div class="admin-authz__panel-bar">
+        <div class="admin-authz__panel-toggles" role="group" aria-label="Visible panels">
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowTreePanel" (click)="ToggleTreePanel()">
+                <i class="fa-solid" [class.fa-eye]="ShowTreePanel" [class.fa-eye-slash]="!ShowTreePanel" aria-hidden="true"></i>
+                Authorization Tree
+            </button>
+            <button type="button" class="admin-authz__panel-toggle" [class.is-active]="ShowDetailPanel" (click)="ToggleDetailPanel()">
+                <i class="fa-solid" [class.fa-eye]="ShowDetailPanel" [class.fa-eye-slash]="!ShowDetailPanel" aria-hidden="true"></i>
+                Details &amp; Role Grants
+            </button>
+        </div>
+    </div>
+
+    <div class="admin-authz__split-host">
+        @if (ShowTreePanel && ShowDetailPanel) {
+            <mj-split-pane
+                Unit="pixel"
+                [PrimarySize]="TreePaneWidth"
+                [MinSize]="240"
+                [MaxSize]="560"
+                [DefaultSize]="340"
+                AriaLabel="Resize authorization tree and details panels"
+                (ResizeEnd)="OnTreePaneResizeEnd($event)">
+                <section paneFirst class="admin-authz__panel" aria-label="Authorization hierarchy">
+                    <ng-container *ngTemplateOutlet="treePanelTpl"></ng-container>
+                </section>
+                <section paneSecond class="admin-authz__panel" aria-label="Authorization details">
+                    <ng-container *ngTemplateOutlet="detailPanelTpl"></ng-container>
+                </section>
+            </mj-split-pane>
+        } @else if (ShowTreePanel) {
+            <section class="admin-authz__panel" aria-label="Authorization hierarchy">
+                <ng-container *ngTemplateOutlet="treePanelTpl"></ng-container>
+            </section>
+        } @else if (ShowDetailPanel) {
+            <section class="admin-authz__panel" aria-label="Authorization details">
+                <ng-container *ngTemplateOutlet="detailPanelTpl"></ng-container>
+            </section>
+        }
+    </div>
+
+    <ng-template #treePanelTpl>
             <div class="admin-authz__panel-header">
                 <h3 class="admin-authz__panel-title">
                     <i class="fa-solid fa-sitemap" aria-hidden="true"></i>
@@ -55,9 +95,9 @@
                     <p class="admin-authz__empty">No authorizations match the filter.</p>
                 }
             </div>
-        </section>
+    </ng-template>
 
-        <section class="admin-authz__panel" aria-label="Authorization details">
+    <ng-template #detailPanelTpl>
             @if (SelectedAuth; as auth) {
                 <header class="admin-authz__detail-header">
                     <div class="admin-authz__detail-title-wrap">
@@ -243,6 +283,5 @@
             } @else {
                 <p class="admin-authz__empty">Select an authorization from the tree to inspect and edit its role grants.</p>
             }
-        </section>
-    </div>
+    </ng-template>
 </div>

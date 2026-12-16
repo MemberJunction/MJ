@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { IRunViewProvider, Metadata, RunView } from '@memberjunction/core';
-import { MJAuthorizationEntity, MJAuthorizationRoleEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJAuthorizationEntity, MJAuthorizationRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 
@@ -42,6 +42,14 @@ function normalizeGrantType(raw: string | null | undefined): 'Allow' | 'Deny' {
     return (raw ?? '').trim().toLowerCase() === 'deny' ? 'Deny' : 'Allow';
 }
 
+interface AuthzPreferences {
+    TreePaneWidth: number;
+    ShowTreePanel: boolean;
+    ShowDetailPanel: boolean;
+}
+
+const AUTHZ_PREFS_KEY = 'mj.admin.authorizations.prefs.v1';
+
 /**
  * Admin -> Identity & Access -> Authorizations.
  * Displays the `MJ: Authorizations` parent-child hierarchy, IsActive/UseAuditLog toggles,
@@ -61,6 +69,9 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
     public ErrorMessage: string | null = null;
     public SearchTerm = '';
     public ShowAddRoleForm = false;
+    public TreePaneWidth = 340;
+    public ShowTreePanel = true;
+    public ShowDetailPanel = true;
 
     public Authorizations: AuthRow[] = [];
     public AuthRoles: AuthRoleRow[] = [];
@@ -140,9 +151,24 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        const deepId = this.GetQueryParams()['authId'];
+        if (deepId) {
+            this.SelectedAuthId = deepId;
+        }
         queueMicrotask(() => {
             void this.LoadData();
         });
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const authId = params['authId'];
+        if (authId && authId !== this.SelectedAuthId) {
+            this.SelectedAuthId = authId;
+            this.ShowAddRoleForm = false;
+            this.syncDefaultNewRole();
+            this.cdr.markForCheck();
+        }
     }
 
     public override ngOnDestroy(): void {
@@ -214,7 +240,63 @@ export class AdminAuthorizationsResourceComponent extends BaseResourceComponent 
         this.SelectedAuthId = id;
         this.ShowAddRoleForm = false;
         this.syncDefaultNewRole();
+        this.UpdateQueryParams({ authId: id });
         this.cdr.markForCheck();
+    }
+
+    public OnTreePaneResizeEnd(width: number): void {
+        if (Number.isFinite(width)) {
+            this.TreePaneWidth = Math.min(560, Math.max(240, Math.round(width)));
+            this.persistPreferences();
+        }
+    }
+
+    public ToggleTreePanel(): void {
+        this.ShowTreePanel = !this.ShowTreePanel;
+        if (!this.ShowTreePanel && !this.ShowDetailPanel) {
+            this.ShowDetailPanel = true;
+        }
+        this.persistPreferences();
+        this.cdr.markForCheck();
+    }
+
+    public ToggleDetailPanel(): void {
+        this.ShowDetailPanel = !this.ShowDetailPanel;
+        if (!this.ShowDetailPanel && !this.ShowTreePanel) {
+            this.ShowTreePanel = true;
+        }
+        this.persistPreferences();
+        this.cdr.markForCheck();
+    }
+
+    private loadPreferences(): void {
+        try {
+            const raw = UserInfoEngine?.Instance?.GetSetting(AUTHZ_PREFS_KEY);
+            if (!raw) return;
+            const p = JSON.parse(raw) as Partial<AuthzPreferences> | null;
+            if (!p || typeof p !== 'object') return;
+            if (typeof p.TreePaneWidth === 'number' && Number.isFinite(p.TreePaneWidth)) {
+                this.TreePaneWidth = Math.min(560, Math.max(240, Math.round(p.TreePaneWidth)));
+            }
+            if (typeof p.ShowTreePanel === 'boolean') this.ShowTreePanel = p.ShowTreePanel;
+            if (typeof p.ShowDetailPanel === 'boolean') this.ShowDetailPanel = p.ShowDetailPanel;
+            if (!this.ShowTreePanel && !this.ShowDetailPanel) this.ShowTreePanel = true;
+        } catch {
+            // Fall back cleanly to defaults
+        }
+    }
+
+    private persistPreferences(): void {
+        try {
+            const prefs: AuthzPreferences = {
+                TreePaneWidth: this.TreePaneWidth,
+                ShowTreePanel: this.ShowTreePanel,
+                ShowDetailPanel: this.ShowDetailPanel,
+            };
+            UserInfoEngine?.Instance?.SetSettingDebounced(AUTHZ_PREFS_KEY, JSON.stringify(prefs));
+        } catch {
+            // Graceful no-op in tests
+        }
     }
 
     public ToggleAddRoleForm(): void {

@@ -46,7 +46,7 @@ export class AdminTopMembersWidgetComponent extends BaseDashboardPart implements
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         ADMIN_TOP_MEMBERS_WIDGET_CLASS,
         {
-            Title: 'Most Active Members',
+            Title: 'Most Active Users',
             Description: 'Top active users with last login, dashboards & collections accessed, conversations, and AI spend.',
             Icon: 'fa-solid fa-user-clock',
             SupportedSurfaces: ['home', 'dashboard'],
@@ -55,11 +55,11 @@ export class AdminTopMembersWidgetComponent extends BaseDashboardPart implements
             DefaultRowSpan: 2,
             Properties: [
                 { name: 'windowDays', type: 'number', required: false, defaultValue: 30, description: 'Lookback window in days.' },
-                { name: 'maxRows', type: 'number', required: false, defaultValue: DEFAULT_MAX_ROWS, description: 'Maximum members to display.' },
+                { name: 'maxRows', type: 'number', required: false, defaultValue: DEFAULT_MAX_ROWS, description: 'Maximum users to display.' },
             ],
             SettingsSchema: {
                 type: 'object',
-                title: 'Most Active Members Settings',
+                title: 'Most Active Users Settings',
                 properties: {
                     windowDays: { type: 'integer', title: 'Lookback Window (days)', enum: [7, 30, 90], default: 30 },
                     maxRows: { type: 'integer', title: 'Maximum Rows', default: DEFAULT_MAX_ROWS, minimum: 3, maximum: 15 },
@@ -132,8 +132,12 @@ export class AdminTopMembersWidgetComponent extends BaseDashboardPart implements
         }
     }
 
-    public OpenAllMembers(): void {
-        void this.navigationService?.SwitchToApp(ADMIN_APPLICATION_ID, 'Analytics & Audit', { section: 'members' });
+    public OpenAllMembers(userId?: string): void {
+        const params: Record<string, string> = { section: 'users' };
+        if (userId) {
+            params['user'] = userId;
+        }
+        void this.navigationService?.SwitchToApp(ADMIN_APPLICATION_ID, 'Analytics & Audit', params);
     }
 
     public FormatLastLogin(d: Date | null): string {

@@ -45,8 +45,8 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
     public static readonly WidgetDiscoveryMetadata: WidgetDiscoveryMetadata = BuildWidgetDiscoveryFromCompiledClass(
         ADMIN_MEMBER_ADOPTION_WIDGET_CLASS,
         {
-            Title: 'Member Adoption & Sessions',
-            Description: 'Active members, DAU/WAU/MAU stickiness, sessions, and daily adoption trend from MJ: Audit Logs.',
+            Title: 'User Adoption & Sessions',
+            Description: 'Active users, DAU/WAU/MAU stickiness, sessions, and daily adoption trend from MJ: Audit Logs.',
             Icon: 'fa-solid fa-chart-area',
             SupportedSurfaces: ['home', 'dashboard'],
             DefaultSizeClass: 'md',
@@ -63,7 +63,7 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
             ],
             SettingsSchema: {
                 type: 'object',
-                title: 'Member Adoption Settings',
+                title: 'User Adoption Settings',
                 properties: {
                     windowDays: {
                         type: 'integer',
@@ -182,7 +182,7 @@ export class AdminMemberAdoptionWidgetComponent extends BaseDashboardPart implem
     }
 
     public OpenAnalytics(): void {
-        void this.navigationService?.SwitchToApp(ADMIN_APPLICATION_ID, 'Analytics & Audit', { section: 'members' });
+        void this.navigationService?.SwitchToApp(ADMIN_APPLICATION_ID, 'Analytics & Audit', { section: 'users' });
     }
 
     private buildCoords(pick: (p: DailyAdoptionPoint) => number): Array<{ x: number; y: number }> {

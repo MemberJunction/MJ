@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { CompositeKey } from '@memberjunction/core';
-import { DashboardEngine, MJDashboardEntity, ResourceData } from '@memberjunction/core-entities';
+import { DashboardEngine, MJDashboardEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { DashboardNavRequestEvent } from '@memberjunction/ng-dashboard-viewer';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
@@ -84,9 +84,16 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
         return 'fa-solid fa-gauge-high';
     }
 
+    private static readonly OVERVIEW_WINDOW_KEY = 'mj.admin.overview.windowDays.v1';
+
     public override ngOnInit(): void {
         super.ngOnInit();
-        this.WindowDays = this.analytics.WindowDays$.value;
+        const paramWindow = this.parseWindowParam(this.GetQueryParams()['window']);
+        const savedWindow = this.loadSavedWindow();
+        const initialWindow = paramWindow ?? savedWindow ?? this.analytics.WindowDays$.value;
+        this.WindowDays = initialWindow;
+        this.analytics.SetWindowDays(initialWindow);
+
         this.subs.add(
             this.analytics.WindowDays$.subscribe((days) => {
                 if (this.WindowDays !== days) {
@@ -101,6 +108,16 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
         });
     }
 
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const paramWindow = this.parseWindowParam(params['window']);
+        if (paramWindow && paramWindow !== this.WindowDays) {
+            this.WindowDays = paramWindow;
+            this.analytics.SetWindowDays(paramWindow);
+            void this.loadMetrics();
+            this.cdr.markForCheck();
+        }
+    }
+
     public override ngOnDestroy(): void {
         this.isDestroyed = true;
         this.subs.unsubscribe();
@@ -110,7 +127,32 @@ export class AdminOverviewResourceComponent extends BaseResourceComponent implem
     public SetWindow(days: UsageWindowDays): void {
         this.WindowDays = days;
         this.analytics.SetWindowDays(days);
+        this.persistWindow(days);
+        this.UpdateQueryParams({ window: String(days) });
         void this.loadMetrics();
+    }
+
+    private parseWindowParam(raw: string | undefined): UsageWindowDays | null {
+        if (raw === '7' || raw === '7d') return 7;
+        if (raw === '30' || raw === '30d') return 30;
+        if (raw === '90' || raw === '90d') return 90;
+        return null;
+    }
+
+    private loadSavedWindow(): UsageWindowDays | null {
+        try {
+            return this.parseWindowParam(UserInfoEngine?.Instance?.GetSetting(AdminOverviewResourceComponent.OVERVIEW_WINDOW_KEY) ?? undefined);
+        } catch {
+            return null;
+        }
+    }
+
+    private persistWindow(days: UsageWindowDays): void {
+        try {
+            UserInfoEngine?.Instance?.SetSettingDebounced(AdminOverviewResourceComponent.OVERVIEW_WINDOW_KEY, String(days));
+        } catch {
+            // Graceful no-op in isolated test contexts
+        }
     }
 
     public OpenSection(navItemName: string, section: string): void {

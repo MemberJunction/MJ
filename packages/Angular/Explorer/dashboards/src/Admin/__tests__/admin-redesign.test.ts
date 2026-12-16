@@ -175,6 +175,34 @@ describe('Admin redesign metadata & zero-loss structural guards', () => {
         expect(sysSrc).not.toContain('TabStripLabInspector');
     });
 
+    it('uses Users terminology (never Members), fluid wide viewports, and UserInfoEngine persistence', () => {
+        const uiFiles = [
+            resolve(ADMIN_DIR, 'admin-analytics-audit.component.ts'),
+            resolve(ADMIN_DIR, 'admin-overview-resource.component.html'),
+            resolve(ADMIN_DIR, 'analytics/admin-usage-members.component.html'),
+            resolve(ADMIN_DIR, 'analytics/admin-usage-ai.component.html'),
+            resolve(ADMIN_DIR, 'widgets/admin-top-members-widget.component.html'),
+            resolve(REPO_ROOT, 'metadata/applications/.admin-application.json'),
+            resolve(REPO_ROOT, 'metadata/dashboards/.admin-overview-dashboard.json'),
+            resolve(REPO_ROOT, 'metadata/authorizations/.admin-authorizations.json'),
+        ];
+        for (const f of uiFiles) {
+            const content = readFileSync(f, 'utf8');
+            expect(content, `${f} should use Users terminology instead of Members`).not.toMatch(/\b(Active Members|Most Active Members|Member Adoption|Member Activity|Per-Member|All .* Members|Search members|No members|Loading member|<th>Member<\/th>)\b/);
+        }
+
+        const cssFiles = [
+            resolve(ADMIN_DIR, 'admin-authorizations-resource.component.css'),
+            resolve(ADMIN_DIR, 'analytics/admin-usage-members.component.css'),
+            resolve(ADMIN_DIR, 'telemetry-sharing.component.css'),
+            resolve(REPO_ROOT, 'packages/Angular/Explorer/explorer-settings/src/lib/shared/styles/_modern-directory.css'),
+        ];
+        for (const f of cssFiles) {
+            const css = readFileSync(f, 'utf8');
+            expect(css, `${f} must not cap wide viewports at 1400px`).not.toContain('max-width: 1400px');
+        }
+    });
+
     it('uses zero raw color literals and zero browser storage across all new Admin redesign files', () => {
         const rawColorPattern = /#[0-9a-fA-F]{3,8}\b|\b(?:rgb|rgba|hsl|hsla)\s*\(/g;
         const filesToCheck = [

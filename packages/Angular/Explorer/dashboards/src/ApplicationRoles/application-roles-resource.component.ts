@@ -2,7 +2,7 @@ import { Component, OnInit, OnDestroy, AfterViewInit, ChangeDetectorRef, inject 
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { BaseEntity, RunView, TransactionGroupBase } from '@memberjunction/core';
-import { MJApplicationRoleEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJApplicationRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJConfirmOptions, MJConfirmService } from '@memberjunction/ng-ui-components';
 import { AgentToolResult, ValidateStringParam } from '../shared/agent-tool-validation';
 import {
@@ -114,8 +114,12 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
     this.cdr.detectChanges();
   }
 
+  private static readonly APP_ROLES_PREFS_KEY = 'mj.admin.appRoles.prefs.v1';
+
   SetAccessFilter(filter: 'all' | 'restricted' | 'open'): void {
     this.AccessFilter = filter;
+    this.persistPreferences();
+    this.UpdateQueryParams({ filter: filter === 'all' ? null : filter });
     this.cdr.detectChanges();
   }
 
@@ -142,8 +146,62 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
 
   override async ngOnInit(): Promise<void> {
     super.ngOnInit();
+    this.loadPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     await this.loadData();
+    this.applyPendingAppExpansion();
     this.NotifyLoadComplete();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyPendingAppExpansion();
+    this.cdr.detectChanges();
+  }
+
+  private pendingExpandedAppId: string | null = null;
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const f = params['filter'];
+    if (f === 'all' || f === 'restricted' || f === 'open') {
+      this.AccessFilter = f;
+    }
+    if (params['appId']) {
+      this.pendingExpandedAppId = params['appId'];
+    }
+  }
+
+  private applyPendingAppExpansion(): void {
+    if (!this.pendingExpandedAppId) return;
+    const target = this.ApplicationGroups.find(g => UUIDsEqual(g.ApplicationID, this.pendingExpandedAppId!));
+    if (target) {
+      target.Expanded = true;
+      this.pendingExpandedAppId = null;
+    }
+  }
+
+  private loadPreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(ApplicationRolesResourceComponent.APP_ROLES_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { accessFilter?: 'all' | 'restricted' | 'open' } | null;
+      if (p?.accessFilter === 'all' || p?.accessFilter === 'restricted' || p?.accessFilter === 'open') {
+        this.AccessFilter = p.accessFilter;
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistPreferences(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        ApplicationRolesResourceComponent.APP_ROLES_PREFS_KEY,
+        JSON.stringify({ accessFilter: this.AccessFilter })
+      );
+    } catch {
+      // Graceful no-op in isolated tests
+    }
   }
 
   /**
@@ -255,6 +313,7 @@ export class ApplicationRolesResourceComponent extends BaseResourceComponent imp
    */
   OnGroupExpandedChange(group: ApplicationGroup, expanded: boolean): void {
     group.Expanded = expanded;
+    this.UpdateQueryParams({ appId: expanded ? group.ApplicationID : null });
     this.cdr.detectChanges();
     this.publishAgentContext();
   }

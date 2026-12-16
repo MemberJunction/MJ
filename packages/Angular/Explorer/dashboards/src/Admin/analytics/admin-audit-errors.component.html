@@ -4,7 +4,17 @@
     }
 
     @if (Snapshot; as snap) {
-        <section class="ua-kpi-strip" aria-label="Cross-app operational monitors">
+        <div class="ua-panel-bar">
+            <div class="ua-panel-toggles">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowSummaryStrip" (click)="ToggleSummaryStrip()">
+                    <i class="fa-solid" [class.fa-eye]="ShowSummaryStrip" [class.fa-eye-slash]="!ShowSummaryStrip" aria-hidden="true"></i>
+                    Operational Summary
+                </button>
+            </div>
+        </div>
+
+        @if (ShowSummaryStrip) {
+            <section class="ua-kpi-strip" aria-label="Cross-app operational monitors">
             <button type="button" class="ua-kpi-card" (click)="OpenAPIKeys()">
                 <div class="ua-kpi-card__top">
                     <span>API Keys</span>
@@ -67,6 +77,7 @@
                 <span class="ua-kpi-card__link">Inspect Errors &rarr;</span>
             </button>
         </section>
+        }
 
         <div class="ua-subtabs" role="tablist">
             <button type="button" role="tab" class="ua-subtab" [class.active]="ActiveTab === 'audit'" (click)="SetTab('audit')">
@@ -91,7 +102,7 @@
                         aria-label="Filter audit logs" />
                 </div>
                 <span class="ua-select-wrap">
-                    <select class="ua-select" [(ngModel)]="TypeFilter" aria-label="Filter by audit log type">
+                    <select class="ua-select" [(ngModel)]="TypeFilter" (ngModelChange)="OnFiltersChanged()" aria-label="Filter by audit log type">
                         <option value="all">Type: All</option>
                         @for (t of AuditTypeOptions; track t) {
                             <option [value]="t">{{ t }}</option>
@@ -100,7 +111,7 @@
                     <i class="fa-solid fa-chevron-down ua-select-caret" aria-hidden="true"></i>
                 </span>
                 <span class="ua-select-wrap">
-                    <select class="ua-select" [(ngModel)]="StatusFilter" aria-label="Filter by status">
+                    <select class="ua-select" [(ngModel)]="StatusFilter" (ngModelChange)="OnFiltersChanged()" aria-label="Filter by status">
                         <option value="all">Status: All</option>
                         <option value="success">Status: Success</option>
                         <option value="failed">Status: Failed</option>

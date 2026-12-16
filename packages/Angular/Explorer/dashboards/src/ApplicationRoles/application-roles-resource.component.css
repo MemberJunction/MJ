@@ -419,3 +419,40 @@
   padding: 28px 16px;
   color: var(--mj-text-muted);
 }
+
+@media (max-width: 768px) {
+  .ar-page {
+    padding: 12px 12px 32px;
+    gap: 12px;
+  }
+
+  .ar-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ar-toolbar__left,
+  .ar-toolbar__right {
+    width: 100%;
+  }
+
+  .ar-search {
+    min-width: 0;
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .ar-table-wrap {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ar-select {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .ar-select-wrap {
+    flex: 1 1 180px;
+  }
+}

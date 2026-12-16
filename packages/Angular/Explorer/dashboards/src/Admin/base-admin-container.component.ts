@@ -20,6 +20,7 @@ import { take } from 'rxjs';
 export interface AdminRailPreferences {
     Collapsed: boolean;
     Width: number;
+    ExpandedIds?: string[];
 }
 
 /** A single sub-section inside an admin container's left-nav. */
@@ -290,6 +291,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
         } else {
             this.ExpandedIds = [...this.ExpandedIds, item.id];
         }
+        this.persistRailPreferences();
         this.cdr.markForCheck();
     }
 
@@ -655,6 +657,9 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             if (typeof parsed.Width === 'number' && Number.isFinite(parsed.Width)) {
                 this.RailWidth = this.clampRailWidth(parsed.Width);
             }
+            if (Array.isArray(parsed.ExpandedIds)) {
+                this.ExpandedIds = parsed.ExpandedIds.filter((id): id is string => typeof id === 'string');
+            }
         } catch {
             // Corrupt or unreadable stored preference — fall back cleanly to defaults.
             this.RailCollapsed = false;
@@ -667,6 +672,7 @@ export abstract class BaseAdminContainerComponent extends BaseResourceComponent 
             const prefs: AdminRailPreferences = {
                 Collapsed: this.RailCollapsed,
                 Width: this.RailWidth,
+                ExpandedIds: this.ExpandedIds,
             };
             UserInfoEngine?.Instance?.SetSettingDebounced(
                 this.RailSettingsKey,

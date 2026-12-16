@@ -213,4 +213,22 @@
     :host ::ng-deep mj-page-body.mj-page-body--row {
         flex-direction: column;
     }
+
+    .admin-header-actions {
+        flex-wrap: wrap;
+        justify-content: flex-start;
+    }
+
+    :host ::ng-deep .admin-content-surface .mj-page-header {
+        padding: 12px 12px 6px !important;
+    }
+
+    :host ::ng-deep .admin-content-surface .mj-page-header .mj-page-header-row--primary {
+        flex-wrap: wrap !important;
+    }
+
+    :host ::ng-deep .admin-content-surface mj-page-body,
+    :host ::ng-deep .admin-content-surface .mj-page-body {
+        padding: 8px 12px 24px !important;
+    }
 }

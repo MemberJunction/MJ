@@ -1,8 +1,23 @@
-<!-- MD3 Modal Dialog -->
+<!-- Slide-In Drawer for Create / Edit User -->
 @if (visible) {
-  <div class="modal-backdrop" (click)="onCancel()">
-    <div class="modal-dialog" (click)="$event.stopPropagation()">
-      <!-- Modal Header with MJ Blue -->
+  <div class="modal-backdrop slide-drawer-backdrop" (click)="onCancel()">
+    <div
+      class="modal-dialog slide-drawer"
+      role="dialog"
+      aria-modal="true"
+      [style.width.px]="DrawerWidthPx"
+      (click)="$event.stopPropagation()">
+      <div
+        class="slide-drawer__resize-handle"
+        [class.is-resizing]="IsResizing"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize user panel"
+        title="Drag to resize (double-click to reset)"
+        (mousedown)="OnResizeStart($event)"
+        (dblclick)="OnResizeReset()">
+      </div>
+      <!-- Drawer Header -->
       <div class="modal-header">
         <div class="dialog-header">
           <h2 class="dialog-title">
@@ -17,9 +32,9 @@
           <i class="fa-solid fa-times"></i>
         </button>
       </div>
-      <!-- Modal Body -->
-      <div class="modal-body">
-        <form [formGroup]="userForm" (ngSubmit)="onSubmit()">
+      <!-- Drawer Form (Scrollable Body + Pinned Footer) -->
+      <form class="slide-drawer__form" [formGroup]="userForm" (ngSubmit)="onSubmit()">
+        <div class="modal-body">
           @if (AccountLockReason) {
             <div class="content-section">
               <mj-alert Variant="info" [Message]="AccountLockReason" />
@@ -200,34 +215,34 @@
               </div>
             </div>
           </div>
-          <!-- Modal Footer -->
-          <div class="modal-footer">
-            @if (error) {
-              <!-- In the pinned footer, so a refusal is visible however far the body is scrolled. -->
-              <mj-alert class="footer-message" Variant="error" [Message]="error" />
+        </div>
+        <!-- Pinned Drawer Footer -->
+        <div class="modal-footer">
+          @if (error) {
+            <!-- In the pinned footer, so a refusal is visible however far the body is scrolled. -->
+            <mj-alert class="footer-message" Variant="error" [Message]="error" />
+          }
+          <button
+            type="submit"
+            mjButton
+            variant="primary"
+            class="btn btn-primary"
+            [disabled]="userForm.invalid || isLoading"
+            >
+            @if (isLoading) {
+              <i class="fa-solid fa-spinner fa-spin"></i>
+              Saving...
+            } @else {
+              <i class="fa-solid fa-save"></i>
+              {{ isEditMode ? 'Update User' : 'Create User' }}
             }
-            <button
-              type="submit"
-              mjButton
-              variant="primary"
-              class="btn btn-primary"
-              [disabled]="userForm.invalid || isLoading"
-              >
-              @if (isLoading) {
-                <i class="fa-solid fa-spinner fa-spin"></i>
-                Saving...
-              } @else {
-                <i class="fa-solid fa-save"></i>
-                {{ isEditMode ? 'Update User' : 'Create User' }}
-              }
-            </button>
-            <button type="button" mjButton variant="outline" class="btn btn-secondary" (click)="onCancel()">
-              <i class="fa-solid fa-times"></i>
-              Cancel
-            </button>
-          </div>
-        </form>
-      </div>
+          </button>
+          <button type="button" mjButton variant="outline" class="btn btn-secondary" (click)="onCancel()">
+            <i class="fa-solid fa-times"></i>
+            Cancel
+          </button>
+        </div>
+      </form>
     </div>
   </div>
 }

@@ -2,7 +2,7 @@ import { ChangeDetectorRef, Component, NgZone, OnDestroy } from '@angular/core';
 import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, EntityInfo } from '@memberjunction/core';
-import { MJApplicationEntity, MJApplicationEntityEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJApplicationEntity, MJApplicationEntityEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -158,8 +158,51 @@ export class ApplicationManagementComponent extends BaseDashboard implements OnD
     return "Application Management"
   }
 
+  private static readonly APP_PREFS_KEY = 'mj.admin.apps.prefs.v1';
+
   protected initDashboard(): void {
+    this.loadAppPreferences();
+    this.applyAppQueryParams(this.GetQueryParams());
     this.setupFilterSubscription();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyAppQueryParams(params);
+    this.applyFilters();
+    this.cdr.markForCheck();
+  }
+
+  private applyAppQueryParams(params: Record<string, string>): void {
+    if (params['status'] === 'all' || params['status'] === 'active' || params['status'] === 'inactive') {
+      this.Filters$.next({ ...this.Filters$.value, status: params['status'] });
+    }
+    if (params['appId']) {
+      this.ExpandedAppId = params['appId'];
+    }
+  }
+
+  private loadAppPreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(ApplicationManagementComponent.APP_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { status?: FilterOptions['status'] } | null;
+      if (p?.status === 'all' || p?.status === 'active' || p?.status === 'inactive') {
+        this.Filters$.next({ ...this.Filters$.value, status: p.status });
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistAppPreferences(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        ApplicationManagementComponent.APP_PREFS_KEY,
+        JSON.stringify({ status: this.Filters$.value.status })
+      );
+    } catch {
+      // Graceful no-op in tests
+    }
   }
 
   protected loadData(): void {
@@ -312,6 +355,11 @@ export class ApplicationManagementComponent extends BaseDashboard implements OnD
     // through the 300ms debounce in setupFilterSubscription.
     if (!('search' in partial)) {
       this.applyFilters();
+      this.persistAppPreferences();
+      if (this.ParentTabId) {
+        const s = this.Filters$.value.status;
+        this.UpdateQueryParams({ status: s === 'all' ? null : s });
+      }
       this.cdr.markForCheck();
     }
   }
@@ -400,6 +448,9 @@ export class ApplicationManagementComponent extends BaseDashboard implements OnD
   
   public ToggleAppExpansion(appId: string): void {
     this.ExpandedAppId = this.ExpandedAppId === appId ? null : appId;
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ appId: this.ExpandedAppId });
+    }
   }
 
   /** @deprecated Use {@link ToggleAppExpansion}. */

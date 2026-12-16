@@ -1,5 +1,5 @@
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
-import { ResourceData } from '@memberjunction/core-entities';
+import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { Subscription } from 'rxjs';
@@ -12,6 +12,15 @@ import {
 } from '../services/admin-usage-analytics.service';
 
 export type AuditSubTab = 'audit' | 'errors';
+
+interface AuditErrorsPreferences {
+    ActiveTab: AuditSubTab;
+    TypeFilter: string;
+    StatusFilter: 'all' | 'success' | 'failed';
+    ShowSummaryStrip: boolean;
+}
+
+const AUDIT_ERRORS_PREFS_KEY = 'mj.admin.analytics.audit.v1';
 
 /**
  * Admin -> Analytics & Audit -> Audit & Errors.
@@ -32,6 +41,7 @@ export class AdminAuditErrorsComponent extends BaseResourceComponent implements 
     public SearchTerm = '';
     public TypeFilter = 'all';
     public StatusFilter: 'all' | 'success' | 'failed' = 'all';
+    public ShowSummaryStrip = true;
     public ExpandedAuditId: string | null = null;
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -94,6 +104,8 @@ export class AdminAuditErrorsComponent extends BaseResourceComponent implements 
 
     public override ngOnInit(): void {
         super.ngOnInit();
+        this.loadPreferences();
+        this.applyQueryParams(this.GetQueryParams());
         this.WindowDays = this.analytics.WindowDays$.value;
         this.subs.add(
             this.analytics.WindowDays$.subscribe((days) => {
@@ -106,6 +118,11 @@ export class AdminAuditErrorsComponent extends BaseResourceComponent implements 
         queueMicrotask(() => {
             void this.LoadData();
         });
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.markForCheck();
     }
 
     public override ngOnDestroy(): void {
@@ -138,12 +155,76 @@ export class AdminAuditErrorsComponent extends BaseResourceComponent implements 
 
     public SetTab(tab: AuditSubTab): void {
         this.ActiveTab = tab;
+        this.persistPreferences();
+        this.UpdateQueryParams({ tab: tab === 'audit' ? null : tab });
+        this.cdr.markForCheck();
+    }
+
+    public OnFiltersChanged(): void {
+        this.persistPreferences();
+        this.UpdateQueryParams({
+            status: this.StatusFilter === 'all' ? null : this.StatusFilter,
+            type: this.TypeFilter === 'all' ? null : this.TypeFilter,
+        });
+        this.cdr.markForCheck();
+    }
+
+    public ToggleSummaryStrip(): void {
+        this.ShowSummaryStrip = !this.ShowSummaryStrip;
+        this.persistPreferences();
         this.cdr.markForCheck();
     }
 
     public ToggleExpand(id: string): void {
         this.ExpandedAuditId = this.ExpandedAuditId === id ? null : id;
+        this.UpdateQueryParams({ eventId: this.ExpandedAuditId });
         this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        if (params['tab'] === 'audit' || params['tab'] === 'errors') {
+            this.ActiveTab = params['tab'];
+        }
+        if (params['status'] === 'all' || params['status'] === 'success' || params['status'] === 'failed') {
+            this.StatusFilter = params['status'];
+        }
+        if (params['type']) {
+            this.TypeFilter = params['type'];
+        }
+        if (params['eventId']) {
+            this.ExpandedAuditId = params['eventId'];
+        }
+    }
+
+    private loadPreferences(): void {
+        try {
+            const raw = UserInfoEngine?.Instance?.GetSetting(AUDIT_ERRORS_PREFS_KEY);
+            if (!raw) return;
+            const p = JSON.parse(raw) as Partial<AuditErrorsPreferences> | null;
+            if (!p || typeof p !== 'object') return;
+            if (p.ActiveTab === 'audit' || p.ActiveTab === 'errors') this.ActiveTab = p.ActiveTab;
+            if (typeof p.TypeFilter === 'string') this.TypeFilter = p.TypeFilter;
+            if (p.StatusFilter === 'all' || p.StatusFilter === 'success' || p.StatusFilter === 'failed') {
+                this.StatusFilter = p.StatusFilter;
+            }
+            if (typeof p.ShowSummaryStrip === 'boolean') this.ShowSummaryStrip = p.ShowSummaryStrip;
+        } catch {
+            // Fall back cleanly to defaults
+        }
+    }
+
+    private persistPreferences(): void {
+        try {
+            const prefs: AuditErrorsPreferences = {
+                ActiveTab: this.ActiveTab,
+                TypeFilter: this.TypeFilter,
+                StatusFilter: this.StatusFilter,
+                ShowSummaryStrip: this.ShowSummaryStrip,
+            };
+            UserInfoEngine?.Instance?.SetSettingDebounced(AUDIT_ERRORS_PREFS_KEY, JSON.stringify(prefs));
+        } catch {
+            // Graceful no-op in tests
+        }
     }
 
     public OpenAIAnalytics(): void {

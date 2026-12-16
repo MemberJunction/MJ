@@ -53,7 +53,7 @@
       "ParentID": "@lookup:MJ: Authorizations.Name=Admin: Analytics",
       "IsActive": true,
       "UseAuditLog": false,
-      "Description": "Grants access to Member Activity, Content & Data, and per-member AI Spend views inside Admin -> Analytics & Audit."
+      "Description": "Grants access to User Activity, Content & Data, and per-user AI Spend views inside Admin -> Analytics & Audit."
     },
     "primaryKey": {
       "ID": "A2E01000-4B8F-4C1A-9D21-7F3E9C100004"

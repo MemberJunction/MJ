@@ -9,7 +9,7 @@
                 <div>
                     <h3 class="ua-card__title">
                         <i class="fa-solid fa-microchip" aria-hidden="true"></i>
-                        Per-Member AI Spend &amp; Conversations ({{ MembersBySpend.length }})
+                        Per-User AI Spend &amp; Conversations ({{ MembersBySpend.length }})
                     </h3>
                     <p class="ua-card__sub">
                         Paired MJ: Conversations + MJ: AI Prompt Runs &middot; Window total: <strong>${{ snap.TotalAISpend.toFixed(2) }}</strong> across {{ snap.Conversations }} conversations
@@ -28,7 +28,7 @@
                 <table class="ua-table">
                     <thead>
                         <tr>
-                            <th>Member</th>
+                            <th>User</th>
                             <th class="num">Conversations</th>
                             <th class="num">Avg / Conv</th>
                             <th class="num">Spend (USD)</th>

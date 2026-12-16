@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, S
 
 import { FormsModule, ReactiveFormsModule, FormBuilder, FormGroup, Validators } from '@angular/forms';
 import { Metadata, RunView } from '@memberjunction/core';
-import { MJUserEntity, MJRoleEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
+import { MJUserEntity, MJRoleEntity, MJUserRoleEntity, UserInfoEngine } from '@memberjunction/core-entities';
 
 import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -121,8 +121,18 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
     });
   }
 
+  private static readonly DRAWER_WIDTH_KEY = 'mj.admin.userDialog.widthPx.v1';
+  private static readonly DEFAULT_DRAWER_WIDTH_PX = 560;
+  private static readonly MIN_DRAWER_WIDTH_PX = 400;
+  private static readonly MAX_DRAWER_WIDTH_PX = 880;
+
+  public DrawerWidthPx = UserDialogComponent.DEFAULT_DRAWER_WIDTH_PX;
+  public IsResizing = false;
+  private readonly boundResizeMove = (e: MouseEvent) => this.onResizeMove(e);
+  private readonly boundResizeEnd = () => this.onResizeEnd();
+
   ngOnInit(): void {
-    // Initial setup
+    this.loadDrawerWidth();
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -145,7 +155,70 @@ export class UserDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   ngOnDestroy(): void {
-    // Cleanup if needed
+    this.cleanupResizeListeners();
+  }
+
+  public OnResizeStart(event: MouseEvent): void {
+    event.preventDefault();
+    event.stopPropagation();
+    this.IsResizing = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    this.ngZone.runOutsideAngular(() => {
+      document.addEventListener('mousemove', this.boundResizeMove);
+      document.addEventListener('mouseup', this.boundResizeEnd);
+    });
+  }
+
+  public OnResizeReset(): void {
+    this.DrawerWidthPx = UserDialogComponent.DEFAULT_DRAWER_WIDTH_PX;
+    this.persistDrawerWidth();
+    this.cdr.markForCheck();
+  }
+
+  private onResizeMove(event: MouseEvent): void {
+    if (!this.IsResizing) return;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const maxW = Math.min(UserDialogComponent.MAX_DRAWER_WIDTH_PX, Math.round(vw * 0.92));
+    const next = Math.max(UserDialogComponent.MIN_DRAWER_WIDTH_PX, Math.min(maxW, Math.round(vw - event.clientX)));
+    this.DrawerWidthPx = next;
+    this.ngZone.run(() => this.cdr.markForCheck());
+  }
+
+  private onResizeEnd(): void {
+    if (!this.IsResizing) return;
+    this.IsResizing = false;
+    this.cleanupResizeListeners();
+    this.persistDrawerWidth();
+    this.ngZone.run(() => this.cdr.markForCheck());
+  }
+
+  private cleanupResizeListeners(): void {
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    document.removeEventListener('mousemove', this.boundResizeMove);
+    document.removeEventListener('mouseup', this.boundResizeEnd);
+  }
+
+  private loadDrawerWidth(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(UserDialogComponent.DRAWER_WIDTH_KEY);
+      if (!raw) return;
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= UserDialogComponent.MIN_DRAWER_WIDTH_PX && parsed <= UserDialogComponent.MAX_DRAWER_WIDTH_PX) {
+        this.DrawerWidthPx = Math.round(parsed);
+      }
+    } catch {
+      // Fallback cleanly to default drawer width
+    }
+  }
+
+  private persistDrawerWidth(): void {
+    try {
+      UserInfoEngine?.Instance?.SetSettingDebounced(UserDialogComponent.DRAWER_WIDTH_KEY, String(this.DrawerWidthPx));
+    } catch {
+      // Graceful no-op when UserInfoEngine is unavailable in tests
+    }
   }
 
   private resetForm(): void {

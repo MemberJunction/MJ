@@ -2,7 +2,7 @@ import { Component, OnDestroy, ChangeDetectorRef, NgZone } from '@angular/core';
 import { Subject, BehaviorSubject } from 'rxjs';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
-import { MJUserEntity, MJRoleEntity, MJUserRoleEntity, ResourceData } from '@memberjunction/core-entities';
+import { MJUserEntity, MJRoleEntity, MJUserRoleEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseDashboard } from '@memberjunction/ng-shared';
 import { FilterByUUIDs, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
@@ -290,9 +290,107 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     return "User Management"
   }
 
+  private static readonly USER_PREFS_KEY = 'mj.admin.users.prefs.v1';
+
   protected initDashboard(): void {
+    this.loadUserPreferences();
+    this.applyQueryParams(this.GetQueryParams());
     this.setupFilterSubscription();
     this.registerAgentClientTools();
+  }
+
+  protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+    this.applyQueryParams(params);
+    this.applyFilters();
+    this.cdr.markForCheck();
+  }
+
+  public get SortField(): UserSortField {
+    return this.agentSortField;
+  }
+
+  public get SortDirection(): UserSortDirection {
+    return this.agentSortDirection;
+  }
+
+  public ToggleSort(field: UserSortField): void {
+    if (this.agentSortField === field) {
+      this.agentSortDirection = this.agentSortDirection === 'asc' ? 'desc' : 'asc';
+    } else {
+      this.agentSortField = field;
+      this.agentSortDirection = 'asc';
+    }
+    this.applySortToVisibleUsers();
+    this.persistUserPreferences();
+    if (this.ParentTabId) {
+      this.UpdateQueryParams({ sort: `${this.agentSortField}:${this.agentSortDirection}` });
+    }
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    const next: Partial<FilterOptions> = {};
+    if (params['status'] === 'all' || params['status'] === 'active' || params['status'] === 'inactive') {
+      next.status = params['status'];
+    }
+    if (typeof params['role'] === 'string') {
+      next.role = params['role'];
+    }
+    if (Object.keys(next).length > 0) {
+      this.Filters$.next({ ...this.Filters$.value, ...next });
+    }
+    if (params['sort']) {
+      const [col, dir] = params['sort'].split(':');
+      if (col === 'name' || col === 'email' || col === 'status' || col === 'type') {
+        this.agentSortField = col;
+        this.agentSortDirection = dir === 'desc' ? 'desc' : 'asc';
+      }
+    }
+    if (params['userId']) {
+      this.expandedUserIds.clear();
+      this.expandedUserIds.add(params['userId']);
+    }
+  }
+
+  private loadUserPreferences(): void {
+    try {
+      const raw = UserInfoEngine?.Instance?.GetSetting(UserManagementComponent.USER_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw) as { status?: FilterOptions['status']; role?: string; sortField?: UserSortField; sortDirection?: UserSortDirection } | null;
+      if (!p || typeof p !== 'object') return;
+      const next: Partial<FilterOptions> = {};
+      if (p.status === 'all' || p.status === 'active' || p.status === 'inactive') next.status = p.status;
+      if (typeof p.role === 'string') next.role = p.role;
+      if (Object.keys(next).length > 0) {
+        this.Filters$.next({ ...this.Filters$.value, ...next });
+      }
+      if (p.sortField === 'name' || p.sortField === 'email' || p.sortField === 'status' || p.sortField === 'type') {
+        this.agentSortField = p.sortField;
+      }
+      if (p.sortDirection === 'asc' || p.sortDirection === 'desc') {
+        this.agentSortDirection = p.sortDirection;
+      }
+    } catch {
+      // Fall back cleanly to defaults
+    }
+  }
+
+  private persistUserPreferences(): void {
+    try {
+      const f = this.Filters$.value;
+      UserInfoEngine?.Instance?.SetSettingDebounced(
+        UserManagementComponent.USER_PREFS_KEY,
+        JSON.stringify({
+          status: f.status,
+          role: f.role,
+          sortField: this.agentSortField,
+          sortDirection: this.agentSortDirection,
+        })
+      );
+    } catch {
+      // Graceful no-op in tests
+    }
   }
 
   protected loadData(): void {
@@ -702,6 +800,14 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
     // don't re-filter on every keystroke.
     if (!('search' in partial)) {
       this.applyFilters();
+      this.persistUserPreferences();
+      if (this.ParentTabId) {
+        const f = this.Filters$.value;
+        this.UpdateQueryParams({
+          status: f.status === 'all' ? null : f.status,
+          role: f.role || null,
+        });
+      }
       this.cdr.markForCheck();
     }
   }
@@ -1507,8 +1613,14 @@ export class UserManagementComponent extends BaseDashboard implements OnDestroy 
   public ToggleUserExpansion(userId: string): void {
     if (this.expandedUserIds.has(userId)) {
       this.expandedUserIds.delete(userId);
+      if (this.ParentTabId) {
+        this.UpdateQueryParams({ userId: null });
+      }
     } else {
       this.expandedUserIds.add(userId);
+      if (this.ParentTabId) {
+        this.UpdateQueryParams({ userId });
+      }
     }
   }
 

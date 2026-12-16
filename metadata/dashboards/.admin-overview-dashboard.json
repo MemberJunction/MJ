@@ -1,14 +1,14 @@
 {
   "fields": {
     "Name": "Admin Overview",
-    "Description": "Configurable Card Grid command center combining member usage analytics, runtime system health, top active members, and security watchlist widgets.",
+    "Description": "Configurable Card Grid command center combining user usage analytics, runtime system health, top active users, and security watchlist widgets.",
     "UserID": "@lookup:MJ: Users.Name=System",
     "CategoryID": null,
     "Type": "Config",
     "Scope": "App",
     "ApplicationID": "@lookup:MJ: Applications.Name=Admin",
     "DriverClass": null,
-    "UIConfigDetails": "{\"layout\":null,\"layoutMode\":\"card-grid\",\"settings\":{\"theme\":\"light\",\"showHeaders\":true,\"enablePopout\":false,\"enableMaximize\":true,\"enableDragDrop\":true,\"enableResize\":true},\"cardGrid\":{\"columns\":12,\"gapPx\":16,\"globalLayout\":{\"placements\":[{\"placementId\":\"admin-member-adoption\",\"title\":\"Member Adoption & Sessions\",\"icon\":\"fa-solid fa-chart-area\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminMemberAdoptionWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":1},{\"placementId\":\"admin-runtime-telemetry\",\"title\":\"Live Runtime Telemetry (24h Ring Buffer)\",\"icon\":\"fa-solid fa-wave-square\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminRuntimeTelemetryWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":2},{\"placementId\":\"admin-top-members\",\"title\":\"Most Active Members\",\"icon\":\"fa-solid fa-user-clock\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminTopMembersWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":3},{\"placementId\":\"admin-security-watchlist\",\"title\":\"Health & Security Watchlist\",\"icon\":\"fa-solid fa-shield-halved\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminSecurityWatchlistWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":4}]},\"roleLayouts\":[]}}",
+    "UIConfigDetails": "{\"layout\":null,\"layoutMode\":\"card-grid\",\"settings\":{\"theme\":\"light\",\"showHeaders\":true,\"enablePopout\":false,\"enableMaximize\":true,\"enableDragDrop\":true,\"enableResize\":true},\"cardGrid\":{\"columns\":12,\"gapPx\":16,\"containerWidth\":\"full\",\"globalLayout\":{\"placements\":[{\"placementId\":\"admin-member-adoption\",\"title\":\"User Adoption & Sessions\",\"icon\":\"fa-solid fa-chart-area\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminMemberAdoptionWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":1},{\"placementId\":\"admin-runtime-telemetry\",\"title\":\"Live Runtime Telemetry (24h Ring Buffer)\",\"icon\":\"fa-solid fa-wave-square\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminRuntimeTelemetryWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":2},{\"placementId\":\"admin-top-members\",\"title\":\"Most Active Users\",\"icon\":\"fa-solid fa-user-clock\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminTopMembersWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":3},{\"placementId\":\"admin-security-watchlist\",\"title\":\"Health & Security Watchlist\",\"icon\":\"fa-solid fa-shield-halved\",\"widgetRef\":{\"compiledWidgetClassName\":\"AdminSecurityWatchlistWidget\"},\"colSpan\":6,\"rowSpan\":2,\"order\":4}]},\"roleLayouts\":[]}}",
     "EnvironmentID": "@lookup:MJ: Environments.Name=Default"
   },
   "relatedEntities": {

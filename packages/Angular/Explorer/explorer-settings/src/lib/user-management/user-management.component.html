@@ -101,10 +101,25 @@
                     (change)="toggleSelectAll()"
                     aria-label="Select all users" />
                 </th>
-                <th>User</th>
-                <th>Type</th>
+                <th>
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'name'" (click)="ToggleSort('name')">
+                    User
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'name'" [class.fa-sort-up]="SortField === 'name' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'name' && SortDirection === 'desc'" aria-hidden="true"></i>
+                  </button>
+                </th>
+                <th>
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'type'" (click)="ToggleSort('type')">
+                    Type
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'type'" [class.fa-sort-up]="SortField === 'type' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'type' && SortDirection === 'desc'" aria-hidden="true"></i>
+                  </button>
+                </th>
                 <th>Roles</th>
-                <th>Status</th>
+                <th>
+                  <button type="button" class="id-sort-btn" [class.is-sorted]="SortField === 'status'" (click)="ToggleSort('status')">
+                    Status
+                    <i class="fa-solid" [class.fa-sort]="SortField !== 'status'" [class.fa-sort-up]="SortField === 'status' && SortDirection === 'asc'" [class.fa-sort-down]="SortField === 'status' && SortDirection === 'desc'" aria-hidden="true"></i>
+                  </button>
+                </th>
                 <th class="id-num">Actions</th>
                 <th class="id-col-chevron"></th>
               </tr>
